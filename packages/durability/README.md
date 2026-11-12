@@ -1603,7 +1603,7 @@ if (lease) {
 }
 ```
 
-`lease` claims a range of offsets durably **before** returning the records, so a second caller gets `undefined` rather than the same offsets. `undefined` means nothing is available right now — either the consumer is at `maxParallelism` or the log has no unleased records — so treat it as a signal to back off.
+`lease` claims a range of offsets durably **before** returning the records, so a second caller gets the next range or `undefined` rather than the same offsets. That holds for overlapping calls too, including ones that read a flushed range from cold storage: the transaction that records the range first checks that no other call took those offsets or the last free slot meanwhile, and selects again if one did. `undefined` means nothing is available right now — either the consumer is at `maxParallelism` or the log has no unleased records — so treat it as a signal to back off.
 
 `lease(consumer, limit, { maxBytes })` bounds a new range by payload bytes the same way and ends the range at the last record returned, so `ack` and `nack` cover exactly those records. A redelivered range keeps the offsets it was first leased with.
 
