@@ -1,6 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
 import { isString } from './predicates.js';
 
+/** SQLite-backed Durable Objects reject a query with more bound parameters. */
+const maxBoundParameters = 100;
+
 function unsupported(member: string): never {
   throw new Error(`The test fake does not implement ${member}`);
 }
@@ -103,6 +106,12 @@ export class NodeSqlStorage implements SqlStorage {
     query: string,
     ...bindings: SqlStorageValue[]
   ): SqlStorageCursor<T> {
+    if (bindings.length > maxBoundParameters) {
+      throw new Error(
+        `too many SQL variables: ${bindings.length} bound parameters exceed ${maxBoundParameters}`
+      );
+    }
+
     const statements = query.split(';').filter((statement) => statement.trim());
 
     if (bindings.length === 0 && statements.length > 1) {
