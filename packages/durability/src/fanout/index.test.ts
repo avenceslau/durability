@@ -515,6 +515,97 @@ describe('fanout', () => {
     });
   });
 
+  it('uses the same number of transactions to store one message and ten', async () => {
+    const transactionsToStore = async (messageCount: number) => {
+      const write = vi.fn(async (message: StoredMessage<string>) => {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Number(message.messageId))
+        );
+      });
+
+      const { fanout, storage } = fixture({ archive: { storage: write } });
+      const transactions = vi.spyOn(storage, 'transaction');
+
+      await fanout.enqueue(
+        Array.from({ length: messageCount }, (_, index) => ({
+          id: String(index + 1),
+          body: 'x',
+        }))
+      );
+      await vi.advanceTimersByTimeAsync(messageCount);
+      await vi.waitFor(async () =>
+        expect((await fanout.load()).outbound.pendingDeliveries).toBe(0)
+      );
+      expect(write).toHaveBeenCalledTimes(messageCount);
+
+      return transactions.mock.calls.length;
+    };
+
+    expect(await transactionsToStore(10)).toBe(await transactionsToStore(1));
+  });
+
+  it('acknowledges storage writes that finished before the batch timed out', async () => {
+    const write = vi.fn(async (message: StoredMessage<string>) => {
+      if (message.messageId === 'hung' && write.mock.calls.length === 1) {
+        return new Promise<void>(() => undefined);
+      }
+
+      return undefined;
+    });
+
+    const { config } = fixture({ archive: { storage: write } });
+    const fanout = new DurabilityFanout({ ...config, attemptTimeoutMs: 25 });
+
+    await fanout.enqueue([
+      { id: 'hung', body: 'hung' },
+      { id: 'fast', body: 'fast' },
+    ]);
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(25);
+    await running;
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await fanout.alarm();
+    expect(write.mock.calls.map(([message]) => message.messageId)).toEqual([
+      'hung',
+      'fast',
+      'hung',
+    ]);
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(0);
+  });
+
+  it('ends the pass at the attempt deadline while a storage acknowledgement is still pending', async () => {
+    const { storage, config } = fixture({
+      archive: { storage: async () => undefined },
+    });
+
+    const transact = storage.transaction.bind(storage);
+
+    const write = vi.fn(async (_message: StoredMessage<string>) => {
+      vi.spyOn(storage, 'transaction').mockImplementationOnce(
+        async (callback) => {
+          await transact(callback);
+
+          return new Promise<never>(() => undefined);
+        }
+      );
+    });
+
+    const fanout = new DurabilityFanout({
+      ...config,
+      targets: { archive: { storage: write } },
+      attemptTimeoutMs: 25,
+    });
+
+    await fanout.enqueue({ id: 'stored', body: 'stored' });
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(25);
+    await running;
+
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('does not represent uncertain storage failures as definite rejection', async () => {
     const { fanout, storage } = fixture({
       target: { deliver: async () => undefined },
