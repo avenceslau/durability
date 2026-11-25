@@ -379,6 +379,7 @@ describe('migrations', () => {
         capability: 'operations',
       },
       { name: 'durability_0012_create_memos', capability: 'memos' },
+      { name: 'durability_0029_memos_without_rowid', capability: 'memos' },
       { name: 'durability_0016_alarms_channel', capability: 'namedAlarms' },
       {
         name: 'durability_0028_alarms_drop_channel_pending_index',
