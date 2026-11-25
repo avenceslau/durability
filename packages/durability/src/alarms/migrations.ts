@@ -132,4 +132,17 @@ export const durabilityNamedAlarmMigrations = [
       ON durability_alarms (created_at);
     `,
   },
+  {
+    name: 'durability_0028_alarms_drop_channel_pending_index',
+    // durability_alarms_pending_idx already serves every pending-time query,
+    // including a channel's due rows, so this index only added a page to
+    // every alarm write.
+    up: `
+      DROP INDEX IF EXISTS durability_alarms_channel_pending_idx;
+    `,
+    down: `
+      CREATE INDEX IF NOT EXISTS durability_alarms_channel_pending_idx
+      ON durability_alarms (channel, status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;
