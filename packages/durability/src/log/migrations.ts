@@ -219,6 +219,18 @@ export const durabilityLogMigrations = [
       DROP TABLE IF EXISTS durability_log_pending_flushes;
     `,
   },
+  {
+    // No query filters or orders records by append time, so the index only
+    // added a page write to every append and trim.
+    name: 'durability_0033_log_drop_appended_index',
+    up: `
+      DROP INDEX IF EXISTS durability_log_records_appended_idx;
+    `,
+    down: `
+      CREATE INDEX IF NOT EXISTS durability_log_records_appended_idx
+      ON durability_log_records (channel, appended_at, "offset");
+    `,
+  },
 ] satisfies DurableMigrations;
 
 /**
