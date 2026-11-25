@@ -195,6 +195,7 @@ describe('operation channels', () => {
     ).toEqual([]);
     await library.purgeBefore(Date.now() + 1);
     expect(Durability.migrate(context, beforeChannels).rolledBack).toEqual([
+      'durability_0027_calls_drop_channel_pending_index',
       'durability_0015_calls_channel',
     ]);
   });
