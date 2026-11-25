@@ -24,7 +24,7 @@ Looking for when to use `DurabilitySocket`, examples, and public API details? Re
 
 **Durable state:** `durability_socket_events` stores a channel, a sequence, event name, JSON payload, and creation time, keyed by `(channel, seq)`. Upgrade metadata, the connection's channel, and subscribed event names are kept in hibernatable WebSocket attachments. Runtime ping auto-responses avoid waking the object for idle keepalives.
 
-An outbound call inserts its event with its channel's next sequence and trims that channel's history to its retention window before sending it to the channel's current subscribers. Trimming always keeps the newest row, so a channel never reuses a sequence. Reconnection subscribes from a sequence: matching retained rows replay in order, while an absent or ahead-of-head cursor, or one whose next event was already trimmed, tells the client to resync from a snapshot.
+An outbound call inserts its event with the channel's next sequence before sending it to current subscribers. Every `min(retention, 100)` publishes, the channel deletes events outside its retention window in one batch. Replay still returns only the newest `retention` events. A reconnecting client receives matching events in sequence, or a request to resync from a snapshot if its cursor is absent, ahead of the latest event, or too old to replay the next event.
 
 **Not durable RPC execution:** the socket does not persist or deduplicate inbound calls. A connection can disappear after a mutation committed but before its response arrives. Route retried mutations through an operation with a stable ID rather than assuming socket reconnect makes them safe.
 
