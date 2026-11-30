@@ -17,8 +17,11 @@
       "dependsOn": ["build"],
       "outputs": []
     },
+    "transit": {
+      "dependsOn": ["^transit"]
+    },
     "typecheck": {
-      "dependsOn": ["^build"],
+      "dependsOn": ["^transit"],
       "outputs": []
     }
   }
