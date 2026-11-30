@@ -60,7 +60,7 @@ jobs:
         if: matrix.browser == true
         run: pnpm --filter durability-docs exec playwright install --with-deps chromium
 
-      # Tests and typechecks build their dependencies through Turbo. Publint and
+      # Tests build their dependencies through Turbo. Publint and
       # the docs browser checks need build output explicitly on their own runner.
       - name: Build packages for validation
         if: matrix.build == true
