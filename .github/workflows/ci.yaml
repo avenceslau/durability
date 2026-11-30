@@ -25,12 +25,13 @@ jobs:
             command: pnpm format:check
           - name: Lint
             command: pnpm lint
+          # The docs tests read the built site, so they run where it is built.
           - name: Build
-            command: pnpm build
+            command: pnpm build && pnpm --filter durability-docs test
           - name: Typecheck
             command: pnpm typecheck
           - name: Test
-            command: pnpm test
+            command: pnpm test --filter=!durability-docs
           - name: Package validation
             command: pnpm pack:check
             build: true
