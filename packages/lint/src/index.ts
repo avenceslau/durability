@@ -4,6 +4,7 @@ type AstNode = {
   type: string;
   name?: string;
   value?: string | number | boolean | null | AstNode | TemplateElementValue;
+  alternate?: AstNode | null;
   argument?: AstNode;
   arguments?: AstNode[];
   async?: boolean;
@@ -11,7 +12,8 @@ type AstNode = {
   body?: AstNode | AstNode[];
   callee?: AstNode;
   computed?: boolean;
-  consequent?: AstNode[];
+  consequent?: AstNode | AstNode[];
+  elements?: (AstNode | null)[];
   expression?: AstNode;
   expressions?: AstNode[];
   id?: AstNode;
@@ -980,8 +982,8 @@ const receiverPath = (node: AstNode | undefined): string | undefined => {
 };
 
 const statementList = (node: AstNode | undefined): AstNode[] => {
-  if (node?.type === 'SwitchCase') {
-    return node.consequent ?? [];
+  if (node?.type === 'SwitchCase' && Array.isArray(node.consequent)) {
+    return node.consequent;
   }
 
   return Array.isArray(node?.body) ? node.body : [];
@@ -1036,52 +1038,288 @@ const awaitsStorageSync = (
   return awaitsStorageSync(context, last, state, visited);
 };
 
+/** The state path an `abort()` call is made on, for `ctx` and `state` receivers. */
+const abortedState = (call: AstNode) => {
+  if (
+    call.callee?.type !== 'MemberExpression' ||
+    propertyName(call.callee.property) !== 'abort'
+  ) {
+    return undefined;
+  }
+
+  const receiver = call.callee.object;
+
+  const stateName =
+    receiver?.type === 'MemberExpression'
+      ? propertyName(receiver.property)
+      : receiver?.name;
+
+  return durableObjectStateNames.has(stateName ?? '')
+    ? receiverPath(receiver)
+    : undefined;
+};
+
+const statementsLeftThroughStart = new Set([
+  'BlockStatement',
+  'CatchClause',
+  'IfStatement',
+  'LabeledStatement',
+  'SwitchCase',
+  'SwitchStatement',
+  'TryStatement',
+]);
+
+/**
+ * The statement awaiting `<state>.storage.sync()` that every path to
+ * `statement` runs before it, found by walking back through the statements
+ * before it and out through the blocks, `if` and `switch` branches, labels
+ * and `try` statements that contain it, but not out of a loop or a function.
+ * Also returns the `if` branches skipped on the way, which do not run between
+ * the two.
+ */
+const syncBefore = (
+  context: RuleContext,
+  statement: AstNode,
+  state: string
+) => {
+  const skipped: AstNode[] = [];
+  let current = statement;
+
+  while (current.parent) {
+    const parent = current.parent;
+    const statements = statementList(parent);
+
+    for (let index = statements.indexOf(current) - 1; index >= 0; index -= 1) {
+      const sync = statements[index];
+
+      if (sync && awaitsStorageSync(context, sync, state)) {
+        return { sync, skipped };
+      }
+    }
+
+    if (!statementsLeftThroughStart.has(parent.type)) {
+      return undefined;
+    }
+
+    if (
+      parent.type === 'IfStatement' &&
+      parent.alternate === current &&
+      !Array.isArray(parent.consequent) &&
+      parent.consequent
+    ) {
+      skipped.push(parent.consequent);
+    }
+
+    current = parent;
+  }
+
+  return undefined;
+};
+
+const isStoragePath = (path: string) =>
+  endsWithSegment(path, 'storage') ||
+  endsWithSegment(path, 'storage.kv') ||
+  endsWithSegment(path, 'storage.sql');
+
+/**
+ * Whether `node` hands over the state or its storage: the state, a storage
+ * object, or an object the state is read from, such as `this` for
+ * `this.ctx`, also inside an object or array literal or a spread.
+ */
+const exposesState = (
+  node: AstNode | null | undefined,
+  state: string
+): boolean => {
+  if (!node) {
+    return false;
+  }
+
+  if (node.type === 'SpreadElement') {
+    return exposesState(node.argument, state);
+  }
+
+  if (transparentWrappers.has(node.type)) {
+    return exposesState(node.expression, state);
+  }
+
+  if (node.type === 'ObjectExpression') {
+    return (node.properties ?? []).some((property) =>
+      exposesState(
+        property.type === 'Property' ? nodeValue(property.value) : property,
+        state
+      )
+    );
+  }
+
+  if (node.type === 'ArrayExpression') {
+    return (node.elements ?? []).some((element) =>
+      exposesState(element, state)
+    );
+  }
+
+  const path = receiverPath(node);
+
+  return (
+    path !== undefined &&
+    (path === state || state.startsWith(`${path}.`) || isStoragePath(path))
+  );
+};
+
+/**
+ * Whether `call`, run between `sync()` and `abort()`, can write to storage
+ * without the rule seeing the write: a call on the state or a storage object,
+ * a call handed either of them, a call to an async function, or a method of
+ * the object holding the state that cannot be followed, such as an inherited
+ * one, which reaches the state through `this`.
+ */
+const mayWriteStorage = (
+  context: RuleContext,
+  call: AstNode,
+  state: string
+): boolean => {
+  const callee = call.callee;
+  const called = referencedFunction(context, callee);
+
+  if (
+    called?.async ||
+    (call.arguments ?? []).some((argument) => exposesState(argument, state))
+  ) {
+    return true;
+  }
+
+  if (callee?.type !== 'MemberExpression') {
+    return false;
+  }
+
+  if (callee.object?.type === 'Super') {
+    return true;
+  }
+
+  const receiver = receiverPath(callee.object);
+
+  if (receiver === undefined) {
+    return false;
+  }
+
+  if (receiver === state || isStoragePath(receiver)) {
+    return true;
+  }
+
+  return called === undefined && state.startsWith(`${receiver}.`);
+};
+
+const isWithin = (node: AstNode, start: number, end: number) =>
+  start <= (node.range?.[0] ?? -Infinity) &&
+  (node.range?.[1] ?? Infinity) <= end;
+
 const abortAfterSyncRule = {
   meta: {
     type: 'problem',
     schema: [],
     messages: {
       abortAfterSync:
-        'ctx.abort() discards storage writes that have not been flushed, including awaited put() calls; the statement directly before it must be await ctx.storage.sync().',
+        'ctx.abort() discards storage writes that have not been flushed, including awaited put() calls; await ctx.storage.sync() before it, with only synchronous code that does not write to storage in between.',
     },
   },
   create(context: RuleContext) {
-    return {
-      CallExpression(node: AstNode) {
-        if (
-          node.callee?.type !== 'MemberExpression' ||
-          propertyName(node.callee.property) !== 'abort'
-        ) {
-          return;
-        }
+    const calledFunctions = createCalledFunctions(context);
+    const aborts: { call: AstNode; state: string }[] = [];
+    const asyncCode: AstNode[] = [];
+    const calls: AstNode[] = [];
 
-        const receiver = node.callee.object;
+    const recordAsyncFunction = (node: AstNode) => {
+      if (node.async) {
+        asyncCode.push(node);
+      }
+    };
 
-        const stateName =
-          receiver?.type === 'MemberExpression'
-            ? propertyName(receiver.property)
-            : receiver?.name;
+    /**
+     * Whether `abort` runs after a `sync()` of its state with nothing in
+     * between, in source order, that can let other code run or write to
+     * storage: no `await`, `yield`, `for await`, `await using` or async
+     * function, and no call that writes, itself or through the functions it
+     * calls.
+     */
+    const syncedBeforeAbort = (abort: AstNode, state: string) => {
+      const statement = abort.parent;
 
-        const state = receiverPath(receiver);
+      if (statement?.type !== 'ExpressionStatement') {
+        return false;
+      }
 
-        if (!state || !durableObjectStateNames.has(stateName ?? '')) {
-          return;
-        }
+      const found = syncBefore(context, statement, state);
+      const start = found?.sync.range?.[1];
+      const end = abort.range?.[1];
 
-        const statement = node.parent;
-        const statements = statementList(statement?.parent);
-        const index = statement ? statements.indexOf(statement) : -1;
+      if (!found || start === undefined || end === undefined) {
+        return false;
+      }
 
-        const synced =
-          statement?.type === 'ExpressionStatement' &&
-          index > 0 &&
-          awaitsStorageSync(context, statements[index - 1], state);
+      const runsBetween = (node: AstNode) =>
+        node !== abort &&
+        isWithin(node, start, end) &&
+        !found.skipped.some((branch) =>
+          isWithin(
+            node,
+            branch.range?.[0] ?? Infinity,
+            branch.range?.[1] ?? -Infinity
+          )
+        );
 
-        if (!synced) {
-          context.report({ node, messageId: 'abortAfterSync' });
+      const mayWrite = (call: AstNode) => mayWriteStorage(context, call, state);
+
+      if (asyncCode.some(runsBetween)) {
+        return false;
+      }
+
+      return !calls
+        .filter(runsBetween)
+        .some(
+          (call) =>
+            mayWrite(call) || calledFunctions.reaches(call, mayWrite, 'written')
+        );
+    };
+
+    return mergeVisitors(calledFunctions.visitors, {
+      ArrowFunctionExpression: recordAsyncFunction,
+      FunctionDeclaration: recordAsyncFunction,
+      FunctionExpression: recordAsyncFunction,
+      AwaitExpression(node: AstNode) {
+        asyncCode.push(node);
+      },
+      YieldExpression(node: AstNode) {
+        asyncCode.push(node);
+      },
+      ForOfStatement(node: AstNode) {
+        if (node.await) {
+          asyncCode.push(node);
         }
       },
-    };
+      VariableDeclaration(node: AstNode) {
+        if (node.kind === 'await using') {
+          asyncCode.push(node);
+        }
+      },
+      NewExpression(node: AstNode) {
+        calls.push(node);
+      },
+      CallExpression(node: AstNode) {
+        calls.push(node);
+
+        const state = abortedState(node);
+
+        if (state) {
+          aborts.push({ call: node, state });
+        }
+      },
+      'Program:exit'() {
+        for (const { call, state } of aborts) {
+          if (!syncedBeforeAbort(call, state)) {
+            context.report({ node: call, messageId: 'abortAfterSync' });
+          }
+        }
+      },
+    });
   },
 };
 
