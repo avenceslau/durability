@@ -112,7 +112,6 @@ const logSegmentRowSchema = v.object({
 
 type LogSegmentRow = v.InferOutput<typeof logSegmentRowSchema>;
 
-/** A range of records committed to a cold write that has not been indexed. */
 const pendingFlushRowSchema = v.object({
   first_offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   last_offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -590,6 +589,13 @@ const setPendingFlush = (
   );
 };
 
+const clearPendingFlush = (sql: SqlStorage, channel: string): void => {
+  sql.exec(
+    'DELETE FROM durability_log_pending_flushes WHERE channel = ?',
+    channel
+  );
+};
+
 /** The segment holding an offset, if that offset was flushed. */
 const findSegment = (
   sql: SqlStorage,
@@ -779,10 +785,6 @@ const countHeld = (
       .toArray()[0]
   ).count;
 
-/**
- * Settles one range, failing when the batch was fenced, already settled, or
- * is held by another consumer.
- */
 const settleLease = (
   sql: SqlStorage,
   channel: string,
@@ -1358,28 +1360,16 @@ export class DurabilityLog<Body = unknown> {
       }
 
       const pending = readPendingFlush(sql, this.#channel);
+
       // A pending range that no longer starts at the oldest record lost its
       // records to a trim while cold storage was not configured.
-      let flush = pending?.first_offset === hotOffset ? pending : undefined;
+      const flush =
+        pending?.first_offset === hotOffset
+          ? pending
+          : this.#recordNextFlush(retention, cutoff, oldest, hotOffset);
 
       if (!flush) {
-        const batch = takeWithinBytesIncludingFirst(
-          this.#expiring(retention, cutoff, oldest),
-          (row) => row.bytes,
-          maxSegmentPayloadBytes
-        );
-
-        const last = batch[batch.length - 1];
-
-        if (!last) {
-          return removed;
-        }
-
-        flush = {
-          first_offset: hotOffset,
-          last_offset: last.offset,
-        };
-        setPendingFlush(sql, this.#channel, flush);
+        return removed;
       }
 
       const count = flush.last_offset - flush.first_offset + 1;
@@ -1417,10 +1407,7 @@ export class DurabilityLog<Body = unknown> {
           bytes: rows.reduce((total, row) => total + row.bytes, 0),
           flushed_at: Date.now(),
         });
-        transaction.exec(
-          'DELETE FROM durability_log_pending_flushes WHERE channel = ?',
-          this.#channel
-        );
+        clearPendingFlush(transaction, this.#channel);
 
         return trimThrough(
           transaction,
@@ -1438,10 +1425,30 @@ export class DurabilityLog<Body = unknown> {
     }
   }
 
-  /**
-   * The oldest records retention expires, in offset order: those over the
-   * record or byte budget now, and those appended before `cutoff`.
-   */
+  #recordNextFlush(
+    retention: LogRetention,
+    cutoff: number | undefined,
+    oldest: readonly LogRecordMetadata[],
+    hotOffset: number
+  ): PendingFlushRow | undefined {
+    const batch = takeWithinBytesIncludingFirst(
+      this.#expiring(retention, cutoff, oldest),
+      (row) => row.bytes,
+      maxSegmentPayloadBytes
+    );
+
+    const last = batch[batch.length - 1];
+
+    if (!last) {
+      return undefined;
+    }
+
+    const flush = { first_offset: hotOffset, last_offset: last.offset };
+    setPendingFlush(this.#engine.sql, this.#channel, flush);
+
+    return flush;
+  }
+
   #expiring(
     retention: LogRetention,
     cutoff: number | undefined,
@@ -1643,11 +1650,6 @@ export class DurabilityLog<Body = unknown> {
     return undefined;
   }
 
-  /**
-   * Hands a range back to the consumer after its holder nacked it or let it
-   * expire. The claim already rewrote its batch id, so no other call can hold
-   * it while the records are read.
-   */
   async #redeliver(
     leases: LogLeaseOptions,
     consumer: string,
@@ -1759,9 +1761,6 @@ export class DurabilityLog<Body = unknown> {
       return;
     }
 
-    // The batch never existed, was fenced by a redelivery, was already
-    // settled, or belongs to another consumer; each is the caller holding a
-    // handle that is not its own.
     throw new LogLeaseError(batchId);
   }
 

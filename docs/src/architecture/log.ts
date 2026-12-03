@@ -609,7 +609,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             trim,
             'const pending = readPendingFlush(sql, this.#channel);',
-            'setPendingFlush(sql, this.#channel, flush);'
+            'this.#recordNextFlush(retention, cutoff, oldest, hotOffset);'
           ),
           durable:
             'The range in durability_log_pending_flushes; the records are still hot.',

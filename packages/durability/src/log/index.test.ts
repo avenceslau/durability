@@ -21,6 +21,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const defined = <T>(lease: T | undefined): T => {
+  if (lease === undefined) {
+    throw new Error('Expected a lease');
+  }
+
+  return lease;
+};
+
 describe('log', () => {
   const fixture = (
     options: Partial<
@@ -502,7 +510,6 @@ describe('log', () => {
     await offsetsOf(before, ['a', 'b']);
     await expect(before.trim()).rejects.toThrow('cold storage unavailable');
 
-    // The object restarts and more records arrive before the retry.
     const after = new DurabilityLog<string>({
       context: contextFor(storage),
       ...options,
@@ -521,7 +528,7 @@ describe('log', () => {
 
   it('keeps every record readable when a retried write finds its segment already stored', async () => {
     const store = refusingColdStore();
-    let loseResponse = true;
+    let shouldLoseResponse = true;
 
     const { log } = fixture({
       retention: { maxRecords: 1 },
@@ -529,8 +536,8 @@ describe('log', () => {
         write: async (segment) => {
           const locator = await store.write(segment);
 
-          if (loseResponse) {
-            loseResponse = false;
+          if (shouldLoseResponse) {
+            shouldLoseResponse = false;
             throw new Error('response lost');
           }
 
@@ -572,7 +579,6 @@ describe('log', () => {
             throw new Error('trim kept flushing records appended during it');
           }
 
-          // Arrives during the write and is past maxAgeMs once it returns.
           await offsetsOf(log, [`during-${firstOffset}`]);
           vi.advanceTimersByTime(2);
 
@@ -700,10 +706,9 @@ describe('log', () => {
       hotOffset: 2,
       nextOffset: 3,
     });
-    expect((await log.read({ from: 0 })).records.map((r) => r.body)).toEqual([
-      'a',
-      'b',
-    ]);
+    expect(
+      (await log.read({ from: 0 })).records.map((record) => record.body)
+    ).toEqual(['a', 'b']);
   });
 
   it('never hands the same offsets to two concurrent consumers', async () => {
@@ -965,18 +970,18 @@ describe('log', () => {
       log,
       Array.from({ length: 100 }, (_, index) => `r${index}`)
     );
-    const late = await log.lease('search', 1);
+    const late = defined(await log.lease('search', 1));
 
     for (let index = 1; index < 100; index += 1) {
       // eslint-disable-next-line no-await-in-loop
-      const lease = await log.lease('search', 1);
+      const lease = defined(await log.lease('search', 1));
       // eslint-disable-next-line no-await-in-loop
-      await log.ack('search', lease!.batchId);
+      await log.ack('search', lease.batchId);
     }
 
     const exec = vi.spyOn(storage.sql, 'exec');
 
-    await log.ack('search', late!.batchId);
+    await log.ack('search', late.batchId);
     // SQLite-backed Durable Objects accept at most 100 bound parameters.
     const bindings = exec.mock.calls.map(([, ...values]) => values.length);
     expect(Math.max(...bindings)).toBeLessThanOrEqual(100);
@@ -987,15 +992,15 @@ describe('log', () => {
   it('deletes an acked range that retention trimmed entirely', async () => {
     const { log } = fixture({ retention: { maxRecords: 1 }, leases: {} });
     await offsetsOf(log, ['a']);
-    const trimmed = await log.lease('search', 1);
+    const trimmed = defined(await log.lease('search', 1));
     await offsetsOf(log, ['b']);
     await log.trim();
 
-    await log.ack('search', trimmed!.batchId);
+    await log.ack('search', trimmed.batchId);
     expect(await log.leases('search')).toEqual([]);
 
-    const next = await log.lease('search', 1);
-    await log.ack('search', next!.batchId);
+    const next = defined(await log.lease('search', 1));
+    await log.ack('search', next.batchId);
     expect(await log.cursor('search')).toBe(2);
     expect(await log.leases('search')).toEqual([]);
   });
@@ -1016,20 +1021,20 @@ describe('log', () => {
   it('rejects an ack or nack from a consumer that does not hold the batch', async () => {
     const { log } = fixture({ leases: {} });
     await offsetsOf(log, ['a']);
-    const lease = await log.lease('search', 1);
+    const lease = defined(await log.lease('search', 1));
 
-    await expect(log.ack('billing', lease!.batchId)).rejects.toThrow(
+    await expect(log.ack('billing', lease.batchId)).rejects.toThrow(
       LogLeaseError
     );
-    await expect(log.nack('billing', lease!.batchId)).rejects.toThrow(
+    await expect(log.nack('billing', lease.batchId)).rejects.toThrow(
       LogLeaseError
     );
     expect(await log.leases('search')).toMatchObject([
-      { batch_id: lease!.batchId, state: 'active', attempt: 1 },
+      { batch_id: lease.batchId, state: 'active', attempt: 1 },
     ]);
     expect(await log.cursors()).toEqual({});
 
-    await log.ack('search', lease!.batchId);
+    await log.ack('search', lease.batchId);
     expect(await log.cursor('search')).toBe(1);
   });
 
@@ -1171,14 +1176,6 @@ describe('log', () => {
     'x'.repeat(bytes - payloadBytes(''));
 
   const splitSurrogatePairAtBoundary = /^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/;
-
-  const defined = <T>(lease: T | undefined): T => {
-    if (lease === undefined) {
-      throw new Error('Expected a lease');
-    }
-
-    return lease;
-  };
 
   const partRows = (storage: FakeStorage) =>
     storage.sql
