@@ -1139,6 +1139,15 @@ describe('abort-after-sync', () => {
     `,
     `
       class Example {
+        async reset() {
+          await this.ctx.storage.sync();
+          if (this.closed) for await (const event of this.events) {}
+          else this.ctx.abort('reset');
+        }
+      }
+    `,
+    `
+      class Example {
         async reset(mode: string) {
           await this.ctx.storage.sync();
           switch (mode) {
