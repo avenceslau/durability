@@ -1,5 +1,11 @@
 # @durability/lint
 
+## 0.5.1
+
+### Patch Changes
+
+- 8225861: Accept oxlint 1.73.0 or newer as a peer instead of exactly 1.73.0.
+
 ## 0.5.0
 
 ### Minor Changes
