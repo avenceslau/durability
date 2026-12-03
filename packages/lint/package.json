@@ -1,6 +1,6 @@
 {
   "name": "@durability/lint",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Oxlint rules for Cloudflare Durable Object durability",
   "type": "module",
   "license": "ISC",
