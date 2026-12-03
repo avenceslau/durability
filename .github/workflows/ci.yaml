@@ -32,9 +32,9 @@ jobs:
             command: pnpm typecheck
           - name: Test
             command: pnpm test --filter=!durability-docs
+          # Publint only needs the published packages, not the docs site.
           - name: Package validation
-            command: pnpm pack:check
-            build: true
+            command: pnpm build --filter=./packages/* && pnpm pack:check
           - name: Docs browser checks
             command: pnpm --filter durability-docs test:browser
             build: true
@@ -61,8 +61,8 @@ jobs:
         if: matrix.browser == true
         run: pnpm --filter durability-docs exec playwright install --with-deps chromium
 
-      # Tests build their dependencies through Turbo. Publint and
-      # the docs browser checks need build output explicitly on their own runner.
+      # Tests build their dependencies through Turbo. The docs browser checks
+      # need build output explicitly on their own runner.
       - name: Build packages for validation
         if: matrix.build == true
         run: pnpm build
