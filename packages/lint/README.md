@@ -35,16 +35,29 @@ Rules that check what runs in a place, such as the constructor, `alarm()` or a t
 
 ## `abort-after-sync`
 
-`ctx.abort()` resets the Durable Object before its pending storage writes are flushed, and those writes are discarded. That includes `put()`, `delete()`, `setAlarm()`, `deleteAlarm()`, synchronous `kv` and SQL writes, `transactionSync()`, and `put()` calls that were awaited, because awaiting a write does not wait for it to be flushed. Awaiting a storage read or yielding a microtask does not flush writes either. The statement directly before every `abort()` on a `ctx` or `state` receiver must await that object's `storage.sync()`:
+`ctx.abort()` resets the Durable Object before its pending storage writes are flushed, and those writes are discarded. That includes `put()`, `delete()`, `setAlarm()`, `deleteAlarm()`, synchronous `kv` and SQL writes, `transactionSync()`, and `put()` calls that were awaited, because awaiting a write does not wait for it to be flushed. Awaiting a storage read or yielding a microtask does not flush writes either. Every `abort()` on a `ctx` or `state` receiver, including private fields such as `this.#ctx`, must come after a statement that awaits that object's `storage.sync()`, or awaits a [called function](#called-functions) whose last statement does, with only synchronous code that does not write to storage in between:
 
 ```ts
-async reset() {
+async reset(reason: string) {
   await this.ctx.storage.sync();
-  this.ctx.abort('reset');
+  this.semaphore.dispose();
+  this.runController.abort(new Error(reason));
+  this.logger.debug(reason);
+  this.ctx.abort(reason);
 }
 ```
 
-The statement before `abort()` may also await a [called function](#called-functions) whose last statement awaits that `sync()`. Writes made after `sync()` resolves are not covered, so anything between the two statements, an abort inside a callback such as `queueMicrotask(() => this.ctx.abort())`, and an abort in a branch after the `sync()` are rejected. Abort calls on other receivers, such as `AbortController`, are ignored.
+Once `sync()` resolves and no `await` follows, nothing else runs before `abort()` except that code, so only its own writes can be lost. The rule looks back from `abort()` through the statements before it, and out of the blocks, `if` and `switch` branches, labelled statements and `try`, `catch` and `finally` blocks that contain it, for the nearest such `sync()`. A `sync()` inside a branch, a loop or a `try` block that the `abort()` follows does not count, and neither does one outside a loop or a callback that contains the `abort()`, such as `queueMicrotask(() => this.ctx.abort())`.
+
+Everything written between the `sync()` and the `abort()`, including the `abort()` arguments, earlier `switch` cases that can fall through and conditions on the way, must not:
+
+- `await`, `yield`, use `for await` or `await using`, or contain an async function;
+- call anything on the state or on a storage object, such as `put()`, `delete()`, `deleteAll()`, `setAlarm()`, `deleteAlarm()`, `transaction()`, `transactionSync()`, `kv` and `sql` calls, or reads;
+- pass the state, a storage object, or the object holding the state, such as `this`, to a call, also inside an object or array literal;
+- call an async [called function](#called-functions), or one that does any of the above, through any number of calls;
+- call a method of `this` or `super` that cannot be followed, such as an inherited method, because it can reach the state through `this`.
+
+Other calls the rule cannot follow, such as imported functions and methods of other objects like a logger, a timer or an `AbortController`, are assumed not to write: they can only reach the storage through a reference passed to them, which is rejected, or one they already hold, which the rule does not track. A branch skipped on the way, such as the `if` branch of an `abort()` in `else`, is not checked. Abort calls on other receivers, such as `AbortController`, are ignored.
 
 ## `alarm-runner-only`
 
