@@ -1038,8 +1038,7 @@ const awaitsStorageSync = (
   return awaitsStorageSync(context, last, state, visited);
 };
 
-/** The state path an `abort()` call is made on, for `ctx` and `state` receivers. */
-const abortedState = (call: AstNode) => {
+const abortedStatePath = (call: AstNode) => {
   if (
     call.callee?.type !== 'MemberExpression' ||
     propertyName(call.callee.property) !== 'abort'
@@ -1069,14 +1068,9 @@ const statementsLeftThroughStart = new Set([
   'TryStatement',
 ]);
 
-/**
- * The statement awaiting `<state>.storage.sync()` that every path to
- * `statement` runs before it, found by walking back through the statements
- * before it and out through the blocks, `if` and `switch` branches, labels
- * and `try` statements that contain it, but not out of a loop or a function.
- * Also returns the `if` branches skipped on the way, which do not run between
- * the two.
- */
+// Execution enters these statements at their start, so a sync() before one
+// runs before anything inside it. A loop body runs again after its own later
+// statements and a function runs at some later call, so the walk stops there.
 const syncBefore = (
   context: RuleContext,
   statement: AstNode,
@@ -1121,11 +1115,8 @@ const isStoragePath = (path: string) =>
   endsWithSegment(path, 'storage.kv') ||
   endsWithSegment(path, 'storage.sql');
 
-/**
- * Whether `node` hands over the state or its storage: the state, a storage
- * object, or an object the state is read from, such as `this` for
- * `this.ctx`, also inside an object or array literal or a spread.
- */
+// An object the state is read from, such as `this` for `this.ctx`, hands the
+// state over too.
 const exposesState = (
   node: AstNode | null | undefined,
   state: string
@@ -1165,13 +1156,9 @@ const exposesState = (
   );
 };
 
-/**
- * Whether `call`, run between `sync()` and `abort()`, can write to storage
- * without the rule seeing the write: a call on the state or a storage object,
- * a call handed either of them, a call to an async function, or a method of
- * the object holding the state that cannot be followed, such as an inherited
- * one, which reaches the state through `this`.
- */
+// Other calls the rule cannot follow reach the storage only through a
+// reference passed to them, but a method of `this` that cannot be followed,
+// such as an inherited one, reaches the state through `this`.
 const mayWriteStorage = (
   context: RuleContext,
   call: AstNode,
@@ -1208,10 +1195,6 @@ const mayWriteStorage = (
   return called === undefined && state.startsWith(`${receiver}.`);
 };
 
-const isWithin = (node: AstNode, start: number, end: number) =>
-  start <= (node.range?.[0] ?? -Infinity) &&
-  (node.range?.[1] ?? Infinity) <= end;
-
 const abortAfterSyncRule = {
   meta: {
     type: 'problem',
@@ -1233,13 +1216,6 @@ const abortAfterSyncRule = {
       }
     };
 
-    /**
-     * Whether `abort` runs after a `sync()` of its state with nothing in
-     * between, in source order, that can let other code run or write to
-     * storage: no `await`, `yield`, `for await`, `await using` or async
-     * function, and no call that writes, itself or through the functions it
-     * calls.
-     */
     const syncedBeforeAbort = (abort: AstNode, state: string) => {
       const statement = abort.parent;
 
@@ -1257,13 +1233,10 @@ const abortAfterSyncRule = {
 
       const runsBetween = (node: AstNode) =>
         node !== abort &&
-        isWithin(node, start, end) &&
-        !found.skipped.some((branch) =>
-          isWithin(
-            node,
-            branch.range?.[0] ?? Infinity,
-            branch.range?.[1] ?? -Infinity
-          )
+        start <= (node.range?.[0] ?? -Infinity) &&
+        (node.range?.[1] ?? Infinity) <= end &&
+        !found.skipped.some(
+          (branch) => branch === node || isAncestor(branch, node)
         );
 
       const mayWrite = (call: AstNode) => mayWriteStorage(context, call, state);
@@ -1306,7 +1279,7 @@ const abortAfterSyncRule = {
       CallExpression(node: AstNode) {
         calls.push(node);
 
-        const state = abortedState(node);
+        const state = abortedStatePath(node);
 
         if (state) {
           aborts.push({ call: node, state });
