@@ -46,7 +46,10 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: 'Primitives',
-        items: stablePrimitives.map((name) => `primitives/${name}`),
+        items: [
+          ...stablePrimitives.map((name) => `primitives/${name}`),
+          'primitives/r2-multipart',
+        ],
       },
       {
         label: 'Experimental primitives',
