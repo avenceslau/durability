@@ -12,6 +12,8 @@ Composable capabilities for application-owned Cloudflare Durable Objects:
 - **`DurabilitySocket`** — typed WebSocket RPC and replayable event push from a Durable Object to browsers (`durability/socket`), with a dependency-free browser client (`durability/client`).
 - **`DurabilityTracker`** _(experimental, `durability/experimental`)_ — lists work across capabilities and custom sources, as RPC handles that can be waited on or as plain records.
 
+For staging non-empty artifacts in private R2, export the standalone SQLite-backed `DurabilityR2MultipartUpload` class from `durability/r2-multipart`. It resumes uploads through native RPC and owns its expiry alarm. The browser-safe `uploadR2Multipart` function from `durability/r2-multipart/client` supplies a typed transport contract, bounded concurrency, fresh-stream retries, resume progress, and explicit completion. See the [R2 multipart guide](https://durability.shirei.dev/primitives/r2-multipart/) for binding, retries, and recovery. Completing an upload is not publication.
+
 Durable capabilities own their storage and migrations. Routing observations are in-memory and advisory. When an object composes durable capabilities, one `DurabilityScheduler` shares its physical alarm and concurrency pool. No queue factory, generated DO class, or special consumer superclass is required.
 
 Durability is not an event-sourcing, replay-log, or workflow-orchestration engine: [memoized](#memoize) results only last while one operation or alarm occurrence is retried, and are deleted when it settles. Operation methods return `Promise<void>` after registration commits; they do not wait for the handler result. Failed work is retried from later alarms. Only SQLite-backed Durable Object classes are supported.
