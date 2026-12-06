@@ -9,6 +9,7 @@ import type {
   PullBatch,
   RedriveStatus,
 } from '../src/model';
+import { orchestrators } from '../src/namespaces';
 import type { Partition } from '../src/partition';
 import type {
   Behaviour,
@@ -1055,6 +1056,61 @@ describe('fifo queue', () => {
     expect(settled.targets['slow']?.deliverFromEpoch).toBe(
       settled.epochs[0]?.epoch
     );
+  });
+
+  it('advances a drained epoch without waiting for the telemetry interval', async () => {
+    const queue = await createQueue({ partitions: { min: 1, max: 2 } });
+    // Model the slow telemetry of a wide queue without creating thousands of
+    // Durable Objects in the test. The rest of the resize is unchanged.
+    await runInDurableObject(orchestrators().getByName(queue), (instance) => {
+      const control = instance as unknown as {
+        partitionConfig(): PartitionConfig;
+      };
+      const partitionConfig = control.partitionConfig.bind(control);
+      control.partitionConfig = () => ({
+        ...partitionConfig(),
+        sampleIntervalMs: 120_000,
+      });
+    });
+    await addTarget(queue, 'orders', { paused: true });
+    await addTarget(queue, 'other', { paused: true });
+
+    const send = async (body: number) => {
+      const response = await produce(queue, [{ key: 'same-key', body }]);
+      expect(response.status).toBe(202);
+      await response.body?.cancel();
+    };
+
+    await send(0);
+    await expectOk(
+      await admin(`/queues/${queue}/resize`, 'POST', { partitions: 2 })
+    );
+    await send(1);
+    expect((await overview(queue)).epochs).toHaveLength(2);
+    expect(await stores.getByName(queue).deliveries('orders')).toEqual([]);
+
+    const resumeAndCheck = async (target: string) => {
+      await resume(queue, target);
+      const deliveries = await waitFor(
+        () => stores.getByName(queue).deliveries(target),
+        (entries) =>
+          entries.reduce((count, entry) => count + entry.bodies.length, 0) >= 2,
+        200
+      );
+      expect(bodiesByKey(deliveries)['same-key']).toEqual([0, 1]);
+    };
+    await resumeAndCheck('orders');
+    const during = await overview(queue);
+    expect(during.epochs).toHaveLength(2);
+    expect(during.targets.orders?.deliverFromEpoch).toBe(
+      during.epochs[1]?.epoch
+    );
+    expect(during.targets.other?.deliverFromEpoch).toBe(
+      during.epochs[0]?.epoch
+    );
+
+    await resumeAndCheck('other');
+    expect((await overview(queue)).epochs).toHaveLength(1);
   });
 
   it("stops a partition before it moves the partition's key to the next epoch", async () => {
