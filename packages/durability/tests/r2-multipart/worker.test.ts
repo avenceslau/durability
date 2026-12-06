@@ -6,8 +6,8 @@ import {
 } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import {
-  uploadR2Multipart,
-  type R2MultipartTransport,
+  uploadFile as uploadR2Multipart,
+  type UploadTransport as R2MultipartTransport,
 } from '../../src/r2-multipart/client.js';
 
 declare global {

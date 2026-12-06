@@ -1,3 +1,4 @@
+import { experimental_generateTypes } from 'wrangler';
 import type {
   unstable_convertConfigBindingsToStartWorkerBindings,
   unstable_readConfig,
@@ -33,9 +34,15 @@ export type WranglerConfigFunctions = {
   unstable_convertConfigBindingsToStartWorkerBindings: typeof unstable_convertConfigBindingsToStartWorkerBindings;
 };
 
+type BindingConfig = Pick<
+  ReturnType<typeof unstable_readConfig>,
+  'main' | 'durable_objects' | 'exports' | 'migrations'
+> &
+  Parameters<typeof unstable_convertConfigBindingsToStartWorkerBindings>[0];
+
 export type WranglerProject = {
   configPath: string;
-  config: ReturnType<typeof unstable_readConfig>;
+  config: BindingConfig;
   bindings: WranglerBindings;
 };
 
@@ -60,6 +67,17 @@ export function loadWranglerProject(
     );
   }
 
+  return bindingProject(config, configPath, wrangler);
+}
+
+export function bindingProject(
+  config: BindingConfig,
+  configPath: string,
+  wrangler: Pick<
+    WranglerConfigFunctions,
+    'unstable_convertConfigBindingsToStartWorkerBindings'
+  >
+): WranglerProject {
   const durableObjectBindings = config.durable_objects.bindings;
 
   const startWorkerBindings =
@@ -91,6 +109,9 @@ export function loadWranglerProject(
         ...durableObjectBindings.flatMap((binding) =>
           binding.script_name === undefined ? [binding.class_name] : []
         ),
+        ...Object.entries(config.exports).flatMap(([name, declaration]) =>
+          declaration.type === 'durable-object' ? [name] : []
+        ),
         ...(config.migrations ?? []).flatMap((migration) => [
           ...(migration.new_sqlite_classes ?? []),
           ...(migration.new_classes ?? []),
@@ -105,10 +126,8 @@ export async function generateEnvTypes(
   configPath: string,
   typesPath: string
 ): Promise<string> {
-  const wrangler = await import('wrangler');
-
   try {
-    const { env } = await wrangler.experimental_generateTypes({
+    const { env } = await experimental_generateTypes({
       config: configPath,
       includeRuntime: false,
       path: typesPath,

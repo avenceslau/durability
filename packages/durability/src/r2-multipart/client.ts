@@ -6,14 +6,14 @@ import type {
 } from './types.js';
 
 export type {
-  R2MultipartClientOptions,
-  R2MultipartPart,
-  R2MultipartPartReceipt,
-  R2MultipartProgress,
-  R2MultipartResult,
-  R2MultipartSetup,
-  R2MultipartStatus,
-  R2MultipartTransport,
+  R2MultipartTransport as UploadTransport,
+  R2MultipartStatus as UploadState,
+  R2MultipartResult as UploadReceipt,
+  R2MultipartClientOptions as UploadOptions,
+  R2MultipartProgress as UploadProgress,
+  R2MultipartPart as UploadPart,
+  R2MultipartPartReceipt as UploadPartReceipt,
+  R2MultipartSetup as UploadSetup,
 } from './types.js';
 
 const maxAttempts = 3;
@@ -95,7 +95,7 @@ function missingBytes(plan: R2MultipartStatus, size: number) {
 }
 
 /** Resumes one upload from the same immutable Blob and waits for durable completion. */
-export async function uploadR2Multipart(
+export async function uploadFile(
   file: Blob,
   transport: R2MultipartTransport,
   options: R2MultipartClientOptions = {}

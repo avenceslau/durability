@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  uploadR2Multipart,
-  type R2MultipartStatus,
-  type R2MultipartTransport,
+  uploadFile as uploadR2Multipart,
+  type UploadState as R2MultipartStatus,
+  type UploadTransport as R2MultipartTransport,
 } from './client.js';
 
 function uploadFixture() {
