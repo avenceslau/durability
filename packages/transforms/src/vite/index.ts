@@ -2,7 +2,14 @@ import { dirname, resolve } from 'node:path';
 import { parse as parseJavaScript } from '@babel/parser';
 import MagicString from 'magic-string';
 import type { Plugin, ResolvedConfig } from 'vite';
+import * as wrangler from 'wrangler';
 import { markConfiguredBindings } from './binding-kinds.js';
+import { bindingPlugins } from './bindings/index.js';
+import type {
+  BindingTransformsPluginOptions,
+  ConfiguredBindingTransform,
+  GeneratedBindingConfig,
+} from './bindings/types.js';
 import { cacheEntrypointCode, collectCacheEntrypoints } from './cache.js';
 import { writeBindingDeclarations } from './declarations.js';
 import { collectRoutingInjections } from './routing.js';
@@ -14,6 +21,11 @@ import {
   type WranglerProject,
 } from './wrangler.js';
 import { applyWrappers, findWrappers } from './wrap.js';
+
+export type {
+  BindingTransform,
+  BindingTransformsPluginOptions,
+} from './bindings/types.js';
 
 /** Configuration for the durability transforms Vite plugin. */
 export type DoTransformsPluginOptions = {
@@ -61,9 +73,29 @@ const noBindings: WranglerBindings = {
  * });
  * ```
  */
-export function doTransforms(options: DoTransformsPluginOptions = {}): Plugin {
+export function doTransforms(
+  options: BindingTransformsPluginOptions
+): Promise<Plugin[]>;
+export function doTransforms(options?: DoTransformsPluginOptions): Plugin;
+export function doTransforms(
+  options: DoTransformsPluginOptions | BindingTransformsPluginOptions = {}
+): Plugin | Promise<Plugin[]> {
+  return 'bindings' in options
+    ? bindingPlugins(options, transformsPlugin)
+    : transformsPlugin(options);
+}
+
+function transformsPlugin(
+  options: DoTransformsPluginOptions,
+  generatedConfig?: () => GeneratedBindingConfig
+): Plugin {
   let project: WranglerProject | undefined;
   let mainPath: string | undefined;
+  let bindingEnvironment: string | undefined;
+
+  let bindingTransforms:
+    | ReadonlyMap<string, ConfiguredBindingTransform>
+    | undefined;
 
   return {
     name: 'do-transforms',
@@ -74,13 +106,33 @@ export function doTransforms(options: DoTransformsPluginOptions = {}): Plugin {
         options.wrangler ?? 'wrangler.jsonc'
       );
 
-      project = loadWranglerProject(wranglerPath, await import('wrangler'));
+      const generated = generatedConfig?.();
+
+      if (
+        generated &&
+        (config.plugins.filter(({ name }) => name === 'do-transforms')
+          .length !== 1 ||
+          config.plugins.filter(
+            ({ name }) => name === generated.cloudflarePluginName
+          ).length !== 1)
+      ) {
+        throw new Error(
+          'Configured binding transforms already include Cloudflare; use doTransforms once and remove the separate cloudflare() plugin'
+        );
+      }
+
+      project =
+        generated?.project ?? loadWranglerProject(wranglerPath, wrangler);
+      bindingTransforms = generated?.transforms;
+      bindingEnvironment = generated?.environmentName;
 
       if (!project.config.main) {
         return;
       }
 
-      mainPath = resolve(dirname(wranglerPath), project.config.main);
+      mainPath =
+        generated?.mainPath ??
+        resolve(dirname(wranglerPath), project.config.main);
 
       if (options.types === false) {
         return;
@@ -90,9 +142,18 @@ export function doTransforms(options: DoTransformsPluginOptions = {}): Plugin {
         ? resolve(config.root, options.types)
         : resolve(dirname(mainPath), 'do-transforms.generated.d.ts');
 
-      await writeBindingDeclarations(project, mainPath, typesPath);
+      await writeBindingDeclarations(
+        project,
+        generated?.wrapperPath ?? mainPath,
+        typesPath,
+        bindingTransforms
+      );
     },
     transform(code, id) {
+      if (bindingEnvironment && this.environment.name !== bindingEnvironment) {
+        return null;
+      }
+
       const cleanId = id.split('?')[0] ?? id;
       const bindings = project?.bindings ?? noBindings;
 
@@ -175,7 +236,7 @@ export function doTransforms(options: DoTransformsPluginOptions = {}): Plugin {
       }
 
       if (wrappers.length > 0) {
-        applyWrappers(transformed, code, wrappers);
+        applyWrappers(transformed, code, wrappers, bindingTransforms);
       }
 
       if (cacheEntrypoints.length > 0) {

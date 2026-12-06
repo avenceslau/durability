@@ -45,6 +45,10 @@
         "name": "LIVE_TIMERS_TEST",
         "class_name": "LiveTimersObject",
       },
+      {
+        "name": "MULTIPART_UPLOAD",
+        "class_name": "MultipartUpload",
+      },
     ],
   },
   "services": [
@@ -64,6 +68,10 @@
     {
       "binding": "DEAD_LETTERS",
       "bucket_name": "queue-test-dead-letters",
+    },
+    {
+      "binding": "UPLOAD_BUCKET",
+      "bucket_name": "multipart-test-uploads",
     },
   ],
   "migrations": [
@@ -114,6 +122,10 @@
     {
       "tag": "v12",
       "new_sqlite_classes": ["ChannelsTestObject"],
+    },
+    {
+      "tag": "v13",
+      "new_sqlite_classes": ["MultipartUpload"],
     },
   ],
 }

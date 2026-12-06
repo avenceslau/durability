@@ -32,6 +32,7 @@ const nimbusConfig = defineNimbusConfig({
           'primitives/scheduler',
           'primitives/fanout',
           'primitives/log',
+          'primitives/r2-multipart',
           'primitives/routing',
           'primitives/socket',
           'primitives/client',

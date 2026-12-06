@@ -110,17 +110,51 @@ export function configuredBindingKind(
   return kindOfEnvProperty(bindings, propertyName(node));
 }
 
+export function configuredBindingName(
+  scopes: ScopeIndex,
+  expression: SyntaxNode | undefined,
+  scope: Scope
+): string | undefined {
+  const node = unwrapExpression(expression);
+
+  if (isIdentifier(node)) {
+    return resolveBinding(scopes.nodeScopes.get(node) ?? scope, node.name)
+      ?.bindingName;
+  }
+
+  if (
+    node &&
+    memberExpressionTypes.has(node.type) &&
+    isEnvRoot(scopes, syntaxNode(node.object), scope)
+  ) {
+    return propertyName(node);
+  }
+
+  return undefined;
+}
+
 function setKind(
   binding: Binding | undefined,
   kind: ConfiguredBindingKind | undefined,
-  wrapReferences: boolean
+  wrapReferences: boolean,
+  bindingName?: string
 ): boolean {
-  if (!binding || !kind || binding.kind === kind) {
+  if (
+    !binding ||
+    !kind ||
+    (binding.kind === kind && binding.bindingName === bindingName)
+  ) {
     return false;
   }
 
   binding.kind = kind;
   binding.wrapReferences = wrapReferences;
+
+  if (bindingName !== undefined) {
+    binding.bindingName = bindingName;
+  } else {
+    delete binding.bindingName;
+  }
 
   return true;
 }
@@ -166,7 +200,14 @@ function markDestructuredBindings(
 
     const binding = localName ? scope.bindings.get(localName) : undefined;
 
-    if (setKind(binding, kind, kind === 'stub')) {
+    if (
+      setKind(
+        binding,
+        kind,
+        kind === 'stub',
+        destructuredPropertyName(property)
+      )
+    ) {
       changed = true;
     }
   }
@@ -197,7 +238,12 @@ function markDeclarator(
       scope
     );
 
-    return setKind(binding, kind, false);
+    return setKind(
+      binding,
+      kind,
+      false,
+      configuredBindingName(scopes, syntaxNode(declarator.init), scope)
+    );
   }
 
   if (

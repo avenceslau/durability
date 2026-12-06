@@ -24,7 +24,8 @@ export type MigrationCapability =
   | 'semaphore'
   | 'semaphoreQueue'
   | 'topology'
-  | 'schedule';
+  | 'schedule'
+  | 'r2Multipart';
 
 /**
  * Newer library versions may leave migrations this one does not know about.
