@@ -253,6 +253,12 @@ export class Partition extends DurableObject<Cloudflare.Env> {
   private delivering = false;
   private requestedWhileDelivering = false;
   private deliveryScheduledFor: number | undefined;
+  // Only for this activation: the outbox persists a staged report. An
+  // eviction may cause one harmless duplicate instead of losing a report.
+  private readonly reportedDrains = new Map<
+    string,
+    { addedAt: number | undefined; accepted: number }
+  >();
   private sampledAt = 0;
   private sampleScheduled = false;
   /** Refused since the last sample; counting them must not cost a write each. */
@@ -929,7 +935,9 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     // Delivery has passed messages, and perhaps segments in R2 with them:
     // the sweep deletes what no target needs any more.
     await this.sweepBy(Date.now() + retentionSweepMs);
-    await this.stageSample(true);
+    if (!(await this.stageDrainSample())) {
+      await this.stageSample(true);
+    }
   }
 
   /** Resolves to when this target can next make progress; undefined when idle. */
@@ -1723,10 +1731,69 @@ export class Partition extends DurableObject<Cloudflare.Env> {
   }
 
   /**
-   * Stages a sample for the orchestrator, at most one per interval. `owed`
-   * says the state has to arrive even if one was just sent, as at the end of
-   * a delivery run, which the orchestrator waits for before it calls an
-   * epoch drained: such a sample is sent when the interval is over.
+   * A drained target can start on the next epoch. Send that transition
+   * through the durable outbox without waiting for the telemetry interval.
+   * Each target can advance independently, even if another is still paused.
+   */
+  private async stageDrainSample(): Promise<boolean> {
+    const identity = this.identity;
+    if (
+      !identity ||
+      !this.ctx.storage.kv.get<Layout>('replacedBy') ||
+      this.ctx.storage.kv.get<boolean>('queueDeleted')
+    ) {
+      return false;
+    }
+
+    const targets = Object.entries(this.config?.targets ?? {}).filter(
+      ([, target]) => target.deliverFromEpoch === identity.epoch
+    );
+    if (targets.length === 0) {
+      return false;
+    }
+
+    const { nextOffset } = await this.log.bounds();
+    // An empty partition is already reported as drained by stopAccepting.
+    if (nextOffset === 0) {
+      return false;
+    }
+    const positions = await this.log.cursors();
+    const unsettled = this.unsettled();
+    const newlyDrained = targets.filter(([name, target]) => {
+      const reported = this.reportedDrains.get(name);
+      return (
+        positions[name] === nextOffset &&
+        (unsettled.get(name) ?? 0) === 0 &&
+        (!reported ||
+          reported.addedAt !== target.addedAt ||
+          reported.accepted !== nextOffset)
+      );
+    });
+    if (newlyDrained.length === 0) {
+      return false;
+    }
+
+    const sample = await this.sample(identity);
+    const drained = newlyDrained.filter(
+      ([name]) => sample.targets[name]?.settled === sample.accepted
+    );
+    if (drained.length === 0) {
+      return false;
+    }
+    await this.samples.stage('sample', sample);
+    this.sampledAt = Math.max(this.sampledAt, sample.at);
+    for (const [name, target] of drained) {
+      this.reportedDrains.set(name, {
+        addedAt: target.addedAt,
+        accepted: sample.accepted,
+      });
+    }
+    return true;
+  }
+
+  /**
+   * Stages telemetry at most once per interval. `owed` means the state must
+   * arrive even if there is no more work to trigger a sample later.
    */
   private async stageSample(owed = false): Promise<void> {
     const identity = this.identity;
