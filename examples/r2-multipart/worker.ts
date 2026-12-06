@@ -1,23 +1,18 @@
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { R2UploadBucket } from 'durability/r2/upload';
-import { uploadFile } from 'durability/r2/upload/client';
 
-// Pass env.ARTIFACTS from an authorized Worker handler and keep the source unchanged on retries.
-export async function uploadToStaging(
-  bucket: R2UploadBucket,
-  uploadId: string,
-  file: Blob
-) {
-  const upload = bucket.uploads.get(uploadId);
+type Env = { ARTIFACTS: R2UploadBucket };
 
-  return uploadFile(file, {
-    setup: (size) => upload.setup({ key: `staging/${uploadId}`, size }),
-    uploadPart: (partNumber, body) => upload.uploadPart(partNumber, body),
-    complete: () => upload.complete(),
-  });
-}
+export default class ArtifactService extends WorkerEntrypoint<Env> {
+  /** Trusted callers must authorize ownership of uploadId before requesting a capability. */
+  async openUpload(uploadId: string, fileSize: number) {
+    const upload = this.env.ARTIFACTS.uploads.get(uploadId);
+    await upload.setup({ key: `staging/${uploadId}`, size: fileSize });
 
-export default {
-  fetch() {
+    return upload;
+  }
+
+  override fetch() {
     return new Response('Not found', { status: 404 });
-  },
-};
+  }
+}

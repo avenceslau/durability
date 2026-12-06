@@ -46,23 +46,41 @@ await env.ARTIFACTS.put('ordinary.txt', 'Normal R2 methods still work');
 const object = await env.ARTIFACTS.get('ordinary.txt');
 ```
 
-Binding reads are transformed using the existing `doTransforms` scope rules: Worker handler environments, trusted `this.env`, imported Workers environments, and their supported aliases. Pass the enhanced bucket to ordinary helpers rather than passing an unwrapped environment and expecting arbitrary parameter names to be recognized. For example, the [upload recipe](https://github.com/avenceslau/durability/tree/main/examples/r2-multipart) accepts an `R2UploadBucket`.
+Binding reads are transformed using the existing `doTransforms` scope rules: Worker handler environments, trusted `this.env`, imported Workers environments, and their supported aliases. Pass the enhanced bucket to ordinary helpers rather than passing an unwrapped environment and expecting arbitrary parameter names to be recognized. The [upload recipe](https://github.com/avenceslau/durability/tree/main/examples/r2-multipart) uses `this.env.ARTIFACTS` in a private `WorkerEntrypoint`.
 
 Each configured bucket binding gets a separate coordinator class, so the same upload ID on two bindings does not share state. Upload IDs and staging keys must be chosen by the application and tied to the authenticated owner. Different writers, including aliases of the same physical bucket, must not write the same staging key. Authorization, quotas, artifact verification, and publication remain application responsibilities. Neither the transform nor its coordinator creates a public HTTP endpoint or presigned URL. Install it in your private artifact Worker if only that service should have the R2 binding.
 
-## Use the typed client
+## Worker-to-Worker RPC
 
-`durability/r2/upload/client` has no runtime dependencies or Workers imports. It accepts a `Blob` or browser `File` and a transport bound to one authorized upload. In a Worker, use the bucket's upload handle:
+`uploads.get()` returns a native Durable Object stub, not a transport descriptor. A private `WorkerEntrypoint` can bind the key and size before returning that RPC capability:
+
+```ts
+async openUpload(uploadId: string, fileSize: number) {
+  const upload = this.env.ARTIFACTS.uploads.get(uploadId);
+  await upload.setup({ key: `staging/${uploadId}`, size: fileSize });
+  return upload;
+}
+```
+
+This method belongs on a trusted application service; authorize the upload ID's owner before granting the capability. The receiving Worker calls the target directly:
+
+```ts
+const upload = await env.ARTIFACT_SERVICE.openUpload(uploadId, fileSize);
+const state = await upload.status();
+await upload.uploadPart(partNumber, partBody);
+const receipt = await upload.complete();
+```
+
+`partBody` is a stream for the corresponding missing byte range. Send all missing parts before completing. No helper, HTTP serialization, or transport adapter is needed for these Worker calls. Returning the stub grants the full upload interface, including abort; an application can return a narrower `RpcTarget` if needed. The supplied example's public HTTP handler returns 404 and requires a private service binding for RPC.
+
+## Browser client
+
+`durability/r2/upload/client` has no runtime dependencies or Workers imports. It handles file slicing, resume, concurrency, retries, and progress for a browser `File` or `Blob`. Supply an application transport connected to authenticated endpoints:
 
 ```ts
 import { uploadFile, type UploadTransport } from 'durability/r2/upload/client';
 
-const upload = env.ARTIFACTS.uploads.get(uploadId);
-const transport = {
-  setup: (size) => upload.setup({ key: `staging/${uploadId}`, size }),
-  uploadPart: (number, body) => upload.uploadPart(number, body),
-  complete: () => upload.complete(),
-} satisfies UploadTransport;
+declare const transport: UploadTransport;
 
 const receipt = await uploadFile(file, transport, {
   concurrency: 2,
@@ -73,7 +91,7 @@ const receipt = await uploadFile(file, transport, {
 });
 ```
 
-`file`, `controller`, and `uploadId` above belong to your application. For browser use, implement the same transport over authenticated application endpoints. Forward the supplied `AbortSignal` to `fetch` and validate response JSON at the HTTP boundary. Clients never receive bucket credentials, a direct bucket URL, or an R2 multipart-upload ID.
+`transport`, `file`, and `controller` above belong to your application; the declaration only shows the required type, not an included HTTP implementation. The transport supplies `setup(size, signal)`, `uploadPart(number, stream, signal)`, and `complete(signal)`, bound to one authorized upload. Forward the supplied `AbortSignal` to `fetch` and validate response JSON at the HTTP boundary. Browser clients never receive bucket credentials, a direct bucket URL, or an R2 multipart-upload ID.
 
 The client first calls `setup(size)` to resume, sends only missing ranges, and calls `complete()` even when no parts are missing. It defaults to the server's advertised `maxConcurrentParts`, or uses `min(concurrency, maxConcurrentParts)` when a positive integer is supplied. The server independently admits three active parts per upload across all callers. There is no global limit across uploads.
 
