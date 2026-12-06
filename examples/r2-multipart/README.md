@@ -13,7 +13,20 @@ export default {
 
 Inside an authorized Worker handler, `env.ARTIFACTS.uploads.get(uploadId)` returns the durable upload handle. Normal R2 methods still work. The plugin generates an independent coordinator for this bucket; no uploader namespace or class export needs manual wiring.
 
-`worker.ts` demonstrates the typed client over native RPC. Pass `env.ARTIFACTS` from an authorized Worker handler into `uploadToStaging`, together with a server-owned upload ID and unchanged source bytes. Its default HTTP handler returns 404; this recipe does not expose a public upload API or grant read access.
+`worker.ts` is a private `WorkerEntrypoint`. Its `openUpload(uploadId, fileSize)` method initializes the upload and returns the native Durable Object stub as an RPC capability. Trusted callers must authorize the upload ID's owner before requesting it. Key and size are bound before the capability leaves the service; conflicting setup calls cannot replace them. The HTTP handler always returns 404.
+
+Bind this Worker as a service named `ARTIFACT_SERVICE` in a trusted caller. No client helper or transport adapter is needed inside that Worker:
+
+```ts
+const upload = await env.ARTIFACT_SERVICE.openUpload(uploadId, fileSize);
+const state = await upload.status();
+await upload.uploadPart(partNumber, partBody);
+const receipt = await upload.complete();
+```
+
+Here `partNumber` and `partBody` describe one requested range from `state.missingParts`; send all missing ranges before completing. Retrying uses the same upload ID and original bytes. The returned capability grants the full upload interface, including abort, so only pass it to a caller allowed to control that upload. Use a narrower `RpcTarget` if an application needs to restrict those methods further.
+
+The browser-safe `uploadFile` client remains useful for slicing a `File`, limiting concurrency, retries, and progress. Browser transports connect to authenticated application endpoints; browsers do not receive the R2 binding. This recipe does not implement that HTTP API.
 
 From the repository root:
 

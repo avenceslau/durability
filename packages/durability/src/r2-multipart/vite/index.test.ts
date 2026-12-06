@@ -363,6 +363,108 @@ describe('R2 upload binding transform', () => {
     }
   }, 30_000);
 
+  it('passes an initialized upload capability through a private WorkerEntrypoint', async () => {
+    const example = fileURLToPath(
+      new URL('../../../../../examples/r2-multipart/worker.ts', import.meta.url)
+    );
+
+    const { root, configPath, config } = await fixture(`
+      export { default as ArtifactService } from ${JSON.stringify(example)};
+      export default { async fetch(request, env) {
+        const response = await env.CALLER.fetch(request);
+        const file = await env.ARTIFACTS.get('staging/rpc-upload');
+        return Response.json({
+          result: await response.json(),
+          bytes: [...new Uint8Array(await file.arrayBuffer())],
+        });
+      } };
+    `);
+
+    await writeFile(
+      configPath,
+      JSON.stringify({
+        ...config,
+        services: [{ binding: 'CALLER', service: 'upload-caller' }],
+      })
+    );
+    const callerPath = join(root, 'caller.json');
+    await writeFile(
+      callerPath,
+      JSON.stringify({
+        name: 'upload-caller',
+        main: './caller.ts',
+        compatibility_date: '2026-07-07',
+        services: [
+          {
+            binding: 'ARTIFACT_SERVICE',
+            service: 'upload-fixture',
+            entrypoint: 'ArtifactService',
+          },
+        ],
+      })
+    );
+    await writeFile(
+      join(root, 'caller.ts'),
+      `
+      export default { async fetch(request, env) {
+        const upload = await env.ARTIFACT_SERVICE.openUpload('rpc-upload', 2);
+        const initial = await upload.status();
+        await upload.uploadPart(1, new Blob([new Uint8Array([5, 6])]).stream());
+        const receipt = await upload.complete();
+        const resumed = await env.ARTIFACT_SERVICE.openUpload('rpc-upload', 2);
+        const repeated = await resumed.complete();
+        return Response.json({
+          initial: initial.status,
+          receipt,
+          sameEtag: repeated.etag === receipt.etag,
+          hasBucket: 'ARTIFACTS' in env,
+        });
+      } };
+    `
+    );
+
+    const server = await createServer({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      server: { host: '127.0.0.1', port: 0 },
+      plugins: [
+        doTransforms({
+          wrangler: configPath,
+          bindings: { ARTIFACTS: r2Uploads },
+          cloudflare: {
+            remoteBindings: false,
+            persistState: false,
+            inspectorPort: false,
+            auxiliaryWorkers: [{ configPath: callerPath }],
+          },
+        }),
+      ],
+    });
+
+    try {
+      await server.listen();
+      const response = await fetch(server.resolvedUrls!.local[0]!);
+      expect(response.status).toBe(200);
+      const outcome = await response.json();
+      expect(outcome).toMatchObject({
+        result: {
+          initial: 'uploading',
+          receipt: {
+            key: 'staging/rpc-upload',
+            size: 2,
+            etag: expect.any(String),
+          },
+          sameEtag: true,
+          hasBucket: false,
+        },
+        bytes: [5, 6],
+      });
+    } finally {
+      await server.close();
+    }
+  }, 30_000);
+
   it('supports an application-defined transform without a coordinator', async () => {
     const { root, configPath } = await fixture(`
       export default { async fetch(request, env) {
