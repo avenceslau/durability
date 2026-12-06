@@ -1,5 +1,4 @@
 import type {
-  Unstable_Config,
   unstable_convertConfigBindingsToStartWorkerBindings,
   unstable_readConfig,
 } from 'wrangler';
@@ -36,7 +35,7 @@ export type WranglerConfigFunctions = {
 
 export type WranglerProject = {
   configPath: string;
-  config: Unstable_Config;
+  config: ReturnType<typeof unstable_readConfig>;
   bindings: WranglerBindings;
 };
 
@@ -44,7 +43,7 @@ export function loadWranglerProject(
   configPath: string,
   wrangler: WranglerConfigFunctions
 ): WranglerProject {
-  let config: Unstable_Config;
+  let config: WranglerProject['config'];
 
   try {
     config = wrangler.unstable_readConfig(

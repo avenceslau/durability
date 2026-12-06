@@ -16,6 +16,7 @@
     "src/routing/index.ts",
     "src/r2-multipart/index.ts",
     "src/r2-multipart/client.ts",
+    "src/r2-multipart/vite/index.ts",
     "src/semaphore/index.ts",
     "src/socket/index.ts",
     "src/utils.ts"

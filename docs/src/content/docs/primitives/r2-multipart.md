@@ -5,7 +5,38 @@ description: Resume uploads into a private R2 bucket through Durable Object RPC.
 
 Use `DurabilityR2MultipartUpload` from `durability/r2-multipart` to stage a non-empty artifact in private R2. The Durable Object holds the upload ID and part acknowledgements; clients can reconnect and send only the missing parts. A completed upload is a staged object, **not publication** or verification of the full artifact.
 
-## Bind the upload object
+## One-line Vite integration
+
+Install Vite 8, `@cloudflare/vite-plugin` 1.72.1 or later, and Wrangler 4.171.0 or later as development dependencies. Keep your application's Worker name, `main`, compatibility date, and other settings in its existing `wrangler.jsonc`.
+
+```ts
+import { defineConfig } from 'vite';
+import { r2Upload } from 'durability/r2/upload/vite';
+
+export default defineConfig({
+  plugins: [r2Upload({ binding: 'UPLOADS', bucket: 'artifact-staging' })],
+});
+```
+
+This includes Cloudflare's Vite plugin: do **not** add a second `cloudflare()` call. An optional second argument accepts Cloudflare plugin options other than `config`, such as `{ configPath: './wrangler.jsonc', persistState: false }`. The plugin applies to the entry Worker, not auxiliary Workers. It reads the already-selected Cloudflare environment; select an environment-specific bucket in your Vite config when necessary.
+
+The plugin generates an entry module under `node_modules/.cache/durability/r2-upload/` that preserves your default Worker and explicit named exports, and adds `MultipartUpload`. It adds the `UPLOADS` namespace, private `UPLOAD_BUCKET` binding, and a declarative SQLite class export to the derived configuration. Durability still owns the object's SQL schema migrations. Your Worker source and source Wrangler file are not rewritten. Remove a manual `MultipartUpload` export when enabling the plugin; name conflicts, wildcard application re-exports, and destructured exported variables fail the build instead of silently shadowing application exports.
+
+Cloudflare emits the deployable configuration during `vite build`. Deploy and generate binding types from that output, not the unmodified source config. For a Worker named `upload-example`:
+
+```sh
+vite build
+wrangler types --config dist/upload_example/wrangler.json
+wrangler deploy --config dist/upload_example/wrangler.json
+```
+
+Use the output path printed by your build; it follows Cloudflare's Vite environment name. `wrangler types` against the source file cannot see programmatic bindings. The plugin does not create buckets, disable pre-existing R2 public access, or add authentication. Provision the private bucket separately, and keep public bucket access disabled.
+
+**Existing legacy migrations:** declarative Durable Object exports and the legacy `migrations` array cannot be mixed. If your application uses legacy migrations, explicitly append a `new_sqlite_classes: ['MultipartUpload']` migration to the source config once. The plugin reuses that declaration and preserves the entire migration history; it refuses to invent or reorder tags. Renamed, transferred, deleted, or legacy-KV upload classes require a deliberate application migration, not an automatic conversion.
+
+See the [Vite example](https://github.com/avenceslau/durability/tree/main/examples/r2-multipart), which needs no manual upload bindings or export.
+
+## Manual binding without Vite
 
 Export the class from the Worker entrypoint:
 
@@ -13,7 +44,7 @@ Export the class from the Worker entrypoint:
 export { DurabilityR2MultipartUpload as MultipartUpload } from 'durability/r2-multipart';
 ```
 
-In Wrangler, add a namespace and a `new_sqlite_classes` migration for `MultipartUpload`, and bind the private bucket as `UPLOAD_BUCKET`. The object owns its physical alarm and applies its SQLite schema through Durability migrations. See the [example Worker and Wrangler config](https://github.com/avenceslau/durability/tree/main/examples/r2-multipart).
+In Wrangler, add a namespace and a `new_sqlite_classes` migration for `MultipartUpload`, and bind the private bucket as `UPLOAD_BUCKET`. The object owns its physical alarm and applies its SQLite schema through Durability migrations. Do not enable the Vite plugin alongside this manual export.
 
 Allocate a stable, server-generated upload ID and a unique R2 staging key per attempt. Keep the ID, key, and source bytes the same on retries. Do not share the key with other writers or overwrite, delete, or copy over the staged object while the upload may still be reconciling. Your Worker authenticates and authorizes each request, maps the upload ID to its owner and staging key, and enforces quotas. Do not let browser clients select arbitrary R2 keys.
 
