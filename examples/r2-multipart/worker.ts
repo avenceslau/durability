@@ -1,7 +1,5 @@
-import { DurabilityR2MultipartUpload } from 'durability/r2-multipart';
+import type { DurabilityR2MultipartUpload } from 'durability/r2-multipart';
 import { uploadR2Multipart } from 'durability/r2-multipart/client';
-
-export { DurabilityR2MultipartUpload as MultipartUpload };
 
 type Env = { UPLOADS: DurableObjectNamespace<DurabilityR2MultipartUpload> };
 
