@@ -23,8 +23,8 @@
     "./client": "./src/socket/client.ts",
     "./experimental": "./src/experimental.ts",
     "./routing": "./src/routing/index.ts",
-    "./r2-multipart": "./src/r2-multipart/index.ts",
-    "./r2-multipart/client": "./src/r2-multipart/client.ts",
+    "./r2/upload": "./src/r2-multipart/binding.ts",
+    "./r2/upload/client": "./src/r2-multipart/client.ts",
     "./r2/upload/vite": "./src/r2-multipart/vite/index.ts",
     "./socket": "./src/socket/index.ts",
     "./experimental/semaphore": "./src/semaphore/index.ts",
@@ -50,11 +50,11 @@
         "types": "./dist/routing/index.d.ts",
         "import": "./dist/routing/index.js"
       },
-      "./r2-multipart": {
-        "types": "./dist/r2-multipart/index.d.ts",
-        "import": "./dist/r2-multipart/index.js"
+      "./r2/upload": {
+        "types": "./dist/r2-multipart/binding.d.ts",
+        "import": "./dist/r2-multipart/binding.js"
       },
-      "./r2-multipart/client": {
+      "./r2/upload/client": {
         "types": "./dist/r2-multipart/client.d.ts",
         "import": "./dist/r2-multipart/client.js"
       },
@@ -100,27 +100,14 @@
     "valibot": "^1.5.0"
   },
   "peerDependencies": {
-    "@cloudflare/workers-types": "^4.20260702.1",
-    "@cloudflare/vite-plugin": "^1.72.1",
-    "vite": "^8.0.0",
-    "wrangler": "^4.171.0"
+    "@cloudflare/workers-types": "^4.20260702.1"
   },
   "peerDependenciesMeta": {
-    "@cloudflare/vite-plugin": {
-      "optional": true
-    },
-    "vite": {
-      "optional": true
-    },
-    "wrangler": {
-      "optional": true
-    },
     "@cloudflare/workers-types": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.72.1",
     "@cloudflare/vitest-pool-workers": "^0.17.0",
     "@cloudflare/workers-types": "^4.20260702.1",
     "@durability/typescript-config": "workspace:*",
@@ -128,7 +115,6 @@
     "capnweb": "^0.12.0",
     "typescript": "6.0.3",
     "vite": "^8.0.0",
-    "vitest": "^4.1.5",
-    "wrangler": "4.171.0"
+    "vitest": "^4.1.5"
   }
 }

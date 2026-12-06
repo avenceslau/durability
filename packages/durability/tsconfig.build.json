@@ -14,7 +14,7 @@
     "src/socket/client.ts",
     "src/experimental.ts",
     "src/routing/index.ts",
-    "src/r2-multipart/index.ts",
+    "src/r2-multipart/binding.ts",
     "src/r2-multipart/client.ts",
     "src/r2-multipart/vite/index.ts",
     "src/semaphore/index.ts",

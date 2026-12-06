@@ -9,6 +9,7 @@ import {
   type SyntaxNode,
 } from './syntax.js';
 import { generateEnvTypes, type WranglerProject } from './wrangler.js';
+import type { ConfiguredBindingTransform } from './bindings/types.js';
 
 const identifierPattern = /^[A-Z_$][\w$]*$/i;
 
@@ -34,7 +35,7 @@ type TransformDurableObjectNamespace<
  */
 function wranglerBindingTypes(source: string): Map<string, string> {
   const ast = parseJavaScript(source, {
-    sourceType: 'script',
+    sourceType: 'module',
     plugins: [['typescript', { dts: true }]],
   });
 
@@ -69,7 +70,8 @@ function wranglerBindingTypes(source: string): Map<string, string> {
 function declarationContents(
   project: WranglerProject,
   modulePath: string,
-  envTypes: string
+  envTypes: string,
+  transforms?: ReadonlyMap<string, ConfiguredBindingTransform>
 ): string {
   const durableObjects = project.config.durable_objects.bindings.map(
     (binding) => ({
@@ -87,7 +89,11 @@ function declarationContents(
   const bindingTypes = wranglerBindingTypes(envTypes);
 
   const stubs = [...project.bindings.stubBindingNames].flatMap((name) => {
-    const type = bindingTypes.get(name);
+    const extension = transforms?.get(name);
+
+    const type = extension
+      ? `ReturnType<typeof import(${JSON.stringify(extension.module)}).${extension.factory}>`
+      : bindingTypes.get(name);
 
     if (type === undefined) {
       return [];
@@ -138,7 +144,8 @@ export {};
 export async function writeBindingDeclarations(
   project: WranglerProject,
   mainPath: string,
-  typesPath: string
+  typesPath: string,
+  transforms?: ReadonlyMap<string, ConfiguredBindingTransform>
 ): Promise<void> {
   if (!typesPath.endsWith('.d.ts')) {
     throw new Error(`do-transforms types path must end in .d.ts: ${typesPath}`);
@@ -152,5 +159,8 @@ export async function writeBindingDeclarations(
   }
 
   const envTypes = await generateEnvTypes(project.configPath, typesPath);
-  writeFileSync(typesPath, declarationContents(project, modulePath, envTypes));
+  writeFileSync(
+    typesPath,
+    declarationContents(project, modulePath, envTypes, transforms)
+  );
 }

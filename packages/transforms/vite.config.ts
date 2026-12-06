@@ -5,7 +5,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import { doTransforms } from './src/vite';
 
 // The plugin tests load the real Wrangler package, which only runs in Node.
-const nodeTests = ['tests/vite.test.ts'];
+const nodeTests = ['tests/vite.test.ts', 'tests/binding-config.test.ts'];
 
 export default defineConfig({
   test: {

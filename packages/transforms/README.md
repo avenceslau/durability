@@ -53,6 +53,44 @@ export default defineConfig({
 
 The generated declaration defaults to `do-transforms.generated.d.ts` beside the Wrangler `main` module. Include that file in the application's TypeScript project.
 
+### Extend an existing resource binding
+
+Binding transforms add typed capabilities while preserving native methods. Register descriptions by the names of existing Wrangler bindings:
+
+```ts
+import { doTransforms } from '@durability/transforms/vite';
+import { r2Uploads } from 'durability/r2/upload/vite';
+
+export default {
+  plugins: [await doTransforms({ bindings: { ARTIFACTS: r2Uploads } })],
+};
+```
+
+This mode asynchronously loads Cloudflare's Vite integration; await it during config evaluation and remove a separate `cloudflare()` plugin. Install Vite 8, `@cloudflare/vite-plugin` 1.72.1 or later and Wrangler 4.171.0 or later as development dependencies. Existing `doTransforms()` usage without `bindings` remains a source-transform plugin. Its existing options still apply, and `cloudflare` accepts Cloudflare plugin options other than `config` and `configPath`.
+
+Binding extensions and their generated types apply to the entry Worker, not auxiliary Workers. Give auxiliary Workers their own environment declarations and configuration.
+
+The application keeps its existing `ARTIFACTS` R2 binding. In recognized environment reads, it now has `env.ARTIFACTS.uploads.get(id)` as well as native R2 methods and ordinary `.with(...)` caller transforms. The generated `do-transforms.generated.d.ts` infers the extended binding from its factory's return type. Only configured bindings gain the capability. Pass enhanced bindings to helpers; arbitrary unrecognized environment parameters are not rewritten.
+
+A `BindingTransform` describes the expected Wrangler `bindingType`, runtime `module`, and named `factory`. This extension mechanism targets object resource bindings such as R2 and KV, not Durable Object namespaces or plain configuration values. A package specifier or path relative to the Wrangler file can be used. The factory is synchronous and receives the original native binding. Use `extendBinding` to add methods without copying native objects or losing their receivers:
+
+```ts
+import { extendBinding } from '@durability/transforms';
+
+export function withText(bucket: R2Bucket) {
+  return extendBinding(bucket, {
+    async text(key: string) {
+      const object = await bucket.get(key);
+      return object ? object.text() : null;
+    },
+  });
+}
+```
+
+Register it with `bindings: { FILES: { bindingType: 'r2_bucket', module: './with-text.ts', factory: 'withText' } }`. See [Build your own binding transform](../../examples/binding-transform) for a complete example and the optional `coordinator` description used by stateful capabilities. `createBindingStub(binding, factory)` is the runtime bridge inserted by the plugin: it applies the extension and wraps the result for caller transforms.
+
+A coordinator has a separate generated SQLite class per binding, named `DurabilityBinding_<binding name>`. Its generated constructor passes that resource under its declared environment key; this is wiring, not a sandbox between classes in the same Worker. Existing legacy migration histories require an explicit class-creation entry; the plugin never silently rewrites or reorders them. Deploy the Wrangler config emitted by Vite. Treat binding/Worker renames as state migrations. The plugin does not provision resources, supply authentication, or expose HTTP endpoints.
+
 ### Restore broken Durable Object stubs
 
 Many Durable Object errors leave a stub broken, so every later call through it fails with the same error. Enable `restoreBrokenStubs` to have the plugin rewrite configured namespace `get` and `getByName` calls so the resulting stub replaces itself after a call throws:

@@ -1,103 +1,103 @@
 ---
-title: Resumable R2 multipart uploads
-description: Resume uploads into a private R2 bucket through Durable Object RPC.
+title: Resumable R2 uploads
+description: Add a typed resumable-upload capability to an existing private R2 binding.
 ---
 
-Use `DurabilityR2MultipartUpload` from `durability/r2-multipart` to stage a non-empty artifact in private R2. The Durable Object holds the upload ID and part acknowledgements; clients can reconnect and send only the missing parts. A completed upload is a staged object, **not publication** or verification of the full artifact.
+Use the R2 upload binding transform when a file is too large for one request or an upload needs to resume after a disconnect. The application keeps its existing bucket. The transform adds `bucket.uploads` and supplies the durable coordinator behind it; ordinary R2 methods keep their signatures and behavior.
 
-## One-line Vite integration
+## Enable the binding transform
 
-Install Vite 8, `@cloudflare/vite-plugin` 1.72.1 or later, and Wrangler 4.171.0 or later as development dependencies. Keep your application's Worker name, `main`, compatibility date, and other settings in its existing `wrangler.jsonc`.
+Keep the bucket in your source Wrangler config:
+
+```jsonc
+{
+  "name": "upload-example",
+  "main": "worker.ts",
+  "compatibility_date": "2026-07-07",
+  "r2_buckets": [{ "binding": "ARTIFACTS", "bucket_name": "artifact-staging" }],
+}
+```
+
+Register the transform in Vite:
 
 ```ts
 import { defineConfig } from 'vite';
-import { r2Upload } from 'durability/r2/upload/vite';
+import { doTransforms } from '@durability/transforms/vite';
+import { r2Uploads } from 'durability/r2/upload/vite';
 
 export default defineConfig({
-  plugins: [r2Upload({ binding: 'UPLOADS', bucket: 'artifact-staging' })],
+  plugins: [await doTransforms({ bindings: { ARTIFACTS: r2Uploads } })],
 });
 ```
 
-This includes Cloudflare's Vite plugin: do **not** add a second `cloudflare()` call. An optional second argument accepts Cloudflare plugin options other than `config`, such as `{ configPath: './wrangler.jsonc', persistState: false }`. The plugin applies to the entry Worker, not auxiliary Workers. It reads the already-selected Cloudflare environment; select an environment-specific bucket in your Vite config when necessary.
+This mode includes Cloudflare's Vite plugin; do not also add `cloudflare()`. It requires Vite 8, `@cloudflare/vite-plugin` 1.72.1 or later, and Wrangler 4.171.0 or later as development dependencies. Existing `doTransforms()` usage without `bindings` remains a source-transform plugin. Configure an alternate Wrangler path with `wrangler`, or pass Cloudflare options such as `persistState` under `cloudflare`.
 
-The plugin generates an entry module under `node_modules/.cache/durability/r2-upload/` that preserves your default Worker and explicit named exports, and adds `MultipartUpload`. It adds the `UPLOADS` namespace, private `UPLOAD_BUCKET` binding, and a declarative SQLite class export to the derived configuration. Durability still owns the object's SQL schema migrations. Your Worker source and source Wrangler file are not rewritten. Remove a manual `MultipartUpload` export when enabling the plugin; name conflicts, wildcard application re-exports, and destructured exported variables fail the build instead of silently shadowing application exports.
+The plugin targets the entry Worker, not auxiliary Workers. It reads the selected Cloudflare environment, checks that `ARTIFACTS` is an R2 binding, generates the coordinator export and deployment configuration, and writes `do-transforms.generated.d.ts` beside your main module. Include this file in your TypeScript project. Only configured bindings gain the new API. Source Wrangler settings and bucket names are preserved; the plugin neither provisions resources nor changes bucket public-access settings.
 
-Cloudflare emits the deployable configuration during `vite build`. Deploy and generate binding types from that output, not the unmodified source config. For a Worker named `upload-example`:
+## Use the bucket
 
-```sh
-vite build
-wrangler types --config dist/upload_example/wrangler.json
-wrangler deploy --config dist/upload_example/wrangler.json
-```
-
-Use the output path printed by your build; it follows Cloudflare's Vite environment name. `wrangler types` against the source file cannot see programmatic bindings. The plugin does not create buckets, disable pre-existing R2 public access, or add authentication. Provision the private bucket separately, and keep public bucket access disabled.
-
-**Existing legacy migrations:** declarative Durable Object exports and the legacy `migrations` array cannot be mixed. If your application uses legacy migrations, explicitly append a `new_sqlite_classes: ['MultipartUpload']` migration to the source config once. The plugin reuses that declaration and preserves the entire migration history; it refuses to invent or reorder tags. Renamed, transferred, deleted, or legacy-KV upload classes require a deliberate application migration, not an automatic conversion.
-
-See the [Vite example](https://github.com/avenceslau/durability/tree/main/examples/r2-multipart), which needs no manual upload bindings or export.
-
-## Manual binding without Vite
-
-Export the class from the Worker entrypoint:
+Inside an authenticated Worker handler, or code using the imported Workers `env`:
 
 ```ts
-export { DurabilityR2MultipartUpload as MultipartUpload } from 'durability/r2-multipart';
+const upload = env.ARTIFACTS.uploads.get(uploadId);
+await upload.setup({ key: `staging/${uploadId}`, size: file.size });
+
+await env.ARTIFACTS.put('ordinary.txt', 'Normal R2 methods still work');
+const object = await env.ARTIFACTS.get('ordinary.txt');
 ```
 
-In Wrangler, add a namespace and a `new_sqlite_classes` migration for `MultipartUpload`, and bind the private bucket as `UPLOAD_BUCKET`. The object owns its physical alarm and applies its SQLite schema through Durability migrations. Do not enable the Vite plugin alongside this manual export.
+Binding reads are transformed using the existing `doTransforms` scope rules: Worker handler environments, trusted `this.env`, imported Workers environments, and their supported aliases. Pass the enhanced bucket to ordinary helpers rather than passing an unwrapped environment and expecting arbitrary parameter names to be recognized. For example, the [upload recipe](https://github.com/avenceslau/durability/tree/main/examples/r2-multipart) accepts an `R2UploadBucket`.
 
-Allocate a stable, server-generated upload ID and a unique R2 staging key per attempt. Keep the ID, key, and source bytes the same on retries. Do not share the key with other writers or overwrite, delete, or copy over the staged object while the upload may still be reconciling. Your Worker authenticates and authorizes each request, maps the upload ID to its owner and staging key, and enforces quotas. Do not let browser clients select arbitrary R2 keys.
+Each configured bucket binding gets a separate coordinator class, so the same upload ID on two bindings does not share state. Upload IDs and staging keys must be chosen by the application and tied to the authenticated owner. Different writers, including aliases of the same physical bucket, must not write the same staging key. Authorization, quotas, artifact verification, and publication remain application responsibilities. Neither the transform nor its coordinator creates a public HTTP endpoint or presigned URL. Install it in your private artifact Worker if only that service should have the R2 binding.
 
-## Upload and resume with the typed client
+## Use the typed client
 
-`durability/r2-multipart/client` is browser-safe and has no runtime dependencies or Workers imports. `uploadR2Multipart` takes a `Blob` (including a browser `File`) and a transport bound to one authorized upload. The transport shares the server's request and response types, but does not choose authentication or an HTTP protocol for your application.
-
-For native Worker RPC, use the same client with this adapter:
+`durability/r2/upload/client` has no runtime dependencies or Workers imports. It accepts a `Blob` or browser `File` and a transport bound to one authorized upload. In a Worker, use the bucket's upload handle:
 
 ```ts
-import {
-  uploadR2Multipart,
-  type R2MultipartTransport,
-} from 'durability/r2-multipart/client';
+import { uploadFile, type UploadTransport } from 'durability/r2/upload/client';
 
-const upload = env.UPLOADS.getByName(uploadId);
+const upload = env.ARTIFACTS.uploads.get(uploadId);
 const transport = {
   setup: (size) => upload.setup({ key: `staging/${uploadId}`, size }),
   uploadPart: (number, body) => upload.uploadPart(number, body),
   complete: () => upload.complete(),
-} satisfies R2MultipartTransport;
+} satisfies UploadTransport;
 
-const staged = await uploadR2Multipart(file, transport, {
-  signal: controller.signal,
+const receipt = await uploadFile(file, transport, {
   concurrency: 2,
+  signal: controller.signal,
   onProgress: ({ uploadedBytes, totalBytes }) => {
     console.log(`${uploadedBytes}/${totalBytes} bytes acknowledged`);
   },
 });
-// staged is { key, size, etag }; this resolves only after complete succeeds.
 ```
 
-In this fragment `file`, `controller`, `env`, and `uploadId` belong to your application. In a browser, implement the same `R2MultipartTransport` against authenticated endpoints instead of native DO RPC. Each transport method receives an `AbortSignal`; forward it to `fetch`. Validate JSON responses at that HTTP boundary rather than asserting them to the shared types. The server must choose the key and bind the upload ID to the caller; never forward a browser-selected R2 key.
+`file`, `controller`, and `uploadId` above belong to your application. For browser use, implement the same transport over authenticated application endpoints. Forward the supplied `AbortSignal` to `fetch` and validate response JSON at the HTTP boundary. Clients never receive bucket credentials, a direct bucket URL, or an R2 multipart-upload ID.
 
-The client first calls `setup(size)` to resume, then sends only missing ranges. The upload state advertises `maxConcurrentParts`; the client defaults to that limit or uses `min(concurrency, maxConcurrentParts)` when a positive integer `concurrency` is supplied. Invalid client or server limits are rejected before sending parts. The Durable Object independently enforces its three-part limit across all callers of the same upload, not three per client; competing clients can still receive busy errors. There is no global limit across uploads. The client explicitly calls `complete()` even when no parts are missing. Each transport call gets at most three attempts, with 250 ms and 500 ms delays. Each part retry gets a fresh stream over the same file slice. All transport rejections are retried within that bound, including permanent errors; after exhaustion the client rejects and does not complete.
+The client first calls `setup(size)` to resume, sends only missing ranges, and calls `complete()` even when no parts are missing. It defaults to the server's advertised `maxConcurrentParts`, or uses `min(concurrency, maxConcurrentParts)` when a positive integer is supplied. The server independently admits three active parts per upload across all callers. There is no global limit across uploads.
 
-Progress counts acknowledged bytes, including previously uploaded parts, not bytes merely sent over the network. A progress value equal to the file size is not proof of completion; await the returned promise. Cancelling via `signal` stops new work and retries, but does not call server `abort()`: call the client again with the same upload and original bytes to resume. An already admitted RPC may still settle, and adapters that ignore the signal must settle before the client can finish cancellation. Call server `abort()` explicitly when you intend to discard the upload.
+Each transport call gets at most three attempts with 250 ms and 500 ms delays. Each part retry gets a fresh stream over the same file slice. All transport rejections are retried within that bound; an exhausted part failure stops the client without completing. Progress counts acknowledged bytes, including resumed parts, not bytes merely sent. A full progress bar is not a completion receipt: await the returned promise.
 
-The client checks the returned file size, part ranges, and completion receipt. It cannot detect that a newly selected file has different bytes in an already acknowledged range. Reuse the same source on resume, or allocate a new upload ID.
+Cancelling the client stops new work and retries but does not call server `abort()`. Resume by calling `uploadFile` again with the same upload and original bytes. An admitted RPC may still settle, and a transport that ignores cancellation must settle before the client finishes stopping. The client cannot detect a different same-sized file in already acknowledged ranges; ensure source identity or allocate a new upload ID.
 
-For a browser upload, do the slicing in the browser and send each slice to your authenticated Worker API. The Worker passes the raw `request.body` to `upload.uploadPart(partNumber, request.body)` after checking the body is present. Neither layer needs to buffer the whole file. No public R2 URL, presigned upload, or client-visible R2 upload ID is needed.
+## Upload handle and limits
 
-- **`setup({ key, size })`** returns the existing state for identical inputs, even after completion or abort. Different inputs for the same object are rejected. `status()` reads the SQLite snapshot without contacting R2; it returns `null` before setup. `missingParts` contains one-based part numbers and half-open byte ranges while `uploading`. An empty list alone never proves completion.
-- **`uploadPart(number, stream)`** reads and checks the exact byte count before writing to R2. The object buffers at most one 5 MiB payload per admitted part, with at most three active parts. Reads have a 60-second timeout. Overlapping calls for the same part and calls over the concurrency limit are rejected as busy; retry with backoff and a fresh stream. Identical acknowledged retries return the stored ETag while uploading; different bytes for the same part are rejected, including after an unacknowledged R2 write. A timeout or eviction does not cause the object to replay the body. The caller must resend the same bytes.
-- **`complete()`** waits for admitted parts, rejects missing parts, then sends their ETags to R2 in ascending part order. Retry after an uncertain response. Once recorded, repeated calls return the same receipt, not a live check that the object still exists. Do not use the multipart ETag as a full-file checksum.
-- **`abort()`** stops an incomplete upload and returns the terminal status (`null` if not set up). The cleanup alarm does the same after 24 hours from initial setup; retries and status checks do not extend the deadline. Retry a failed manual abort; Cloudflare retries failed alarm deliveries. Neither path deletes a completed R2 object. Terminal rows remain as small receipts; per-part rows are removed. A new attempt needs a new object ID and staging key.
+- **`setup({ key, size })`** creates one upload per object, or returns the state of an identical prior setup. Changed inputs are rejected. `status()` reads persisted state and returns `null` before setup. An empty `missingParts` list alone does not mean completion.
+- **`uploadPart(number, stream)`** validates the actual length and records a SHA-256 part fingerprint before R2 writes. Identical retries return the stored ETag while uploading; different bytes are rejected. Busy calls must retry with a fresh stream. The object buffers at most one 5 MiB payload per admitted part, with a 60-second body-read timeout.
+- **`complete()`** waits for admitted parts and commits acknowledged ETags in part order. Retries reconcile an uncertain R2 completion and return a stable `{ key, size, etag }` receipt. The ETag is not a full-file integrity digest.
+- **`abort()`** discards an incomplete upload, never a completed R2 object. The cleanup alarm does the same after 24 hours from initial setup. Terminal receipts remain; per-part rows are removed. A new attempt requires a new upload ID and staging key.
 
-R2 allows up to 10,000 parts, with at least 5 MiB per non-final part. This primitive uses equal 5 MiB parts except for the last, which may be smaller. The resulting limit is **52,428,800,000 bytes** (about 48.8 GiB), intentionally below the bucket's full multipart capacity.
+With 5 MiB parts and R2's 10,000-part limit, the maximum size is 52,428,800,000 bytes (about 48.8 GiB). The final part may be smaller. No layer buffers the whole file.
 
-## Crash boundaries
+## Deployment and recovery
 
-- **Create:** If R2 creates an upload but the ID is lost before SQLite records it, `setup()` retries creation. The first upload cannot be found through the native binding. Keep an R2 lifecycle rule that aborts incomplete multipart uploads (R2 defaults to seven days) to clean up these orphans. The Durable Object alarm can only abort IDs it knows.
-- **Part:** The object records the part's SHA-256 fingerprint before sending it to R2, then records the ETag after R2 acknowledges it. A retry in that gap can write the same part again. If a stale write after eviction invalidates an ETag and R2 rejects completion, the primitive does not infer a successful commit; abort or let the upload expire and start a fresh attempt.
-- **Complete:** If R2 committed but SQLite did not, completion checks the staging key for this upload's private metadata marker and exact size. A matching object repairs the local receipt; a different object is not proof of success. Keep the staging key untouched until the receipt is durable. If the matching object has been removed or replaced before reconciliation, the primitive cannot prove that the earlier commit succeeded. There is no exactly-once transaction across SQLite and R2.
+Deploy the configuration emitted by `vite build`, not the source config that lacks generated coordinators. For this Worker's default Vite environment, it is `dist/upload_example/wrangler.json`. Wrangler's SQLite class declarations are separate from the application SQL schema, which the coordinator manages through Durability migrations.
 
-The typed client and server stage bytes only. They do not verify a full-artifact digest or implement registry release policy. Browser cancellation does not abort server storage, and an empty missing-part list does not prove publication or even R2 completion.
+The generated class name is `DurabilityBinding_ARTIFACTS`. New Workers use declarative SQLite exports. With an existing legacy migration history, explicitly add a `new_sqlite_classes` migration for that class once; the plugin preserves the history and never invents or reorders tags. Treat changes to binding names, Worker names, coordinator implementations, or the physical bucket behind a binding as state migrations, not cosmetic edits. Drain or deliberately migrate active uploads before changing that bucket. Automatic adoption through coordinator renames or transfers is unsupported. Reserved export collisions and unsafe class lifecycle changes fail closed.
+
+- **Create:** a crash after R2 creation but before the upload ID is persisted can leave an orphan. Keep an R2 lifecycle rule that aborts incomplete multipart uploads; the DO can only abort IDs it knows.
+- **Part:** a crash after R2 writes but before SQLite records the ETag requires the caller to resend identical bytes. Streams are not durably replayed. A stale write after eviction can invalidate an ETag; if completion cannot reconcile, abort and start a fresh upload.
+- **Complete:** reconciliation checks the staging object's private upload marker and exact size. Do not overwrite or delete the staging key before the receipt is durable. There is no exactly-once transaction across SQLite and R2.
+
+For the extension mechanism rather than a specific uploader, see [Build your own binding transform](https://github.com/avenceslau/durability/tree/main/examples/binding-transform).

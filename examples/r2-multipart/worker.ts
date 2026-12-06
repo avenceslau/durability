@@ -1,13 +1,15 @@
-import type { DurabilityR2MultipartUpload } from 'durability/r2-multipart';
-import { uploadR2Multipart } from 'durability/r2-multipart/client';
+import type { R2UploadBucket } from 'durability/r2/upload';
+import { uploadFile } from 'durability/r2/upload/client';
 
-type Env = { UPLOADS: DurableObjectNamespace<DurabilityR2MultipartUpload> };
+// Pass env.ARTIFACTS from an authorized Worker handler and keep the source unchanged on retries.
+export async function uploadToStaging(
+  bucket: R2UploadBucket,
+  uploadId: string,
+  file: Blob
+) {
+  const upload = bucket.uploads.get(uploadId);
 
-// Call after authorizing the upload ID and verifying that this is the same source on retries.
-export async function uploadToStaging(env: Env, uploadId: string, file: Blob) {
-  const upload = env.UPLOADS.getByName(uploadId);
-
-  return uploadR2Multipart(file, {
+  return uploadFile(file, {
     setup: (size) => upload.setup({ key: `staging/${uploadId}`, size }),
     uploadPart: (partNumber, body) => upload.uploadPart(partNumber, body),
     complete: () => upload.complete(),
