@@ -9,6 +9,7 @@ const packages = [
   ['transforms', 'RPC transforms'],
   ['lint', 'Lint rules'],
   ['tanstack-db', 'TanStack DB'],
+  ['effect', 'Effect'],
 ];
 
 // Keep the published READMEs as the source of truth for the detailed reference.
