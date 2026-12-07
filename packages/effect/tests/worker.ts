@@ -552,11 +552,22 @@ export default {
   },
 };
 
+export {
+  EffectPrimitivesTestObject,
+  EffectSemaphoreHolderObject,
+} from './primitives-worker.js';
+
 declare global {
   namespace Cloudflare {
     interface Env {
       EFFECT_TEST: DurableObjectNamespace<EffectDurabilityTestObject>;
       EFFECT_SOCKET_TEST: DurableObjectNamespace<EffectSocketTestObject>;
+      EFFECT_PRIMITIVES_TEST: DurableObjectNamespace<
+        import('./primitives-worker.js').EffectPrimitivesTestObject
+      >;
+      EFFECT_SEMAPHORE_HOLDER: DurableObjectNamespace<
+        import('./primitives-worker.js').EffectSemaphoreHolderObject
+      >;
     }
   }
 }

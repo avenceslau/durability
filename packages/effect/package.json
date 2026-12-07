@@ -1,7 +1,7 @@
 {
   "name": "@durability/effect",
   "version": "0.0.0",
-  "description": "Effect v4 adapters for Durability operations, named alarms, and WebSockets on Cloudflare Durable Objects",
+  "description": "Effect v4 adapters for every Durability primitive on Cloudflare Durable Objects and browser WebSocket clients",
   "type": "module",
   "license": "ISC",
   "sideEffects": false,
@@ -15,10 +15,15 @@
     "lint": "oxlint",
     "prepack": "pnpm build",
     "test": "vitest run && vitest run --config vitest.workers.config.ts",
-    "typecheck": "tsc --noEmit && effect-tsgo tsc --noEmit -p tsconfig.effect.json"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json && effect-tsgo tsc --noEmit -p tsconfig.effect.json"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./socket": "./src/Socket.ts",
+    "./client": "./src/client.ts",
+    "./routing": "./src/routing/index.ts",
+    "./experimental": "./src/experimental.ts",
+    "./experimental/semaphore": "./src/experimental/semaphore.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -27,6 +32,26 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
+      },
+      "./socket": {
+        "types": "./dist/Socket.d.ts",
+        "import": "./dist/Socket.js"
+      },
+      "./client": {
+        "types": "./dist/client.d.ts",
+        "import": "./dist/client.js"
+      },
+      "./routing": {
+        "types": "./dist/routing/index.d.ts",
+        "import": "./dist/routing/index.js"
+      },
+      "./experimental": {
+        "types": "./dist/experimental.d.ts",
+        "import": "./dist/experimental.js"
+      },
+      "./experimental/semaphore": {
+        "types": "./dist/experimental/semaphore.d.ts",
+        "import": "./dist/experimental/semaphore.js"
       }
     }
   },
@@ -49,6 +74,7 @@
     "workers"
   ],
   "dependencies": {
+    "@durability/transforms": "workspace:^",
     "@standard-schema/spec": "^1.1.0"
   },
   "peerDependencies": {

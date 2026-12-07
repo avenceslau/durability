@@ -14,6 +14,8 @@ import { Scheduler } from './Scheduler.js';
 import {
   assertAllowedNames,
   executeAttempt,
+  rawHandleBrand,
+  registerRawHandle,
   stripTransientContext,
   toEpochMillis,
   tryDurabilityPromise,
@@ -112,6 +114,8 @@ export type EffectDurableOperation<Handler> = ((input: {
 
 /** Core methods available on every `Operations` handle. */
 export interface OperationsCore<Handlers extends EffectOperationHandlers> {
+  /** Phantom brand identifying genuine registered `@durability/effect` handles. */
+  readonly [rawHandleBrand]: Durability<OperationPromiseHandlers<Handlers>>;
   /** Underlying `Durability` instance for migrations, lifecycle hooks, or interop. */
   readonly raw: Durability<OperationPromiseHandlers<Handlers>>;
   /** Runs due work across the shared scheduler. */
@@ -278,7 +282,9 @@ export const make = <
       durabilityConfig
     );
 
-    const core: OperationsCore<Handlers> = {
+    // SAFETY: `registerRawHandle` defines `[rawHandleBrand]` on `core` and
+    // registers `core -> raw` in the private WeakMap before returning.
+    const core = {
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
         tryDurabilityPromise('operations.alarm', () => raw.alarm(info)),
@@ -286,7 +292,7 @@ export const make = <
         tryDurabilityPromise('operations.purgeBefore', () =>
           raw.purgeBefore(toEpochMillis(before))
         ),
-    };
+    } as OperationsCore<Handlers>;
 
     const attachMethod = <
       Name extends keyof OperationPromiseHandlers<Handlers>,
@@ -316,6 +322,8 @@ export const make = <
       // stringified non-symbol key of `Handlers`.
       attachMethod(name as keyof OperationPromiseHandlers<Handlers>);
     }
+
+    registerRawHandle(core, raw);
 
     // SAFETY: `attachMethod` defined one `EffectDurableOperation` property on
     // `core` for every key in `Handlers`.

@@ -5,21 +5,26 @@ description: Package entry points, core defaults, and links to the complete API 
 
 ## Entry points
 
-| Import                              | Purpose                                                                                                   |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `durability`                        | Operations, named alarms, scheduler, fanout, retained log, migration helpers, lifecycle types, and errors |
-| `durability/utils`                  | Retry and timing utilities, including `exponential` and `jitter`                                          |
-| `durability/routing`                | Object-side load observation and client-side shard selection                                              |
-| `durability/socket`                 | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
-| `durability/client`                 | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
-| `durability/experimental`           | Outbox, schedule, topology, and work tracking                                                             |
-| `durability/experimental/semaphore` | Shared concurrency holder, client, and admission queue                                                    |
-| `@durability/storage`               | Shared storage migration types                                                                            |
-| `@durability/transforms`            | Typed caller/callee transforms for Cloudflare RPC                                                         |
-| `@durability/transforms/vite`       | Build-time RPC and Durable Object wiring                                                                  |
-| `@durability/lint`                  | Oxlint rules for migration and alarm delegation safety                                                    |
-| `@durability/tanstack-db`           | TanStack DB collections over Durability socket snapshots and events                                       |
-| `@durability/effect`                | Effect v4 adapters for operations, named alarms, scheduler, and WebSockets                                |
+| Import                                      | Purpose                                                                                                   |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `durability`                                | Operations, named alarms, scheduler, fanout, retained log, migration helpers, lifecycle types, and errors |
+| `durability/utils`                          | Retry and timing utilities, including `exponential` and `jitter`                                          |
+| `durability/routing`                        | Object-side load observation and client-side shard selection                                              |
+| `durability/socket`                         | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
+| `durability/client`                         | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
+| `durability/experimental`                   | Outbox, schedule, topology, and work tracking                                                             |
+| `durability/experimental/semaphore`         | Shared concurrency holder, client, and admission queue                                                    |
+| `@durability/storage`                       | Shared storage migration types                                                                            |
+| `@durability/transforms`                    | Typed caller/callee transforms for Cloudflare RPC                                                         |
+| `@durability/transforms/vite`               | Build-time RPC and Durable Object wiring                                                                  |
+| `@durability/lint`                          | Oxlint rules for migration and alarm delegation safety                                                    |
+| `@durability/tanstack-db`                   | TanStack DB collections over Durability socket snapshots and events                                       |
+| `@durability/effect`                        | Effect v4 adapters for operations, alarms, scheduler, fanout, retained log, and WebSockets                |
+| `@durability/effect/socket`                 | Tree-shakeable Durable Object WebSocket server Effect adapter                                             |
+| `@durability/effect/client`                 | Browser-safe Effect WebSocket client (`SocketClient`, `SocketClientError`, `Stream` events)               |
+| `@durability/effect/routing`                | Effect shard routing client (`Routing.client`, `Routing.fromStub`, `RoutingLoad`)                         |
+| `@durability/effect/experimental`           | Effect adapters for `Tracker`, `Outbox`, `Topology`, and `Schedule`                                       |
+| `@durability/effect/experimental/semaphore` | Effect adapters for `Semaphore` and `SemaphoreQueue`                                                      |
 
 Import browser code from `durability/client`, and use type-only imports for Worker-side types in browser modules. Experimental APIs do not carry the stable root package's semver guarantee.
 

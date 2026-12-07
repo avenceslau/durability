@@ -20,6 +20,8 @@ import { Scheduler } from './Scheduler.js';
 import {
   assertAllowedNames,
   executeAttempt,
+  rawHandleBrand,
+  registerRawHandle,
   stripTransientContext,
   toEpochMillis,
   toPeriodMillis,
@@ -169,6 +171,8 @@ export interface AlarmsCore<
   Names extends string,
   Level extends string = never,
 > {
+  /** Phantom brand identifying genuine registered `@durability/effect` handles. */
+  readonly [rawHandleBrand]: DurabilityAlarms<Names, Level>;
   /** Underlying `DurabilityAlarms` instance for migrations, lifecycle hooks, or interop. */
   readonly raw: DurabilityAlarms<Names, Level>;
   /** Runs due work across the shared scheduler. */
@@ -454,7 +458,9 @@ export const make = <
 
     const raw = new DurabilityAlarms<Names, Level>(alarmsConfig);
 
-    const core: AlarmsCore<Names, Level> = {
+    // SAFETY: `registerRawHandle` defines `[rawHandleBrand]` on `core` and
+    // registers `core -> raw` in the private WeakMap before returning.
+    const core = {
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
         tryDurabilityPromise('alarms.alarm', () => raw.alarm(info)),
@@ -466,7 +472,7 @@ export const make = <
         tryDurabilityPromise('alarms.purgeBefore', () =>
           raw.purgeBefore(toEpochMillis(before))
         ),
-    };
+    } as AlarmsCore<Names, Level>;
 
     for (const name of names) {
       // SAFETY: upstream `DurabilityAlarms` attaches a scheduling method for
@@ -489,6 +495,8 @@ export const make = <
         enumerable: true,
       });
     }
+
+    registerRawHandle(core, raw);
 
     // SAFETY: `core` defines `AlarmsCore` plus one `EffectDurableNamedAlarm`
     // property for every non-symbol key in `Handlers`.

@@ -5,10 +5,24 @@ import type { Exit } from 'effect';
 export type AttemptKind =
   | 'operation'
   | 'alarm'
+  | 'alarm_retry'
   | 'socket'
   | 'socket_metadata'
-  | 'lifecycle'
-  | 'alarm_retry';
+  | 'fanout'
+  | 'fanout_storage'
+  | 'fanout_dlq'
+  | 'log_cold'
+  | 'log_poison'
+  | 'outbox'
+  | 'topology_publish'
+  | 'topology_deliver'
+  | 'topology_client'
+  | 'schedule_run'
+  | 'schedule_outcome'
+  | 'semaphore'
+  | 'semaphore_queue'
+  | 'tracker'
+  | 'lifecycle';
 
 /** Metadata describing one Durability callback invocation. */
 export interface AttemptInfo {

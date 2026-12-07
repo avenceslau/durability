@@ -9,6 +9,13 @@
     "sourceMap": false,
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["src/index.ts"],
+  "include": [
+    "src/index.ts",
+    "src/Socket.ts",
+    "src/client.ts",
+    "src/routing/index.ts",
+    "src/experimental.ts",
+    "src/experimental/semaphore.ts"
+  ],
   "exclude": ["dist", "node_modules", "src/**/*.test.ts"]
 }

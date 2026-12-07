@@ -99,6 +99,81 @@ export const toPeriodMillis = (input: Duration.Input): number => {
   return ms;
 };
 
+const maxSafeMillisBigInt = BigInt(Number.MAX_SAFE_INTEGER);
+
+export const toDelayMillis = (input: Duration.Input): number => {
+  if (Predicate.isNumber(input)) {
+    if (!Number.isSafeInteger(input) || input < 0) {
+      throw new RangeError('Delay must be a non-negative safe integer');
+    }
+
+    return input;
+  }
+
+  const duration = Duration.fromInput(input);
+
+  if (Option.isNone(duration)) {
+    throw new RangeError('Delay must be a valid non-negative duration');
+  }
+
+  const nanos = Duration.toNanos(duration.value);
+
+  if (Option.isNone(nanos) || nanos.value < 0n) {
+    throw new RangeError('Delay must be a non-negative finite duration');
+  }
+
+  const ms = (nanos.value + 999_999n) / 1_000_000n;
+
+  if (ms > maxSafeMillisBigInt) {
+    throw new RangeError('Delay must be a non-negative safe integer');
+  }
+
+  return Number(ms);
+};
+
+export const isReadonlyArray = <Item>(
+  value: Item | ReadonlyArray<Item>
+): value is ReadonlyArray<Item> => Array.isArray(value);
+
+/** Brand carried by registered `@durability/effect` facades. */
+export const rawHandleBrand: unique symbol = Symbol(
+  '@durability/effect/rawHandle'
+);
+
+const rawHandles = new WeakMap<object, object>();
+
+export const registerRawHandle = <Facade extends object, Raw extends object>(
+  facade: Facade,
+  raw: Raw
+): void => {
+  rawHandles.set(facade, raw);
+
+  Object.defineProperty(facade, rawHandleBrand, {
+    value: raw,
+    enumerable: true,
+  });
+};
+
+export const unwrapRawHandle = <Value extends object>(
+  value: Value
+): object | undefined => {
+  const registered = rawHandles.get(value);
+
+  if (registered !== undefined) {
+    return registered;
+  }
+
+  if (Object.getOwnPropertySymbols(value).includes(rawHandleBrand)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, rawHandleBrand);
+
+    if (descriptor !== undefined && Predicate.isObject(descriptor.value)) {
+      return descriptor.value;
+    }
+  }
+
+  return undefined;
+};
+
 /**
  * Strips fiber-scoped services that must not leak from layer construction into
  * later Durability callbacks.
@@ -300,4 +375,83 @@ export const executeAttempt = <A, E, R>(
 
       return throwCause(exit.cause, signal, mapRetryControl);
     });
+};
+
+const maxSetTimeoutMs = 2 ** 31 - 1;
+
+const scheduleAbort = (
+  controller: AbortController,
+  remainingMs: number,
+  kind: AttemptInfo['kind'],
+  originalTimeoutMs: number
+): (() => void) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let remaining = remainingMs;
+
+  const arm = (): void => {
+    const step = Math.min(remaining, maxSetTimeoutMs);
+    remaining -= step;
+
+    timer = setTimeout(() => {
+      if (remaining > 0) {
+        arm();
+
+        return;
+      }
+
+      controller.abort(
+        new Error(`Durability ${kind} timed out after ${originalTimeoutMs}ms`)
+      );
+    }, step);
+  };
+
+  arm();
+
+  return () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+};
+
+/**
+ * Executes an upstream Promise-only callback with a chunked `AbortController`
+ * timer firing 1 ms after `timeoutMs` so upstream's own timeout error wins the
+ * race while the orphaned Effect fiber and its `Scope` are interrupted promptly.
+ */
+export const executeBoundedAttempt = <A, E, R>(
+  runner: AttemptRunnerService,
+  context: Context.Context<AttemptServices<R>>,
+  info: AttemptInfo,
+  attributes: Record<string, string | number>,
+  effect: Effect.Effect<A, E, R>,
+  timeoutMs: number
+): Promise<A> => {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return executeAttempt(runner, context, info, attributes, effect);
+  }
+
+  const controller = new AbortController();
+
+  const cancelTimer = scheduleAbort(
+    controller,
+    Math.ceil(timeoutMs) + 1,
+    info.kind,
+    timeoutMs
+  );
+
+  try {
+    return executeAttempt(
+      runner,
+      context,
+      info,
+      attributes,
+      effect,
+      controller.signal
+    ).finally(cancelTimer);
+  } catch (err) {
+    cancelTimer();
+    throw err;
+  }
 };
