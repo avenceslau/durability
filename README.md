@@ -21,6 +21,7 @@ To build and deploy it, see [docs/README.md](./docs/README.md).
 | [`@durability/storage`](./packages/storage)       | Shared migration types for Durable Object storage.                                                                                                                                                         |
 | [`@durability/transforms`](./packages/transforms) | Typed caller and callee transforms for Cloudflare RPC, including a Vite plugin.                                                                                                                            |
 | [`@durability/lint`](./packages/lint)             | Oxlint rules for durability migrations and alarm delegation.                                                                                                                                               |
+| [`@durability/effect`](./packages/effect)         | Effect v4 adapters for `Durability`, `DurabilityAlarms`, `DurabilityScheduler`, and `DurabilitySocket`.                                                                                                    |
 
 Each package has its own API documentation. Complete example Workers for every primitive live in [`examples/`](./examples); they are type-checked as part of the validation suite.
 

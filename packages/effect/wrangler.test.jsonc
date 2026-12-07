@@ -1,0 +1,27 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "durability-effect-test",
+  "main": "tests/worker.ts",
+  "compatibility_date": "2026-07-07",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "EFFECT_TEST",
+        "class_name": "EffectDurabilityTestObject",
+      },
+      {
+        "name": "EFFECT_SOCKET_TEST",
+        "class_name": "EffectSocketTestObject",
+      },
+    ],
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "EffectDurabilityTestObject",
+        "EffectSocketTestObject",
+      ],
+    },
+  ],
+}

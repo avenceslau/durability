@@ -19,6 +19,7 @@ description: Package entry points, core defaults, and links to the complete API 
 | `@durability/transforms/vite`       | Build-time RPC and Durable Object wiring                                                                  |
 | `@durability/lint`                  | Oxlint rules for migration and alarm delegation safety                                                    |
 | `@durability/tanstack-db`           | TanStack DB collections over Durability socket snapshots and events                                       |
+| `@durability/effect`                | Effect v4 adapters for operations, named alarms, scheduler, and WebSockets                                |
 
 Import browser code from `durability/client`, and use type-only imports for Worker-side types in browser modules. Experimental APIs do not carry the stable root package's semver guarantee.
 
@@ -62,5 +63,6 @@ These reference pages are generated from their respective package READMEs:
 - [RPC transforms](/reference/transforms/) — caller/callee APIs, transform composition, built-ins, and Vite integration.
 - [Lint rules](/reference/lint/) — plugin configuration and diagnostics.
 - [TanStack DB](/reference/tanstack-db/) — collections, snapshots, mutation handlers, and connection sharing.
+- [Effect](/reference/effect/) — Effect v4 services, operations, named and recurring alarms, memoization, and WebSockets.
 
 Edit primitive pages directly in `docs/src/content/docs/primitives/`. Edit a companion package's README to update its generated reference page; its edit link points to that source.
