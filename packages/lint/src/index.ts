@@ -933,8 +933,7 @@ const durabilityMigrationsRule = {
 
 const durableObjectStateNames = new Set(['ctx', 'state']);
 
-/** `ctx`, `state` or a field of that name, such as `this.ctx` or `this.#state`. */
-const isDurableObjectState = (node: AstNode | undefined) => {
+const hasDurableObjectStateName = (node: AstNode | undefined) => {
   const name =
     node?.type === 'MemberExpression'
       ? propertyName(node.property)
@@ -1035,7 +1034,9 @@ const abortedStatePath = (call: AstNode) => {
 
   const receiver = call.callee.object;
 
-  return isDurableObjectState(receiver) ? receiverPath(receiver) : undefined;
+  return hasDurableObjectStateName(receiver)
+    ? receiverPath(receiver)
+    : undefined;
 };
 
 const statementsLeftThroughStart = new Set([
@@ -2198,8 +2199,7 @@ const isDurableObjectClass = (context: RuleContext, classNode: AstNode) => {
   const superClass = classNode.superClass;
 
   const extendsDurableObject =
-    superClass !== null &&
-    superClass !== undefined &&
+    !!superClass &&
     importedExportName(
       context,
       superClass,
@@ -2215,7 +2215,7 @@ const isDurableObjectClass = (context: RuleContext, classNode: AstNode) => {
 const isStateWaitUntil = (call: AstNode) =>
   call.callee?.type === 'MemberExpression' &&
   propertyName(call.callee.property) === 'waitUntil' &&
-  isDurableObjectState(call.callee.object);
+  hasDurableObjectStateName(call.callee.object);
 
 const waitUntilRule = {
   meta: {
