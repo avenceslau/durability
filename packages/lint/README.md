@@ -23,6 +23,7 @@ Add the JavaScript plugin and enable the rules in `.oxlintrc.json`:
     "durability/no-alarm-changes-in-constructor": "error",
     "durability/no-delete-all-in-transaction": "error",
     "durability/no-deferred-storage-writes": "error",
+    "durability/no-wait-until-in-durable-object": "error",
     "durability/transaction-sync-callback": "error",
     "durability/transform-next-once": "error"
   }
@@ -152,6 +153,41 @@ this.ctx.waitUntil(
 ```
 
 A write issued before the request returns is held by the output gate even when it is not awaited, so `void this.ctx.storage.put('job', job)` and `this.ctx.waitUntil(this.ctx.storage.put('job', job))` are accepted. Await the work, or store what is needed before responding and finish the work from an alarm. Best-effort writes that may be lost can be exempted with an `oxlint-disable-next-line` comment. Storage is recognised by a receiver named `storage`. [Called functions](#called-functions) are followed: a call from deferred work to a function that writes is rejected, and so is a dropped call, such as `void this.save()`, to an async function that writes after an await.
+
+## `no-wait-until-in-durable-object`
+
+In a Worker, `ctx.waitUntil()` lets work continue after the response. In a Durable Object, `waitUntil()` on the object's state does not make that work durable. The [Durable Object state reference](https://developers.cloudflare.com/durable-objects/api/state/#waituntil) says it is available "for API compatibility with Workers Runtime APIs", and:
+
+> A promise passed to `waitUntil` prevents eviction until it settles or for up to 15 minutes, whichever comes first. This lets work continue after the client disconnects. It does not affect when a request or RPC completes.
+
+The [Workers context reference](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil) adds: "Do not use `waitUntil()` to keep a Durable Object alive during normal request or RPC handling." While the promise is pending the object stays in memory and cannot hibernate, but nothing retries the work: it is lost if the object is evicted after that limit, reset by a deploy or `ctx.abort()`, or crashes. Before the `durable_object_io_tasks_prevent_eviction` compatibility flag, on by default from compatibility date 2026-10-01, a pending `waitUntil()` did not prevent eviction at all.
+
+The rule rejects `waitUntil()` on a `ctx` or `state` receiver, including fields such as `this.ctx` and `this.#state`, inside a Durable Object class: one that extends `DurableObject` from `cloudflare:workers`, under any local name or through a namespace import, or one that holds a durability helper, as `alarm-runner-only` recognises. Await the work, or store it and finish it from an alarm, for example with a durable operation:
+
+```ts
+class Reports extends DurableObject<Env> {
+  private readonly durability = new Durability({
+    context: this.ctx,
+    handlers: {
+      publish: ({ id, payload }: DurableCall<Report>) =>
+        this.env.REPORTS.publish(payload, { idempotencyKey: id }),
+    },
+  });
+
+  submit(report: Report) {
+    return this.durability.publish({
+      id: `publish:${report.id}`,
+      payload: report,
+    });
+  }
+
+  alarm(info?: AlarmInvocationInfo) {
+    return this.durability.alarm(info);
+  }
+}
+```
+
+A call to a [function declared outside the class](#called-functions) that calls `waitUntil()` on a `ctx` or `state` receiver, such as `sendLater(this.ctx, job)`, is rejected at the call. `waitUntil()` in module Worker handlers, `WorkerEntrypoint` classes and other classes, and on other receivers, is accepted. There is no autofix: removing `waitUntil()` changes when the object can hibernate or be evicted. Best-effort work that may be lost can be exempted with an `oxlint-disable-next-line` comment.
 
 ## `transaction-sync-callback`
 
