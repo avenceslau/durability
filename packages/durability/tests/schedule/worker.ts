@@ -175,6 +175,8 @@ export class ScheduleObject extends DurableObject {
 
     return {
       storage,
+      // durability only passes best-effort hook promises to waitUntil().
+      // oxlint-disable-next-line durability/no-wait-until-in-durable-object
       waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise),
       id: this.ctx.id,
     };

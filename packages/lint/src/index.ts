@@ -35,6 +35,7 @@ type AstNode = {
   source?: AstNode;
   specifiers?: AstNode[];
   static?: boolean;
+  superClass?: AstNode | null;
   typeAnnotation?: AstNode;
   typeName?: AstNode;
 };
@@ -77,7 +78,9 @@ type RuleContext = {
       | 'nextOnce'
       | 'scheduleInConstructor'
       | 'tableCreation'
-      | 'tableName';
+      | 'tableName'
+      | 'waitUntilInDurableObject'
+      | 'waitUntilInDurableObjectThroughCall';
     data?: Record<string, string>;
   }) => void;
   sourceCode: {
@@ -172,34 +175,27 @@ const durabilityConstructors = new Set([
 ]);
 
 /**
- * The name exported by `durability` that a `new` callee is bound to, so
- * `new Jobs()` after `import { Durability as Jobs }` and `new d.Durability()`
- * after `import * as d` both resolve to `Durability`.
+ * The name exported by a module matching `isModule` that `node` is bound to,
+ * so `Jobs` after `import { Durability as Jobs }` and `d.Durability` after
+ * `import * as d` both resolve to `Durability`.
  */
-const durabilityImportName = (
+const importedExportName = (
   context: RuleContext,
-  callee: AstNode
+  node: AstNode,
+  isModule: (source: string) => boolean
 ): string | undefined => {
-  const namespaced = callee.type === 'MemberExpression';
-
-  const variable = resolveVariable(
-    context,
-    namespaced ? callee.object : callee
-  );
-
+  const namespaced = node.type === 'MemberExpression';
+  const variable = resolveVariable(context, namespaced ? node.object : node);
   const definition = variable?.defs[0];
   const source = propertyName(definition?.node.parent?.source) ?? '';
 
-  if (
-    definition?.type !== 'ImportBinding' ||
-    (source !== 'durability' && !source.startsWith('durability/'))
-  ) {
+  if (definition?.type !== 'ImportBinding' || !isModule(source)) {
     return undefined;
   }
 
   if (namespaced) {
     return definition.node.type === 'ImportNamespaceSpecifier'
-      ? propertyName(callee.property)
+      ? propertyName(node.property)
       : undefined;
   }
 
@@ -208,7 +204,7 @@ const durabilityImportName = (
     : undefined;
 };
 
-// durabilityImportName only follows direct imports from durability, so a class
+// importedExportName only follows direct imports from durability, so a class
 // imported through a local re-export falls back to its spelling.
 const helperClassName = (context: RuleContext, node: AstNode | undefined) => {
   if (node?.type !== 'NewExpression' || !node.callee) {
@@ -216,8 +212,11 @@ const helperClassName = (context: RuleContext, node: AstNode | undefined) => {
   }
 
   return (
-    durabilityImportName(context, node.callee) ??
-    (node.callee.type === 'Identifier' ? node.callee.name : undefined)
+    importedExportName(
+      context,
+      node.callee,
+      (source) => source === 'durability' || source.startsWith('durability/')
+    ) ?? (node.callee.type === 'Identifier' ? node.callee.name : undefined)
   );
 };
 
@@ -355,34 +354,12 @@ const alarmRunnerRule = {
         calls.push(node);
       },
       'Program:exit'() {
-        for (const call of calls) {
-          const classNode = enclosingClass(call);
-
-          if (!classNode || !durabilityClasses.has(classNode)) {
-            continue;
-          }
-
-          if (isAlarmChange(call)) {
-            context.report({ node: call, messageId: 'physicalAlarm' });
-
-            continue;
-          }
-
-          // Methods of the class are checked where they are written.
-          const called = referencedFunction(context, call.callee);
-
-          if (
-            called &&
-            !isAncestor(classNode, called) &&
-            calledFunctions.reaches(call, isAlarmChange, 'written')
-          ) {
-            context.report({
-              node: call,
-              messageId: 'physicalAlarmThroughCall',
-              data: { function: calleeName(call) },
-            });
-          }
-        }
+        reportCallsInClasses(context, calledFunctions, calls, {
+          classes: durabilityClasses,
+          matches: isAlarmChange,
+          messageId: 'physicalAlarm',
+          throughCallMessageId: 'physicalAlarmThroughCall',
+        });
       },
     });
   },
@@ -956,6 +933,16 @@ const durabilityMigrationsRule = {
 
 const durableObjectStateNames = new Set(['ctx', 'state']);
 
+/** `ctx`, `state` or a field of that name, such as `this.ctx` or `this.#state`. */
+const isDurableObjectState = (node: AstNode | undefined) => {
+  const name =
+    node?.type === 'MemberExpression'
+      ? propertyName(node.property)
+      : node?.name;
+
+  return durableObjectStateNames.has(name ?? '');
+};
+
 /**
  * `this.ctx` or `state` as a dotted path, so the receivers of `sync()` and
  * `abort()` can be compared. Computed and call-based receivers have no path.
@@ -1048,14 +1035,7 @@ const abortedStatePath = (call: AstNode) => {
 
   const receiver = call.callee.object;
 
-  const stateName =
-    receiver?.type === 'MemberExpression'
-      ? propertyName(receiver.property)
-      : receiver?.name;
-
-  return durableObjectStateNames.has(stateName ?? '')
-    ? receiverPath(receiver)
-    : undefined;
+  return isDurableObjectState(receiver) ? receiverPath(receiver) : undefined;
 };
 
 const statementsLeftThroughStart = new Set([
@@ -1753,6 +1733,54 @@ const mergeVisitors = (...visitorSets: Visitors[]) => {
   return merged;
 };
 
+type MessageId = Parameters<RuleContext['report']>[0]['messageId'];
+
+/**
+ * Reports the calls written in `classes` that match `matches`, and the calls
+ * there to a function declared outside the class that leads to one. Methods
+ * of the class are checked where they are written, so calls to them are not
+ * reported.
+ */
+const reportCallsInClasses = (
+  context: RuleContext,
+  calledFunctions: ReturnType<typeof createCalledFunctions>,
+  calls: AstNode[],
+  options: {
+    classes: WeakSet<AstNode>;
+    matches: (call: AstNode) => boolean;
+    messageId: MessageId;
+    throughCallMessageId: MessageId;
+  }
+) => {
+  for (const call of calls) {
+    const classNode = enclosingClass(call);
+
+    if (!classNode || !options.classes.has(classNode)) {
+      continue;
+    }
+
+    if (options.matches(call)) {
+      context.report({ node: call, messageId: options.messageId });
+
+      continue;
+    }
+
+    const called = referencedFunction(context, call.callee);
+
+    if (
+      called &&
+      !isAncestor(classNode, called) &&
+      calledFunctions.reaches(call, options.matches, 'written')
+    ) {
+      context.report({
+        node: call,
+        messageId: options.throughCallMessageId,
+        data: { function: calleeName(call) },
+      });
+    }
+  }
+};
+
 const isAlarmChange = (call: AstNode) => {
   const method = calleeName(call);
 
@@ -2161,6 +2189,74 @@ const deleteAllInTransactionRule = {
   },
 };
 
+/**
+ * Whether a class is a Durable Object: it extends `DurableObject` from
+ * `cloudflare:workers`, or holds a durability helper, which needs Durable
+ * Object storage.
+ */
+const isDurableObjectClass = (context: RuleContext, classNode: AstNode) => {
+  const superClass = classNode.superClass;
+
+  const extendsDurableObject =
+    superClass !== null &&
+    superClass !== undefined &&
+    importedExportName(
+      context,
+      superClass,
+      (source) => source === 'cloudflare:workers'
+    ) === 'DurableObject';
+
+  return (
+    extendsDurableObject ||
+    durabilityFields(context, bodyMembers(classNode)).size > 0
+  );
+};
+
+const isStateWaitUntil = (call: AstNode) =>
+  call.callee?.type === 'MemberExpression' &&
+  propertyName(call.callee.property) === 'waitUntil' &&
+  isDurableObjectState(call.callee.object);
+
+const waitUntilRule = {
+  meta: {
+    type: 'problem',
+    schema: [],
+    messages: {
+      waitUntilInDurableObject:
+        'waitUntil() does not make work durable in a Durable Object: it only keeps the object from hibernating or being evicted while the promise is pending, for up to 15 minutes, and the work is lost if the object is evicted or reset before it finishes. Await the work, or store it and finish it from an alarm, such as one scheduled through durability.',
+      waitUntilInDurableObjectThroughCall:
+        '{{function}}() calls waitUntil() on the Durable Object state, which does not make work durable: it only keeps the object from hibernating or being evicted while the promise is pending, for up to 15 minutes, and the work is lost if the object is evicted or reset before it finishes. Await the work, or store it and finish it from an alarm, such as one scheduled through durability.',
+    },
+  },
+  create(context: RuleContext) {
+    const calledFunctions = createCalledFunctions(context);
+    const durableObjectClasses = new WeakSet<AstNode>();
+    const calls: AstNode[] = [];
+
+    const recordClass = (node: AstNode) => {
+      if (isDurableObjectClass(context, node)) {
+        durableObjectClasses.add(node);
+      }
+    };
+
+    return mergeVisitors(calledFunctions.visitors, {
+      ClassDeclaration: recordClass,
+      ClassExpression: recordClass,
+      CallExpression(node: AstNode) {
+        calls.push(node);
+      },
+      'Program:exit'() {
+        reportCallsInClasses(context, calledFunctions, calls, {
+          classes: durableObjectClasses,
+          matches: isStateWaitUntil,
+          messageId: 'waitUntilInDurableObject',
+          throughCallMessageId: 'waitUntilInDurableObjectThroughCall',
+        });
+      },
+    });
+  },
+};
+
 export default {
   meta: { name: 'durability' },
   rules: {
@@ -2171,6 +2267,7 @@ export default {
     'durability-migrations-only': durabilityMigrationsRule,
     'no-delete-all-in-transaction': deleteAllInTransactionRule,
     'no-deferred-storage-writes': deferredStorageWritesRule,
+    'no-wait-until-in-durable-object': waitUntilRule,
     'transaction-sync-callback': transactionSyncCallbackRule,
     'transform-next-once': transformNextOnceRule,
   },
