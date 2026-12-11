@@ -22,6 +22,8 @@ export { LiveScheduleObject, ScheduleObject } from './schedule/worker';
 
 export { LiveTimersObject } from './live-timers/worker';
 
+export { SplitShardObject } from './shard/worker';
+
 declare global {
   namespace Cloudflare {
     interface GlobalProps {
@@ -38,6 +40,7 @@ declare global {
         | 'OutboxObject'
         | 'ScheduleObject'
         | 'SocketTestObject'
+        | 'SplitShardObject'
         | 'TopologyCoordinator'
         | 'TopologyShard'
         | 'TrackerTestObject';

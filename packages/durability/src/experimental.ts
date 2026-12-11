@@ -94,3 +94,33 @@ export {
 } from './errors.js';
 
 export { durabilityScheduleMigrations } from './schedule/migrations.js';
+
+export {
+  DurabilityShard,
+  emptyClaimedByRight,
+  emptyRightShardSlice,
+  type ClaimedByRight,
+  type ClaimedCallKey,
+  type CommitLeftResult,
+  type DurabilityShardConfig,
+  type DurabilityShardPartitionHooks,
+  type ExportedCallRow,
+  type ExportedMemoRow,
+  type ExportedOutboxRow,
+  type ExportedSocketEventRow,
+  type PartitionableAlarm,
+  type PartitionableCall,
+  type PartitionableOutboxEntry,
+  type PartitionableSocketEvent,
+  type ReconciledShardAlarm,
+  type RightShardSlice,
+  type SettleRightResult,
+  type ShardAlarmDecision,
+  type ShardMetaSnapshot,
+  type ShardPartitionContext,
+  type ShardPartitionDecision,
+  type ShardPartitionPhase,
+  type ShardSide,
+} from './shard/index.js';
+
+export { durabilityShardMigrations } from './shard/migrations.js';

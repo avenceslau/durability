@@ -115,5 +115,9 @@
       "tag": "v12",
       "new_sqlite_classes": ["ChannelsTestObject"],
     },
+    {
+      "tag": "v13",
+      "new_sqlite_classes": ["SplitShardObject"],
+    },
   ],
 }
