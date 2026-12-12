@@ -676,6 +676,10 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
     readonly splitId: string;
     readonly splitPoint: TSplitPoint;
   }): RightShardSlice {
+    if (this.isUnsettledClone()) {
+      return emptyRightShardSlice;
+    }
+
     return this.#engine.transactionSync((sql) => {
       const tables = existingTables(sql);
 
@@ -804,6 +808,38 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
               createdAt: row.created_at,
               generationId: row.generation_id,
             });
+
+            if (hasMemos) {
+              const owner = tableOwner({
+                name: 'durability_outbox',
+                key: 'id',
+                channel: row.channel,
+              });
+
+              const memoRows = v.parse(
+                v.array(memoRowSchema),
+                sql
+                  .exec(
+                    `SELECT owner, key, generation_id, memo_key, result
+                     FROM durability_memos
+                     WHERE owner = ? AND key = ? AND generation_id = ?`,
+                    owner,
+                    row.id,
+                    row.generation_id
+                  )
+                  .toArray()
+              );
+
+              for (const memo of memoRows) {
+                exportedMemos.push({
+                  owner: memo.owner,
+                  key: memo.key,
+                  generationId: memo.generation_id,
+                  memoKey: memo.memo_key,
+                  resultText: memo.result,
+                });
+              }
+            }
           }
         }
       }
@@ -933,6 +969,15 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
     readonly splitPoint: TSplitPoint;
     readonly slice: RightShardSlice;
   }): Promise<SettleRightResult> {
+    if (this.isUnsettledClone()) {
+      return {
+        settled: false,
+        alreadySettled: false,
+        claimedByRight: emptyClaimedByRight,
+        nextAlarmAt: null,
+      };
+    }
+
     return this.#engine.transaction((sql): SettleRightResult => {
       const current = this.meta();
 
@@ -1046,9 +1091,8 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
         opts.slice.outboxNextVersion !== null
       ) {
         sql.exec(
-          `UPDATE durability_outbox_seq
-           SET next_version = MAX(next_version, ?)
-           WHERE id = 1`,
+          `INSERT INTO durability_outbox_seq (id, next_version) VALUES (1, ?)
+           ON CONFLICT(id) DO UPDATE SET next_version = MAX(next_version, excluded.next_version)`,
           opts.slice.outboxNextVersion
         );
       }
