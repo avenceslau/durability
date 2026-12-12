@@ -301,6 +301,7 @@ export class Engine {
   // Only options someone set can conflict; an omitted one takes any value.
   private explicitOptions: DurabilitySchedulerOptions = {};
   private readonly participants: Participant[] = [];
+  private readonly alarmGuards: Array<() => boolean> = [];
   private readonly channelsByTable = new Map<
     string,
     Map<string, ChannelParticipant>
@@ -406,6 +407,19 @@ export class Engine {
       this.availablePermits -= 1;
       waiter(this.createRelease());
     }
+  }
+
+  /**
+   * Registers a synchronous guard checked before running or arming alarms.
+   * When any guard returns `false` (for example, an unsettled snapshot clone),
+   * `alarm()` clears the inherited physical alarm without running due work.
+   */
+  registerAlarmGuard(guard: () => boolean): void {
+    this.alarmGuards.push(guard);
+  }
+
+  private isAlarmBlocked(): boolean {
+    return this.alarmGuards.some((guard) => !guard());
   }
 
   register(participant: Participant): void {
@@ -854,6 +868,12 @@ export class Engine {
   }
 
   refreshEarlyAlarm(): void {
+    if (this.isAlarmBlocked()) {
+      this.scheduleEarlyAlarm(undefined);
+
+      return;
+    }
+
     const timerTimes: number[] = [];
 
     for (const participant of this.participants) {
@@ -1049,6 +1069,13 @@ export class Engine {
    * because the platform drops an alarm after a few failed deliveries.
    */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    if (this.isAlarmBlocked()) {
+      this.scheduleEarlyAlarm(undefined);
+      await this.storage.deleteAlarm();
+
+      return;
+    }
+
     try {
       await this.runAlarm(info);
       this.failedRuns = 0;
