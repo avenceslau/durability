@@ -527,7 +527,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:register'],
           source: sourceFocus(
             transaction,
-            'const result = await this.storage.transaction(async (transaction) => {',
+            'const committed = this.storage.transaction(async (transaction) => {',
             'this.refreshEarlyAlarm();'
           ),
           durable: 'Rows and the alarm commit together or not at all.',

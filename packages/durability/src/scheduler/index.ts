@@ -4,6 +4,7 @@
 import * as v from 'valibot';
 import { trace, traceMethods, traceStorage } from '../dev.js';
 import {
+  DurabilityDestroyedError,
   DurableRetryPolicyError,
   isErrorInstance,
   isNonRetryable,
@@ -96,6 +97,7 @@ export type SchedulerAttachment =
   | (DurabilitySchedulerConfig & { scheduler?: never });
 
 const minAlarmDelayMs = 1_000;
+const defaultDestroyWaitMs = 30_000;
 const failedRunRetryMs = 1_000;
 const defaultAlarmConcurrency = 10;
 
@@ -138,6 +140,11 @@ export type Participant = {
    * arms the physical alarm as the eviction fallback.
    */
   holding?(): boolean;
+  /**
+   * Stops the participant from starting work and resolves once the work it
+   * has in flight has settled, for {@link Engine.destroy}.
+   */
+  stop?(): Promise<void>;
 };
 
 /** The channel every helper uses when it is not given one. */
@@ -314,6 +321,10 @@ export class Engine {
   private alarmRefreshRequested = false;
   private activeAlarms = 0;
   private failedRuns = 0;
+  private readonly executions = new Set<ActiveExecution>();
+  private readonly openTransactions = new Set<Promise<unknown>>();
+  private destroying: Promise<void> | undefined;
+  private destroyed = false;
   private earlyAlarm: { timestamp: number; cancel: () => void } | undefined;
   private readonly watchers = new Map<
     string,
@@ -449,6 +460,11 @@ export class Engine {
           await this.postponeUnattachedChannels(table, created);
           await Promise.all(
             [...created.values()].map((attached) => attached.runDue(now, info))
+          );
+        },
+        stop: async () => {
+          await Promise.all(
+            [...created.values()].map((attached) => attached.stop?.())
           );
         },
       });
@@ -645,7 +661,69 @@ export class Engine {
 
   /** Runs synchronous writes atomically without touching the physical alarm. */
   transactionSync<T>(write: (sql: SqlStorage) => T): T {
+    this.assertNotDestroyed();
+
     return this.storage.transactionSync(() => write(this.sql));
+  }
+
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new DurabilityDestroyedError();
+    }
+  }
+
+  /**
+   * Deletes everything the object stores, with its alarm, and refuses further
+   * use of this instance. No new handler starts once this is called. It waits
+   * up to `waitMs` for participants to stop and for running attempts to
+   * settle, aborts the attempts still running after that, and then deletes
+   * regardless: an attempt that settles later finds its tables gone.
+   */
+  destroy(waitMs = defaultDestroyWaitMs): Promise<void> {
+    assertPositiveInteger('waitMs', waitMs);
+    this.destroying ??= this.deleteEverything(waitMs);
+
+    return this.destroying;
+  }
+
+  private async deleteEverything(waitMs: number): Promise<void> {
+    this.scheduleEarlyAlarm(undefined);
+
+    const settled = Promise.allSettled([
+      ...this.participants.map((participant) => participant.stop?.()),
+      ...[...this.executions].map((execution) => execution.settled),
+      this.alarmRefresh,
+    ]);
+
+    const waited = await this.timer
+      .withTimeout(settled, waitMs, () => new DurabilityDestroyedError())
+      .catch((error: unknown) => error);
+
+    if (isErrorInstance(waited, DurabilityDestroyedError)) {
+      for (const execution of this.executions) {
+        execution.controller?.abort(waited);
+      }
+
+      reportFailure(
+        'durability.destroy.work_abandoned',
+        { waitMs, attempts: this.executions.size },
+        waited
+      );
+    }
+
+    // The platform rejects deleteAll() inside a storage transaction, and one
+    // that committed afterwards would write into the emptied database.
+    while (this.openTransactions.size > 0) {
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.allSettled([...this.openTransactions]);
+    }
+
+    this.destroyed = true;
+
+    // Made in one turn, the two deletions commit together.
+    const storageDeleted = this.storage.deleteAll();
+    const alarmDeleted = this.storage.deleteAlarm();
+    await Promise.all([storageDeleted, alarmDeleted]);
   }
 
   /**
@@ -653,12 +731,23 @@ export class Engine {
    * transaction, then publishes the in-memory timer only after commit.
    */
   async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {
-    const result = await this.storage.transaction(async (transaction) => {
+    this.assertNotDestroyed();
+
+    const committed = this.storage.transaction(async (transaction) => {
       const value = write(this.sql);
       await this.reconcile(transaction);
 
       return value;
     });
+
+    this.openTransactions.add(committed);
+    let result: T;
+
+    try {
+      result = await committed;
+    } finally {
+      this.openTransactions.delete(committed);
+    }
 
     this.refreshEarlyAlarm();
 
@@ -818,7 +907,7 @@ export class Engine {
       this.earlyAlarm = undefined;
     }
 
-    if (timestamp === undefined) {
+    if (timestamp === undefined || this.destroying) {
       return;
     }
 
@@ -871,6 +960,10 @@ export class Engine {
 
   /** Coalesces refreshes without dropping requests arriving after the pending-work read. */
   scheduleNextAlarm(): Promise<void> {
+    if (this.destroyed) {
+      return Promise.resolve();
+    }
+
     this.alarmRefreshRequested = true;
 
     if (this.alarmRefresh) {
@@ -1049,6 +1142,10 @@ export class Engine {
    * because the platform drops an alarm after a few failed deliveries.
    */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    if (this.destroying) {
+      return;
+    }
+
     // The platform abandons an alarm after a fixed number of redeliveries of
     // the same alarm time, counting runs that die without throwing, such as
     // one that exceeds a memory or CPU limit. A new alarm time has a budget of
@@ -1222,6 +1319,10 @@ export class Engine {
     spec: ExecutionSpec<Result>,
     eagerPermit?: () => void
   ): Promise<void> {
+    if (this.destroying) {
+      return Promise.resolve();
+    }
+
     const { key, row, policy } = spec;
     let settleActive!: () => void;
 
@@ -1236,6 +1337,7 @@ export class Engine {
     };
 
     spec.active.set(key, activeExecution);
+    this.executions.add(activeExecution);
     this.trackActive(spec.table.name, activeKey(spec.table.channel, key));
 
     let releasePermit = eagerPermit;
@@ -1337,6 +1439,8 @@ export class Engine {
     });
 
     void settled.finally(() => {
+      this.executions.delete(activeExecution);
+
       if (spec.active.get(key) === activeExecution) {
         spec.active.delete(key);
       }
@@ -1558,6 +1662,23 @@ export class DurabilityScheduler {
     }
 
     return engineFor({ scheduler: this }).timer.schedule(callback, delayMs);
+  }
+
+  /**
+   * Deletes everything the Durable Object stores, including its alarm, for an
+   * object whose work is over. No new handler starts once this is called. It
+   * waits up to `waitMs` (default 30 seconds) for running operation and named
+   * alarm attempts to settle, aborts the ones still running, and then deletes
+   * the storage. Afterwards every write through a helper on this scheduler
+   * throws {@link DurabilityDestroyedError}; the next instance of the object
+   * starts empty.
+   *
+   * An outbox publication in flight is waited for the same way, and the
+   * outbox starts no other. Work in flight in other helpers, such as a fanout
+   * delivery, is not waited for: let it drain first.
+   */
+  destroy(options: { waitMs?: number } = {}): Promise<void> {
+    return engineFor({ scheduler: this }).destroy(options.waitMs);
   }
 }
 

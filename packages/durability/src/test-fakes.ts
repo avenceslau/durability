@@ -38,7 +38,7 @@ const cursorOf = <T extends Record<string, SqlStorageValue>>(
 };
 
 export class NodeSqlStorage implements SqlStorage {
-  private readonly database = new DatabaseSync(':memory:');
+  private database = new DatabaseSync(':memory:');
 
   private depth = 0;
 
@@ -129,6 +129,12 @@ export class NodeSqlStorage implements SqlStorage {
     // SAFETY: as with workerd's SqlStorage, the caller names its query's row
     // type; no table has BLOB columns and integers read as numbers.
     return cursorOf(statement.all(...values) as T[]);
+  }
+
+  /** What `deleteAll` leaves: a database with no tables. */
+  reset(): void {
+    this.database = new DatabaseSync(':memory:');
+    this.depth = 0;
   }
 
   get databaseSize(): never {
@@ -298,8 +304,9 @@ export class FakeStorage
     return unsupported('DurableObjectStorage.delete');
   }
 
-  deleteAll(): never {
-    return unsupported('DurableObjectStorage.deleteAll');
+  // As on the platform before `deleteAll` also deleted the alarm.
+  async deleteAll(): Promise<void> {
+    this.database.reset();
   }
 
   sync(): never {

@@ -222,6 +222,8 @@ export class DurabilityOutbox<Value = unknown> {
   readonly #emit: Emit;
   /** The channel's one publish run, never one still waiting for a permit. */
   #running: Promise<void> | undefined;
+  /** Set when the scheduler destroys the object: nothing is published or written after it. */
+  #stopped = false;
 
   constructor(config: DurabilityOutboxConfig<Value>) {
     this.#channel = assertChannel('Outbox', config.channel ?? defaultChannel);
@@ -367,7 +369,15 @@ export class DurabilityOutbox<Value = unknown> {
       channel: this.#channel,
       helper: 'An outbox',
       runDue: () => this.#runDue(),
+      stop: () => this.#stop(),
     });
+  }
+
+  /** Stops publishing and waits for the publication in flight. */
+  async #stop(): Promise<void> {
+    this.#stopped = true;
+    // The caller that started the run gets its failure; this only waits.
+    await this.#running?.catch(() => undefined);
   }
 
   // Rounding up to a shared boundary makes every stage in the window due together.
@@ -382,6 +392,10 @@ export class DurabilityOutbox<Value = unknown> {
   async #runDue(): Promise<void> {
     if (this.#running) {
       return this.#running;
+    }
+
+    if (this.#stopped) {
+      return undefined;
     }
 
     // Every transaction reconciles the alarm; one per idle run keeps re-arming
@@ -422,6 +436,10 @@ export class DurabilityOutbox<Value = unknown> {
       await this.#running.catch(() => undefined);
     }
 
+    if (this.#stopped) {
+      return false;
+    }
+
     if (!pending()) {
       return true;
     }
@@ -444,6 +462,10 @@ export class DurabilityOutbox<Value = unknown> {
   }
 
   async #runBatch(key?: string): Promise<void> {
+    if (this.#stopped) {
+      return;
+    }
+
     const claims = await this.#engine.transaction((sql) => {
       // No run is in flight here, so a key's future attempt time is only a delay to skip.
       const due = listDueForChannel(
@@ -537,6 +559,11 @@ export class DurabilityOutbox<Value = unknown> {
       failure = serializeError(error);
     } finally {
       open = false;
+    }
+
+    // The storage is being deleted; the entries go with it.
+    if (this.#stopped) {
+      return;
     }
 
     const retryError = failure ?? {

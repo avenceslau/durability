@@ -384,7 +384,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             transaction,
-            'const result = await this.storage.transaction(async (transaction) => {',
+            'const committed = this.storage.transaction(async (transaction) => {',
             'await this.reconcile(transaction);'
           ),
           durable:
