@@ -1049,6 +1049,18 @@ export class Engine {
    * because the platform drops an alarm after a few failed deliveries.
    */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    // The platform abandons an alarm after a fixed number of redeliveries of
+    // the same alarm time, counting runs that die without throwing, such as
+    // one that exceeds a memory or CPU limit. A new alarm time has a budget of
+    // its own, so a redelivered run arms one before doing anything else.
+    if (info?.isRetry && !(await this.armFallbackAlarm())) {
+      reportFailure(
+        'durability.alarm.renew_failed',
+        { retryCount: info.retryCount },
+        new Error('Could not arm a new alarm for a redelivered run')
+      );
+    }
+
     try {
       await this.runAlarm(info);
       this.failedRuns = 0;

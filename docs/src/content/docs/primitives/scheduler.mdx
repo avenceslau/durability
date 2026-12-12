@@ -111,6 +111,8 @@ A Durable Object alarm whose handler throws is retried with backoff a limited nu
 
 The fallback alarm can be up to 15 seconds away, so the scheduler also retries the run from its in-memory timer: 1 second after the first failure, doubling with each failure in a row up to `alarmMinDelayMs`. A run that succeeds resets the delay. The fallback alarm stays armed, so the work still runs if the object is evicted before the timer fires.
 
+A run can also die without throwing: the object exceeds a memory or CPU limit, or is reset while the handler runs. The platform delivers that alarm again, a limited number of times for the same alarm time. A redelivered run (`isRetry`) therefore starts by arming the physical alarm `alarmMinDelayMs` from now. A new alarm time has a retry budget of its own, so runs that keep dying are retried at that interval for as long as work is pending, instead of the alarm being dropped. A run that finishes reconciles the alarm as usual.
+
 ## Long-running alarm calls
 
 Alarm invocations have a 15-minute wall-time limit. If work is still pending after `alarmHandoffMs` (default 14 minutes), the scheduler retains its promise in memory, arms a fallback after `alarmMinDelayMs`, and returns from the current invocation. The next alarm attaches to the same promise instead of starting the handler again. If the object is evicted during a handoff, the next alarm reconstructs and executes the persisted pending work.
