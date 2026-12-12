@@ -1,0 +1,13 @@
+{
+  "jsPlugins": [{ "name": "durability", "specifier": "@durability/lint" }],
+  "rules": {
+    "durability/await-workflow-steps": "error",
+    "durability/deterministic-step-name": "error",
+    "durability/no-console-outside-step": "warn",
+    "durability/no-nested-steps": "error",
+    "durability/no-nondeterminism-outside-step": "error",
+    "durability/no-step-outer-mutation": "error",
+    "durability/no-unsafe-promise-race": "error",
+    "durability/no-workflow-event-mutation": "error"
+  }
+}

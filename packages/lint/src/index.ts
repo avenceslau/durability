@@ -1,59 +1,27 @@
-type TemplateElementValue = { cooked?: string | null; raw?: string };
-
-type AstNode = {
-  type: string;
-  name?: string;
-  value?: string | number | boolean | null | AstNode | TemplateElementValue;
-  alternate?: AstNode | null;
-  argument?: AstNode;
-  arguments?: AstNode[];
-  async?: boolean;
-  await?: boolean;
-  body?: AstNode | AstNode[];
-  callee?: AstNode;
-  computed?: boolean;
-  consequent?: AstNode | AstNode[];
-  elements?: (AstNode | null)[];
-  expression?: AstNode;
-  expressions?: AstNode[];
-  id?: AstNode;
-  imported?: AstNode;
-  init?: AstNode;
-  key?: AstNode;
-  kind?: string;
-  left?: AstNode;
-  local?: AstNode;
-  object?: AstNode;
-  operator?: string;
-  params?: AstNode[];
-  parent?: AstNode;
-  properties?: AstNode[];
-  property?: AstNode;
-  quasis?: AstNode[];
-  range?: [number, number];
-  right?: AstNode;
-  source?: AstNode;
-  specifiers?: AstNode[];
-  static?: boolean;
-  typeAnnotation?: AstNode;
-  typeName?: AstNode;
-};
-
-type ScopeVariable = {
-  name?: string;
-  defs: { node: AstNode; type: string }[];
-  references: {
-    init?: boolean;
-    isReadWrite: () => boolean;
-    isWrite: () => boolean;
-    writeExpr: AstNode | null;
-  }[];
-};
-
-type Scope = {
-  set: Map<string, ScopeVariable>;
-  upper: Scope | null;
-};
+import {
+  bodyMembers,
+  enclosingClass,
+  enclosingFunction,
+  functionTypes,
+  isAncestor,
+  isStringLiteral,
+  nodeValue,
+  propertyName,
+  referencedFunction,
+  resolveVariable,
+  transparentWrappers,
+  unwrappedParent,
+  type AstNode,
+  type Scope,
+  type ScopeVariable,
+  type TemplateElementValue,
+} from './ast.ts';
+import type { CategoryConfig } from './categories.ts';
+import {
+  opinionatedCfCategory,
+  opinionatedCfRules,
+} from './opinionated-cf/index.ts';
+import { workflowsCategory, workflowsRules } from './workflows/index.ts';
 
 type RuleContext = {
   report: (input: {
@@ -91,78 +59,10 @@ type FieldWrite = {
   value: AstNode | undefined;
 };
 
-const bodyMembers = (node: AstNode | undefined): AstNode[] => {
-  if (!node?.body || Array.isArray(node.body)) {
-    return [];
-  }
-
-  return Array.isArray(node.body.body) ? node.body.body : [];
-};
-
-const isAstNode = (value: AstNode['value']): value is AstNode =>
-  typeof value === 'object' && value !== null && 'type' in value;
-
 const isTemplateElementValue = (
   value: AstNode['value']
 ): value is TemplateElementValue =>
   typeof value === 'object' && value !== null && !('type' in value);
-
-const isStringLiteral = (node: AstNode): node is AstNode & { value: string } =>
-  (node.type === 'Literal' || node.type === 'StringLiteral') &&
-  typeof node.value === 'string';
-
-const nodeValue = (value: AstNode['value']): AstNode | undefined =>
-  isAstNode(value) ? value : undefined;
-
-const propertyName = (node: AstNode | undefined) => {
-  if (!node) {
-    return undefined;
-  }
-
-  if (node.type === 'Identifier' || node.type === 'PrivateIdentifier') {
-    return node.name;
-  }
-
-  if (isStringLiteral(node)) {
-    return node.value;
-  }
-
-  return undefined;
-};
-
-const resolveVariable = (context: RuleContext, node: AstNode | undefined) => {
-  if (node?.type !== 'Identifier' || !node.name) {
-    return undefined;
-  }
-
-  let scope: Scope | null = context.sourceCode.getScope(node);
-
-  while (scope) {
-    const variable = scope.set.get(node.name);
-
-    if (variable) {
-      return variable;
-    }
-
-    scope = scope.upper;
-  }
-
-  return undefined;
-};
-
-const enclosingClass = (node: AstNode) => {
-  let current = node.parent;
-
-  while (
-    current &&
-    current.type !== 'ClassDeclaration' &&
-    current.type !== 'ClassExpression'
-  ) {
-    current = current.parent;
-  }
-
-  return current;
-};
 
 const durabilityConstructors = new Set([
   'Durability',
@@ -1363,20 +1263,6 @@ const transactionSyncCallbackRule = {
   },
 };
 
-const functionTypes = new Set([
-  'ArrowFunctionExpression',
-  'FunctionDeclaration',
-  'FunctionExpression',
-]);
-
-const transparentWrappers = new Set([
-  'ChainExpression',
-  'ParenthesizedExpression',
-  'TSAsExpression',
-  'TSNonNullExpression',
-  'TSSatisfiesExpression',
-]);
-
 const promiseCallbackMethods = new Set(['catch', 'finally', 'then']);
 const timerFunctions = new Set(['setInterval', 'setTimeout']);
 
@@ -1416,30 +1302,6 @@ const isStorageWrite = (node: AstNode) => {
   const query = staticStringValue(node.arguments?.[0]);
 
   return query === undefined || !/^\s*SELECT\b/i.test(query);
-};
-
-const enclosingFunction = (node: AstNode) => {
-  let current = node.parent;
-
-  while (current && !functionTypes.has(current.type)) {
-    current = current.parent;
-  }
-
-  return current;
-};
-
-const isAncestor = (ancestor: AstNode, node: AstNode) => {
-  let current = node.parent;
-
-  while (current) {
-    if (current === ancestor) {
-      return true;
-    }
-
-    current = current.parent;
-  }
-
-  return false;
 };
 
 /**
@@ -1491,16 +1353,6 @@ const isDetached = (node: AstNode): boolean => {
   );
 };
 
-const unwrappedParent = (node: AstNode) => {
-  let current = node;
-
-  while (current.parent && transparentWrappers.has(current.parent.type)) {
-    current = current.parent;
-  }
-
-  return { child: current, parent: current.parent };
-};
-
 const calleeName = (call: AstNode) =>
   propertyName(
     call.callee?.type === 'MemberExpression'
@@ -1525,99 +1377,6 @@ const runsImmediately = (fn: AstNode) => {
     parent.arguments?.includes(child) === true &&
     (name === 'blockConcurrencyWhile' || promiseCallbackMethods.has(name))
   );
-};
-
-const classMethodCache = new WeakMap<AstNode, Map<string, AstNode>>();
-
-/** Non-static methods and function-valued fields of a class, by name. */
-const classMethods = (classNode: AstNode) => {
-  const cached = classMethodCache.get(classNode);
-
-  if (cached) {
-    return cached;
-  }
-
-  const methods = new Map<string, AstNode>();
-
-  for (const member of bodyMembers(classNode)) {
-    const name = propertyName(member.key);
-    const value = nodeValue(member.value);
-
-    const isMethod =
-      (member.type === 'MethodDefinition' && member.kind === 'method') ||
-      (member.type === 'PropertyDefinition' &&
-        value !== undefined &&
-        functionTypes.has(value.type));
-
-    if (isMethod && !member.static && name !== undefined && value) {
-      methods.set(name, value);
-    }
-  }
-
-  classMethodCache.set(classNode, methods);
-
-  return methods;
-};
-
-/** Whether `this` at `node` is the instance of its enclosing class. */
-const thisIsInstance = (node: AstNode) => {
-  let current = node.parent;
-
-  while (current) {
-    if (
-      current.type === 'MethodDefinition' ||
-      current.type === 'PropertyDefinition'
-    ) {
-      return current.static !== true;
-    }
-
-    const hasOwnThis =
-      current.type === 'StaticBlock' ||
-      current.type === 'FunctionDeclaration' ||
-      (current.type === 'FunctionExpression' &&
-        current.parent?.type !== 'MethodDefinition' &&
-        current.parent?.type !== 'PropertyDefinition');
-
-    if (hasOwnThis) {
-      return false;
-    }
-
-    current = current.parent;
-  }
-
-  return false;
-};
-
-/**
- * The function `node` refers to: a method of the enclosing class read
- * through `this`, or a function declared in the same file.
- */
-const referencedFunction = (
-  context: RuleContext,
-  node: AstNode | undefined
-): AstNode | undefined => {
-  if (
-    node?.type === 'MemberExpression' &&
-    node.object?.type === 'ThisExpression'
-  ) {
-    const classNode = enclosingClass(node);
-    const name = node.computed ? undefined : propertyName(node.property);
-
-    return classNode && name !== undefined && thisIsInstance(node)
-      ? classMethods(classNode).get(name)
-      : undefined;
-  }
-
-  const definition = resolveVariable(context, node)?.defs[0];
-
-  if (definition?.node.type === 'FunctionDeclaration') {
-    return definition.node;
-  }
-
-  const init =
-    definition?.type === 'Variable' ? definition.node.init : undefined;
-
-  return init && functionTypes.has(init.type) ? init : undefined;
 };
 
 type FunctionScope = 'run' | 'written';
@@ -2161,6 +1920,18 @@ const deleteAllInTransactionRule = {
   },
 };
 
+export type { CategoryConfig };
+
+export type LintCategories = {
+  'opinionated-cf': CategoryConfig;
+  workflows: CategoryConfig;
+};
+
+export const categories: LintCategories = {
+  'opinionated-cf': opinionatedCfCategory,
+  workflows: workflowsCategory,
+};
+
 export default {
   meta: { name: 'durability' },
   rules: {
@@ -2173,5 +1944,7 @@ export default {
     'no-deferred-storage-writes': deferredStorageWritesRule,
     'transaction-sync-callback': transactionSyncCallbackRule,
     'transform-next-once': transformNextOnceRule,
+    ...opinionatedCfRules,
+    ...workflowsRules,
   },
 };
