@@ -530,9 +530,7 @@ export class DurabilityFanout<Body = unknown> {
       const onError = (cause: unknown) =>
         reportFailure('durability.fanout.failed', {}, cause);
 
-      const work = this.#runDue()
-        .then(() => this.#engine.scheduleNextAlarm())
-        .catch(onError);
+      const work = this.#runDue().catch(onError);
 
       this.#engine.waitUntil(work, onError);
     }
@@ -720,7 +718,7 @@ export class DurabilityFanout<Body = unknown> {
             await target.deliver(messages);
           } else {
             const writes = await Promise.allSettled(
-              messages.map(async (message) => {
+              messages.map(async (message, index) => {
                 await target.storage({
                   id: message.deliveryId,
                   messageId: message.id,
@@ -730,16 +728,30 @@ export class DurabilityFanout<Body = unknown> {
                   storedAt: Date.now(),
                   attempts: message.attempt,
                 });
-                await message.ack();
+
+                return states[index]!;
               })
             );
 
-            const rejected = writes.find(
-              (write) => write.status === 'rejected'
-            );
+            const stored: Settlement[] = [];
+            let firstError: unknown;
+            let hasError = false;
 
-            if (rejected?.status === 'rejected') {
-              throw rejected.reason;
+            for (const write of writes) {
+              if (write.status === 'fulfilled') {
+                stored.push(write.value);
+              } else if (!hasError) {
+                hasError = true;
+                firstError = write.reason;
+              }
+            }
+
+            if (stored.length > 0) {
+              this.#ackUnsettled(stored, startedAt);
+            }
+
+            if (hasError) {
+              throw firstError;
             }
           }
         } catch (error) {
@@ -783,6 +795,8 @@ export class DurabilityFanout<Body = unknown> {
       finish();
     }
 
+    const toRetry: Claim[] = [];
+
     for (const state of states) {
       if (state.completed) {
         continue;
@@ -818,8 +832,94 @@ export class DurabilityFanout<Body = unknown> {
       }
 
       state.outcome = 'retry';
+      toRetry.push(state.claim);
+    }
+
+    if (toRetry.length > 0) {
+      await this.#retryBatch(toRetry, policy, failure, startedAt);
+    }
+  }
+
+  /** Schedules retries for a batch of unsettled deliveries in one transaction. */
+  async #retryBatch(
+    claims: Claim[],
+    policy: AttemptPolicy,
+    error: SerializedError,
+    startedAt: number
+  ): Promise<void> {
+    const scheduled: Array<{ claim: Claim; nextAttemptAt: number }> = [];
+    const exhausted: Array<{ claim: Claim; failure: SerializedError }> = [];
+
+    for (const claim of claims) {
+      const { row } = claim;
+
+      if (row.attempt >= policy.maxAttempts) {
+        exhausted.push({ claim, failure: error });
+        continue;
+      }
+
+      try {
+        const rawDelay = policy.delay(row.attempt);
+        const delay = Math.round(rawDelay);
+        const nextAttemptAt = Date.now() + delay;
+
+        if (
+          !Number.isFinite(rawDelay) ||
+          rawDelay < 0 ||
+          !Number.isSafeInteger(nextAttemptAt)
+        ) {
+          throw new DurableRetryPolicyError('fanout');
+        }
+
+        scheduled.push({ claim, nextAttemptAt });
+      } catch (caught) {
+        exhausted.push({ claim, failure: serializeError(caught) });
+      }
+    }
+
+    if (scheduled.length > 0) {
+      const updated = await this.#transaction((sql) => {
+        const settled: Array<{ claim: Claim; nextAttemptAt: number }> = [];
+
+        for (const item of scheduled) {
+          const ok = updateAttempt(
+            sql,
+            this.#table,
+            attemptOf(item.claim.row),
+            'next_attempt_at = ?, last_error = ?, last_error_name = ?',
+            item.nextAttemptAt,
+            error.message,
+            error.name
+          );
+
+          if (ok) {
+            settled.push(item);
+          }
+        }
+
+        return settled;
+      });
+
+      const timestamp = Date.now();
+      const durationMs = Math.max(0, timestamp - startedAt);
+
+      for (const { claim, nextAttemptAt } of updated) {
+        this.#emit({
+          ...entity(claim),
+          type: 'attempt_settled',
+          timestamp,
+          attempt: claim.row.attempt,
+          durationMs,
+          outcome: 'retry_scheduled',
+          nextAttemptAt,
+          error,
+        });
+      }
+    }
+
+    for (const { claim, failure: deadLetterError } of exhausted) {
       // eslint-disable-next-line no-await-in-loop
-      await this.#retry(state.claim, policy, undefined, failure, startedAt);
+      await this.#deadLetter(claim, 'exhausted', deadLetterError);
     }
   }
 

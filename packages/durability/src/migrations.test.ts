@@ -36,6 +36,7 @@ describe('migrations', () => {
         'durability_0002_pending_index',
         'durability_0004_calls_generation_and_created_at',
         'durability_0015_calls_channel',
+        'durability_0027_calls_partial_pending_index',
       ],
       rolledBack: [],
     });
@@ -49,6 +50,7 @@ describe('migrations', () => {
         'durability_0003_create_alarms',
         'durability_0004_alarms_generation_and_created_at',
         'durability_0016_alarms_channel',
+        'durability_0028_alarms_partial_pending_index',
       ],
       rolledBack: [],
     });
@@ -56,6 +58,7 @@ describe('migrations', () => {
       {
         applied: [],
         rolledBack: [
+          'durability_0027_calls_partial_pending_index',
           'durability_0015_calls_channel',
           'durability_0004_calls_generation_and_created_at',
           'durability_0002_pending_index',
@@ -74,6 +77,7 @@ describe('migrations', () => {
     expect(DurabilityAlarms.migrate(context, null)).toEqual({
       applied: [],
       rolledBack: [
+        'durability_0028_alarms_partial_pending_index',
         'durability_0016_alarms_channel',
         'durability_0004_alarms_generation_and_created_at',
         'durability_0003_create_alarms',
@@ -110,7 +114,7 @@ describe('migrations', () => {
     ]);
   });
 
-  it('reads the history once per capability when the schema is current', () => {
+  it('reads the history once across helpers when the schema is current', () => {
     const storage = new FakeStorage();
 
     const construct = () => {
@@ -133,9 +137,7 @@ describe('migrations', () => {
     construct();
 
     expect(exec.mock.calls.map(([query]) => query.trim())).toEqual([
-      'SELECT name, down FROM durability_migrations WHERE capability = ?',
-      'SELECT name, down FROM durability_migrations WHERE capability = ?',
-      'SELECT name, down FROM durability_migrations WHERE capability = ?',
+      'SELECT capability, name, down FROM durability_migrations',
     ]);
   });
 
@@ -213,12 +215,8 @@ describe('migrations', () => {
     `);
 
     for (const migration of [
-      ...durabilityOperationMigrations.filter(
-        ({ name }) => name !== 'durability_0015_calls_channel'
-      ),
-      ...durabilityNamedAlarmMigrations.filter(
-        ({ name }) => name !== 'durability_0016_alarms_channel'
-      ),
+      ...durabilityOperationMigrations.slice(0, 3),
+      ...durabilityNamedAlarmMigrations.slice(0, 2),
     ]) {
       storage.sql.exec(migration.up);
     }
@@ -281,8 +279,16 @@ describe('migrations', () => {
         capability: 'namedAlarms',
       },
       { name: 'durability_0015_calls_channel', capability: 'operations' },
+      {
+        name: 'durability_0027_calls_partial_pending_index',
+        capability: 'operations',
+      },
       { name: 'durability_0012_create_memos', capability: 'memos' },
       { name: 'durability_0016_alarms_channel', capability: 'namedAlarms' },
+      {
+        name: 'durability_0028_alarms_partial_pending_index',
+        capability: 'namedAlarms',
+      },
     ]);
     expect(Durability.migrate(context)).toEqual({
       applied: [],
@@ -334,6 +340,8 @@ describe('migrations', () => {
       'durability_0004_generation_and_created_at',
       'durability_0015_calls_channel',
       'durability_0016_alarms_channel',
+      'durability_0027_calls_partial_pending_index',
+      'durability_0028_alarms_partial_pending_index',
     ]);
   });
 
@@ -518,7 +526,7 @@ describe('migrate', () => {
       storage.sql
         .exec('SELECT COUNT(*) AS count FROM durability_migrations')
         .toArray()[0]?.['count']
-    ).toBe(4);
+    ).toBe(5);
   });
 
   it('moves to a target and drops its history table once empty', () => {
@@ -590,6 +598,23 @@ describe('migrate', () => {
         .toArray()
         .map(({ name }) => name)
     ).toEqual(['0001_create_jobs', '0002_create_runs']);
+  });
+
+  it('reads the history once without opening a transaction when already current', () => {
+    const storage = new FakeStorage();
+    migrate(storage, jobsMigrations);
+
+    const exec = vi.spyOn(storage.sql, 'exec');
+    const transactionSync = vi.spyOn(storage, 'transactionSync');
+
+    expect(migrate(storage, jobsMigrations)).toEqual({
+      applied: [],
+      rolledBack: [],
+    });
+    expect(transactionSync).not.toHaveBeenCalled();
+    expect(exec.mock.calls.map(([query]) => query.trim())).toEqual([
+      'SELECT capability, name, down FROM schema_migrations',
+    ]);
   });
 
   it('rejects a history table it cannot safely name', () => {

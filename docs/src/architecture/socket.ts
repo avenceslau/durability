@@ -406,7 +406,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publish,
             '`INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)',
-            'seq - this.#retention'
+            'nextSeq - this.#retention'
           ),
           durable: 'The event row with its sequence.',
           volatile: 'The frame about to be sent.',

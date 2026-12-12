@@ -679,7 +679,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             socketPublish,
             '`INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)',
-            'seq - this.#retention'
+            'nextSeq - this.#retention'
           ),
           durable: 'The event and its sequence number.',
           volatile: 'The frame on each open WebSocket.',
