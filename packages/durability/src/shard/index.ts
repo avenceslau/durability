@@ -628,6 +628,10 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
       throw new TypeError('splitId must be a non-empty string');
     }
 
+    if (this.isUnsettledClone()) {
+      return;
+    }
+
     this.#engine.transactionSync((sql) => {
       sql.exec(
         `UPDATE durability_shard_meta
@@ -641,6 +645,10 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
 
   /** Aborts an in-flight split on L cleanly without losing any durability rows. */
   abortSplit(splitId?: string): void {
+    if (this.isUnsettledClone()) {
+      return;
+    }
+
     this.#engine.transactionSync((sql) => {
       if (splitId !== undefined) {
         sql.exec(
@@ -1119,6 +1127,10 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
     readonly splitPoint: TSplitPoint;
     readonly claimedByRight?: ClaimedByRight;
   }): Promise<CommitLeftResult> {
+    if (this.isUnsettledClone()) {
+      return { committed: false, nextAlarmAt: null };
+    }
+
     return this.#engine.transaction((sql): CommitLeftResult => {
       const ctx: ShardPartitionContext<TSplitPoint> = {
         side: 'left',
