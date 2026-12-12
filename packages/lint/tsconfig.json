@@ -9,6 +9,7 @@
     "noImplicitReturns": true,
     "noPropertyAccessFromIndexSignature": true,
     "noUncheckedIndexedAccess": true,
+    "rewriteRelativeImportExtensions": true,
     "strict": true,
     "types": ["node", "vitest/globals"]
   }

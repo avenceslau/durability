@@ -29,6 +29,68 @@ Add the JavaScript plugin and enable the rules in `.oxlintrc.json`:
 }
 ```
 
+## Categories
+
+### `opinionated-cf` (opt-in)
+
+The `opinionated-cf` category groups optional rules for Cloudflare Workers, Durable Objects, and Workflows architecture preferences. These rules reflect team conventions rather than platform requirements, so they are opt-in and leave existing defaults unchanged:
+
+- [`one-durable-object-per-worker`](#one-durable-object-per-worker) (`error`)
+- [`workflow-await-promises`](#workflow-await-promises) (`error`)
+- [`no-zero-retries`](#no-zero-retries) (`error`)
+- [`service-worker-layout`](#service-worker-layout) (`error`)
+
+### `workflows` (opt-in)
+
+The `workflows` category groups opt-in rules based on the [Cloudflare Rules of Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/):
+
+- [`no-nested-steps`](#no-nested-steps) (`error`)
+- [`no-step-outer-mutation`](#no-step-outer-mutation) (`error`)
+- [`no-workflow-event-mutation`](#no-workflow-event-mutation) (`error`)
+- [`no-nondeterminism-outside-step`](#no-nondeterminism-outside-step) (`error`)
+- [`deterministic-step-name`](#deterministic-step-name) (`error`)
+- [`no-unsafe-promise-race`](#no-unsafe-promise-race) (`error`)
+- [`await-workflow-steps`](#await-workflow-steps) (`error`)
+- [`no-console-outside-step`](#no-console-outside-step) (`warn`)
+
+When both `opinionated-cf` and `workflows` are enabled together, overlapping rules deduplicate automatically so each issue is reported once (for example, dangling step promises are reported by `await-workflow-steps` while other unawaited workflow promises are reported by `workflow-await-promises`, non-deterministic step names are reported by `deterministic-step-name`, and `event` mutations inside `step.do()` are reported by `no-workflow-event-mutation`).
+
+Enable one or both categories in `.oxlintrc.json` by extending the shipped presets:
+
+```json
+{
+  "extends": [
+    "./node_modules/@durability/lint/workflows.json",
+    "./node_modules/@durability/lint/opinionated-cf.json"
+  ],
+  "rules": {
+    "durability/service-worker-layout": [
+      "error",
+      { "roots": ["apps"], "mode": "multi-service" }
+    ]
+  }
+}
+```
+
+Or enable them in `oxlint.config.ts`:
+
+```ts
+import { defineConfig } from 'oxlint';
+import { categories } from '@durability/lint';
+
+export default defineConfig({
+  extends: [categories.workflows, categories['opinionated-cf']],
+  rules: {
+    'durability/service-worker-layout': [
+      'error',
+      { roots: ['apps'], mode: 'multi-service' },
+    ],
+  },
+});
+```
+
+You can also enable any rule from either category individually in `"rules"`.
+
 ## Called functions
 
 Rules that check what runs in a place, such as the constructor, `alarm()` or a transaction callback, also follow the functions called there, through any number of calls: methods of the same class called through `this`, including function-valued fields, and functions declared in the same file. The call written in that place is reported. Inherited methods, functions imported from another file and functions passed around as values are not followed.
@@ -210,3 +272,169 @@ const builder = new DOQB(this.ctx.storage.sql).migrations({
 ```
 
 Imported `DOQB` aliases, direct construction, local builder variables, and public or private class fields used through `this` are recognized. Simple assignments are followed only when every write can be proven to originate from the imported constructor. Lexically shadowed and unrelated same-name values are ignored.
+
+## `one-durable-object-per-worker`
+
+_Category: `opinionated-cf` (opt-in)_
+
+A Worker should export at most one Durable Object class so each Durable Object keeps an independent deployment boundary, lifecycle, and Wrangler configuration.
+
+```ts
+import { DurableObject } from 'cloudflare:workers';
+
+export class BillingObject extends DurableObject<Env> {}
+
+export default {
+  fetch(request: Request, env: Env) {
+    return env.BILLING.getByName('default').fetch(request);
+  },
+};
+```
+
+Exporting multiple concrete Durable Object classes from the same Worker entrypoint is rejected, including direct exports, aliases, namespace imports (`import * as cf from 'cloudflare:workers'`), local subclasses, re-exports (`export { A } from './a'`, `export * from './dos'`), and local `durable_objects.bindings` / `migrations` declared in a nearby `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`.
+
+Unrelated exports (plain classes, functions, constants, `WorkerEntrypoint`, `WorkflowEntrypoint`, `export type`, `abstract` base classes), Workers without Durable Objects, and helper modules that are not a Worker entrypoint are ignored. When a Wrangler config specifies `main`, only that entrypoint file is checked; without a Wrangler `main`, a file is treated as a Worker entrypoint when it has a non-Durable-Object default export or exports a `WorkerEntrypoint`.
+
+## `workflow-await-promises`
+
+_Category: `opinionated-cf` (opt-in)_
+
+Promises created inside Cloudflare Workflow code (`WorkflowEntrypoint` methods, functions taking a `WorkflowStep`, local helpers called by them, and `step.do()` callbacks) should be awaited so background work does not outlive a step or workflow run.
+
+```ts
+import {
+  WorkflowEntrypoint,
+  type WorkflowEvent,
+  type WorkflowStep,
+} from 'cloudflare:workers';
+
+export class OrderWorkflow extends WorkflowEntrypoint<Env, OrderPayload> {
+  async run(event: WorkflowEvent<OrderPayload>, step: WorkflowStep) {
+    const [customer, inventory] = await Promise.all([
+      step.do(
+        'load-customer',
+        { retries: { limit: 3, delay: '5 seconds' } },
+        async () => fetch('https://example.com/customer')
+      ),
+      step.do(
+        'check-inventory',
+        { retries: { limit: 3, delay: '5 seconds' } },
+        async () => fetch('https://example.com/inventory')
+      ),
+    ]);
+
+    return { customer, inventory };
+  }
+}
+```
+
+The rule rejects unawaited promises left as statements, discarded with `void`, stored in variables or arrays (`items.map(async ...)`, `tasks.push(...)`) that are never awaited or returned, or produced by async callbacks passed to `Array.prototype.forEach()`. Awaited promise combinators (`Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`), `for...of` loops that `await` each element, `for await...of`, returned promises, and synchronous calls are accepted.
+
+**Analysis limits:** Because Oxlint JS plugins do not have access to the TypeScript type checker, this rule does not treat arbitrary calls as async. It tracks promises from `WorkflowStep` methods (`step.do`, `step.sleep`, `step.sleepUntil`, `step.waitForEvent`), `Promise.*`, `new Promise(...)`, `.then()`/`.catch()`/`.finally()`, `fetch()`, `crypto.subtle.*()`, dynamic `import()`, local `async` functions and methods, functions or variables annotated with `Promise<...>` in the same file, and promise arrays built from them. Calls to unannotated imported functions or external service bindings cannot be proven async without type information, and conditional control-flow paths are not evaluated at runtime.
+
+## `no-zero-retries`
+
+_Category: `opinionated-cf` (opt-in)_
+
+Disallows disabling retries with `retries.limit: 0` on Cloudflare Workflow `step.do()` calls. Calling `step.do()` without options, without a `retries` field, or with a positive `retries.limit` (including `Infinity`) is accepted:
+
+```ts
+await step.do('charge-card', async () => chargeCard(event.payload));
+await step.do(
+  'notify-customer',
+  { retries: { limit: 3, delay: '5 seconds' } },
+  async () => sendReceipt(event.payload)
+);
+```
+
+Local `const` config objects and object spreads are followed so `{ retries: { ...base, limit: 0 } }` is also caught. Non-retry step APIs (`step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) and unrelated `.do()` methods are ignored.
+
+## `service-worker-layout`
+
+_Category: `opinionated-cf` (opt-in)_
+
+Enforces a service-and-Worker directory layout based on real Workers discovered through Wrangler configuration files (`wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`, excluding Pages-only configs with `pages_build_output_dir` and no `main`):
+
+- Each service should have multiple Workers, each in its own sibling directory.
+- Workers must not live at the repository root or be nested inside another Worker directory.
+- In a multi-service monorepo, each service should have its own directory grouping its Worker folders, for example:
+
+```text
+apps/
+  billing/
+    api/wrangler.jsonc
+    events/wrangler.jsonc
+  orders/
+    api/wrangler.jsonc
+    events/wrangler.jsonc
+```
+
+The parent folder name (`apps`, `services`, `domains`, or the repository root itself) is not hardcoded, and a single service is valid in both single-service repositories (such as `api/` and `events/`, or `workers/api/` and `workers/events/`) and monorepos that currently contain one service. Non-Worker directories and deeply nested source files inside a Worker do not count as extra Workers. Each offending Worker is reported once on its entrypoint file.
+
+### Options
+
+```json
+{
+  "durability/service-worker-layout": [
+    "error",
+    {
+      "roots": ["apps"],
+      "mode": "auto"
+    }
+  ]
+}
+```
+
+- `roots` (`string[]`, optional): directories relative to the lint working directory to scan for Workers. Defaults to the working directory. Set this when a monorepo also has standalone non-service Workers (such as a docs site) outside the service directories.
+- `mode` (`"auto" | "single-service" | "multi-service"`, default `"auto"`):
+  - `"auto"`: treats Workers sharing a single parent directory as a single-service repository and Workers across multiple parent directories as a multi-service repository.
+  - `"single-service"`: requires all discovered Workers in a root to share one service directory with at least two Workers.
+  - `"multi-service"`: requires every Worker to live inside a service directory grouping its Workers (`<root>/<service>/<worker>`), rejecting flat `<root>/<worker>` layouts even when every service only has one Worker.
+
+## `no-nested-steps`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Rejects calling any workflow step API (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) inside a `step.do()` callback, including through local helper functions called from inside `step.do()`. Run steps sequentially or in parallel at the top level of `run()` instead.
+
+## `no-step-outer-mutation`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Workflow steps are memoized and skipped on replay, so mutating state captured from outside a `step.do()` callback is lost when the workflow resumes. Rejects assignments, updates (`++`/`--`), `delete`, mutating collection methods (`push`, `splice`, `sort`, `set`, `add`, `delete`, `clear`, etc.), and `Object.assign()` on captured variables, module-level state, `this` fields, and callback-local aliases of captured objects. Mutating variables declared inside the `step.do()` callback and calling methods on `this.env` / `env` bindings are allowed. When `no-workflow-event-mutation` is also enabled, mutations on the workflow `event` are reported only by `no-workflow-event-mutation`.
+
+## `no-workflow-event-mutation`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Rejects mutating the workflow `event` parameter, `event.payload`, or aliases and destructured references derived from them (both inside and outside `step.do()`). Reading properties, reassigning a separate `let` copy of a primitive field, and cloning before modifying (such as `{ ...event.payload }`, `[...event.payload.items]`, or `structuredClone()`) are accepted.
+
+## `no-nondeterminism-outside-step`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Top-level workflow code outside `step.do()` replays on resume. Rejects `Date.now()`, zero-argument `new Date()`, `Date()`, `performance.now()`, `Temporal.Now.*()`, `Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.randomBytes()`, `crypto.randomInt()`, `crypto.randomFill*()`, and random ID helpers imported from `node:crypto`, `uuid`, or `nanoid` outside `step.do()` callbacks. Deterministic dates (`new Date(event.timestamp)`, `new Date('2025-01-01T00:00:00Z')`, `new Date(1700000000000)`, `Date.parse()`, `Date.UTC()`) and nondeterminism inside `step.do()` are accepted. When `deterministic-step-name` is also enabled, nondeterministic expressions inside step name arguments are reported only by `deterministic-step-name`.
+
+## `deterministic-step-name`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Step names passed to `step.do()`, `step.sleep()`, `step.sleepUntil()`, and `step.waitForEvent()` act as memoization keys across replays. Static names and stable dynamic names (such as `` `charge-${event.payload.orderId}` ``, loop indices, deterministic dates, or IDs returned by an earlier `await step.do(...)`) are accepted. Names constructed from non-deterministic time/randomness APIs or top-level variables derived from them are rejected.
+
+## `no-unsafe-promise-race`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Rejects `Promise.race()` and `Promise.any()` in workflow code outside a `step.do()` callback because winner selection is non-deterministic across replays. `Promise.all()` and `Promise.allSettled()` at the workflow level and `Promise.race()` / `Promise.any()` inside `step.do()` callbacks are accepted.
+
+## `await-workflow-steps`
+
+_Category: `workflows` (opt-in, `error`)_
+
+Rejects dangling workflow step promises (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`), including bare calls, `void`, unawaited combinators containing step promises, and variables or mapped arrays of step promises that are never awaited or returned. Awaited `Promise.all()` / `Promise.allSettled()`, variables awaited later, and non-step promises are accepted (non-step promises are checked by `workflow-await-promises` in `opinionated-cf`).
+
+## `no-console-outside-step`
+
+_Category: `workflows` (opt-in, `warn`)_
+
+Warns on `console.*()` calls outside `step.do()` callbacks, where workflow replay produces duplicate log output. Logging inside `step.do()` callbacks and outside workflow code is accepted.
