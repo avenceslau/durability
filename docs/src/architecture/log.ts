@@ -383,7 +383,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             appendRecords,
             'const first = v.parse(',
-            'UPDATE durability_log_seq SET total_bytes = total_bytes + ?'
+            'ON CONFLICT(channel, dedup_key) DO NOTHING'
           ),
           durable:
             'next_offset and total_bytes advance with the inserted rows.',

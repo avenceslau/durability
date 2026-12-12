@@ -466,7 +466,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             runDue,
-            "WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?"
+            "WHERE +channel = ? AND status = 'pending' AND next_attempt_at <= ?"
           ),
           durable: 'Rows are read, not changed.',
           volatile: 'The due list for this pass.',

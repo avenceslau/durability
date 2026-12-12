@@ -625,7 +625,7 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       this.#engine.sql
         .exec(
           `SELECT * FROM durability_alarms
-             WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
+             WHERE +channel = ? AND status = 'pending' AND next_attempt_at <= ?
              ORDER BY next_attempt_at ASC
              LIMIT 100`,
           this.#channel,

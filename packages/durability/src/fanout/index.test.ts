@@ -842,6 +842,66 @@ describe('fanout', () => {
     expect(transactions.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
+  it('batches storage-target acks and failed-batch retries into single transactions', async () => {
+    const storage = new FakeStorage();
+    const written: string[] = [];
+
+    const storageFanout = new DurabilityFanout<string>({
+      context: { storage },
+      batchDelayMs: 50,
+      targets: {
+        archive: {
+          storage: async (message) => {
+            written.push(message.messageId);
+          },
+        },
+      },
+    });
+
+    await storageFanout.enqueue(
+      Array.from({ length: 5 }, (_, index) => ({
+        id: `s${index}`,
+        body: 'x',
+      }))
+    );
+
+    vi.advanceTimersByTime(50);
+    const storageTransactions = vi.spyOn(storage, 'transaction');
+    await storageFanout.alarm();
+    expect(written).toHaveLength(5);
+    expect((await storageFanout.load()).outbound.pendingDeliveries).toBe(0);
+    // One claim transaction, one batched ack transaction, one alarm-end reconcile.
+    expect(storageTransactions.mock.calls.length).toBeLessThanOrEqual(3);
+
+    const retryStorage = new FakeStorage();
+
+    const retryFanout = new DurabilityFanout<string>({
+      context: { storage: retryStorage },
+      batchDelayMs: 50,
+      retries: { maxAttempts: 3, delay: () => 1_000 },
+      targets: {
+        flaky: {
+          deliver: async () => {
+            throw new Error('downstream unavailable');
+          },
+        },
+      },
+    });
+
+    await retryFanout.enqueue(
+      Array.from({ length: 5 }, (_, index) => ({
+        id: `r${index}`,
+        body: 'x',
+      }))
+    );
+
+    vi.advanceTimersByTime(50);
+    const retryTransactions = vi.spyOn(retryStorage, 'transaction');
+    await retryFanout.alarm();
+    // One claim transaction, one batched retry transaction, one alarm-end reconcile.
+    expect(retryTransactions.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
   it('shares a physical alarm with existing operations and named alarms', async () => {
     const storage = new FakeStorage();
 
@@ -1344,7 +1404,10 @@ describe('fanout channels', () => {
     );
     expect(
       DurabilityFanout.migrate(context, beforeChannels).rolledBack
-    ).toEqual(['durability_0017_fanout_channels']);
+    ).toEqual([
+      'durability_0029_fanout_compact_indexes',
+      'durability_0017_fanout_channels',
+    ]);
     expect(
       storage.sql.exec('SELECT key FROM durability_fanout_messages').toArray()
     ).toEqual([{ key: 'kept' }]);
