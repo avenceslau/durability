@@ -532,14 +532,22 @@ export class DurabilityShard<TSplitPoint = Uint8Array> {
     this.#partition = config.partition ?? {};
     this.#reconcileAlarms = config.reconcileAlarms;
 
-    engine.transactionSync((sql) => {
-      sql.exec(
-        `INSERT OR IGNORE INTO durability_shard_meta
-           (id, owner_do_id, status, split_id, settled_split_id)
-         VALUES (1, ?, 'active', NULL, NULL)`,
-        this.#selfId
-      );
-    });
+    // Read-only fast path so cold read wakes never take a SQLite write lock.
+    const hasMetaRow =
+      engine.sql
+        .exec('SELECT 1 FROM durability_shard_meta WHERE id = 1 LIMIT 1')
+        .toArray().length > 0;
+
+    if (!hasMetaRow) {
+      engine.transactionSync((sql) => {
+        sql.exec(
+          `INSERT OR IGNORE INTO durability_shard_meta
+             (id, owner_do_id, status, split_id, settled_split_id)
+           VALUES (1, ?, 'active', NULL, NULL)`,
+          this.#selfId
+        );
+      });
+    }
 
     engine.registerAlarmGuard(() => !this.isUnsettledClone());
   }
