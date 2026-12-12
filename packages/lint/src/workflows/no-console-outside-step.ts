@@ -1,11 +1,12 @@
-import type { RuleContext } from '../ast.ts';
-import { registerActiveRule } from '../workflow/active-rules.ts';
+import {
+  isUnshadowedGlobal,
+  memberCallParts,
+  type RuleContext,
+} from '../ast.ts';
 import {
   collectWorkflowRegions,
   createWorkflowCollector,
-  isUnshadowedGlobal,
-  memberCallParts,
-} from '../workflow/context.ts';
+} from './analysis/context.ts';
 
 export const noConsoleOutsideStepRule = {
   meta: {
@@ -22,7 +23,6 @@ export const noConsoleOutsideStepRule = {
     },
   },
   create(context: RuleContext<'consoleOutsideStep'>) {
-    registerActiveRule(context, 'no-console-outside-step');
     const collector = createWorkflowCollector(context);
 
     return {

@@ -323,10 +323,12 @@ const extractBracketedSection = (
 const parseTomlHeader = (
   line: string
 ): { isArrayTable: boolean; section: string } | undefined => {
-  const arraySection = extractBracketedSection(line, '[[', ']]');
+  if (line.startsWith('[[')) {
+    const arraySection = extractBracketedSection(line, '[[', ']]');
 
-  if (arraySection !== undefined) {
-    return { isArrayTable: true, section: arraySection };
+    return arraySection !== undefined
+      ? { isArrayTable: true, section: arraySection }
+      : undefined;
   }
 
   const tableSection = extractBracketedSection(line, '[', ']');

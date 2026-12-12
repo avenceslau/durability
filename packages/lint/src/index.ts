@@ -16,10 +16,10 @@ import {
   type ScopeVariable,
   type TemplateElementValue,
 } from './ast.ts';
+import type { CategoryConfig } from './categories.ts';
 import {
   opinionatedCfCategory,
   opinionatedCfRules,
-  type CategoryConfig,
 } from './opinionated-cf/index.ts';
 import { workflowsCategory, workflowsRules } from './workflows/index.ts';
 

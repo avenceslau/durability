@@ -1,11 +1,11 @@
 import type { AstNode, RuleContext } from '../ast.ts';
-import { isRuleActive, registerActiveRule } from '../workflow/active-rules.ts';
+import { isRuleActive } from '../categories.ts';
 import {
   collectWorkflowRegions,
   createWorkflowCollector,
   isInsideWorkflowStepNameArg,
-} from '../workflow/context.ts';
-import { nondeterministicApiLabel } from '../workflow/nondeterminism.ts';
+} from './analysis/context.ts';
+import { nondeterministicApiLabel } from './analysis/nondeterminism.ts';
 
 export const noNondeterminismOutsideStepRule = {
   meta: {
@@ -22,7 +22,6 @@ export const noNondeterminismOutsideStepRule = {
     },
   },
   create(context: RuleContext<'nondeterministicOutsideStep'>) {
-    registerActiveRule(context, 'no-nondeterminism-outside-step');
     const collector = createWorkflowCollector(context);
     const newExpressions: AstNode[] = [];
 

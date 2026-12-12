@@ -1,5 +1,7 @@
 import {
   declaredVariableByName,
+  isUnshadowedGlobal,
+  memberCallParts,
   nodeValue,
   parameterBindingNode,
   propertyName,
@@ -9,11 +11,9 @@ import {
   type AstNode,
   type ScopeContext,
   type ScopeVariable,
-} from '../ast.ts';
+} from '../../ast.ts';
 import {
   createWorkflowCollector,
-  isUnshadowedGlobal,
-  memberCallParts,
   type WorkflowProgramIndex,
 } from './context.ts';
 
@@ -46,23 +46,16 @@ export type MutationTarget = {
   rootNode: AstNode;
 };
 
-export type MemberChainRoot = {
-  isMemberAccess: boolean;
-  root: AstNode | undefined;
-};
-
 export const rootTargetOfMemberChain = (
   node: AstNode | null | undefined
-): MemberChainRoot => {
+): AstNode | undefined => {
   let current = unwrapNode(node);
-  let isMemberAccess = false;
 
   while (current?.type === 'MemberExpression') {
-    isMemberAccess = true;
     current = unwrapNode(current.object);
   }
 
-  return { isMemberAccess, root: current };
+  return current;
 };
 
 export const isEnvBindingAccess = (
@@ -90,6 +83,36 @@ export const isEnvBindingAccess = (
   return false;
 };
 
+const patternChildNodes = (node: AstNode): (AstNode | null | undefined)[] => {
+  if (node.type === 'AssignmentPattern') {
+    return [node.left];
+  }
+
+  if (node.type === 'RestElement') {
+    return [node.argument];
+  }
+
+  if (node.type === 'ArrayPattern') {
+    return node.elements ?? [];
+  }
+
+  if (node.type === 'ObjectPattern') {
+    const children: (AstNode | undefined)[] = [];
+
+    for (const property of node.properties ?? []) {
+      if (property.type === 'RestElement') {
+        children.push(property.argument);
+      } else if (property.type === 'Property') {
+        children.push(nodeValue(property.value));
+      }
+    }
+
+    return children;
+  }
+
+  return [];
+};
+
 export const collectPatternTargets = (
   pattern: AstNode | null | undefined,
   reportNode: AstNode,
@@ -112,7 +135,7 @@ export const collectPatternTargets = (
   }
 
   if (target.type === 'MemberExpression') {
-    const { root } = rootTargetOfMemberChain(target);
+    const root = rootTargetOfMemberChain(target);
 
     if (root) {
       targets.push({
@@ -125,34 +148,8 @@ export const collectPatternTargets = (
     return;
   }
 
-  if (target.type === 'AssignmentPattern') {
-    collectPatternTargets(target.left, reportNode, targets);
-
-    return;
-  }
-
-  if (target.type === 'RestElement') {
-    collectPatternTargets(target.argument, reportNode, targets);
-
-    return;
-  }
-
-  if (target.type === 'ArrayPattern') {
-    for (const element of target.elements ?? []) {
-      collectPatternTargets(element, reportNode, targets);
-    }
-
-    return;
-  }
-
-  if (target.type === 'ObjectPattern') {
-    for (const property of target.properties ?? []) {
-      if (property.type === 'RestElement') {
-        collectPatternTargets(property.argument, reportNode, targets);
-      } else if (property.type === 'Property') {
-        collectPatternTargets(nodeValue(property.value), reportNode, targets);
-      }
-    }
+  for (const child of patternChildNodes(target)) {
+    collectPatternTargets(child, reportNode, targets);
   }
 };
 
@@ -170,8 +167,7 @@ export const mutationTargetsFromCall = (
     objectStaticMutatingMethods.has(parts.property) &&
     isUnshadowedGlobal(context, parts.object, 'Object')
   ) {
-    const firstArg = unwrapNode(call.arguments?.[0]);
-    const { root } = rootTargetOfMemberChain(firstArg);
+    const root = rootTargetOfMemberChain(call.arguments?.[0]);
 
     return root
       ? [{ isDirectBindingWrite: false, reportNode: call, rootNode: root }]
@@ -185,7 +181,7 @@ export const mutationTargetsFromCall = (
     return [];
   }
 
-  const { root } = rootTargetOfMemberChain(parts.object);
+  const root = rootTargetOfMemberChain(parts.object);
 
   return root
     ? [{ isDirectBindingWrite: false, reportNode: call, rootNode: root }]
@@ -228,38 +224,11 @@ const addPatternBoundVariables = (
     return true;
   }
 
-  if (node.type === 'AssignmentPattern') {
-    return addPatternBoundVariables(context, owner, node.left, target);
-  }
-
-  if (node.type === 'RestElement') {
-    return addPatternBoundVariables(context, owner, node.argument, target);
-  }
-
   let changed = false;
 
-  if (node.type === 'ArrayPattern') {
-    for (const element of node.elements ?? []) {
-      if (addPatternBoundVariables(context, owner, element, target)) {
-        changed = true;
-      }
-    }
-
-    return changed;
-  }
-
-  if (node.type === 'ObjectPattern') {
-    for (const property of node.properties ?? []) {
-      const child =
-        property.type === 'RestElement'
-          ? property.argument
-          : property.type === 'Property'
-            ? nodeValue(property.value)
-            : undefined;
-
-      if (addPatternBoundVariables(context, owner, child, target)) {
-        changed = true;
-      }
+  for (const child of patternChildNodes(node)) {
+    if (addPatternBoundVariables(context, owner, child, target)) {
+      changed = true;
     }
   }
 
@@ -287,15 +256,13 @@ const propagateCallAliases = (
     index < args.length && index < params.length;
     index += 1
   ) {
-    const { root } = rootTargetOfMemberChain(args[index]);
+    const root = rootTargetOfMemberChain(args[index]);
 
     if (root?.type !== 'Identifier') {
       continue;
     }
 
-    const sourceVar = resolveVariable(context, root);
-
-    if (!isSeedOrAlias(sourceVar)) {
+    if (!isSeedOrAlias(resolveVariable(context, root))) {
       continue;
     }
 
@@ -330,19 +297,11 @@ export const collectDerivedAliases = (
         continue;
       }
 
-      const { root } = rootTargetOfMemberChain(declarator.init);
-
-      if (root?.type !== 'Identifier') {
-        continue;
-      }
-
-      const sourceVar = resolveVariable(context, root);
-
-      if (!isSeedOrAlias(sourceVar)) {
-        continue;
-      }
+      const root = rootTargetOfMemberChain(declarator.init);
 
       if (
+        root?.type === 'Identifier' &&
+        isSeedOrAlias(resolveVariable(context, root)) &&
         addPatternBoundVariables(context, declarator, declarator.id, aliases)
       ) {
         changed = true;
@@ -392,7 +351,7 @@ export const createMutationCollector = (context: ScopeContext) => {
     }
 
     for (const deleteExpr of deletes) {
-      const { root } = rootTargetOfMemberChain(deleteExpr.argument);
+      const root = rootTargetOfMemberChain(deleteExpr.argument);
 
       if (root) {
         targets.push({

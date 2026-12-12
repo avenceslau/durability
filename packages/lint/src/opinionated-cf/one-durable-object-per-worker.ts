@@ -213,14 +213,18 @@ const collectDeclaredDoClasses = (
   return { declaredClasses, knownDoClasses };
 };
 
+type FileDoSymbols = {
+  baseClassNames: Set<string>;
+  declaredClasses: Map<string, DeclaredClassInfo>;
+  knownDoClasses: Set<string>;
+};
+
 const addNamedExportedDos = (
   exportedDos: Set<string>,
   source: string,
   resolvedFile: string,
   visited: Set<string>,
-  declaredClasses: Map<string, DeclaredClassInfo>,
-  knownDoClasses: Set<string>,
-  baseClassNames: Set<string>
+  symbols: FileDoSymbols
 ) => {
   for (const [, specifierList = '', relTarget] of source.matchAll(
     /export\s*\{([^}]+)\}(?:\s*from\s*['"](\.\.?\/[^'"]+)['"])?/g
@@ -243,16 +247,16 @@ const addNamedExportedDos = (
     }
 
     for (const spec of specifiers) {
-      const declared = declaredClasses.get(spec.localName);
+      const declared = symbols.declaredClasses.get(spec.localName);
 
       const isDeclaredDo =
         declared !== undefined &&
         !declared.abstract &&
-        knownDoClasses.has(spec.localName);
+        symbols.knownDoClasses.has(spec.localName);
 
       const isReexportedImportedDo =
         !declared &&
-        baseClassNames.has(spec.localName) &&
+        symbols.baseClassNames.has(spec.localName) &&
         spec.localName !== 'DurableObject';
 
       if (isDeclaredDo || isReexportedImportedDo) {
@@ -326,15 +330,11 @@ const exportedDurableObjectsInFile = (
     }
   }
 
-  addNamedExportedDos(
-    exportedDos,
-    source,
-    resolvedFile,
-    visited,
+  addNamedExportedDos(exportedDos, source, resolvedFile, visited, {
+    baseClassNames,
     declaredClasses,
     knownDoClasses,
-    baseClassNames
-  );
+  });
 
   addStarReexportedDos(exportedDos, source, resolvedFile, visited);
 
@@ -352,14 +352,10 @@ const isWorkerEntrypointFile = (
     return canonicalPath(wranglerConfig.mainPath) === filePath;
   }
 
-  const wranglerLocalDoClasses =
-    wranglerConfig?.localDurableObjectClasses ?? new Set<string>();
-
-  const matchesWranglerBindings =
-    wranglerConfig !== undefined &&
-    durableObjectExports.some((item) =>
-      wranglerLocalDoClasses.has(item.exportName)
-    );
+  const matchesWranglerBindings = durableObjectExports.some(
+    (item) =>
+      wranglerConfig?.localDurableObjectClasses.has(item.exportName) === true
+  );
 
   return (
     hasNonDoDefaultExport ||

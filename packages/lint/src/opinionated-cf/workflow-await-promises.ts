@@ -1,9 +1,9 @@
 import { isAncestor, type RuleContext } from '../ast.ts';
-import { isRuleActive, registerActiveRule } from '../workflow/active-rules.ts';
+import { isRuleActive } from '../categories.ts';
 import {
   createPromiseWorkflowCollector,
   findUnawaitedWorkflowPromises,
-} from '../workflow/promise-analysis.ts';
+} from '../workflows/analysis/promise-analysis.ts';
 
 type AwaitMessageId = 'unawaitedPromise' | 'unawaitedForEach';
 
@@ -24,7 +24,6 @@ export const workflowAwaitPromisesRule = {
     },
   },
   create(context: RuleContext<AwaitMessageId>) {
-    registerActiveRule(context, 'workflow-await-promises');
     const collector = createPromiseWorkflowCollector(context);
 
     return {

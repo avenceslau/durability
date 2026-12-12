@@ -1,12 +1,11 @@
 import {
   classMethods,
   declaredVariableByName,
-  enclosingFunction,
   extendsCloudflareClass,
   functionTypes,
-  isAncestor,
+  isNodeInsideFunctions,
+  memberCallParts,
   parameterBindingNode,
-  propertyName,
   referencedFunction,
   resolveVariable,
   typeNameMatches,
@@ -14,7 +13,7 @@ import {
   type AstNode,
   type ScopeContext,
   type ScopeVariable,
-} from '../ast.ts';
+} from '../../ast.ts';
 
 export const workflowStepMethods = new Set([
   'do',
@@ -32,44 +31,6 @@ export type WorkflowProgramIndex = {
 
 const STEP_DO_WITH_OPTIONS_ARG_COUNT = 3;
 const STEP_DO_OPTIONS_CALLBACK_INDEX = 2;
-
-export const isUnshadowedGlobal = (
-  context: ScopeContext,
-  node: AstNode | null | undefined,
-  name: string
-): boolean => {
-  const identifierNode = unwrapNode(node);
-
-  if (identifierNode?.type !== 'Identifier' || identifierNode.name !== name) {
-    return false;
-  }
-
-  const variable = resolveVariable(context, identifierNode);
-
-  return variable === undefined || variable.defs.length === 0;
-};
-
-export const memberCallParts = (
-  node: AstNode | null | undefined
-): { object: AstNode | undefined; property: string } | undefined => {
-  const target = unwrapNode(node);
-
-  if (target?.type !== 'CallExpression') {
-    return undefined;
-  }
-
-  const callee = unwrapNode(target.callee);
-
-  if (callee?.type !== 'MemberExpression' || callee.computed) {
-    return undefined;
-  }
-
-  const property = propertyName(callee.property);
-
-  return property === undefined
-    ? undefined
-    : { object: unwrapNode(callee.object), property };
-};
 
 export const createWorkflowCollector = (context: ScopeContext) => {
   const program: WorkflowProgramIndex = {
@@ -275,6 +236,12 @@ export const workflowStepCallMethod = (
   return receiver && stepVariables.has(receiver) ? parts.property : undefined;
 };
 
+export const stepDoOptionsNode = (call: AstNode): AstNode | undefined => {
+  const args = call.arguments ?? [];
+
+  return args.length >= STEP_DO_WITH_OPTIONS_ARG_COUNT ? args[1] : undefined;
+};
+
 export const stepDoCallbackNode = (
   context: ScopeContext,
   call: AstNode
@@ -294,23 +261,6 @@ export const stepDoCallbackNode = (
   return functionTypes.has(callbackArg.type)
     ? callbackArg
     : referencedFunction(context, callbackArg);
-};
-
-export const isNodeInsideFunctions = (
-  node: AstNode,
-  functions: Set<AstNode>
-): boolean => {
-  let current = enclosingFunction(node);
-
-  while (current) {
-    if (functions.has(current)) {
-      return true;
-    }
-
-    current = enclosingFunction(current);
-  }
-
-  return false;
 };
 
 export const collectStepDoCallbacks = (
@@ -346,10 +296,48 @@ export type WorkflowRegions = {
   workflowFunctions: Set<AstNode>;
 };
 
+const regionsCacheByAst = new WeakMap<AstNode, WorkflowRegions>();
+
+const expandReachableFunctions = (
+  context: ScopeContext,
+  calls: AstNode[],
+  seed: Set<AstNode>,
+  canFollow: (call: AstNode, called: AstNode) => boolean
+): Set<AstNode> => {
+  const reached = new Set<AstNode>(seed);
+  let expanded = true;
+
+  while (expanded) {
+    expanded = false;
+
+    for (const call of calls) {
+      if (!isNodeInsideFunctions(call, reached)) {
+        continue;
+      }
+
+      const called = referencedFunction(context, call.callee);
+
+      if (called && !reached.has(called) && canFollow(call, called)) {
+        reached.add(called);
+        expanded = true;
+      }
+    }
+  }
+
+  return reached;
+};
+
 export const collectWorkflowRegions = (
   context: ScopeContext,
   program: WorkflowProgramIndex
 ): WorkflowRegions => {
+  const programAst = context.sourceCode.ast;
+  const cached = programAst ? regionsCacheByAst.get(programAst) : undefined;
+
+  if (cached) {
+    return cached;
+  }
+
   const stepVariables = collectWorkflowStepVariables(context, program);
   const eventVariables = collectWorkflowEventVariables(context, program);
 
@@ -386,72 +374,49 @@ export const collectWorkflowRegions = (
     }
   }
 
-  const workflowFunctions = new Set<AstNode>(rootWorkflowFunctions);
-  const topLevelWorkflowFunctions = new Set<AstNode>(rootWorkflowFunctions);
-  const stepCallbackReachedFunctions = new Set<AstNode>(stepDoCallbacks);
+  const workflowFunctions = expandReachableFunctions(
+    context,
+    program.calls,
+    rootWorkflowFunctions,
+    () => true
+  );
 
-  let expanded = true;
+  const stepCallbackReachedFunctions = expandReachableFunctions(
+    context,
+    program.calls,
+    stepDoCallbacks,
+    () => true
+  );
 
-  while (expanded) {
-    expanded = false;
+  const topLevelWorkflowFunctions = expandReachableFunctions(
+    context,
+    program.calls,
+    rootWorkflowFunctions,
+    (call, called) =>
+      !isNodeInsideFunctions(call, stepCallbackReachedFunctions) &&
+      !stepDoCallbacks.has(called)
+  );
 
-    for (const call of program.calls) {
-      const called = referencedFunction(context, call.callee);
-
-      if (!called) {
-        continue;
-      }
-
-      if (
-        isNodeInsideFunctions(call, workflowFunctions) &&
-        !workflowFunctions.has(called)
-      ) {
-        workflowFunctions.add(called);
-        expanded = true;
-      }
-
-      const insideStepCallback = isNodeInsideFunctions(
-        call,
-        stepCallbackReachedFunctions
-      );
-
-      if (insideStepCallback && !stepCallbackReachedFunctions.has(called)) {
-        stepCallbackReachedFunctions.add(called);
-        expanded = true;
-      }
-
-      if (
-        !insideStepCallback &&
-        isNodeInsideFunctions(call, topLevelWorkflowFunctions) &&
-        !stepDoCallbacks.has(called) &&
-        !topLevelWorkflowFunctions.has(called)
-      ) {
-        topLevelWorkflowFunctions.add(called);
-        expanded = true;
-      }
-    }
-  }
-
-  const isInsideStepDo = (node: AstNode): boolean =>
-    isNodeInsideFunctions(node, stepCallbackReachedFunctions);
-
-  const isInWorkflow = (node: AstNode): boolean =>
-    isNodeInsideFunctions(node, workflowFunctions);
-
-  const isInTopLevelWorkflow = (node: AstNode): boolean =>
-    isNodeInsideFunctions(node, topLevelWorkflowFunctions) &&
-    !isNodeInsideFunctions(node, stepDoCallbacks);
-
-  return {
+  const regions: WorkflowRegions = {
     eventVariables,
-    isInsideStepDo,
-    isInTopLevelWorkflow,
-    isInWorkflow,
+    isInsideStepDo: (node: AstNode) =>
+      isNodeInsideFunctions(node, stepCallbackReachedFunctions),
+    isInTopLevelWorkflow: (node: AstNode) =>
+      isNodeInsideFunctions(node, topLevelWorkflowFunctions) &&
+      !isNodeInsideFunctions(node, stepDoCallbacks),
+    isInWorkflow: (node: AstNode) =>
+      isNodeInsideFunctions(node, workflowFunctions),
     stepDoCallbacks,
     stepVariables,
     topLevelWorkflowFunctions,
     workflowFunctions,
   };
+
+  if (programAst) {
+    regionsCacheByAst.set(programAst, regions);
+  }
+
+  return regions;
 };
 
 export const isInsideWorkflowStepNameArg = (
@@ -466,9 +431,7 @@ export const isInsideWorkflowStepNameArg = (
 
     if (
       parent.type === 'CallExpression' &&
-      parent.arguments?.[0] !== undefined &&
-      (parent.arguments[0] === current ||
-        isAncestor(parent.arguments[0], node)) &&
+      parent.arguments?.[0] === current &&
       workflowStepCallMethod(context, parent, stepVariables) !== undefined
     ) {
       return true;

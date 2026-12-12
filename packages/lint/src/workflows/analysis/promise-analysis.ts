@@ -3,6 +3,8 @@ import {
   enclosingFunction,
   functionTypes,
   isAncestor,
+  isUnshadowedGlobal,
+  memberCallParts,
   parameterBindingNode,
   propertyName,
   referencedFunction,
@@ -13,15 +15,14 @@ import {
   type AstNode,
   type ScopeContext,
   type ScopeVariable,
-} from '../ast.ts';
-import { isRuleActive } from './active-rules.ts';
+} from '../../ast.ts';
+import { isRuleActive } from '../../categories.ts';
 import {
   collectWorkflowRegions,
   createWorkflowCollector,
-  isUnshadowedGlobal,
-  memberCallParts,
   workflowStepCallMethod,
   type WorkflowProgramIndex,
+  type WorkflowRegions,
 } from './context.ts';
 
 export type PromiseAnalysisMode = 'all' | 'steps-only';
@@ -39,6 +40,35 @@ export type UnawaitedPromiseFindings = {
   promiseNodes: AstNode[];
 };
 
+type DeclaratorBinding = {
+  declarator: AstNode;
+  init: AstNode;
+  variable: ScopeVariable;
+};
+
+type PromiseTrackingState = {
+  forOfElementToCollection: Map<ScopeVariable, ScopeVariable>;
+  promiseArrayVariables: Map<ScopeVariable, AstNode[]>;
+  promiseExecutorCallbacks: Set<ScopeVariable>;
+  promiseVariables: Map<ScopeVariable, AstNode[]>;
+};
+
+type PromisePredicates = {
+  callsTrackedCallback: (
+    node: AstNode,
+    methodName: 'map' | 'forEach',
+    visited?: Set<AstNode>
+  ) => boolean;
+  isTrackedPromiseArrayExpression: (
+    node: AstNode | null | undefined,
+    visited?: Set<AstNode>
+  ) => boolean;
+  isTrackedPromiseExpression: (
+    node: AstNode | null | undefined,
+    visited?: Set<AstNode>
+  ) => boolean;
+};
+
 const promiseCombinatorMethods = new Set(['all', 'allSettled', 'any', 'race']);
 
 const promiseStaticMethods = new Set([
@@ -54,6 +84,11 @@ const promiseStaticMethods = new Set([
 const promiseChainMethods = new Set(['catch', 'finally', 'then']);
 const arrayAppendMethods = new Set(['push', 'unshift']);
 const PROMISE_EXECUTOR_CALLBACK_COUNT = 2;
+
+const findingsCacheByAst = new WeakMap<
+  AstNode,
+  Map<PromiseAnalysisMode, UnawaitedPromiseFindings>
+>();
 
 export const createPromiseWorkflowCollector = (context: ScopeContext) => {
   const base = createWorkflowCollector(context);
@@ -270,16 +305,16 @@ const collectPromiseExecutorCallbacks = (
   return callbacks;
 };
 
-const seedAnnotatedPromiseVariables = (
+const collectWorkflowDeclaratorBindings = (
   context: ScopeContext,
   declarators: AstNode[],
-  isInWorkflow: (node: AstNode) => boolean,
-  promiseVariables: Map<ScopeVariable, AstNode[]>,
-  promiseArrayVariables: Map<ScopeVariable, AstNode[]>
-) => {
+  regions: WorkflowRegions
+): DeclaratorBinding[] => {
+  const bindings: DeclaratorBinding[] = [];
+
   for (const declarator of declarators) {
     if (
-      !isInWorkflow(declarator) ||
+      !regions.isInWorkflow(declarator) ||
       declarator.id?.type !== 'Identifier' ||
       !declarator.init
     ) {
@@ -292,48 +327,55 @@ const seedAnnotatedPromiseVariables = (
       declarator.id.name
     );
 
-    if (!variable) {
+    if (variable) {
+      bindings.push({ declarator, init: declarator.init, variable });
+    }
+  }
+
+  return bindings;
+};
+
+const seedAnnotatedPromiseVariables = (
+  context: ScopeContext,
+  bindings: DeclaratorBinding[],
+  state: PromiseTrackingState
+) => {
+  for (const { declarator, init, variable } of bindings) {
+    const typeAnnotation = declarator.id?.typeAnnotation;
+
+    if (isPromiseTypeAnnotation(context, typeAnnotation)) {
+      appendUniqueNode(state.promiseVariables, variable, init);
+
       continue;
     }
 
-    if (isPromiseTypeAnnotation(context, declarator.id.typeAnnotation)) {
-      appendUniqueNode(promiseVariables, variable, declarator.init);
-
+    if (!isPromiseArrayTypeAnnotation(context, typeAnnotation)) {
       continue;
     }
 
-    if (!isPromiseArrayTypeAnnotation(context, declarator.id.typeAnnotation)) {
-      continue;
-    }
-
-    const init = unwrapNode(declarator.init);
+    const unwrappedInit = unwrapNode(init);
 
     if (
-      init?.type === 'ArrayExpression' &&
-      (init.elements?.length ?? 0) === 0
+      unwrappedInit?.type === 'ArrayExpression' &&
+      (unwrappedInit.elements?.length ?? 0) === 0
     ) {
-      promiseArrayVariables.set(
+      state.promiseArrayVariables.set(
         variable,
-        promiseArrayVariables.get(variable) ?? []
+        state.promiseArrayVariables.get(variable) ?? []
       );
     } else {
-      appendUniqueNode(promiseArrayVariables, variable, declarator.init);
+      appendUniqueNode(state.promiseArrayVariables, variable, init);
     }
   }
 };
 
-export const findUnawaitedWorkflowPromises = (
+const createPromisePredicates = (
   context: ScopeContext,
   collected: CollectedPromiseAst,
-  mode: PromiseAnalysisMode
-): UnawaitedPromiseFindings => {
-  const regions = collectWorkflowRegions(context, collected);
-
-  if (regions.workflowFunctions.size === 0) {
-    return { forEachCalls: [], promiseNodes: [] };
-  }
-
-  const isStepsOnly = mode === 'steps-only';
+  regions: WorkflowRegions,
+  state: PromiseTrackingState,
+  isStepsOnly: boolean
+): PromisePredicates => {
   const shouldSkipNestedSteps = isRuleActive(context, 'no-nested-steps');
 
   const isWorkflowStepCall = (node: AstNode): boolean =>
@@ -344,25 +386,6 @@ export const findUnawaitedWorkflowPromises = (
     shouldSkipNestedSteps &&
     isWorkflowStepCall(node) &&
     regions.isInsideStepDo(node);
-
-  const promiseExecutorCallbacks = collectPromiseExecutorCallbacks(
-    context,
-    collected.newExpressions
-  );
-
-  const promiseVariables = new Map<ScopeVariable, AstNode[]>();
-  const promiseArrayVariables = new Map<ScopeVariable, AstNode[]>();
-  const forOfElementToCollection = new Map<ScopeVariable, ScopeVariable>();
-
-  if (!isStepsOnly) {
-    seedAnnotatedPromiseVariables(
-      context,
-      collected.declarators,
-      regions.isInWorkflow,
-      promiseVariables,
-      promiseArrayVariables
-    );
-  }
 
   const functionReturnsTrackedPromise = (
     fn: AstNode | undefined,
@@ -424,6 +447,66 @@ export const findUnawaitedWorkflowPromises = (
     return functionReturnsTrackedPromise(callbackFn, visited);
   };
 
+  const isTrackedCallExpression = (
+    target: AstNode,
+    visited: Set<AstNode>
+  ): boolean => {
+    if (isWorkflowStepCall(target)) {
+      return !isSkippedNestedStep(target);
+    }
+
+    if (isPromiseMethodCall(context, target, promiseCombinatorMethods)) {
+      return isStepsOnly
+        ? isTrackedPromiseArrayExpression(target.arguments?.[0], visited)
+        : true;
+    }
+
+    if (isMemberMethodCall(target, promiseChainMethods)) {
+      const parts = memberCallParts(target);
+
+      return isStepsOnly
+        ? isTrackedPromiseExpression(parts?.object, visited)
+        : true;
+    }
+
+    if (
+      !isStepsOnly &&
+      (isPromiseMethodCall(context, target, promiseStaticMethods) ||
+        isCryptoSubtleCall(context, target) ||
+        isUnshadowedGlobal(context, target.callee, 'fetch'))
+    ) {
+      return true;
+    }
+
+    const callee = unwrapNode(target.callee);
+
+    if (callee && functionTypes.has(callee.type)) {
+      return functionReturnsTrackedPromise(callee, visited);
+    }
+
+    const called = referencedFunction(context, callee);
+
+    if (called && functionReturnsTrackedPromise(called, visited)) {
+      return true;
+    }
+
+    if (isStepsOnly || callee?.type !== 'Identifier') {
+      return false;
+    }
+
+    const defNode = resolveVariable(context, callee)?.defs[0]?.node;
+
+    const typedId =
+      defNode?.type === 'VariableDeclarator'
+        ? defNode.id
+        : parameterBindingNode(defNode);
+
+    return (
+      typedId !== undefined &&
+      isFunctionReturningPromiseType(context, typedId.typeAnnotation)
+    );
+  };
+
   const isTrackedPromiseExpression = (
     node: AstNode | null | undefined,
     visited = new Set<AstNode>()
@@ -447,69 +530,13 @@ export const findUnawaitedWorkflowPromises = (
     }
 
     if (target.type === 'CallExpression') {
-      if (isWorkflowStepCall(target)) {
-        return !isSkippedNestedStep(target);
-      }
-
-      if (isPromiseMethodCall(context, target, promiseCombinatorMethods)) {
-        return isStepsOnly
-          ? isTrackedPromiseArrayExpression(target.arguments?.[0], visited)
-          : true;
-      }
-
-      if (isMemberMethodCall(target, promiseChainMethods)) {
-        const parts = memberCallParts(target);
-
-        return isStepsOnly
-          ? isTrackedPromiseExpression(parts?.object, visited)
-          : true;
-      }
-
-      if (
-        !isStepsOnly &&
-        (isPromiseMethodCall(context, target, promiseStaticMethods) ||
-          isCryptoSubtleCall(context, target) ||
-          isUnshadowedGlobal(context, target.callee, 'fetch'))
-      ) {
-        return true;
-      }
-
-      const callee = unwrapNode(target.callee);
-
-      if (callee && functionTypes.has(callee.type)) {
-        return functionReturnsTrackedPromise(callee, visited);
-      }
-
-      const called = referencedFunction(context, callee);
-
-      if (called && functionReturnsTrackedPromise(called, visited)) {
-        return true;
-      }
-
-      if (!isStepsOnly && callee?.type === 'Identifier') {
-        const variable = resolveVariable(context, callee);
-        const defNode = variable?.defs[0]?.node;
-
-        const typedId =
-          defNode?.type === 'VariableDeclarator'
-            ? defNode.id
-            : parameterBindingNode(defNode);
-
-        if (
-          typedId &&
-          isFunctionReturningPromiseType(context, typedId.typeAnnotation)
-        ) {
-          return true;
-        }
-      }
-
-      return false;
+      return isTrackedCallExpression(target, visited);
     }
 
     if (target.type === 'Identifier') {
       const variable = resolveVariable(context, target);
 
-      return variable !== undefined && promiseVariables.has(variable);
+      return variable !== undefined && state.promiseVariables.has(variable);
     }
 
     if (target.type === 'ConditionalExpression') {
@@ -564,22 +591,43 @@ export const findUnawaitedWorkflowPromises = (
     if (target.type === 'Identifier') {
       const variable = resolveVariable(context, target);
 
-      return variable !== undefined && promiseArrayVariables.has(variable);
+      return (
+        variable !== undefined && state.promiseArrayVariables.has(variable)
+      );
     }
 
     return false;
   };
 
+  return {
+    callsTrackedCallback,
+    isTrackedPromiseArrayExpression,
+    isTrackedPromiseExpression,
+  };
+};
+
+const propagateTrackedVariables = (
+  context: ScopeContext,
+  collected: CollectedPromiseAst,
+  regions: WorkflowRegions,
+  declaratorBindings: DeclaratorBinding[],
+  state: PromiseTrackingState,
+  predicates: PromisePredicates
+) => {
   const trackAssignedExpression = (
     variable: ScopeVariable,
     assignedNode: AstNode
   ): boolean => {
-    if (isTrackedPromiseExpression(assignedNode)) {
-      return appendUniqueNode(promiseVariables, variable, assignedNode);
+    if (predicates.isTrackedPromiseExpression(assignedNode)) {
+      return appendUniqueNode(state.promiseVariables, variable, assignedNode);
     }
 
-    if (isTrackedPromiseArrayExpression(assignedNode)) {
-      return appendUniqueNode(promiseArrayVariables, variable, assignedNode);
+    if (predicates.isTrackedPromiseArrayExpression(assignedNode)) {
+      return appendUniqueNode(
+        state.promiseArrayVariables,
+        variable,
+        assignedNode
+      );
     }
 
     return false;
@@ -590,22 +638,8 @@ export const findUnawaitedWorkflowPromises = (
   while (trackedChanged) {
     trackedChanged = false;
 
-    for (const declarator of collected.declarators) {
-      if (
-        !regions.isInWorkflow(declarator) ||
-        declarator.id?.type !== 'Identifier' ||
-        !declarator.init
-      ) {
-        continue;
-      }
-
-      const variable = declaredVariableByName(
-        context,
-        declarator,
-        declarator.id.name
-      );
-
-      if (variable && trackAssignedExpression(variable, declarator.init)) {
+    for (const { init, variable } of declaratorBindings) {
+      if (trackAssignedExpression(variable, init)) {
         trackedChanged = true;
       }
     }
@@ -646,13 +680,13 @@ export const findUnawaitedWorkflowPromises = (
 
       const appendsPromise = (call.arguments ?? []).some((argument) =>
         argument.type === 'SpreadElement'
-          ? isTrackedPromiseArrayExpression(argument.argument)
-          : isTrackedPromiseExpression(argument)
+          ? predicates.isTrackedPromiseArrayExpression(argument.argument)
+          : predicates.isTrackedPromiseExpression(argument)
       );
 
       if (
         appendsPromise &&
-        appendUniqueNode(promiseArrayVariables, arrayVariable, call)
+        appendUniqueNode(state.promiseArrayVariables, arrayVariable, call)
       ) {
         trackedChanged = true;
       }
@@ -665,7 +699,7 @@ export const findUnawaitedWorkflowPromises = (
 
       const collectionVar = resolveVariable(context, unwrapNode(loop.right));
 
-      if (!collectionVar || !promiseArrayVariables.has(collectionVar)) {
+      if (!collectionVar || !state.promiseArrayVariables.has(collectionVar)) {
         continue;
       }
 
@@ -683,16 +717,20 @@ export const findUnawaitedWorkflowPromises = (
             ? resolveVariable(context, left)
             : undefined;
 
-      if (elementVar && !forOfElementToCollection.has(elementVar)) {
-        forOfElementToCollection.set(elementVar, collectionVar);
-        appendUniqueNode(promiseVariables, elementVar, loop);
+      if (elementVar && !state.forOfElementToCollection.has(elementVar)) {
+        state.forOfElementToCollection.set(elementVar, collectionVar);
+        appendUniqueNode(state.promiseVariables, elementVar, loop);
         trackedChanged = true;
       }
     }
   }
+};
 
-  const consumedVariables = new Set<ScopeVariable>();
-
+const createConsumptionChecker = (
+  context: ScopeContext,
+  state: PromiseTrackingState,
+  consumedVariables: Set<ScopeVariable>
+) => {
   const isCallArgumentConsumed = (call: AstNode): boolean => {
     if (isPromiseMethodCall(context, call, promiseCombinatorMethods)) {
       return true;
@@ -703,7 +741,7 @@ export const findUnawaitedWorkflowPromises = (
     if (callee?.type === 'Identifier') {
       const calleeVar = resolveVariable(context, callee);
 
-      if (calleeVar && promiseExecutorCallbacks.has(calleeVar)) {
+      if (calleeVar && state.promiseExecutorCallbacks.has(calleeVar)) {
         return true;
       }
     }
@@ -711,7 +749,7 @@ export const findUnawaitedWorkflowPromises = (
     const appendTarget = resolvedArrayAppendTarget(
       context,
       call,
-      promiseArrayVariables
+      state.promiseArrayVariables
     );
 
     if (appendTarget) {
@@ -795,6 +833,14 @@ export const findUnawaitedWorkflowPromises = (
     return false;
   };
 
+  return isExpressionConsumed;
+};
+
+const resolveConsumedVariables = (
+  state: PromiseTrackingState,
+  consumedVariables: Set<ScopeVariable>,
+  isExpressionConsumed: (node: AstNode) => boolean
+) => {
   let consumedChanged = true;
 
   while (consumedChanged) {
@@ -819,7 +865,7 @@ export const findUnawaitedWorkflowPromises = (
         consumedVariables.add(variable);
         consumedChanged = true;
 
-        const parentCollection = forOfElementToCollection.get(variable);
+        const parentCollection = state.forOfElementToCollection.get(variable);
 
         if (parentCollection && !consumedVariables.has(parentCollection)) {
           consumedVariables.add(parentCollection);
@@ -829,15 +875,26 @@ export const findUnawaitedWorkflowPromises = (
       }
     };
 
-    for (const variable of promiseVariables.keys()) {
+    for (const variable of state.promiseVariables.keys()) {
       checkTracked(variable);
     }
 
-    for (const variable of promiseArrayVariables.keys()) {
+    for (const variable of state.promiseArrayVariables.keys()) {
       checkTracked(variable);
     }
   }
+};
 
+const collectFindings = (
+  context: ScopeContext,
+  collected: CollectedPromiseAst,
+  regions: WorkflowRegions,
+  state: PromiseTrackingState,
+  predicates: PromisePredicates,
+  consumedVariables: Set<ScopeVariable>,
+  isExpressionConsumed: (node: AstNode) => boolean,
+  isStepsOnly: boolean
+): UnawaitedPromiseFindings => {
   const reportedSet = new Set<AstNode>();
   const promiseNodes: AstNode[] = [];
   const forEachCalls: AstNode[] = [];
@@ -859,12 +916,9 @@ export const findUnawaitedWorkflowPromises = (
       parent.type === 'VariableDeclarator' ||
       parent.type === 'AssignmentExpression' ||
       parent.type === 'ArrayExpression' ||
-      parent.type === 'SpreadElement'
+      parent.type === 'SpreadElement' ||
+      isChainedPromiseObject(child, parent)
     ) {
-      return true;
-    }
-
-    if (isChainedPromiseObject(child, parent)) {
       return true;
     }
 
@@ -877,8 +931,11 @@ export const findUnawaitedWorkflowPromises = (
 
     return (
       isPromiseMethodCall(context, parent, promiseCombinatorMethods) ||
-      resolvedArrayAppendTarget(context, parent, promiseArrayVariables) !==
-        undefined
+      resolvedArrayAppendTarget(
+        context,
+        parent,
+        state.promiseArrayVariables
+      ) !== undefined
     );
   };
 
@@ -924,8 +981,8 @@ export const findUnawaitedWorkflowPromises = (
     while (ancestor && !functionTypes.has(ancestor.type)) {
       if (
         ancestor.type === 'CallExpression' &&
-        (isTrackedPromiseExpression(ancestor) ||
-          callsTrackedCallback(ancestor, 'map'))
+        (predicates.isTrackedPromiseExpression(ancestor) ||
+          predicates.callsTrackedCallback(ancestor, 'map'))
       ) {
         return;
       }
@@ -941,13 +998,16 @@ export const findUnawaitedWorkflowPromises = (
       continue;
     }
 
-    if (!isStepsOnly && callsTrackedCallback(call, 'forEach')) {
+    if (!isStepsOnly && predicates.callsTrackedCallback(call, 'forEach')) {
       forEachCalls.push(call);
 
       continue;
     }
 
-    if (isTrackedPromiseExpression(call) || callsTrackedCallback(call, 'map')) {
+    if (
+      predicates.isTrackedPromiseExpression(call) ||
+      predicates.callsTrackedCallback(call, 'map')
+    ) {
       checkDirectExpression(call);
     }
   }
@@ -971,7 +1031,8 @@ export const findUnawaitedWorkflowPromises = (
     for (const [variable, sources] of index) {
       if (
         consumedVariables.has(variable) ||
-        (shouldSkipForOfElements && forOfElementToCollection.has(variable))
+        (shouldSkipForOfElements &&
+          state.forOfElementToCollection.has(variable))
       ) {
         continue;
       }
@@ -984,8 +1045,111 @@ export const findUnawaitedWorkflowPromises = (
     }
   };
 
-  collectUnconsumedMap(promiseVariables, true);
-  collectUnconsumedMap(promiseArrayVariables, false);
+  collectUnconsumedMap(state.promiseVariables, true);
+  collectUnconsumedMap(state.promiseArrayVariables, false);
 
   return { forEachCalls, promiseNodes };
+};
+
+export const findUnawaitedWorkflowPromises = (
+  context: ScopeContext,
+  collected: CollectedPromiseAst,
+  mode: PromiseAnalysisMode
+): UnawaitedPromiseFindings => {
+  const programAst = context.sourceCode.ast;
+
+  const cachedByMode = programAst
+    ? findingsCacheByAst.get(programAst)
+    : undefined;
+
+  const cached = cachedByMode?.get(mode);
+
+  if (cached) {
+    return cached;
+  }
+
+  const regions = collectWorkflowRegions(context, collected);
+
+  if (regions.workflowFunctions.size === 0) {
+    const empty: UnawaitedPromiseFindings = {
+      forEachCalls: [],
+      promiseNodes: [],
+    };
+
+    if (programAst) {
+      const map = cachedByMode ?? new Map();
+      map.set(mode, empty);
+      findingsCacheByAst.set(programAst, map);
+    }
+
+    return empty;
+  }
+
+  const isStepsOnly = mode === 'steps-only';
+
+  const state: PromiseTrackingState = {
+    forOfElementToCollection: new Map(),
+    promiseArrayVariables: new Map(),
+    promiseExecutorCallbacks: collectPromiseExecutorCallbacks(
+      context,
+      collected.newExpressions
+    ),
+    promiseVariables: new Map(),
+  };
+
+  const declaratorBindings = collectWorkflowDeclaratorBindings(
+    context,
+    collected.declarators,
+    regions
+  );
+
+  if (!isStepsOnly) {
+    seedAnnotatedPromiseVariables(context, declaratorBindings, state);
+  }
+
+  const predicates = createPromisePredicates(
+    context,
+    collected,
+    regions,
+    state,
+    isStepsOnly
+  );
+
+  propagateTrackedVariables(
+    context,
+    collected,
+    regions,
+    declaratorBindings,
+    state,
+    predicates
+  );
+
+  const consumedVariables = new Set<ScopeVariable>();
+
+  const isExpressionConsumed = createConsumptionChecker(
+    context,
+    state,
+    consumedVariables
+  );
+
+  resolveConsumedVariables(state, consumedVariables, isExpressionConsumed);
+
+  const findings = collectFindings(
+    context,
+    collected,
+    regions,
+    state,
+    predicates,
+    consumedVariables,
+    isExpressionConsumed,
+    isStepsOnly
+  );
+
+  if (programAst) {
+    const map = cachedByMode ?? new Map();
+    map.set(mode, findings);
+    findingsCacheByAst.set(programAst, map);
+  }
+
+  return findings;
 };

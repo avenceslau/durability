@@ -1,11 +1,11 @@
 import { resolveVariable, type RuleContext } from '../ast.ts';
-import { registerActiveRule } from '../workflow/active-rules.ts';
-import { collectWorkflowRegions } from '../workflow/context.ts';
+import { registerActiveRule } from '../categories.ts';
+import { collectWorkflowRegions } from './analysis/context.ts';
 import {
   collectDerivedAliases,
   createMutationCollector,
   targetDisplayName,
-} from '../workflow/mutations.ts';
+} from './analysis/mutations.ts';
 
 export const noWorkflowEventMutationRule = {
   meta: {

@@ -1,10 +1,10 @@
 import type { RuleContext } from '../ast.ts';
-import { registerActiveRule } from '../workflow/active-rules.ts';
+import { registerActiveRule } from '../categories.ts';
 import {
   collectWorkflowRegions,
   createWorkflowCollector,
   workflowStepCallMethod,
-} from '../workflow/context.ts';
+} from './analysis/context.ts';
 
 export const noNestedStepsRule = {
   meta: {

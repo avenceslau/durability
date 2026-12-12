@@ -231,6 +231,61 @@ export const enclosingFunction = (node: AstNode): AstNode | undefined => {
   return current;
 };
 
+export const isNodeInsideFunctions = (
+  node: AstNode,
+  functions: Set<AstNode>
+): boolean => {
+  let current = enclosingFunction(node);
+
+  while (current) {
+    if (functions.has(current)) {
+      return true;
+    }
+
+    current = enclosingFunction(current);
+  }
+
+  return false;
+};
+
+export const isUnshadowedGlobal = (
+  context: ScopeContext,
+  node: AstNode | null | undefined,
+  name: string
+): boolean => {
+  const identifierNode = unwrapNode(node);
+
+  if (identifierNode?.type !== 'Identifier' || identifierNode.name !== name) {
+    return false;
+  }
+
+  const variable = resolveVariable(context, identifierNode);
+
+  return variable === undefined || variable.defs.length === 0;
+};
+
+export const memberCallParts = (
+  node: AstNode | null | undefined
+): { object: AstNode | undefined; property: string } | undefined => {
+  const target = unwrapNode(node);
+
+  if (target?.type !== 'CallExpression') {
+    return undefined;
+  }
+
+  const callee = unwrapNode(target.callee);
+
+  if (callee?.type !== 'MemberExpression' || callee.computed) {
+    return undefined;
+  }
+
+  const property = propertyName(callee.property);
+
+  return property === undefined
+    ? undefined
+    : { object: unwrapNode(callee.object), property };
+};
+
 export const isAncestor = (ancestor: AstNode, node: AstNode): boolean => {
   let current = node.parent;
 

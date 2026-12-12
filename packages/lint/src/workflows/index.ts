@@ -1,4 +1,4 @@
-import type { CategoryConfig } from '../opinionated-cf/index.ts';
+import { buildCategory } from '../categories.ts';
 import { awaitWorkflowStepsRule } from './await-workflow-steps.ts';
 import { deterministicStepNameRule } from './deterministic-step-name.ts';
 import { noConsoleOutsideStepRule } from './no-console-outside-step.ts';
@@ -19,25 +19,6 @@ export const workflowsRules = {
   'no-workflow-event-mutation': noWorkflowEventMutationRule,
 };
 
-const workflowRuleSeverities: Record<
-  keyof typeof workflowsRules,
-  'warn' | 'error'
-> = {
-  'await-workflow-steps': 'error',
-  'deterministic-step-name': 'error',
+export const workflowsCategory = buildCategory(workflowsRules, {
   'no-console-outside-step': 'warn',
-  'no-nested-steps': 'error',
-  'no-nondeterminism-outside-step': 'error',
-  'no-step-outer-mutation': 'error',
-  'no-unsafe-promise-race': 'error',
-  'no-workflow-event-mutation': 'error',
-};
-
-const workflowCategoryEntries: [string, 'warn' | 'error'][] = Object.entries(
-  workflowRuleSeverities
-).map(([ruleName, severity]) => [`durability/${ruleName}`, severity]);
-
-export const workflowsCategory: CategoryConfig = {
-  jsPlugins: [{ name: 'durability', specifier: '@durability/lint' }],
-  rules: Object.fromEntries(workflowCategoryEntries),
-};
+});

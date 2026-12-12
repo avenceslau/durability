@@ -1,11 +1,12 @@
 import {
+  isUnshadowedGlobal,
+  memberCallParts,
   propertyName,
   resolveVariable,
   unwrapNode,
   type AstNode,
   type ScopeContext,
-} from '../ast.ts';
-import { isUnshadowedGlobal, memberCallParts } from './context.ts';
+} from '../../ast.ts';
 
 const cryptoRandomMethods = new Set([
   'getRandomValues',
@@ -28,6 +29,12 @@ const uuidGeneratorExports = new Set([
   'uuidv6',
   'uuidv7',
 ]);
+
+const globalNondeterministicMethods: readonly (readonly [string, string])[] = [
+  ['Date', 'now'],
+  ['Math', 'random'],
+  ['performance', 'now'],
+];
 
 const importedRandomLabel = (
   context: ScopeContext,
@@ -87,14 +94,10 @@ export const nondeterministicApiLabel = (
   }
 
   if (target.type === 'NewExpression') {
-    if (
-      isUnshadowedGlobal(context, target.callee, 'Date') &&
+    return isUnshadowedGlobal(context, target.callee, 'Date') &&
       (target.arguments?.length ?? 0) === 0
-    ) {
-      return 'new Date()';
-    }
-
-    return undefined;
+      ? 'new Date()'
+      : undefined;
   }
 
   if (target.type !== 'CallExpression') {
@@ -117,25 +120,14 @@ export const nondeterministicApiLabel = (
     return undefined;
   }
 
-  if (
-    parts.property === 'now' &&
-    isUnshadowedGlobal(context, parts.object, 'Date')
-  ) {
-    return 'Date.now()';
-  }
+  const matchedGlobalMethod = globalNondeterministicMethods.find(
+    ([globalName, methodName]) =>
+      parts.property === methodName &&
+      isUnshadowedGlobal(context, parts.object, globalName)
+  );
 
-  if (
-    parts.property === 'random' &&
-    isUnshadowedGlobal(context, parts.object, 'Math')
-  ) {
-    return 'Math.random()';
-  }
-
-  if (
-    parts.property === 'now' &&
-    isUnshadowedGlobal(context, parts.object, 'performance')
-  ) {
-    return 'performance.now()';
+  if (matchedGlobalMethod) {
+    return `${matchedGlobalMethod[0]}.${matchedGlobalMethod[1]}()`;
   }
 
   if (

@@ -1,4 +1,5 @@
 import {
+  declaredVariableByName,
   enclosingClass,
   enclosingFunction,
   isAncestor,
@@ -9,14 +10,18 @@ import {
   type ScopeContext,
   type ScopeVariable,
 } from '../ast.ts';
-import { isRuleActive, registerActiveRule } from '../workflow/active-rules.ts';
-import { collectWorkflowRegions } from '../workflow/context.ts';
+import { isRuleActive } from '../categories.ts';
+import {
+  collectWorkflowRegions,
+  type WorkflowProgramIndex,
+} from './analysis/context.ts';
 import {
   collectDerivedAliases,
   createMutationCollector,
   rootTargetOfMemberChain,
   targetDisplayName,
-} from '../workflow/mutations.ts';
+  type MutationTarget,
+} from './analysis/mutations.ts';
 
 const enclosingStepDoCallback = (
   node: AstNode,
@@ -67,7 +72,7 @@ const collectLocalAliasesToOuter = (
       continue;
     }
 
-    const { root } = rootTargetOfMemberChain(declarator.init);
+    const root = rootTargetOfMemberChain(declarator.init);
 
     if (root?.type !== 'Identifier') {
       continue;
@@ -79,9 +84,11 @@ const collectLocalAliasesToOuter = (
       continue;
     }
 
-    const localVar = context.sourceCode
-      .getDeclaredVariables(declarator)
-      .find((variable) => variable.name === declarator.id?.name);
+    const localVar = declaredVariableByName(
+      context,
+      declarator,
+      declarator.id.name
+    );
 
     if (!localVar) {
       continue;
@@ -96,6 +103,124 @@ const collectLocalAliasesToOuter = (
   }
 
   return localAliasesToOuter;
+};
+
+const reportStepOuterMutations = (
+  context: RuleContext<'outerMutation'>,
+  program: WorkflowProgramIndex,
+  targets: MutationTarget[]
+) => {
+  const regions = collectWorkflowRegions(context, program);
+
+  if (regions.stepDoCallbacks.size === 0) {
+    return;
+  }
+
+  const shouldDeferEventMutations = isRuleActive(
+    context,
+    'no-workflow-event-mutation'
+  );
+
+  const eventAliases = shouldDeferEventMutations
+    ? collectDerivedAliases(context, program, regions.eventVariables)
+    : new Set<ScopeVariable>();
+
+  const isDeferredEventVariable = (
+    variable: ScopeVariable,
+    isDirectBindingWrite: boolean
+  ): boolean =>
+    shouldDeferEventMutations &&
+    (regions.eventVariables.has(variable) ||
+      (!isDirectBindingWrite && eventAliases.has(variable)));
+
+  const localAliasesToOuter = collectLocalAliasesToOuter(
+    context,
+    program.declarators,
+    regions.stepDoCallbacks
+  );
+
+  const reportedNodes = new Set<AstNode>();
+
+  for (const target of targets) {
+    if (
+      !regions.isInsideStepDo(target.reportNode) ||
+      reportedNodes.has(target.reportNode)
+    ) {
+      continue;
+    }
+
+    if (target.rootNode.type === 'ThisExpression') {
+      const ownerClass = enclosingClass(target.rootNode);
+
+      if (
+        ownerClass &&
+        program.workflowClasses.has(ownerClass) &&
+        thisIsInstance(target.rootNode)
+      ) {
+        reportedNodes.add(target.reportNode);
+        context.report({
+          node: target.reportNode,
+          messageId: 'outerMutation',
+          data: { name: 'this' },
+        });
+      }
+
+      continue;
+    }
+
+    if (target.rootNode.type !== 'Identifier') {
+      continue;
+    }
+
+    const variable = resolveVariable(context, target.rootNode);
+
+    if (!variable || variable.defs.length === 0) {
+      continue;
+    }
+
+    const stepCallback = enclosingStepDoCallback(
+      target.reportNode,
+      regions.stepDoCallbacks
+    );
+
+    if (stepCallback && isDeclaredInsideCallback(variable, stepCallback)) {
+      const aliasedOuter = localAliasesToOuter.get(stepCallback)?.get(variable);
+
+      if (
+        !target.isDirectBindingWrite &&
+        aliasedOuter &&
+        !isDeferredEventVariable(aliasedOuter, false)
+      ) {
+        reportedNodes.add(target.reportNode);
+        context.report({
+          node: target.reportNode,
+          messageId: 'outerMutation',
+          data: { name: targetDisplayName(target.rootNode) },
+        });
+      }
+
+      continue;
+    }
+
+    if (!stepCallback) {
+      const ownerFn = enclosingFunction(target.reportNode);
+
+      if (ownerFn && isDeclaredInsideCallback(variable, ownerFn)) {
+        continue;
+      }
+    }
+
+    if (isDeferredEventVariable(variable, target.isDirectBindingWrite)) {
+      continue;
+    }
+
+    reportedNodes.add(target.reportNode);
+    context.report({
+      node: target.reportNode,
+      messageId: 'outerMutation',
+      data: { name: targetDisplayName(target.rootNode) },
+    });
+  }
 };
 
 export const noStepOuterMutationRule = {
@@ -113,139 +238,16 @@ export const noStepOuterMutationRule = {
     },
   },
   create(context: RuleContext<'outerMutation'>) {
-    registerActiveRule(context, 'no-step-outer-mutation');
     const collector = createMutationCollector(context);
 
     return {
       ...collector.visitors,
       'Program:exit'() {
-        const regions = collectWorkflowRegions(context, collector.program);
-
-        if (regions.stepDoCallbacks.size === 0) {
-          return;
-        }
-
-        const shouldDeferEventMutations = isRuleActive(
+        reportStepOuterMutations(
           context,
-          'no-workflow-event-mutation'
+          collector.program,
+          collector.collectAllTargets()
         );
-
-        const eventAliases = shouldDeferEventMutations
-          ? collectDerivedAliases(
-              context,
-              collector.program,
-              regions.eventVariables
-            )
-          : new Set<ScopeVariable>();
-
-        const isDeferredEventVariable = (
-          variable: ScopeVariable,
-          isDirectBindingWrite: boolean
-        ): boolean => {
-          if (!shouldDeferEventMutations) {
-            return false;
-          }
-
-          return (
-            regions.eventVariables.has(variable) ||
-            (!isDirectBindingWrite && eventAliases.has(variable))
-          );
-        };
-
-        const localAliasesToOuter = collectLocalAliasesToOuter(
-          context,
-          collector.program.declarators,
-          regions.stepDoCallbacks
-        );
-
-        const reportedNodes = new Set<AstNode>();
-
-        for (const target of collector.collectAllTargets()) {
-          if (
-            !regions.isInsideStepDo(target.reportNode) ||
-            reportedNodes.has(target.reportNode)
-          ) {
-            continue;
-          }
-
-          if (target.rootNode.type === 'ThisExpression') {
-            const ownerClass = enclosingClass(target.rootNode);
-
-            if (
-              ownerClass &&
-              collector.program.workflowClasses.has(ownerClass) &&
-              thisIsInstance(target.rootNode)
-            ) {
-              reportedNodes.add(target.reportNode);
-              context.report({
-                node: target.reportNode,
-                messageId: 'outerMutation',
-                data: { name: 'this' },
-              });
-            }
-
-            continue;
-          }
-
-          if (target.rootNode.type !== 'Identifier') {
-            continue;
-          }
-
-          const variable = resolveVariable(context, target.rootNode);
-
-          if (!variable || variable.defs.length === 0) {
-            continue;
-          }
-
-          const stepCallback = enclosingStepDoCallback(
-            target.reportNode,
-            regions.stepDoCallbacks
-          );
-
-          if (
-            stepCallback &&
-            isDeclaredInsideCallback(variable, stepCallback)
-          ) {
-            const aliasedOuter = localAliasesToOuter
-              .get(stepCallback)
-              ?.get(variable);
-
-            if (
-              !target.isDirectBindingWrite &&
-              aliasedOuter &&
-              !isDeferredEventVariable(aliasedOuter, false)
-            ) {
-              reportedNodes.add(target.reportNode);
-              context.report({
-                node: target.reportNode,
-                messageId: 'outerMutation',
-                data: { name: targetDisplayName(target.rootNode) },
-              });
-            }
-
-            continue;
-          }
-
-          // Inside a standalone helper called from step.do: ignore the helper's own locals.
-          if (!stepCallback) {
-            const ownerFn = enclosingFunction(target.reportNode);
-
-            if (ownerFn && isDeclaredInsideCallback(variable, ownerFn)) {
-              continue;
-            }
-          }
-
-          if (isDeferredEventVariable(variable, target.isDirectBindingWrite)) {
-            continue;
-          }
-
-          reportedNodes.add(target.reportNode);
-          context.report({
-            node: target.reportNode,
-            messageId: 'outerMutation',
-            data: { name: targetDisplayName(target.rootNode) },
-          });
-        }
       },
     };
   },

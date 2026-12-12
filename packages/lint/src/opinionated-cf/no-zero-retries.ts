@@ -11,12 +11,11 @@ import {
 import {
   collectWorkflowStepVariables,
   createWorkflowCollector,
+  stepDoOptionsNode,
   workflowStepCallMethod,
-} from '../workflow/context.ts';
+} from '../workflows/analysis/context.ts';
 
 type ZeroRetriesMessageId = 'zeroRetries';
-
-const STEP_DO_WITH_OPTIONS_ARG_COUNT = 3;
 
 const extractObjectProperties = (
   context: ScopeContext,
@@ -65,6 +64,18 @@ const extractObjectProperties = (
   return properties;
 };
 
+const resolvedObjectProperty = (
+  context: ScopeContext,
+  candidateNode: AstNode | undefined,
+  key: string
+): AstNode | undefined => {
+  const objectNode = resolveLocalValue(context, candidateNode);
+
+  return objectNode?.type === 'ObjectExpression'
+    ? extractObjectProperties(context, objectNode).get(key)
+    : undefined;
+};
+
 const staticNumberValue = (node: AstNode | undefined): number | undefined => {
   if (!node) {
     return undefined;
@@ -94,35 +105,13 @@ const checkStepDoRetries = (
   context: RuleContext<ZeroRetriesMessageId>,
   call: AstNode
 ) => {
-  const args = call.arguments ?? [];
-
-  if (args.length < STEP_DO_WITH_OPTIONS_ARG_COUNT) {
-    return;
-  }
-
-  const optionsNode = resolveLocalValue(context, args[1]);
-
-  if (optionsNode?.type !== 'ObjectExpression') {
-    return;
-  }
-
-  const retriesProperty = extractObjectProperties(context, optionsNode).get(
+  const retriesProperty = resolvedObjectProperty(
+    context,
+    stepDoOptionsNode(call),
     'retries'
   );
 
-  if (!retriesProperty) {
-    return;
-  }
-
-  const retriesObject = resolveLocalValue(context, retriesProperty);
-
-  if (retriesObject?.type !== 'ObjectExpression') {
-    return;
-  }
-
-  const limitNode = extractObjectProperties(context, retriesObject).get(
-    'limit'
-  );
+  const limitNode = resolvedObjectProperty(context, retriesProperty, 'limit');
 
   if (!limitNode) {
     return;
@@ -130,7 +119,7 @@ const checkStepDoRetries = (
 
   const numericLimit = staticNumberValue(resolveLocalValue(context, limitNode));
 
-  if (numericLimit !== undefined && numericLimit === 0) {
+  if (numericLimit === 0) {
     context.report({
       node: limitNode,
       messageId: 'zeroRetries',

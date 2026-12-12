@@ -1,9 +1,9 @@
 import type { RuleContext } from '../ast.ts';
-import { registerActiveRule } from '../workflow/active-rules.ts';
+import { registerActiveRule } from '../categories.ts';
 import {
   createPromiseWorkflowCollector,
   findUnawaitedWorkflowPromises,
-} from '../workflow/promise-analysis.ts';
+} from './analysis/promise-analysis.ts';
 
 export const awaitWorkflowStepsRule = {
   meta: {

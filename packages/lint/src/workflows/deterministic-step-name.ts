@@ -7,165 +7,115 @@ import {
   type ScopeContext,
   type ScopeVariable,
 } from '../ast.ts';
-import { registerActiveRule } from '../workflow/active-rules.ts';
+import { registerActiveRule } from '../categories.ts';
 import {
   collectWorkflowRegions,
   createWorkflowCollector,
   workflowStepCallMethod,
-} from '../workflow/context.ts';
-import { nondeterministicApiLabel } from '../workflow/nondeterminism.ts';
+} from './analysis/context.ts';
+import { nondeterministicApiLabel } from './analysis/nondeterminism.ts';
 
-const findFirstNondeterminism = (
+const createNondeterminismFinder = (
   context: ScopeContext,
-  nodes: (AstNode | null | undefined)[],
   nondeterministicVars: Map<ScopeVariable, string>,
-  stepVariables: Set<ScopeVariable>,
-  visited: Set<AstNode>
-): string | undefined => {
-  for (const node of nodes) {
-    const found = findNondeterminismInExpression(
-      context,
-      node,
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
+  stepVariables: Set<ScopeVariable>
+) => {
+  const firstOf = (
+    nodes: (AstNode | null | undefined)[],
+    visited: Set<AstNode>
+  ): string | undefined => {
+    for (const node of nodes) {
+      const found = find(node, visited);
 
-    if (found) {
-      return found;
+      if (found) {
+        return found;
+      }
     }
-  }
 
-  return undefined;
-};
-
-const findNondeterminismInExpression = (
-  context: ScopeContext,
-  node: AstNode | null | undefined,
-  nondeterministicVars: Map<ScopeVariable, string>,
-  stepVariables: Set<ScopeVariable>,
-  visited = new Set<AstNode>()
-): string | undefined => {
-  const target = unwrapNode(node);
-
-  if (!target || visited.has(target)) {
     return undefined;
-  }
+  };
 
-  visited.add(target);
+  const find = (
+    node: AstNode | null | undefined,
+    visited = new Set<AstNode>()
+  ): string | undefined => {
+    const target = unwrapNode(node);
 
-  // An awaited or returned workflow step produces a memoized value, not raw nondeterminism.
-  if (
-    target.type === 'CallExpression' &&
-    workflowStepCallMethod(context, target, stepVariables) !== undefined
-  ) {
+    if (!target || visited.has(target)) {
+      return undefined;
+    }
+
+    visited.add(target);
+
+    // An awaited or returned workflow step produces a memoized value, not raw nondeterminism.
+    if (
+      target.type === 'CallExpression' &&
+      workflowStepCallMethod(context, target, stepVariables) !== undefined
+    ) {
+      return undefined;
+    }
+
+    const directApi = nondeterministicApiLabel(context, target);
+
+    if (directApi) {
+      return directApi;
+    }
+
+    if (target.type === 'Identifier') {
+      const variable = resolveVariable(context, target);
+
+      return variable ? nondeterministicVars.get(variable) : undefined;
+    }
+
+    if (target.type === 'TemplateLiteral') {
+      return firstOf(target.expressions ?? [], visited);
+    }
+
+    if (target.type === 'TaggedTemplateExpression') {
+      return find(target.quasi, visited);
+    }
+
+    if (
+      target.type === 'BinaryExpression' ||
+      target.type === 'LogicalExpression'
+    ) {
+      return firstOf([target.left, target.right], visited);
+    }
+
+    if (target.type === 'ConditionalExpression') {
+      const consequent = Array.isArray(target.consequent)
+        ? undefined
+        : target.consequent;
+
+      return firstOf([target.test, consequent, target.alternate], visited);
+    }
+
+    if (
+      target.type === 'UnaryExpression' ||
+      target.type === 'AwaitExpression'
+    ) {
+      return find(target.argument, visited);
+    }
+
+    if (target.type === 'MemberExpression') {
+      return firstOf(
+        target.computed ? [target.object, target.property] : [target.object],
+        visited
+      );
+    }
+
+    if (target.type === 'CallExpression' || target.type === 'NewExpression') {
+      return firstOf([target.callee, ...(target.arguments ?? [])], visited);
+    }
+
+    if (target.type === 'ArrayExpression') {
+      return firstOf(target.elements ?? [], visited);
+    }
+
     return undefined;
-  }
+  };
 
-  const directApi = nondeterministicApiLabel(context, target);
-
-  if (directApi) {
-    return directApi;
-  }
-
-  if (target.type === 'Identifier') {
-    const variable = resolveVariable(context, target);
-
-    return variable ? nondeterministicVars.get(variable) : undefined;
-  }
-
-  if (target.type === 'TemplateLiteral') {
-    return findFirstNondeterminism(
-      context,
-      target.expressions ?? [],
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (target.type === 'TaggedTemplateExpression') {
-    return findNondeterminismInExpression(
-      context,
-      target.quasi,
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (
-    target.type === 'BinaryExpression' ||
-    target.type === 'LogicalExpression'
-  ) {
-    return findFirstNondeterminism(
-      context,
-      [target.left, target.right],
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (target.type === 'ConditionalExpression') {
-    const consequent = Array.isArray(target.consequent)
-      ? undefined
-      : target.consequent;
-
-    return findFirstNondeterminism(
-      context,
-      [target.test, consequent, target.alternate],
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (target.type === 'UnaryExpression' || target.type === 'AwaitExpression') {
-    return findNondeterminismInExpression(
-      context,
-      target.argument,
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (target.type === 'MemberExpression') {
-    const children = target.computed
-      ? [target.object, target.property]
-      : [target.object];
-
-    return findFirstNondeterminism(
-      context,
-      children,
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (target.type === 'CallExpression' || target.type === 'NewExpression') {
-    return findFirstNondeterminism(
-      context,
-      [target.callee, ...(target.arguments ?? [])],
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  if (target.type === 'ArrayExpression') {
-    return findFirstNondeterminism(
-      context,
-      target.elements ?? [],
-      nondeterministicVars,
-      stepVariables,
-      visited
-    );
-  }
-
-  return undefined;
+  return find;
 };
 
 export const deterministicStepNameRule = {
@@ -200,6 +150,32 @@ export const deterministicStepNameRule = {
         }
 
         const nondeterministicVars = new Map<ScopeVariable, string>();
+
+        const findNondeterminism = createNondeterminismFinder(
+          context,
+          nondeterministicVars,
+          regions.stepVariables
+        );
+
+        const recordIfNondeterministic = (
+          variable: ScopeVariable | undefined,
+          sourceExpr: AstNode | undefined
+        ): boolean => {
+          if (!variable || !sourceExpr || nondeterministicVars.has(variable)) {
+            return false;
+          }
+
+          const foundApi = findNondeterminism(sourceExpr);
+
+          if (!foundApi) {
+            return false;
+          }
+
+          nondeterministicVars.set(variable, foundApi);
+
+          return true;
+        };
+
         let changed = true;
 
         while (changed) {
@@ -208,8 +184,7 @@ export const deterministicStepNameRule = {
           for (const declarator of collector.program.declarators) {
             if (
               !regions.isInTopLevelWorkflow(declarator) ||
-              declarator.id?.type !== 'Identifier' ||
-              !declarator.init
+              declarator.id?.type !== 'Identifier'
             ) {
               continue;
             }
@@ -220,19 +195,7 @@ export const deterministicStepNameRule = {
               declarator.id.name
             );
 
-            if (!variable || nondeterministicVars.has(variable)) {
-              continue;
-            }
-
-            const foundApi = findNondeterminismInExpression(
-              context,
-              declarator.init,
-              nondeterministicVars,
-              regions.stepVariables
-            );
-
-            if (foundApi) {
-              nondeterministicVars.set(variable, foundApi);
+            if (recordIfNondeterministic(variable, declarator.init)) {
               changed = true;
             }
           }
@@ -240,27 +203,14 @@ export const deterministicStepNameRule = {
           for (const assignment of assignments) {
             if (
               !regions.isInTopLevelWorkflow(assignment) ||
-              assignment.left?.type !== 'Identifier' ||
-              !assignment.right
+              assignment.left?.type !== 'Identifier'
             ) {
               continue;
             }
 
             const variable = resolveVariable(context, assignment.left);
 
-            if (!variable || nondeterministicVars.has(variable)) {
-              continue;
-            }
-
-            const foundApi = findNondeterminismInExpression(
-              context,
-              assignment.right,
-              nondeterministicVars,
-              regions.stepVariables
-            );
-
-            if (foundApi) {
-              nondeterministicVars.set(variable, foundApi);
+            if (recordIfNondeterministic(variable, assignment.right)) {
               changed = true;
             }
           }
@@ -279,12 +229,7 @@ export const deterministicStepNameRule = {
             continue;
           }
 
-          const foundApi = findNondeterminismInExpression(
-            context,
-            nameArg,
-            nondeterministicVars,
-            regions.stepVariables
-          );
+          const foundApi = findNondeterminism(nameArg);
 
           if (foundApi) {
             context.report({

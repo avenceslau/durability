@@ -1,11 +1,12 @@
-import type { RuleContext } from '../ast.ts';
-import { registerActiveRule } from '../workflow/active-rules.ts';
+import {
+  isUnshadowedGlobal,
+  memberCallParts,
+  type RuleContext,
+} from '../ast.ts';
 import {
   collectWorkflowRegions,
   createWorkflowCollector,
-  isUnshadowedGlobal,
-  memberCallParts,
-} from '../workflow/context.ts';
+} from './analysis/context.ts';
 
 const unsafeRaceMethods = new Set(['any', 'race']);
 
@@ -24,7 +25,6 @@ export const noUnsafePromiseRaceRule = {
     },
   },
   create(context: RuleContext<'unsafePromiseRace'>) {
-    registerActiveRule(context, 'no-unsafe-promise-race');
     const collector = createWorkflowCollector(context);
 
     return {
