@@ -155,6 +155,9 @@ describe('alarm channels', () => {
     await library.check.cancel();
     expect(
       DurabilityAlarms.migrate(context, beforeChannels).rolledBack
-    ).toEqual(['durability_0016_alarms_channel']);
+    ).toEqual([
+      'durability_0028_alarms_partial_pending_index',
+      'durability_0016_alarms_channel',
+    ]);
   });
 });

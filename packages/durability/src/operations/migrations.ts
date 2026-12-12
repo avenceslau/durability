@@ -149,4 +149,21 @@ export const durabilityOperationMigrations = [
       ON durability_calls (created_at);
     `,
   },
+  {
+    name: 'durability_0027_calls_partial_pending_index',
+    up: `
+      DROP INDEX IF EXISTS durability_calls_pending_idx;
+      DROP INDEX IF EXISTS durability_calls_channel_pending_idx;
+      CREATE INDEX durability_calls_pending_idx
+      ON durability_calls (next_attempt_at, channel, id)
+      WHERE status = 'pending';
+    `,
+    down: `
+      DROP INDEX IF EXISTS durability_calls_pending_idx;
+      CREATE INDEX durability_calls_pending_idx
+      ON durability_calls (status, next_attempt_at);
+      CREATE INDEX durability_calls_channel_pending_idx
+      ON durability_calls (channel, status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;

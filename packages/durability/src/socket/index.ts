@@ -547,25 +547,31 @@ class DurabilitySocketCore<
     const sql = this.#storage.sql;
 
     // Trimming keeps the newest event of a channel, so its maximum never goes back.
-    const { seq } = sql
-      .exec<{ seq: number }>(
-        `INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)
-         SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
-         FROM durability_socket_events WHERE channel = ?
-         RETURNING seq`,
-        this.#channel,
-        name,
-        serialized,
-        Date.now(),
-        this.#channel
-      )
-      .one();
+    const seq = this.#storage.transactionSync(() => {
+      const { seq: nextSeq } = sql
+        .exec<{ seq: number }>(
+          `INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)
+           SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
+           FROM durability_socket_events WHERE channel = ?
+           RETURNING seq`,
+          this.#channel,
+          name,
+          serialized,
+          Date.now(),
+          this.#channel
+        )
+        .one();
 
-    sql.exec(
-      'DELETE FROM durability_socket_events WHERE channel = ? AND seq <= ?',
-      this.#channel,
-      seq - this.#retention
-    );
+      if (nextSeq > this.#retention) {
+        sql.exec(
+          'DELETE FROM durability_socket_events WHERE channel = ? AND seq <= ?',
+          this.#channel,
+          nextSeq - this.#retention
+        );
+      }
+
+      return nextSeq;
+    });
 
     const frame: SocketServerFrame = {
       v: socketProtocolVersion,

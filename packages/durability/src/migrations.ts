@@ -180,56 +180,80 @@ const revertFutureMigrations = (
   return future.map(({ name }) => name);
 };
 
-const currentRowSchema = v.object({
+const snapshotRowSchema = v.object({
+  capability: v.nullable(v.string()),
   name: v.string(),
   down: v.nullable(v.string()),
 });
 
+export type MigrationSnapshot = Map<string, Map<string, string | null>>;
+
+let migrationRevision = 0;
+
+/** Monotonic counter bumped whenever any migration mutates a history table. */
+export const currentMigrationRevision = (): number => migrationRevision;
+
 /**
- * Whether a capability's history already lists exactly these migrations with
- * these `down` scripts, so construction can skip {@link migrateCapability}. Every Durable
- * Object wake constructs its helpers, and each statement there is one more way
- * for the wake to fail, so the common case costs one read.
+ * Reads every capability's migration history in a single query so constructing
+ * multiple helpers on one Durable Object checks the schema once instead of
+ * scanning `durability_migrations` once per helper.
  */
-export const isSchemaCurrent = (
-  sql: SqlStorage,
-  capability: MigrationCapability,
-  migrations: DurableMigrations
-): boolean => {
-  let rows: v.InferOutput<typeof currentRowSchema>[];
+export const readMigrationSnapshot = (
+  sql: SqlStorage
+): MigrationSnapshot | undefined => {
+  let rows: v.InferOutput<typeof snapshotRowSchema>[];
 
   try {
     rows = v.parse(
-      v.array(currentRowSchema),
+      v.array(snapshotRowSchema),
       sql
-        .exec(
-          `SELECT name, down FROM ${migrationTableName} WHERE capability = ?`,
-          capability
-        )
+        .exec(`SELECT capability, name, down FROM ${migrationTableName}`)
         .toArray()
     );
   } catch {
-    // A first construction has no history table, and an older one lacks the
-    // capability column; migrateCapability() creates both, and retries any other failure.
+    return undefined;
+  }
+
+  const snapshot: MigrationSnapshot = new Map();
+
+  for (const row of rows) {
+    if (row.capability === null) {
+      continue;
+    }
+
+    let entries = snapshot.get(row.capability);
+
+    if (entries === undefined) {
+      entries = new Map();
+      snapshot.set(row.capability, entries);
+    }
+
+    entries.set(row.name, row.down);
+  }
+
+  return snapshot;
+};
+
+/** Whether a cached snapshot already matches every migration and `down` script. */
+export const isSnapshotCurrent = (
+  snapshot: MigrationSnapshot | undefined,
+  capability: MigrationCapability,
+  migrations: DurableMigrations
+): boolean => {
+  const entries = snapshot?.get(capability);
+
+  if (entries === undefined || entries.size !== migrations.length) {
     return false;
   }
 
-  const known = new Map(migrations.map(({ name, down }) => [name, down]));
-
-  return (
-    rows.length === known.size &&
-    rows.every((row) => known.get(row.name) === row.down)
-  );
+  return migrations.every(({ name, down }) => entries.get(name) === down);
 };
 
-const migrateScope = (
-  storage: MigrationStorage,
+const resolveTargetIndex = (
   scope: HistoryScope,
   migrations: DurableMigrations,
   target: string | null | undefined
-): DurabilityMigrationResult => {
-  storage = traceStorage(storage);
-
+): number => {
   const resolvedTarget =
     target === undefined
       ? (migrations[migrations.length - 1]?.name ?? null)
@@ -246,9 +270,56 @@ const migrateScope = (
     );
   }
 
+  return targetIndex;
+};
+
+const isScopeCurrent = (
+  sql: SqlStorage,
+  scope: HistoryScope,
+  migrations: DurableMigrations,
+  targetIndex: number
+): boolean => {
+  if (targetIndex < 0) {
+    return false;
+  }
+
+  let rows: v.InferOutput<typeof snapshotRowSchema>[];
+
+  try {
+    rows = v.parse(
+      v.array(snapshotRowSchema),
+      sql.exec(`SELECT capability, name, down FROM ${scope.table}`).toArray()
+    );
+  } catch {
+    return false;
+  }
+
+  const expected = new Map(
+    migrations.slice(0, targetIndex + 1).map(({ name, down }) => [name, down])
+  );
+
+  return (
+    rows.length === expected.size &&
+    rows.every(
+      (row) =>
+        row.capability === scope.capability &&
+        expected.get(row.name) === row.down
+    )
+  );
+};
+
+const migrateScope = (
+  storage: MigrationStorage,
+  scope: HistoryScope,
+  migrations: DurableMigrations,
+  target: string | null | undefined
+): DurabilityMigrationResult => {
+  storage = traceStorage(storage);
+  const targetIndex = resolveTargetIndex(scope, migrations, target);
+
   // Every step shares one transaction so a failure anywhere, including after
   // future migrations were reverted, leaves the schema and history as they were.
-  return storage.transactionSync(() => {
+  const result = storage.transactionSync(() => {
     ensureHistoryTable(storage.sql, scope.table);
 
     if (scope.table === migrationTableName) {
@@ -326,6 +397,10 @@ const migrateScope = (
       rolledBack: [...rolledBack, ...toRevert.map(({ name }) => name)],
     };
   });
+
+  migrationRevision += 1;
+
+  return result;
 };
 
 /**
@@ -402,14 +477,18 @@ export const migrate = (
     throw new Error(`Invalid schema migration table "${table}"`);
   }
 
-  return migrateScope(
-    storage,
-    {
-      table,
-      capability: 'schema',
-      label: `"${table}"`,
-    },
-    migrations,
-    options.target
-  );
+  const scope: HistoryScope = {
+    table,
+    capability: 'schema',
+    label: `"${table}"`,
+  };
+
+  const targetIndex = resolveTargetIndex(scope, migrations, options.target);
+  const traced = traceStorage(storage);
+
+  if (isScopeCurrent(traced.sql, scope, migrations, targetIndex)) {
+    return { applied: [], rolledBack: [] };
+  }
+
+  return migrateScope(storage, scope, migrations, options.target);
 };

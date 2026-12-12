@@ -19,9 +19,12 @@ import {
   type LifecycleEntity,
 } from '../lifecycle.js';
 import {
-  isSchemaCurrent,
+  currentMigrationRevision,
+  isSnapshotCurrent,
   migrateCapability,
+  readMigrationSnapshot,
   type MigrationCapability,
+  type MigrationSnapshot,
 } from '../migrations.js';
 import { assertPositiveInteger, type AttemptPolicy } from '../policy.js';
 import { isFunction, isNonEmptyString } from '../predicates.js';
@@ -308,6 +311,8 @@ export class Engine {
   private readonly claimedChannels = new Map<string, Set<string>>();
   private readonly reportedMissingChannels = new Set<string>();
   private readonly migrated = new Set<MigrationCapability>();
+  private migrationSnapshot: MigrationSnapshot | undefined;
+  private migrationSnapshotRevision = -1;
   private availablePermits = defaultAlarmConcurrency;
   private readonly permitWaiters: Array<(release: () => void) => void> = [];
   private alarmRefresh: Promise<void> | undefined;
@@ -489,11 +494,13 @@ export class Engine {
           }
 
           const now = Date.now();
+          const target = Math.max(nextAt, now + this.alarmMinDelayMs);
 
           if (
             !this.liveTimers &&
-            nextAt >= now + this.alarmMinDelayMs &&
-            currentAlarm === nextAt
+            currentAlarm !== null &&
+            currentAlarm >= nextAt &&
+            currentAlarm <= target
           ) {
             return undefined;
           }
@@ -636,8 +643,19 @@ export class Engine {
       return;
     }
 
-    if (!isSchemaCurrent(this.sql, capability, migrations)) {
+    const revision = currentMigrationRevision();
+
+    if (
+      this.migrationSnapshot === undefined ||
+      this.migrationSnapshotRevision !== revision
+    ) {
+      this.migrationSnapshot = readMigrationSnapshot(this.sql);
+      this.migrationSnapshotRevision = revision;
+    }
+
+    if (!isSnapshotCurrent(this.migrationSnapshot, capability, migrations)) {
       migrateCapability(this.storage, capability, migrations, undefined);
+      this.migrationSnapshot = undefined;
     }
 
     this.migrated.add(capability);
@@ -1227,6 +1245,7 @@ export class Engine {
     this.trackActive(spec.table.name, activeKey(spec.table.channel, key));
 
     let releasePermit = eagerPermit;
+    let needsAlarmReconcile = false;
 
     const execution = (async (): Promise<void> => {
       releasePermit ??= await this.acquirePermit();
@@ -1293,6 +1312,8 @@ export class Engine {
           return completedAt;
         });
 
+        needsAlarmReconcile = timestamp !== undefined;
+
         if (timestamp !== undefined) {
           this.notify(spec.table, key, row);
 
@@ -1330,17 +1351,32 @@ export class Engine {
       }
 
       this.releaseActive(spec.table.name, activeKey(spec.table.channel, key));
+
       // Re-arm the in-memory timer now that this key is eligible again, so work
       // the timer skipped while it executed is picked up at its exact time.
-      // Best effort: if this alarm write is lost, the next alarm reconciles it.
-      // oxlint-disable-next-line durability/no-deferred-storage-writes
-      void this.scheduleNextAlarm().catch((error) =>
-        reportFailure(
-          'durability.scheduler.refresh_failed',
-          { table: spec.table.name, key },
-          error
-        )
-      );
+      // Failure paths already reconciled the physical alarm in their settlement
+      // transaction, and an active alarm pass reconciles once when it finishes.
+      if (needsAlarmReconcile && this.activeAlarms === 0) {
+        // Best effort: if this alarm write is lost, the next alarm reconciles it.
+        // oxlint-disable-next-line durability/no-deferred-storage-writes
+        void this.scheduleNextAlarm().catch((error) =>
+          reportFailure(
+            'durability.scheduler.refresh_failed',
+            { table: spec.table.name, key },
+            error
+          )
+        );
+      } else {
+        try {
+          this.refreshEarlyAlarm();
+        } catch (error) {
+          reportFailure(
+            'durability.scheduler.refresh_failed',
+            { table: spec.table.name, key },
+            error
+          );
+        }
+      }
     });
 
     return execution;

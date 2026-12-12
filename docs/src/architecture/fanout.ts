@@ -72,7 +72,7 @@ const deliver = sourceExcerpt(
   'deliver',
   'Call the target outside the transaction',
   '  async #deliver(',
-  '      await this.#retry(state.claim, policy, undefined, failure, startedAt);\n    }\n  }'
+  '      await this.#retryBatch(toRetry, policy, failure, startedAt);\n    }\n  }'
 );
 
 const remove = sourceExcerpt(
@@ -424,7 +424,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             deliver,
             'await this.#deadline(async () => {',
-            'await message.ack();'
+            'this.#ackUnsettled(stored, startedAt);'
           ),
           durable:
             'The delivery rows stay pending while the requests are in flight.',

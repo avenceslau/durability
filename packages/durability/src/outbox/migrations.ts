@@ -42,4 +42,24 @@ export const durabilityOutboxMigrations = [
       DROP TABLE IF EXISTS durability_outbox_seq;
     `,
   },
+  {
+    name: 'durability_0030_outbox_compact_indexes',
+    up: `
+      DROP INDEX IF EXISTS durability_outbox_due_idx;
+      DROP INDEX IF EXISTS durability_outbox_pending_idx;
+      DROP INDEX IF EXISTS durability_outbox_created_idx;
+      CREATE INDEX durability_outbox_pending_idx
+      ON durability_outbox (next_attempt_at, version, channel, id)
+      WHERE status = 'pending';
+    `,
+    down: `
+      DROP INDEX IF EXISTS durability_outbox_pending_idx;
+      CREATE INDEX durability_outbox_due_idx
+      ON durability_outbox (channel, status, next_attempt_at, version);
+      CREATE INDEX durability_outbox_pending_idx
+      ON durability_outbox (status, next_attempt_at);
+      CREATE INDEX durability_outbox_created_idx
+      ON durability_outbox (created_at);
+    `,
+  },
 ] satisfies DurableMigrations;

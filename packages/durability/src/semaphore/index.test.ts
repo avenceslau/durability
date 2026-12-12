@@ -1143,6 +1143,7 @@ describe('semaphore schema upgrades', () => {
         'durability_0010_add_semaphore_queue_leases',
         'durability_0011_renew_semaphore_queue_leases',
         'durability_0021_semaphore_queue_channels',
+        'durability_0032_semaphore_queue_partial_grant_idx',
       ],
     });
     expect(

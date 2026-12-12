@@ -1290,3 +1290,40 @@ describe('RetryAfterError in operations', () => {
     expect(new RetryAfterError('x', 0).retryAfterMs).toBe(0);
   });
 });
+
+describe('alarm reconciliation batching', () => {
+  it('reconciles the physical alarm once at the end of an alarm batch', async () => {
+    const storage = new FakeStorage();
+
+    const durability = new Durability({
+      context: { storage },
+      handlers: { work: async () => 'ok' },
+    });
+
+    for (let index = 0; index < 5; index += 1) {
+      storage.sql.exec(
+        `INSERT INTO durability_calls
+           (channel, id, operation, payload, status, attempt,
+            next_attempt_at, created_at, generation_id)
+         VALUES ('default', ?, 'work', '{"kind":"value","value":null}',
+                 'pending', 0, 0, 0, ?)`,
+        `job:${index}`,
+        `gen:${index}`
+      );
+    }
+
+    const transactions = vi.spyOn(storage, 'transaction');
+    await durability.alarm();
+
+    for (let index = 0; index < 5; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await expect(durability.work.getResult(`job:${index}`)).resolves.toEqual({
+        status: 'completed',
+        result: 'ok',
+      });
+    }
+
+    expect(transactions).toHaveBeenCalledTimes(1);
+    expect(storage.alarmAt).toBeNull();
+  });
+});

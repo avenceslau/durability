@@ -219,6 +219,18 @@ export const durabilityLogMigrations = [
       DROP TABLE IF EXISTS durability_log_pending_flushes;
     `,
   },
+  {
+    // Retention trims in offset order and checks appended_at in memory, so
+    // this index is never queried.
+    name: 'durability_0031_drop_unused_log_appended_idx',
+    up: `
+      DROP INDEX IF EXISTS durability_log_records_appended_idx;
+    `,
+    down: `
+      CREATE INDEX IF NOT EXISTS durability_log_records_appended_idx
+      ON durability_log_records (channel, appended_at, "offset");
+    `,
+  },
 ] satisfies DurableMigrations;
 
 /**

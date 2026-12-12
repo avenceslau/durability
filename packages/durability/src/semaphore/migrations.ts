@@ -444,4 +444,19 @@ export const durabilitySemaphoreQueueMigrations = [
       ON durability_semaphore_queue_leases (key, created_at);
     `,
   },
+  {
+    // Queued and lease-admitted items have NULL grant_id and never need indexing here.
+    name: 'durability_0032_semaphore_queue_partial_grant_idx',
+    up: `
+      DROP INDEX IF EXISTS durability_semaphore_queue_items_grant_idx;
+      CREATE INDEX durability_semaphore_queue_items_grant_idx
+      ON durability_semaphore_queue_items (channel, grant_id, created_at, id)
+      WHERE grant_id IS NOT NULL;
+    `,
+    down: `
+      DROP INDEX IF EXISTS durability_semaphore_queue_items_grant_idx;
+      CREATE INDEX durability_semaphore_queue_items_grant_idx
+      ON durability_semaphore_queue_items (channel, grant_id, created_at, id);
+    `,
+  },
 ] satisfies DurableMigrations;
