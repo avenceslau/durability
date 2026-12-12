@@ -291,7 +291,22 @@ export default {
 };
 ```
 
-Exporting multiple concrete Durable Object classes from the same Worker entrypoint is rejected, including direct exports, aliases, namespace imports (`import * as cf from 'cloudflare:workers'`), local subclasses, re-exports (`export { A } from './a'`, `export * from './dos'`), and local `durable_objects.bindings` / `migrations` declared in a nearby `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`.
+Exporting multiple concrete Durable Object classes from the same Worker entrypoint is rejected:
+
+```ts
+import { DurableObject } from 'cloudflare:workers';
+
+export class BillingObject extends DurableObject<Env> {}
+export class InvoiceObject extends DurableObject<Env> {} // rejected
+
+export default {
+  fetch() {
+    return new Response('ok');
+  },
+};
+```
+
+This includes direct exports, aliases, namespace imports (`import * as cf from 'cloudflare:workers'`), local subclasses, re-exports (`export { A } from './a'`, `export * from './dos'`), and local `durable_objects.bindings` / `migrations` declared in a nearby `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`.
 
 Unrelated exports (plain classes, functions, constants, `WorkerEntrypoint`, `WorkflowEntrypoint`, `export type`, `abstract` base classes), Workers without Durable Objects, and helper modules that are not a Worker entrypoint are ignored. When a Wrangler config specifies `main`, only that entrypoint file is checked; without a Wrangler `main`, a file is treated as a Worker entrypoint when it has a non-Durable-Object default export or exports a `WorkerEntrypoint`.
 
@@ -328,7 +343,17 @@ export class OrderWorkflow extends WorkflowEntrypoint<Env, OrderPayload> {
 }
 ```
 
-The rule rejects unawaited promises left as statements, discarded with `void`, stored in variables or arrays (`items.map(async ...)`, `tasks.push(...)`) that are never awaited or returned, or produced by async callbacks passed to `Array.prototype.forEach()`. Awaited promise combinators (`Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`), `for...of` loops that `await` each element, `for await...of`, returned promises, and synchronous calls are accepted.
+The rule rejects unawaited promises left as statements, discarded with `void`, stored in variables or arrays (`items.map(async ...)`, `tasks.push(...)`) that are never awaited or returned, or produced by async callbacks passed to `Array.prototype.forEach()`:
+
+```ts
+await step.do('notify', async () => {
+  fetch('https://example.com/webhook'); // rejected
+});
+
+void step.sleep('pause', '10 seconds'); // rejected
+```
+
+Awaited promise combinators (`Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`), `for...of` loops that `await` each element, `for await...of`, returned promises, and synchronous calls are accepted.
 
 **Analysis limits:** Because Oxlint JS plugins do not have access to the TypeScript type checker, this rule does not treat arbitrary calls as async. It tracks promises from `WorkflowStep` methods (`step.do`, `step.sleep`, `step.sleepUntil`, `step.waitForEvent`), `Promise.*`, `new Promise(...)`, `.then()`/`.catch()`/`.finally()`, `fetch()`, `crypto.subtle.*()`, dynamic `import()`, local `async` functions and methods, functions or variables annotated with `Promise<...>` in the same file, and promise arrays built from them. Calls to unannotated imported functions or external service bindings cannot be proven async without type information, and conditional control-flow paths are not evaluated at runtime.
 
@@ -336,7 +361,17 @@ The rule rejects unawaited promises left as statements, discarded with `void`, s
 
 _Category: `opinionated-cf` (opt-in)_
 
-Disallows disabling retries with `retries.limit: 0` on Cloudflare Workflow `step.do()` calls. Calling `step.do()` without options, without a `retries` field, or with a positive `retries.limit` (including `Infinity`) is accepted:
+Disallows disabling retries with `retries.limit: 0` on Cloudflare Workflow `step.do()` calls:
+
+```ts
+await step.do(
+  'charge-card',
+  { retries: { limit: 0, delay: '5 seconds' } }, // rejected
+  async () => chargeCard(event.payload)
+);
+```
+
+Calling `step.do()` without options, without a `retries` field, or with a positive `retries.limit` (including `Infinity`) is accepted:
 
 ```ts
 await step.do('charge-card', async () => chargeCard(event.payload));
@@ -395,46 +430,177 @@ The parent folder name (`apps`, `services`, `domains`, or the repository root it
 
 _Category: `workflows` (opt-in, `error`)_
 
-Rejects calling any workflow step API (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) inside a `step.do()` callback, including through local helper functions called from inside `step.do()`. Run steps sequentially or in parallel at the top level of `run()` instead.
+Rejects calling any workflow step API (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) inside a `step.do()` callback, including through local helper functions called from inside `step.do()`.
+
+```ts
+await step.do('outer', async () => {
+  await step.sleep('pause', '5 seconds'); // rejected
+  await step.do('inner', async () => 'work'); // rejected
+});
+```
+
+Run steps sequentially or in parallel at the top level of `run()` instead:
+
+```ts
+const first = await step.do('first', async () => 'work');
+await step.sleep('pause', '5 seconds');
+await step.do('second', async () => first);
+```
 
 ## `no-step-outer-mutation`
 
 _Category: `workflows` (opt-in, `error`)_
 
-Workflow steps are memoized and skipped on replay, so mutating state captured from outside a `step.do()` callback is lost when the workflow resumes. Rejects assignments, updates (`++`/`--`), `delete`, mutating collection methods (`push`, `splice`, `sort`, `set`, `add`, `delete`, `clear`, etc.), and `Object.assign()` on captured variables, module-level state, `this` fields, and callback-local aliases of captured objects. Mutating variables declared inside the `step.do()` callback and calling methods on `this.env` / `env` bindings are allowed. When `no-workflow-event-mutation` is also enabled, mutations on the workflow `event` are reported only by `no-workflow-event-mutation`.
+Workflow steps are memoized and skipped on replay, so mutating state captured from outside a `step.do()` callback is lost when the workflow resumes. Rejects assignments, updates (`++`/`--`), `delete`, mutating collection methods (`push`, `splice`, `sort`, `set`, `add`, `delete`, `clear`, etc.), and `Object.assign()` on captured variables, module-level state, `this` fields, and callback-local aliases of captured objects.
+
+```ts
+const processed: string[] = [];
+
+await step.do('process-item', async () => {
+  processed.push(event.payload.id); // rejected
+});
+```
+
+Return values from `step.do()` and update outer state outside the callback instead (mutating callback-local variables and calling `this.env` / `env` bindings are allowed):
+
+```ts
+const processed: string[] = [];
+
+const item = await step.do('process-item', async () => {
+  const localNotes: string[] = [];
+  localNotes.push(event.payload.id);
+  return localNotes;
+});
+
+processed.push(...item);
+```
+
+When `no-workflow-event-mutation` is also enabled, mutations on the workflow `event` are reported only by `no-workflow-event-mutation`.
 
 ## `no-workflow-event-mutation`
 
 _Category: `workflows` (opt-in, `error`)_
 
-Rejects mutating the workflow `event` parameter, `event.payload`, or aliases and destructured references derived from them (both inside and outside `step.do()`). Reading properties, reassigning a separate `let` copy of a primitive field, and cloning before modifying (such as `{ ...event.payload }`, `[...event.payload.items]`, or `structuredClone()`) are accepted.
+Rejects mutating the workflow `event` parameter, `event.payload`, or aliases and destructured references derived from them (both inside and outside `step.do()`).
+
+```ts
+event.payload.status = 'paid'; // rejected
+
+const { payload } = event;
+payload.tags.push('processed'); // rejected
+```
+
+Reading properties, reassigning a separate `let` copy of a primitive field, and cloning before modifying are accepted:
+
+```ts
+const updatedPayload = {
+  ...event.payload,
+  status: 'paid',
+  tags: [...event.payload.tags, 'processed'],
+};
+```
 
 ## `no-nondeterminism-outside-step`
 
 _Category: `workflows` (opt-in, `error`)_
 
-Top-level workflow code outside `step.do()` replays on resume. Rejects `Date.now()`, zero-argument `new Date()`, `Date()`, `performance.now()`, `Temporal.Now.*()`, `Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.randomBytes()`, `crypto.randomInt()`, `crypto.randomFill*()`, and random ID helpers imported from `node:crypto`, `uuid`, or `nanoid` outside `step.do()` callbacks. Deterministic dates (`new Date(event.timestamp)`, `new Date('2025-01-01T00:00:00Z')`, `new Date(1700000000000)`, `Date.parse()`, `Date.UTC()`) and nondeterminism inside `step.do()` are accepted. When `deterministic-step-name` is also enabled, nondeterministic expressions inside step name arguments are reported only by `deterministic-step-name`.
+Top-level workflow code outside `step.do()` replays on resume. Rejects `Date.now()`, zero-argument `new Date()`, `Date()`, `performance.now()`, `Temporal.Now.*()`, `Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.randomBytes()`, `crypto.randomInt()`, `crypto.randomFill*()`, and random ID helpers imported from `node:crypto`, `uuid`, or `nanoid` outside `step.do()` callbacks.
+
+```ts
+const startedAt = Date.now(); // rejected
+const token = crypto.randomUUID(); // rejected
+```
+
+Deterministic dates (`new Date(event.timestamp)`, `new Date('2025-01-01T00:00:00Z')`, `new Date(1700000000000)`, `Date.parse()`, `Date.UTC()`) and nondeterminism inside `step.do()` are accepted:
+
+```ts
+const startedAt = new Date(event.timestamp);
+const token = await step.do('create-token', async () => crypto.randomUUID());
+```
+
+When `deterministic-step-name` is also enabled, nondeterministic expressions inside step name arguments are reported only by `deterministic-step-name`.
 
 ## `deterministic-step-name`
 
 _Category: `workflows` (opt-in, `error`)_
 
-Step names passed to `step.do()`, `step.sleep()`, `step.sleepUntil()`, and `step.waitForEvent()` act as memoization keys across replays. Static names and stable dynamic names (such as `` `charge-${event.payload.orderId}` ``, loop indices, deterministic dates, or IDs returned by an earlier `await step.do(...)`) are accepted. Names constructed from non-deterministic time/randomness APIs or top-level variables derived from them are rejected.
+Step names passed to `step.do()`, `step.sleep()`, `step.sleepUntil()`, and `step.waitForEvent()` act as memoization keys across replays. Names constructed from non-deterministic time/randomness APIs or top-level variables derived from them are rejected:
+
+```ts
+await step.do(`charge-${Date.now()}`, async () => 'ok'); // rejected
+
+const id = crypto.randomUUID();
+await step.sleep(`wait-${id}`, '5 seconds'); // rejected
+```
+
+Static names and stable dynamic names (such as `event.payload.*`, loop indices, deterministic dates, or IDs returned by an earlier `await step.do(...)`) are accepted:
+
+```ts
+await step.do(`charge-${event.payload.orderId}`, async () => 'ok');
+
+const generatedId = await step.do('generate-id', async () =>
+  crypto.randomUUID()
+);
+await step.do(`dispatch-${generatedId}`, async () => 'sent');
+```
 
 ## `no-unsafe-promise-race`
 
 _Category: `workflows` (opt-in, `error`)_
 
-Rejects `Promise.race()` and `Promise.any()` in workflow code outside a `step.do()` callback because winner selection is non-deterministic across replays. `Promise.all()` and `Promise.allSettled()` at the workflow level and `Promise.race()` / `Promise.any()` inside `step.do()` callbacks are accepted.
+Rejects `Promise.race()` and `Promise.any()` in workflow code outside a `step.do()` callback because winner selection is non-deterministic across replays:
+
+```ts
+await Promise.race([
+  step.do('work', async () => 'ok'),
+  step.sleep('timeout', '10 seconds'),
+]); // rejected
+```
+
+`Promise.all()` and `Promise.allSettled()` at the workflow level and `Promise.race()` / `Promise.any()` inside `step.do()` callbacks are accepted:
+
+```ts
+await Promise.all([
+  step.do('charge', async () => 'charged'),
+  step.do('reserve', async () => 'reserved'),
+]);
+
+const fastest = await step.do('fetch-fastest', async () =>
+  Promise.race([fetch('https://a.example'), fetch('https://b.example')])
+);
+```
 
 ## `await-workflow-steps`
 
 _Category: `workflows` (opt-in, `error`)_
 
-Rejects dangling workflow step promises (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`), including bare calls, `void`, unawaited combinators containing step promises, and variables or mapped arrays of step promises that are never awaited or returned. Awaited `Promise.all()` / `Promise.allSettled()`, variables awaited later, and non-step promises are accepted (non-step promises are checked by `workflow-await-promises` in `opinionated-cf`).
+Rejects dangling workflow step promises (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`), including bare calls, `void`, unawaited combinators containing step promises, and variables or mapped arrays of step promises that are never awaited or returned:
+
+```ts
+step.do('charge', async () => 'done'); // rejected
+void step.sleep('pause', '10 seconds'); // rejected
+```
+
+Awaited `Promise.all()` / `Promise.allSettled()`, variables awaited later, and non-step promises are accepted (non-step promises are checked by `workflow-await-promises` in `opinionated-cf`):
+
+```ts
+const first = step.do('first', async () => 1);
+const second = step.do('second', async () => 2);
+await Promise.all([first, second]);
+```
 
 ## `no-console-outside-step`
 
 _Category: `workflows` (opt-in, `warn`)_
 
-Warns on `console.*()` calls outside `step.do()` callbacks, where workflow replay produces duplicate log output. Logging inside `step.do()` callbacks and outside workflow code is accepted.
+Warns on `console.*()` calls outside `step.do()` callbacks, where workflow replay produces duplicate log output:
+
+```ts
+console.log('starting workflow'); // warning
+
+await step.do('start', async () => {
+  console.log('running step'); // accepted
+});
+```
+
+Logging inside `step.do()` callbacks and outside workflow code is accepted.
