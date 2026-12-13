@@ -135,7 +135,7 @@ Durable Objects have one alarm per object, a constructor that runs on every load
 Two more rule sets ship as presets and are off unless you enable them:
 
 - **`workflows`** checks Cloudflare Workflows code against the platform's rules of Workflows, such as no nested steps, deterministic step names, awaited steps, and no nondeterminism outside a step.
-- **`opinionated-cf`** applies architecture conventions rather than platform requirements: one Durable Object class per Worker, awaited Workflow promises, no Workflow steps with `retries.limit: 0`, and a service and Worker directory layout.
+- **`opinionated-cf`** applies architecture conventions rather than platform requirements: one Durable Object class per Worker, routing Worker HTTP entrypoints through Hono, awaited Workflow promises, no Workflow steps with `retries.limit: 0`, and a service and Worker directory layout.
 
 Extend one or both presets next to the core rules:
 
