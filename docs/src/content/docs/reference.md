@@ -56,11 +56,11 @@ For complete systems combining these APIs, read the [composition guides](/compos
 
 ## Companion packages
 
-These reference pages are generated from their respective package READMEs:
+For when to use each package and a working setup, start with [Integrations](/integrations/). These reference pages are generated from their respective package READMEs:
 
 - [Storage](/reference/storage/) — shared migration types.
 - [RPC transforms](/reference/transforms/) — caller/callee APIs, transform composition, built-ins, and Vite integration.
 - [Lint rules](/reference/lint/) — plugin configuration and diagnostics.
 - [TanStack DB](/reference/tanstack-db/) — collections, snapshots, mutation handlers, and connection sharing.
 
-Edit primitive guides in `docs/src/content/docs/primitives/` and implementation walkthroughs in `docs/src/content/docs/internals/`. Edit a companion package's README to update its generated reference page; its edit link points to that source.
+Edit primitive guides in `docs/src/content/docs/primitives/`, integration guides in `docs/src/content/docs/integrations/`, and implementation walkthroughs in `docs/src/content/docs/internals/`. Edit a companion package's README to update its generated reference page; its edit link points to that source.

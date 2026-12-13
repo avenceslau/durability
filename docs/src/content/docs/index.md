@@ -25,6 +25,8 @@ Explore [composition guides](/compositions/) for recurring billing, email delive
 
 Every [primitive](/capabilities/) has its own usage guide, paired with a dedicated deep dive in [Internals](/internals/) covering SQLite tables, alarms, recovery, and an interactive code walkthrough.
 
+[Integrations](/integrations/) connect Durability to [TanStack DB](/integrations/tanstack-db/) collections in the browser and to [Vite](/integrations/vite/) builds that wire RPC transforms and Durable Object clients from your Wrangler config.
+
 ## Know the contract
 
 - **At least once.** Pass stable idempotency keys to external systems; retries can repeat effects.

@@ -65,6 +65,14 @@ const nimbusConfig = defineNimbusConfig({
         ],
       },
       {
+        label: 'Integrations',
+        items: [
+          'integrations',
+          'integrations/tanstack-db',
+          'integrations/vite',
+        ],
+      },
+      {
         label: 'Internals',
         collapsed: true,
         items: [

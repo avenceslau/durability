@@ -19,7 +19,7 @@ Choose another primitive or a simpler approach when:
 
 - **Clients only make request-response calls** and never need server push: plain HTTP `fetch` endpoints on your Worker/DO are simpler.
 - **You need a long-lived event stream with independent durable consumer cursors and cold storage:** use [`DurabilityLog`](/primitives/log/).
-- **You want automatic client collection synchronization over snapshots and events:** layer [`@durability/tanstack-db`](/reference/tanstack-db/) on top of `DurabilitySocket`.
+- **You want automatic client collection synchronization over snapshots and events:** layer [`@durability/tanstack-db`](/integrations/tanstack-db/) on top of `DurabilitySocket`.
 
 ## Example
 

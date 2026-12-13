@@ -102,7 +102,7 @@ Enforcing a shared concurrency ceiling across independent Durable Objects withou
 - **Grants and reports.** Each `(client, group)` that receives permits gets a grant. Clients report `claimed` (permits actually used) and `released` (claimed permits returned) per grant as cumulative high-water marks, piggybacked on requests or sent with a `sync` message. Permits never claimed within `grantTimeoutMs` (default 10 seconds) are reclaimed; a later claim receives the clamped count with `status: 'expired'`, or `status: 'not_found'` if nothing was claimed and reclaim already deleted the grant.
 - **Blocked attribution.** Unserved demand is explained per group: `group_limit`, `limit`, `not_permitted` (`canGrant` returned false), or `limit_resolution_error` (`groupLimit` threw; the group fails closed).
 - **Limits are live.** `limit` and `groupLimit` resolve once per round.
-- **Client side.** `DurabilitySemaphore.client()` shares the same shape as `DurabilityRouting.client()`: the Vite plugin injects `exportName`, `namespace` is the escape hatch, and caller transforms such as `timeout` compose. The underlying `SemaphoreClient` is transport-independent and remembers each key's `nextRequestAt`.
+- **Client side.** `DurabilitySemaphore.client()` shares the same shape as `DurabilityRouting.client()`: the [Vite plugin](/integrations/vite/) injects `exportName`, `namespace` is the escape hatch, and caller transforms such as `timeout` compose. The underlying `SemaphoreClient` is transport-independent and remembers each key's `nextRequestAt`.
 
 `DurabilitySemaphore.migrate(this.ctx, null)` removes the schema.
 

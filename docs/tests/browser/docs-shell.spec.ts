@@ -8,6 +8,13 @@ test('Nimbus keeps separate navigation entries for every primitive guide and int
   await expect(sidebar).toHaveCount(1);
   await expect(sidebar.locator('a[href="/internals/"]')).toHaveCount(1);
   await Promise.all(
+    ['/integrations/', '/integrations/tanstack-db/', '/integrations/vite/'].map(
+      async (href) => {
+        await expect(sidebar.locator(`a[href="${href}"]`)).toBeVisible();
+      }
+    )
+  );
+  await Promise.all(
     [
       'operations',
       'alarms',

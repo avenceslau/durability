@@ -108,6 +108,16 @@ test('canonical URLs and the sitemap use the docs domain', async () => {
   assert.doesNotMatch(sitemap, /https:\/\/shirei\.dev\//u);
 });
 
+function assertLeadingSections(guide, page) {
+  const whenIndex = guide.search(/^## When should you use it\?$/mu);
+  const exampleIndex = guide.search(/^## Example$/mu);
+  const whyIndex = guide.search(/^## Why does it exist\?$/mu);
+
+  assert.ok(whenIndex >= 0, `${page}: missing When section`);
+  assert.ok(exampleIndex > whenIndex, `${page}: Example must follow When`);
+  assert.ok(whyIndex > exampleIndex, `${page}: Why must follow Example`);
+}
+
 for (const primitive of primitives) {
   test(`${primitive} guide leads with When/Example/Why and links its internals`, async () => {
     const guide = await readFile(
@@ -118,19 +128,7 @@ for (const primitive of primitives) {
       'utf8'
     );
 
-    const whenIndex = guide.search(/^## When should you use it\?$/mu);
-    const exampleIndex = guide.search(/^## Example$/mu);
-    const whyIndex = guide.search(/^## Why does it exist\?$/mu);
-
-    assert.ok(whenIndex >= 0, `primitives/${primitive}: missing When section`);
-    assert.ok(
-      exampleIndex > whenIndex,
-      `primitives/${primitive}: Example must follow When`
-    );
-    assert.ok(
-      whyIndex > exampleIndex,
-      `primitives/${primitive}: Why must follow Example`
-    );
+    assertLeadingSections(guide, `primitives/${primitive}`);
     assert.doesNotMatch(guide, /<ArchitectureWalkthrough/u);
     assert.match(guide, new RegExp(`/internals/${primitive}/`, 'u'));
     assert.ok(routes.includes(`primitives/${primitive}`));
@@ -160,6 +158,29 @@ for (const primitive of primitives) {
 test('internals section overview route is built', () => {
   assert.ok(routes.includes('internals'));
 });
+
+test('integrations section overview route is built', () => {
+  assert.ok(routes.includes('integrations'));
+});
+
+for (const [integration, reference] of [
+  ['tanstack-db', 'tanstack-db'],
+  ['vite', 'transforms'],
+]) {
+  test(`${integration} integration leads with When/Example/Why and links its reference`, async () => {
+    const guide = await readFile(
+      new URL(
+        `../src/content/docs/integrations/${integration}.md`,
+        import.meta.url
+      ),
+      'utf8'
+    );
+
+    assertLeadingSections(guide, `integrations/${integration}`);
+    assert.match(guide, new RegExp(`/reference/${reference}/`, 'u'));
+    assert.ok(routes.includes(`integrations/${integration}`));
+  });
+}
 
 test('every diagram is an interactive walkthrough, not Mermaid', async () => {
   const content = new URL('../src/content/', import.meta.url);

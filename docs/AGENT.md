@@ -18,6 +18,10 @@ source file for every primitive.
   and `## Behind the scenes` breakdown (tables in `ctx.storage.sql`, how it uses the
   object's one alarm, what only the live instance holds, recovery semantics, and links to
   `packages/durability/src/`).
+- `src/content/docs/integrations/*.md`: one usage guide per companion integration
+  (TanStack DB, the Vite plugin) in the same When / Example / Why shape, linking to the
+  generated reference for the full API. Keep examples aligned with the package READMEs
+  and `examples/`.
 - `src/content/docs/compositions/*.mdx`: end-to-end systems with code-linked
   walkthroughs. Failure sequences are walkthrough scenarios.
 - Every diagram is an interactive walkthrough. Do not add Mermaid or static images of

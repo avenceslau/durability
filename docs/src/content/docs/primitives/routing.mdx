@@ -72,7 +72,7 @@ const result = await routing
   });
 ```
 
-Without the Vite plugin (`doTransforms` from `@durability/transforms/vite`), pass `exportName: 'Mailbox'` (or `namespace: () => env.MAILBOXES`) explicitly.
+Without the [Vite plugin](/integrations/vite/) (`doTransforms` from `@durability/transforms/vite`), pass `exportName: 'Mailbox'` (or `namespace: () => env.MAILBOXES`) explicitly.
 
 **Expected behavior:**
 
@@ -117,7 +117,7 @@ Without custom sharding, routing starts with one shard, samples two candidate sh
 
 Routing uses the `@durability/transforms` runtime. For example, `routing.with(timeout, 5000).with(tenant, 'acme').push(input)` composes caller transforms. `tenant` is created with `defineTransform<RoutingSession<Input, Value, Context>, Context>().caller(...)`; context contributions shallow-merge, with transform fields overriding matching positional fields.
 
-`doTransforms` from `@durability/transforms/vite` maps `DurabilityRouting.client({ target: Mailbox, ... })` to its same-module exported class name and validates it against Wrangler. It injects `exportName`, not a generated Durable Object or magic method. Without the plugin, set `exportName: 'Mailbox'` explicitly; `namespace: () => env.MAILBOXES` is an escape hatch for explicit or remote bindings.
+The [Vite plugin](/integrations/vite/) (`doTransforms` from `@durability/transforms/vite`) maps `DurabilityRouting.client({ target: Mailbox, ... })` to its same-module exported class name and validates it against Wrangler. It injects `exportName`, not a generated Durable Object or magic method. Without the plugin, set `exportName: 'Mailbox'` explicitly; `namespace: () => env.MAILBOXES` is an escape hatch for explicit or remote bindings.
 
 Loopback namespaces need the application Durable Object declared in Wrangler migrations, without a redundant DO binding block. Consumer transport is explicitly wired by the application, such as a service binding or loopback entrypoint. See the typechecked [email queue example](https://github.com/avenceslau/durability/blob/main/examples/email-queue).
 

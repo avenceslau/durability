@@ -53,7 +53,7 @@ Authenticate and authorize in your fronting Worker. A reconnect can require a sn
 
 Add `@durability/tanstack-db` to synchronize TanStack DB collections with socket snapshots and events.
 
-[Socket guide](/primitives/socket/) · [TanStack DB reference](/reference/tanstack-db/)
+[Socket guide](/primitives/socket/) · [TanStack DB integration](/integrations/tanstack-db/)
 
 ## Experimental capabilities
 
