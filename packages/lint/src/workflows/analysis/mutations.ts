@@ -17,7 +17,7 @@ import {
   type WorkflowProgramIndex,
 } from './context.ts';
 
-export const mutatingCollectionMethods = new Set([
+const mutatingMethods = new Set([
   'add',
   'clear',
   'copyWithin',
@@ -33,7 +33,7 @@ export const mutatingCollectionMethods = new Set([
   'unshift',
 ]);
 
-export const objectStaticMutatingMethods = new Set([
+const objectMutatingMethods = new Set([
   'assign',
   'defineProperties',
   'defineProperty',
@@ -58,22 +58,17 @@ export const rootTargetOfMemberChain = (
   return current;
 };
 
-export const isEnvBindingAccess = (
-  node: AstNode | null | undefined
-): boolean => {
+const isEnvBindingAccess = (node: AstNode | null | undefined): boolean => {
   let current = unwrapNode(node);
 
   while (current?.type === 'MemberExpression') {
     const objectNode = unwrapNode(current.object);
 
     if (
-      objectNode?.type === 'ThisExpression' &&
-      propertyName(current.property) === 'env'
+      (objectNode?.type === 'ThisExpression' &&
+        propertyName(current.property) === 'env') ||
+      (objectNode?.type === 'Identifier' && objectNode.name === 'env')
     ) {
-      return true;
-    }
-
-    if (objectNode?.type === 'Identifier' && objectNode.name === 'env') {
       return true;
     }
 
@@ -99,12 +94,14 @@ const patternChildNodes = (node: AstNode): (AstNode | null | undefined)[] => {
   if (node.type === 'ObjectPattern') {
     const children: (AstNode | undefined)[] = [];
 
-    for (const property of node.properties ?? []) {
-      if (property.type === 'RestElement') {
-        children.push(property.argument);
-      } else if (property.type === 'Property') {
-        children.push(nodeValue(property.value));
-      }
+    for (const prop of node.properties ?? []) {
+      children.push(
+        prop.type === 'RestElement'
+          ? prop.argument
+          : prop.type === 'Property'
+            ? nodeValue(prop.value)
+            : undefined
+      );
     }
 
     return children;
@@ -113,7 +110,7 @@ const patternChildNodes = (node: AstNode): (AstNode | null | undefined)[] => {
   return [];
 };
 
-export const collectPatternTargets = (
+const collectPatternTargets = (
   pattern: AstNode | null | undefined,
   reportNode: AstNode,
   targets: MutationTarget[]
@@ -125,11 +122,7 @@ export const collectPatternTargets = (
   }
 
   if (target.type === 'Identifier') {
-    targets.push({
-      isDirectBindingWrite: true,
-      reportNode,
-      rootNode: target,
-    });
+    targets.push({ isDirectBindingWrite: true, reportNode, rootNode: target });
 
     return;
   }
@@ -138,11 +131,7 @@ export const collectPatternTargets = (
     const root = rootTargetOfMemberChain(target);
 
     if (root) {
-      targets.push({
-        isDirectBindingWrite: false,
-        reportNode,
-        rootNode: root,
-      });
+      targets.push({ isDirectBindingWrite: false, reportNode, rootNode: root });
     }
 
     return;
@@ -153,52 +142,12 @@ export const collectPatternTargets = (
   }
 };
 
-export const mutationTargetsFromCall = (
-  context: ScopeContext,
-  call: AstNode
-): MutationTarget[] => {
-  const parts = memberCallParts(call);
-
-  if (!parts) {
-    return [];
-  }
-
-  if (
-    objectStaticMutatingMethods.has(parts.property) &&
-    isUnshadowedGlobal(context, parts.object, 'Object')
-  ) {
-    const root = rootTargetOfMemberChain(call.arguments?.[0]);
-
-    return root
-      ? [{ isDirectBindingWrite: false, reportNode: call, rootNode: root }]
-      : [];
-  }
-
-  if (
-    !mutatingCollectionMethods.has(parts.property) ||
-    isEnvBindingAccess(parts.object)
-  ) {
-    return [];
-  }
-
-  const root = rootTargetOfMemberChain(parts.object);
-
-  return root
-    ? [{ isDirectBindingWrite: false, reportNode: call, rootNode: root }]
-    : [];
-};
-
-export const targetDisplayName = (rootNode: AstNode): string => {
-  if (rootNode.type === 'ThisExpression') {
-    return 'this';
-  }
-
-  if (rootNode.type === 'Identifier' && rootNode.name) {
-    return rootNode.name;
-  }
-
-  return 'state';
-};
+export const targetDisplayName = (rootNode: AstNode): string =>
+  rootNode.type === 'ThisExpression'
+    ? 'this'
+    : rootNode.type === 'Identifier' && rootNode.name
+      ? rootNode.name
+      : 'state';
 
 const addPatternBoundVariables = (
   context: ScopeContext,
@@ -235,47 +184,6 @@ const addPatternBoundVariables = (
   return changed;
 };
 
-const propagateCallAliases = (
-  context: ScopeContext,
-  call: AstNode,
-  isSeedOrAlias: (variable: ScopeVariable | undefined) => boolean,
-  aliases: Set<ScopeVariable>
-): boolean => {
-  const called = referencedFunction(context, call.callee);
-
-  if (!called) {
-    return false;
-  }
-
-  const args = call.arguments ?? [];
-  const params = called.params ?? [];
-  let changed = false;
-
-  for (
-    let index = 0;
-    index < args.length && index < params.length;
-    index += 1
-  ) {
-    const root = rootTargetOfMemberChain(args[index]);
-
-    if (root?.type !== 'Identifier') {
-      continue;
-    }
-
-    if (!isSeedOrAlias(resolveVariable(context, root))) {
-      continue;
-    }
-
-    const binding = parameterBindingNode(params[index]);
-
-    if (addPatternBoundVariables(context, called, binding, aliases)) {
-      changed = true;
-    }
-  }
-
-  return changed;
-};
-
 export const collectDerivedAliases = (
   context: ScopeContext,
   program: WorkflowProgramIndex,
@@ -283,34 +191,51 @@ export const collectDerivedAliases = (
 ): Set<ScopeVariable> => {
   const aliases = new Set<ScopeVariable>();
 
-  const isSeedOrAlias = (variable: ScopeVariable | undefined): boolean =>
-    variable !== undefined &&
-    (seedVariables.has(variable) || aliases.has(variable));
+  const isTracked = (v: ScopeVariable | undefined): boolean =>
+    v !== undefined && (seedVariables.has(v) || aliases.has(v));
 
   let changed = true;
 
   while (changed) {
     changed = false;
 
-    for (const declarator of program.declarators) {
-      if (!declarator.init) {
-        continue;
-      }
-
-      const root = rootTargetOfMemberChain(declarator.init);
+    for (const d of program.declarators) {
+      const root = d.init ? rootTargetOfMemberChain(d.init) : undefined;
 
       if (
         root?.type === 'Identifier' &&
-        isSeedOrAlias(resolveVariable(context, root)) &&
-        addPatternBoundVariables(context, declarator, declarator.id, aliases)
+        isTracked(resolveVariable(context, root)) &&
+        addPatternBoundVariables(context, d, d.id, aliases)
       ) {
         changed = true;
       }
     }
 
     for (const call of program.calls) {
-      if (propagateCallAliases(context, call, isSeedOrAlias, aliases)) {
-        changed = true;
+      const called = referencedFunction(context, call.callee);
+
+      if (!called) {
+        continue;
+      }
+
+      const args = call.arguments ?? [];
+      const params = called.params ?? [];
+
+      for (let i = 0; i < args.length && i < params.length; i += 1) {
+        const root = rootTargetOfMemberChain(args[i]);
+
+        if (
+          root?.type === 'Identifier' &&
+          isTracked(resolveVariable(context, root)) &&
+          addPatternBoundVariables(
+            context,
+            called,
+            parameterBindingNode(params[i]),
+            aliases
+          )
+        ) {
+          changed = true;
+        }
       }
     }
   }
@@ -324,56 +249,73 @@ export const createMutationCollector = (context: ScopeContext) => {
   const updates: AstNode[] = [];
   const deletes: AstNode[] = [];
 
-  const visitors = {
-    ...base.visitors,
-    AssignmentExpression(node: AstNode) {
-      assignments.push(node);
-    },
-    UpdateExpression(node: AstNode) {
-      updates.push(node);
-    },
-    UnaryExpression(node: AstNode) {
-      if (node.operator === 'delete') {
-        deletes.push(node);
-      }
-    },
-  };
-
-  const collectAllTargets = (): MutationTarget[] => {
-    const targets: MutationTarget[] = [];
-
-    for (const assignment of assignments) {
-      collectPatternTargets(assignment.left, assignment, targets);
-    }
-
-    for (const update of updates) {
-      collectPatternTargets(update.argument, update, targets);
-    }
-
-    for (const deleteExpr of deletes) {
-      const root = rootTargetOfMemberChain(deleteExpr.argument);
-
-      if (root) {
-        targets.push({
-          isDirectBindingWrite: false,
-          reportNode: deleteExpr,
-          rootNode: root,
-        });
-      }
-    }
-
-    for (const call of base.program.calls) {
-      for (const target of mutationTargetsFromCall(context, call)) {
-        targets.push(target);
-      }
-    }
-
-    return targets;
-  };
-
   return {
-    collectAllTargets,
     program: base.program,
-    visitors,
+    visitors: {
+      ...base.visitors,
+      AssignmentExpression(node: AstNode) {
+        assignments.push(node);
+      },
+      UpdateExpression(node: AstNode) {
+        updates.push(node);
+      },
+      UnaryExpression(node: AstNode) {
+        if (node.operator === 'delete') {
+          deletes.push(node);
+        }
+      },
+    },
+    collectAllTargets(): MutationTarget[] {
+      const targets: MutationTarget[] = [];
+
+      for (const assignment of assignments) {
+        collectPatternTargets(assignment.left, assignment, targets);
+      }
+
+      for (const update of updates) {
+        collectPatternTargets(update.argument, update, targets);
+      }
+
+      for (const deleteExpr of deletes) {
+        const root = rootTargetOfMemberChain(deleteExpr.argument);
+
+        if (root) {
+          targets.push({
+            isDirectBindingWrite: false,
+            reportNode: deleteExpr,
+            rootNode: root,
+          });
+        }
+      }
+
+      for (const call of base.program.calls) {
+        const parts = memberCallParts(call);
+
+        if (!parts) {
+          continue;
+        }
+
+        const targetExpr =
+          objectMutatingMethods.has(parts.property) &&
+          isUnshadowedGlobal(context, parts.object, 'Object')
+            ? call.arguments?.[0]
+            : mutatingMethods.has(parts.property) &&
+                !isEnvBindingAccess(parts.object)
+              ? parts.object
+              : undefined;
+
+        const root = rootTargetOfMemberChain(targetExpr);
+
+        if (root) {
+          targets.push({
+            isDirectBindingWrite: false,
+            reportNode: call,
+            rootNode: root,
+          });
+        }
+      }
+
+      return targets;
+    },
   };
 };

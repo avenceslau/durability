@@ -16,278 +16,37 @@ import {
   type WranglerConfigInfo,
 } from './wrangler.ts';
 
-type DurableObjectExport = {
-  exportName: string;
-  node: AstNode;
-};
+type DurableObjectExport = { exportName: string; node: AstNode };
 
-type DeclaredClassInfo = {
-  abstract: boolean;
-  exported: boolean;
-  superExpr: string;
-};
+type AliasSpecifier = { exportedName: string; localName: string };
 
-type AliasSpecifier = {
-  exportedName: string;
-  localName: string;
-};
+const isRelativeSpecifier = (s: string | undefined): s is string =>
+  s !== undefined && (s.startsWith('./') || s.startsWith('../'));
 
-const isRelativeSpecifier = (
-  specifier: string | undefined
-): specifier is string =>
-  specifier !== undefined &&
-  (specifier.startsWith('./') || specifier.startsWith('../'));
-
-const parseAliasSpecifier = (
-  rawPart: string,
-  shouldAllowTypePrefix: boolean
-): AliasSpecifier | undefined => {
-  const cleaned = shouldAllowTypePrefix
-    ? rawPart.trim().replace(/^type\s+/, '')
-    : rawPart.trim();
-
-  if (cleaned.startsWith('type ')) {
-    return undefined;
-  }
-
-  const match = /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(
-    cleaned
-  );
-
-  if (!match) {
-    return undefined;
-  }
-
-  const [, localName, aliasedName] = match;
-
-  if (!localName) {
-    return undefined;
-  }
-
-  return {
-    exportedName: aliasedName ?? localName,
-    localName,
-  };
-};
-
-const parseSpecifierList = (
+const parseSpecifiers = (
   specifierList: string,
   shouldAllowTypePrefix: boolean
 ): AliasSpecifier[] => {
-  const parsedSpecifiers: AliasSpecifier[] = [];
+  const specifiers: AliasSpecifier[] = [];
 
   for (const part of specifierList.split(',')) {
-    const parsed = parseAliasSpecifier(part, shouldAllowTypePrefix);
+    const cleaned = shouldAllowTypePrefix
+      ? part.trim().replace(/^type\s+/, '')
+      : part.trim();
 
-    if (parsed) {
-      parsedSpecifiers.push(parsed);
-    }
-  }
+    const match = cleaned.startsWith('type ')
+      ? null
+      : /^([A-Za-z_$][\w$]*)(?:\s+as\s+([A-Za-z_$][\w$]*))?$/.exec(cleaned);
 
-  return parsedSpecifiers;
-};
-
-const addMatchingExportedNames = (
-  specifiers: AliasSpecifier[],
-  matchesLocalName: (localName: string) => boolean,
-  target: Set<string>
-) => {
-  for (const spec of specifiers) {
-    if (matchesLocalName(spec.localName)) {
-      target.add(spec.exportedName);
-    }
-  }
-};
-
-const collectFileDoImports = (
-  source: string,
-  resolvedFile: string,
-  visited: Set<string>
-) => {
-  const baseClassNames = new Set<string>(['DurableObject']);
-  const namespaceImports = new Set<string>();
-
-  for (const [, specifierList = '', sourceModule = ''] of source.matchAll(
-    /import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g
-  )) {
-    const specifiers = parseSpecifierList(specifierList, true);
-
-    if (sourceModule === 'cloudflare:workers') {
-      addMatchingExportedNames(
-        specifiers,
-        (localName) => localName === 'DurableObject',
-        baseClassNames
-      );
-
-      continue;
-    }
-
-    if (isRelativeSpecifier(sourceModule)) {
-      const importedDos = exportedDurableObjectsInFile(
-        resolve(dirname(resolvedFile), sourceModule),
-        visited
-      );
-
-      addMatchingExportedNames(
-        specifiers,
-        (localName) => importedDos.has(localName),
-        baseClassNames
-      );
-
-      continue;
-    }
-
-    if (specifiers.some((spec) => spec.exportedName === 'DurableObject')) {
-      baseClassNames.delete('DurableObject');
-    }
-  }
-
-  for (const [, namespaceAlias] of source.matchAll(
-    /import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]cloudflare:workers['"]/g
-  )) {
-    if (namespaceAlias) {
-      namespaceImports.add(namespaceAlias);
-    }
-  }
-
-  return { baseClassNames, namespaceImports };
-};
-
-const collectDeclaredDoClasses = (
-  source: string,
-  baseClassNames: Set<string>,
-  namespaceImports: Set<string>
-) => {
-  const declaredClasses = new Map<string, DeclaredClassInfo>();
-
-  for (const [
-    ,
-    exportPrefix,
-    abstractKeyword,
-    className,
-    superExpr,
-  ] of source.matchAll(
-    /(export\s+(?:default\s+)?)?(abstract\s+)?class\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$.]*)/g
-  )) {
-    if (className && superExpr) {
-      declaredClasses.set(className, {
-        abstract: Boolean(abstractKeyword),
-        exported: Boolean(exportPrefix),
-        superExpr,
+    if (match?.[1]) {
+      specifiers.push({
+        exportedName: match[2] ?? match[1],
+        localName: match[1],
       });
     }
   }
 
-  const knownDoClasses = new Set<string>();
-
-  const isDoSuper = (superExpr: string) => {
-    if (baseClassNames.has(superExpr) || knownDoClasses.has(superExpr)) {
-      return true;
-    }
-
-    const dotIndex = superExpr.indexOf('.');
-
-    if (dotIndex === -1) {
-      return false;
-    }
-
-    const namespaceAlias = superExpr.slice(0, dotIndex);
-    const property = superExpr.slice(dotIndex + 1);
-
-    return namespaceImports.has(namespaceAlias) && property === 'DurableObject';
-  };
-
-  let changed = true;
-
-  while (changed) {
-    changed = false;
-
-    for (const [className, info] of declaredClasses) {
-      if (!knownDoClasses.has(className) && isDoSuper(info.superExpr)) {
-        knownDoClasses.add(className);
-        changed = true;
-      }
-    }
-  }
-
-  return { declaredClasses, knownDoClasses };
-};
-
-type FileDoSymbols = {
-  baseClassNames: Set<string>;
-  declaredClasses: Map<string, DeclaredClassInfo>;
-  knownDoClasses: Set<string>;
-};
-
-const addNamedExportedDos = (
-  exportedDos: Set<string>,
-  source: string,
-  resolvedFile: string,
-  visited: Set<string>,
-  symbols: FileDoSymbols
-) => {
-  for (const [, specifierList = '', relTarget] of source.matchAll(
-    /export\s*\{([^}]+)\}(?:\s*from\s*['"](\.\.?\/[^'"]+)['"])?/g
-  )) {
-    const specifiers = parseSpecifierList(specifierList, false);
-
-    if (relTarget) {
-      const remoteDos = exportedDurableObjectsInFile(
-        resolve(dirname(resolvedFile), relTarget),
-        visited
-      );
-
-      addMatchingExportedNames(
-        specifiers,
-        (localName) => remoteDos.has(localName),
-        exportedDos
-      );
-
-      continue;
-    }
-
-    for (const spec of specifiers) {
-      const declared = symbols.declaredClasses.get(spec.localName);
-
-      const isDeclaredDo =
-        declared !== undefined &&
-        !declared.abstract &&
-        symbols.knownDoClasses.has(spec.localName);
-
-      const isReexportedImportedDo =
-        !declared &&
-        symbols.baseClassNames.has(spec.localName) &&
-        spec.localName !== 'DurableObject';
-
-      if (isDeclaredDo || isReexportedImportedDo) {
-        exportedDos.add(spec.exportedName);
-      }
-    }
-  }
-};
-
-const addStarReexportedDos = (
-  exportedDos: Set<string>,
-  source: string,
-  resolvedFile: string,
-  visited: Set<string>
-) => {
-  for (const [, relTarget] of source.matchAll(
-    /export\s*\*\s*from\s*['"](\.\.?\/[^'"]+)['"]/g
-  )) {
-    if (!relTarget) {
-      continue;
-    }
-
-    const remoteDos = exportedDurableObjectsInFile(
-      resolve(dirname(resolvedFile), relTarget),
-      visited
-    );
-
-    for (const name of remoteDos) {
-      exportedDos.add(name);
-    }
-  }
+  return specifiers;
 };
 
 const exportedDurableObjectsInFile = (
@@ -310,33 +69,147 @@ const exportedDurableObjectsInFile = (
     return new Set();
   }
 
-  const { baseClassNames, namespaceImports } = collectFileDoImports(
-    source,
-    resolvedFile,
-    visited
-  );
+  const baseNames = new Set<string>(['DurableObject']);
+  const namespaces = new Set<string>();
+  const dir = dirname(resolvedFile);
 
-  const { declaredClasses, knownDoClasses } = collectDeclaredDoClasses(
-    source,
-    baseClassNames,
-    namespaceImports
-  );
+  for (const [, list = '', mod = ''] of source.matchAll(
+    /import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"]/g
+  )) {
+    const specs = parseSpecifiers(list, true);
 
-  const exportedDos = new Set<string>();
+    if (mod === 'cloudflare:workers') {
+      for (const spec of specs) {
+        if (spec.localName === 'DurableObject') {
+          baseNames.add(spec.exportedName);
+        }
+      }
+    } else if (isRelativeSpecifier(mod)) {
+      const importedDos = exportedDurableObjectsInFile(
+        resolve(dir, mod),
+        visited
+      );
 
-  for (const [className, info] of declaredClasses) {
-    if (info.exported && !info.abstract && knownDoClasses.has(className)) {
-      exportedDos.add(className);
+      for (const spec of specs) {
+        if (importedDos.has(spec.localName)) {
+          baseNames.add(spec.exportedName);
+        }
+      }
+    } else if (specs.some((spec) => spec.exportedName === 'DurableObject')) {
+      baseNames.delete('DurableObject');
     }
   }
 
-  addNamedExportedDos(exportedDos, source, resolvedFile, visited, {
-    baseClassNames,
-    declaredClasses,
-    knownDoClasses,
-  });
+  for (const [, alias] of source.matchAll(
+    /import\s*\*\s*as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]cloudflare:workers['"]/g
+  )) {
+    if (alias) {
+      namespaces.add(alias);
+    }
+  }
 
-  addStarReexportedDos(exportedDos, source, resolvedFile, visited);
+  const declared = new Map<
+    string,
+    { abstract: boolean; exported: boolean; superExpr: string }
+  >();
+
+  for (const [, exp, abs, name, sup] of source.matchAll(
+    /(export\s+(?:default\s+)?)?(abstract\s+)?class\s+([A-Za-z_$][\w$]*)\s+extends\s+([A-Za-z_$][\w$.]*)/g
+  )) {
+    if (name && sup) {
+      declared.set(name, {
+        abstract: Boolean(abs),
+        exported: Boolean(exp),
+        superExpr: sup,
+      });
+    }
+  }
+
+  const knownDos = new Set<string>();
+
+  const isDoSuper = (sup: string) => {
+    if (baseNames.has(sup) || knownDos.has(sup)) {
+      return true;
+    }
+
+    const dot = sup.indexOf('.');
+
+    return (
+      dot !== -1 &&
+      namespaces.has(sup.slice(0, dot)) &&
+      sup.slice(dot + 1) === 'DurableObject'
+    );
+  };
+
+  let changed = true;
+
+  while (changed) {
+    changed = false;
+
+    for (const [name, info] of declared) {
+      if (!knownDos.has(name) && isDoSuper(info.superExpr)) {
+        knownDos.add(name);
+        changed = true;
+      }
+    }
+  }
+
+  const exportedDos = new Set<string>();
+
+  for (const [name, info] of declared) {
+    if (info.exported && !info.abstract && knownDos.has(name)) {
+      exportedDos.add(name);
+    }
+  }
+
+  for (const [, list = '', relTarget] of source.matchAll(
+    /export\s*\{([^}]+)\}(?:\s*from\s*['"](\.\.?\/[^'"]+)['"])?/g
+  )) {
+    const specs = parseSpecifiers(list, false);
+
+    const remoteDos = relTarget
+      ? exportedDurableObjectsInFile(resolve(dir, relTarget), visited)
+      : undefined;
+
+    for (const spec of specs) {
+      if (remoteDos) {
+        if (remoteDos.has(spec.localName)) {
+          exportedDos.add(spec.exportedName);
+        }
+
+        continue;
+      }
+
+      const info = declared.get(spec.localName);
+
+      const isDo =
+        (info !== undefined &&
+          !info.abstract &&
+          knownDos.has(spec.localName)) ||
+        (!info &&
+          baseNames.has(spec.localName) &&
+          spec.localName !== 'DurableObject');
+
+      if (isDo) {
+        exportedDos.add(spec.exportedName);
+      }
+    }
+  }
+
+  for (const [, relTarget] of source.matchAll(
+    /export\s*\*\s*from\s*['"](\.\.?\/[^'"]+)['"]/g
+  )) {
+    if (!relTarget) {
+      continue;
+    }
+
+    for (const name of exportedDurableObjectsInFile(
+      resolve(dir, relTarget),
+      visited
+    )) {
+      exportedDos.add(name);
+    }
+  }
 
   return exportedDos;
 };
@@ -352,15 +225,13 @@ const isWorkerEntrypointFile = (
     return canonicalPath(wranglerConfig.mainPath) === filePath;
   }
 
-  const matchesWranglerBindings = durableObjectExports.some(
-    (item) =>
-      wranglerConfig?.localDurableObjectClasses.has(item.exportName) === true
-  );
-
   return (
     hasNonDoDefaultExport ||
     hasWorkerEntrypointExport ||
-    matchesWranglerBindings
+    durableObjectExports.some(
+      (item) =>
+        wranglerConfig?.localDurableObjectClasses.has(item.exportName) === true
+    )
   );
 };
 
@@ -386,54 +257,46 @@ export const oneDurableObjectPerWorkerRule = {
       ? findNearestWranglerConfig(filePath, context.cwd)
       : undefined;
 
-    const wranglerLocalDoClasses =
+    const wranglerLocalDos =
       wranglerConfig?.localDurableObjectClasses ?? new Set<string>();
 
     const durableObjectExports: DurableObjectExport[] = [];
-    const seenExportNames = new Set<string>();
-    let hasNonDoDefaultExport = false;
-    let hasWorkerEntrypointExport = false;
+    const seenExports = new Set<string>();
+    let hasNonDoDefault = false;
+    let hasWorkerEntrypoint = false;
 
     const recordExport = (exportName: string, node: AstNode) => {
-      if (seenExportNames.has(exportName)) {
-        return;
+      if (!seenExports.has(exportName)) {
+        seenExports.add(exportName);
+        durableObjectExports.push({ exportName, node });
       }
-
-      seenExportNames.add(exportName);
-      durableObjectExports.push({ exportName, node });
     };
 
-    const relativeModuleExportedDos = (specifier: string | undefined) => {
-      if (!filePath || !isRelativeSpecifier(specifier)) {
-        return new Set<string>();
-      }
+    const relativeExportedDos = (specifier: string | undefined) =>
+      filePath && isRelativeSpecifier(specifier)
+        ? exportedDurableObjectsInFile(resolve(dirname(filePath), specifier))
+        : new Set<string>();
 
-      return exportedDurableObjectsInFile(
-        resolve(dirname(filePath), specifier)
-      );
-    };
-
-    const isImportedRelativeDurableObject = (
+    const isImportedRelativeDo = (
       definition: { node: AstNode; type: string } | undefined
     ): boolean => {
-      if (definition?.type !== 'ImportBinding') {
+      if (
+        definition?.type !== 'ImportBinding' ||
+        definition.node.type !== 'ImportSpecifier'
+      ) {
         return false;
       }
 
+      const importedName = propertyName(definition.node.imported);
       const source = propertyName(definition.node.parent?.source);
-
-      const importedName =
-        definition.node.type === 'ImportSpecifier'
-          ? propertyName(definition.node.imported)
-          : undefined;
 
       return (
         importedName !== undefined &&
-        relativeModuleExportedDos(source).has(importedName)
+        relativeExportedDos(source).has(importedName)
       );
     };
 
-    const isConcreteDurableObjectClass = (
+    const isConcreteDoClass = (
       classNode: AstNode | null | undefined,
       visited = new Set<AstNode>()
     ): boolean => {
@@ -449,48 +312,15 @@ export const oneDurableObjectPerWorkerRule = {
 
       const superClass = unwrapNode(classNode.superClass);
 
-      if (superClass?.type !== 'Identifier') {
-        return false;
-      }
-
-      const definition = resolveVariable(context, superClass)?.defs[0];
-
-      return isImportedRelativeDurableObject(definition);
+      return (
+        superClass?.type === 'Identifier' &&
+        isImportedRelativeDo(resolveVariable(context, superClass)?.defs[0])
+      );
     };
 
-    const isDurableObjectIdentifier = (
+    const resolveDeclaredClassNode = (
       identifier: AstNode | null | undefined
     ) => {
-      const target = unwrapNode(identifier);
-
-      if (target?.type !== 'Identifier') {
-        return false;
-      }
-
-      const definition = resolveVariable(context, target)?.defs[0];
-
-      if (!definition) {
-        return false;
-      }
-
-      if (definition.node.type === 'ClassDeclaration') {
-        return isConcreteDurableObjectClass(definition.node);
-      }
-
-      if (definition.type === 'Variable') {
-        const init = unwrapNode(definition.node.init);
-
-        return (
-          init?.type === 'ClassExpression' && isConcreteDurableObjectClass(init)
-        );
-      }
-
-      return isImportedRelativeDurableObject(definition);
-    };
-
-    const isWorkerEntrypointIdentifier = (
-      identifier: AstNode | null | undefined
-    ): boolean => {
       const target = unwrapNode(identifier);
 
       const definition =
@@ -498,66 +328,43 @@ export const oneDurableObjectPerWorkerRule = {
           ? resolveVariable(context, target)?.defs[0]
           : undefined;
 
-      if (definition?.node.type === 'ClassDeclaration') {
-        return extendsCloudflareClass(
-          context,
-          definition.node,
-          'WorkerEntrypoint'
-        );
+      if (!definition) {
+        return undefined;
       }
 
-      if (definition?.type === 'Variable') {
-        return extendsCloudflareClass(
-          context,
-          unwrapNode(definition.node.init),
-          'WorkerEntrypoint'
-        );
-      }
+      const classNode =
+        definition.node.type === 'ClassDeclaration'
+          ? definition.node
+          : definition.type === 'Variable'
+            ? unwrapNode(definition.node.init)
+            : undefined;
 
-      return false;
+      return { classNode, definition };
     };
 
-    const recordNamedSpecifiers = (node: AstNode) => {
-      const reexportSource = propertyName(node.source);
+    const isDoIdentifier = (
+      identifier: AstNode | null | undefined
+    ): boolean => {
+      const resolved = resolveDeclaredClassNode(identifier);
 
-      const reexportedDos = reexportSource
-        ? relativeModuleExportedDos(reexportSource)
-        : undefined;
-
-      for (const specifier of node.specifiers ?? []) {
-        if (specifier.exportKind === 'type') {
-          continue;
-        }
-
-        const localName = propertyName(specifier.local);
-        const exportName = propertyName(specifier.exported) ?? localName;
-
-        if (!exportName) {
-          continue;
-        }
-
-        if (reexportSource) {
-          if (
-            (localName !== undefined && reexportedDos?.has(localName)) ||
-            wranglerLocalDoClasses.has(exportName)
-          ) {
-            recordExport(exportName, specifier);
-          }
-
-          continue;
-        }
-
-        if (isWorkerEntrypointIdentifier(specifier.local)) {
-          hasWorkerEntrypointExport = true;
-        }
-
-        if (
-          isDurableObjectIdentifier(specifier.local) ||
-          wranglerLocalDoClasses.has(exportName)
-        ) {
-          recordExport(exportName, specifier);
-        }
+      if (!resolved) {
+        return false;
       }
+
+      return resolved.classNode
+        ? isConcreteDoClass(resolved.classNode)
+        : isImportedRelativeDo(resolved.definition);
+    };
+
+    const isWorkerEntrypointIdentifier = (
+      identifier: AstNode | null | undefined
+    ): boolean => {
+      const resolved = resolveDeclaredClassNode(identifier);
+
+      return (
+        resolved?.classNode !== undefined &&
+        extendsCloudflareClass(context, resolved.classNode, 'WorkerEntrypoint')
+      );
     };
 
     return {
@@ -566,105 +373,124 @@ export const oneDurableObjectPerWorkerRule = {
           return;
         }
 
-        const declaration = node.declaration;
+        const decl = node.declaration;
 
-        if (declaration?.type === 'ClassDeclaration') {
-          const name = propertyName(declaration.id);
+        if (decl?.type === 'ClassDeclaration') {
+          const name = propertyName(decl.id);
 
-          if (
-            extendsCloudflareClass(context, declaration, 'WorkerEntrypoint')
-          ) {
-            hasWorkerEntrypointExport = true;
+          if (extendsCloudflareClass(context, decl, 'WorkerEntrypoint')) {
+            hasWorkerEntrypoint = true;
           }
 
-          if (
-            name &&
-            (isConcreteDurableObjectClass(declaration) ||
-              wranglerLocalDoClasses.has(name))
-          ) {
-            recordExport(name, declaration);
+          if (name && (isConcreteDoClass(decl) || wranglerLocalDos.has(name))) {
+            recordExport(name, decl);
           }
 
           return;
         }
 
-        if (declaration?.type === 'VariableDeclaration') {
-          for (const declarator of declaration.declarations ?? []) {
-            if (declarator.id?.type !== 'Identifier' || !declarator.id.name) {
+        if (decl?.type === 'VariableDeclaration') {
+          for (const d of decl.declarations ?? []) {
+            if (d.id?.type !== 'Identifier' || !d.id.name) {
               continue;
             }
 
-            const init = unwrapNode(declarator.init);
+            const init = unwrapNode(d.init);
 
             if (extendsCloudflareClass(context, init, 'WorkerEntrypoint')) {
-              hasWorkerEntrypointExport = true;
+              hasWorkerEntrypoint = true;
             }
 
             if (
-              (init?.type === 'ClassExpression' &&
-                isConcreteDurableObjectClass(init)) ||
-              wranglerLocalDoClasses.has(declarator.id.name)
+              (init?.type === 'ClassExpression' && isConcreteDoClass(init)) ||
+              wranglerLocalDos.has(d.id.name)
             ) {
-              recordExport(declarator.id.name, declarator);
+              recordExport(d.id.name, d);
             }
           }
 
           return;
         }
 
-        recordNamedSpecifiers(node);
+        const source = propertyName(node.source);
+        const remoteDos = source ? relativeExportedDos(source) : undefined;
+
+        for (const spec of node.specifiers ?? []) {
+          if (spec.exportKind === 'type') {
+            continue;
+          }
+
+          const localName = propertyName(spec.local);
+          const exportName = propertyName(spec.exported) ?? localName;
+
+          if (!exportName) {
+            continue;
+          }
+
+          if (source) {
+            if (
+              (localName !== undefined && remoteDos?.has(localName)) ||
+              wranglerLocalDos.has(exportName)
+            ) {
+              recordExport(exportName, spec);
+            }
+
+            continue;
+          }
+
+          if (isWorkerEntrypointIdentifier(spec.local)) {
+            hasWorkerEntrypoint = true;
+          }
+
+          if (isDoIdentifier(spec.local) || wranglerLocalDos.has(exportName)) {
+            recordExport(exportName, spec);
+          }
+        }
       },
       ExportDefaultDeclaration(node: AstNode) {
-        const declaration = unwrapNode(node.declaration);
+        const decl = unwrapNode(node.declaration);
 
-        if (!declaration) {
+        if (!decl) {
           return;
         }
 
         if (
-          declaration.type === 'ClassDeclaration' ||
-          declaration.type === 'ClassExpression'
+          decl.type === 'ClassDeclaration' ||
+          decl.type === 'ClassExpression'
         ) {
-          if (isConcreteDurableObjectClass(declaration)) {
-            const name = propertyName(declaration.id) ?? 'default';
-            recordExport(name, declaration);
+          if (isConcreteDoClass(decl)) {
+            recordExport(propertyName(decl.id) ?? 'default', decl);
 
             return;
           }
 
-          if (
-            extendsCloudflareClass(context, declaration, 'WorkerEntrypoint')
-          ) {
-            hasWorkerEntrypointExport = true;
+          if (extendsCloudflareClass(context, decl, 'WorkerEntrypoint')) {
+            hasWorkerEntrypoint = true;
           }
 
-          hasNonDoDefaultExport = true;
+          hasNonDoDefault = true;
 
           return;
         }
 
-        if (isDurableObjectIdentifier(declaration)) {
-          const name = propertyName(declaration) ?? 'default';
-          recordExport(name, node);
+        if (isDoIdentifier(decl)) {
+          recordExport(propertyName(decl) ?? 'default', node);
 
           return;
         }
 
-        if (isWorkerEntrypointIdentifier(declaration)) {
-          hasWorkerEntrypointExport = true;
+        if (isWorkerEntrypointIdentifier(decl)) {
+          hasWorkerEntrypoint = true;
         }
 
-        hasNonDoDefaultExport = true;
+        hasNonDoDefault = true;
       },
       ExportAllDeclaration(node: AstNode) {
         if (node.exportKind === 'type') {
           return;
         }
 
-        const reexportSource = propertyName(node.source);
-        const reexportedDos = relativeModuleExportedDos(reexportSource);
-
-        for (const name of reexportedDos) {
+        for (const name of relativeExportedDos(propertyName(node.source))) {
           recordExport(name, node);
         }
       },
@@ -678,8 +504,8 @@ export const oneDurableObjectPerWorkerRule = {
             filePath,
             wranglerConfig,
             durableObjectExports,
-            hasNonDoDefaultExport,
-            hasWorkerEntrypointExport
+            hasNonDoDefault,
+            hasWorkerEntrypoint
           )
         ) {
           return;
@@ -689,10 +515,7 @@ export const oneDurableObjectPerWorkerRule = {
           context.report({
             node: extra.node,
             messageId: 'multipleDurableObjects',
-            data: {
-              first: first.exportName,
-              second: extra.exportName,
-            },
+            data: { first: first.exportName, second: extra.exportName },
           });
         }
       },

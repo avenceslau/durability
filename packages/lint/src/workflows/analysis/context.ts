@@ -50,24 +50,25 @@ export const createWorkflowCollector = (context: ScopeContext) => {
     program.functions.push(node);
   };
 
-  const visitors = {
-    ClassDeclaration: recordClass,
-    ClassExpression: recordClass,
-    ArrowFunctionExpression: recordFunction,
-    FunctionDeclaration: recordFunction,
-    FunctionExpression: recordFunction,
-    VariableDeclarator(node: AstNode) {
-      program.declarators.push(node);
-    },
-    CallExpression(node: AstNode) {
-      program.calls.push(node);
+  return {
+    program,
+    visitors: {
+      ClassDeclaration: recordClass,
+      ClassExpression: recordClass,
+      ArrowFunctionExpression: recordFunction,
+      FunctionDeclaration: recordFunction,
+      FunctionExpression: recordFunction,
+      VariableDeclarator(node: AstNode) {
+        program.declarators.push(node);
+      },
+      CallExpression(node: AstNode) {
+        program.calls.push(node);
+      },
     },
   };
-
-  return { program, visitors };
 };
 
-const addDeclaredVariable = (
+const addDeclared = (
   context: ScopeContext,
   target: Set<ScopeVariable>,
   owner: AstNode,
@@ -84,84 +85,6 @@ const addDeclaredVariable = (
   return true;
 };
 
-const propagateBindingsThroughCall = (
-  context: ScopeContext,
-  call: AstNode,
-  variables: Set<ScopeVariable>
-): boolean => {
-  const called = referencedFunction(context, call.callee);
-
-  if (!called) {
-    return false;
-  }
-
-  const args = call.arguments ?? [];
-  const params = called.params ?? [];
-  let changed = false;
-
-  for (
-    let index = 0;
-    index < args.length && index < params.length;
-    index += 1
-  ) {
-    const argVariable = resolveVariable(context, unwrapNode(args[index]));
-    const binding = parameterBindingNode(params[index]);
-
-    if (
-      !argVariable ||
-      !variables.has(argVariable) ||
-      binding?.type !== 'Identifier'
-    ) {
-      continue;
-    }
-
-    if (addDeclaredVariable(context, variables, called, binding.name)) {
-      changed = true;
-    }
-  }
-
-  return changed;
-};
-
-const propagateBindingThroughCallsAndAliases = (
-  context: ScopeContext,
-  program: WorkflowProgramIndex,
-  variables: Set<ScopeVariable>
-) => {
-  let changed = true;
-
-  while (changed) {
-    changed = false;
-
-    for (const declarator of program.declarators) {
-      if (declarator.id?.type !== 'Identifier') {
-        continue;
-      }
-
-      const sourceVariable = resolveVariable(
-        context,
-        unwrapNode(declarator.init)
-      );
-
-      if (!sourceVariable || !variables.has(sourceVariable)) {
-        continue;
-      }
-
-      if (
-        addDeclaredVariable(context, variables, declarator, declarator.id.name)
-      ) {
-        changed = true;
-      }
-    }
-
-    for (const call of program.calls) {
-      if (propagateBindingsThroughCall(context, call, variables)) {
-        changed = true;
-      }
-    }
-  }
-};
-
 const collectTypedWorkflowBindings = (
   context: ScopeContext,
   program: WorkflowProgramIndex,
@@ -175,7 +98,7 @@ const collectTypedWorkflowBindings = (
     const param = parameterBindingNode(runMethod?.params?.[runParamIndex]);
 
     if (runMethod && param?.type === 'Identifier') {
-      addDeclaredVariable(context, variables, runMethod, param.name);
+      addDeclared(context, variables, runMethod, param.name);
     }
   }
 
@@ -183,27 +106,70 @@ const collectTypedWorkflowBindings = (
     for (const parameter of fn.params ?? []) {
       const binding = parameterBindingNode(parameter);
 
-      const matchesType =
+      if (
         binding?.type === 'Identifier' &&
-        typeNameMatches(context, binding.typeAnnotation, typeName, true);
-
-      if (matchesType && binding.name) {
-        addDeclaredVariable(context, variables, fn, binding.name);
+        typeNameMatches(context, binding.typeAnnotation, typeName, true)
+      ) {
+        addDeclared(context, variables, fn, binding.name);
       }
     }
   }
 
   for (const declarator of program.declarators) {
-    const matchesType =
+    if (
       declarator.id?.type === 'Identifier' &&
-      typeNameMatches(context, declarator.id.typeAnnotation, typeName, true);
-
-    if (matchesType && declarator.id?.name) {
-      addDeclaredVariable(context, variables, declarator, declarator.id.name);
+      typeNameMatches(context, declarator.id.typeAnnotation, typeName, true)
+    ) {
+      addDeclared(context, variables, declarator, declarator.id.name);
     }
   }
 
-  propagateBindingThroughCallsAndAliases(context, program, variables);
+  let changed = true;
+
+  while (changed) {
+    changed = false;
+
+    for (const d of program.declarators) {
+      if (d.id?.type !== 'Identifier') {
+        continue;
+      }
+
+      const source = resolveVariable(context, unwrapNode(d.init));
+
+      if (
+        source &&
+        variables.has(source) &&
+        addDeclared(context, variables, d, d.id.name)
+      ) {
+        changed = true;
+      }
+    }
+
+    for (const call of program.calls) {
+      const called = referencedFunction(context, call.callee);
+
+      if (!called) {
+        continue;
+      }
+
+      const args = call.arguments ?? [];
+      const params = called.params ?? [];
+
+      for (let i = 0; i < args.length && i < params.length; i += 1) {
+        const argVar = resolveVariable(context, unwrapNode(args[i]));
+        const binding = parameterBindingNode(params[i]);
+
+        if (
+          argVar &&
+          variables.has(argVar) &&
+          binding?.type === 'Identifier' &&
+          addDeclared(context, variables, called, binding.name)
+        ) {
+          changed = true;
+        }
+      }
+    }
+  }
 
   return variables;
 };
@@ -248,41 +214,17 @@ export const stepDoCallbackNode = (
 ): AstNode | undefined => {
   const args = call.arguments ?? [];
 
-  const callbackArg = unwrapNode(
+  const cb = unwrapNode(
     args.length >= STEP_DO_WITH_OPTIONS_ARG_COUNT
       ? args[STEP_DO_OPTIONS_CALLBACK_INDEX]
       : args[1]
   );
 
-  if (!callbackArg) {
+  if (!cb) {
     return undefined;
   }
 
-  return functionTypes.has(callbackArg.type)
-    ? callbackArg
-    : referencedFunction(context, callbackArg);
-};
-
-export const collectStepDoCallbacks = (
-  context: ScopeContext,
-  program: WorkflowProgramIndex,
-  stepVariables: Set<ScopeVariable>
-): Set<AstNode> => {
-  const callbacks = new Set<AstNode>();
-
-  for (const call of program.calls) {
-    if (workflowStepCallMethod(context, call, stepVariables) !== 'do') {
-      continue;
-    }
-
-    const callback = stepDoCallbackNode(context, call);
-
-    if (callback) {
-      callbacks.add(callback);
-    }
-  }
-
-  return callbacks;
+  return functionTypes.has(cb.type) ? cb : referencedFunction(context, cb);
 };
 
 export type WorkflowRegions = {
@@ -296,9 +238,9 @@ export type WorkflowRegions = {
   workflowFunctions: Set<AstNode>;
 };
 
-const regionsCacheByAst = new WeakMap<AstNode, WorkflowRegions>();
+const regionsCache = new WeakMap<AstNode, WorkflowRegions>();
 
-const expandReachableFunctions = (
+const expandReachable = (
   context: ScopeContext,
   calls: AstNode[],
   seed: Set<AstNode>,
@@ -331,8 +273,8 @@ export const collectWorkflowRegions = (
   context: ScopeContext,
   program: WorkflowProgramIndex
 ): WorkflowRegions => {
-  const programAst = context.sourceCode.ast;
-  const cached = programAst ? regionsCacheByAst.get(programAst) : undefined;
+  const ast = context.sourceCode.ast;
+  const cached = ast ? regionsCache.get(ast) : undefined;
 
   if (cached) {
     return cached;
@@ -340,18 +282,23 @@ export const collectWorkflowRegions = (
 
   const stepVariables = collectWorkflowStepVariables(context, program);
   const eventVariables = collectWorkflowEventVariables(context, program);
+  const stepDoCallbacks = new Set<AstNode>();
 
-  const stepDoCallbacks = collectStepDoCallbacks(
-    context,
-    program,
-    stepVariables
-  );
+  for (const call of program.calls) {
+    if (workflowStepCallMethod(context, call, stepVariables) === 'do') {
+      const cb = stepDoCallbackNode(context, call);
 
-  const rootWorkflowFunctions = new Set<AstNode>();
+      if (cb) {
+        stepDoCallbacks.add(cb);
+      }
+    }
+  }
+
+  const roots = new Set<AstNode>();
 
   for (const classNode of program.workflowClasses) {
     for (const method of classMethods(classNode).values()) {
-      rootWorkflowFunctions.add(method);
+      roots.add(method);
     }
   }
 
@@ -359,48 +306,45 @@ export const collectWorkflowRegions = (
     for (const parameter of fn.params ?? []) {
       const binding = parameterBindingNode(parameter);
 
-      if (binding?.type !== 'Identifier') {
-        continue;
-      }
-
-      const variable = declaredVariableByName(context, fn, binding.name);
+      const variable =
+        binding?.type === 'Identifier'
+          ? declaredVariableByName(context, fn, binding.name)
+          : undefined;
 
       if (
         variable &&
         (stepVariables.has(variable) || eventVariables.has(variable))
       ) {
-        rootWorkflowFunctions.add(fn);
+        roots.add(fn);
       }
     }
   }
 
-  const workflowFunctions = expandReachableFunctions(
+  const workflowFunctions = expandReachable(
     context,
     program.calls,
-    rootWorkflowFunctions,
+    roots,
     () => true
   );
 
-  const stepCallbackReachedFunctions = expandReachableFunctions(
+  const stepReached = expandReachable(
     context,
     program.calls,
     stepDoCallbacks,
     () => true
   );
 
-  const topLevelWorkflowFunctions = expandReachableFunctions(
+  const topLevelWorkflowFunctions = expandReachable(
     context,
     program.calls,
-    rootWorkflowFunctions,
+    roots,
     (call, called) =>
-      !isNodeInsideFunctions(call, stepCallbackReachedFunctions) &&
-      !stepDoCallbacks.has(called)
+      !isNodeInsideFunctions(call, stepReached) && !stepDoCallbacks.has(called)
   );
 
   const regions: WorkflowRegions = {
     eventVariables,
-    isInsideStepDo: (node: AstNode) =>
-      isNodeInsideFunctions(node, stepCallbackReachedFunctions),
+    isInsideStepDo: (node: AstNode) => isNodeInsideFunctions(node, stepReached),
     isInTopLevelWorkflow: (node: AstNode) =>
       isNodeInsideFunctions(node, topLevelWorkflowFunctions) &&
       !isNodeInsideFunctions(node, stepDoCallbacks),
@@ -412,8 +356,8 @@ export const collectWorkflowRegions = (
     workflowFunctions,
   };
 
-  if (programAst) {
-    regionsCacheByAst.set(programAst, regions);
+  if (ast) {
+    regionsCache.set(ast, regions);
   }
 
   return regions;

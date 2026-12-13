@@ -22,7 +22,6 @@ import {
   createWorkflowCollector,
   workflowStepCallMethod,
   type WorkflowProgramIndex,
-  type WorkflowRegions,
 } from './context.ts';
 
 export type PromiseAnalysisMode = 'all' | 'steps-only';
@@ -40,38 +39,9 @@ export type UnawaitedPromiseFindings = {
   promiseNodes: AstNode[];
 };
 
-type DeclaratorBinding = {
-  declarator: AstNode;
-  init: AstNode;
-  variable: ScopeVariable;
-};
+const combinatorMethods = new Set(['all', 'allSettled', 'any', 'race']);
 
-type PromiseTrackingState = {
-  forOfElementToCollection: Map<ScopeVariable, ScopeVariable>;
-  promiseArrayVariables: Map<ScopeVariable, AstNode[]>;
-  promiseExecutorCallbacks: Set<ScopeVariable>;
-  promiseVariables: Map<ScopeVariable, AstNode[]>;
-};
-
-type PromisePredicates = {
-  callsTrackedCallback: (
-    node: AstNode,
-    methodName: 'map' | 'forEach',
-    visited?: Set<AstNode>
-  ) => boolean;
-  isTrackedPromiseArrayExpression: (
-    node: AstNode | null | undefined,
-    visited?: Set<AstNode>
-  ) => boolean;
-  isTrackedPromiseExpression: (
-    node: AstNode | null | undefined,
-    visited?: Set<AstNode>
-  ) => boolean;
-};
-
-const promiseCombinatorMethods = new Set(['all', 'allSettled', 'any', 'race']);
-
-const promiseStaticMethods = new Set([
+const staticPromiseMethods = new Set([
   'all',
   'allSettled',
   'any',
@@ -81,11 +51,10 @@ const promiseStaticMethods = new Set([
   'try',
 ]);
 
-const promiseChainMethods = new Set(['catch', 'finally', 'then']);
-const arrayAppendMethods = new Set(['push', 'unshift']);
-const PROMISE_EXECUTOR_CALLBACK_COUNT = 2;
+const chainMethods = new Set(['catch', 'finally', 'then']);
+const appendMethods = new Set(['push', 'unshift']);
 
-const findingsCacheByAst = new WeakMap<
+const findingsCache = new WeakMap<
   AstNode,
   Map<PromiseAnalysisMode, UnawaitedPromiseFindings>
 >();
@@ -98,46 +67,45 @@ export const createPromiseWorkflowCollector = (context: ScopeContext) => {
   const newExpressions: AstNode[] = [];
   const returnStatementsByFunction = new Map<AstNode, AstNode[]>();
 
-  const visitors = {
-    ...base.visitors,
-    NewExpression(node: AstNode) {
-      newExpressions.push(node);
-    },
-    ImportExpression(node: AstNode) {
-      importExpressions.push(node);
-    },
-    AssignmentExpression(node: AstNode) {
-      assignments.push(node);
-    },
-    ForOfStatement(node: AstNode) {
-      forOfStatements.push(node);
-    },
-    ReturnStatement(node: AstNode) {
-      const owner = enclosingFunction(node);
+  return {
+    collected: (): CollectedPromiseAst => ({
+      ...base.program,
+      assignments,
+      forOfStatements,
+      importExpressions,
+      newExpressions,
+      returnStatementsByFunction,
+    }),
+    visitors: {
+      ...base.visitors,
+      NewExpression(node: AstNode) {
+        newExpressions.push(node);
+      },
+      ImportExpression(node: AstNode) {
+        importExpressions.push(node);
+      },
+      AssignmentExpression(node: AstNode) {
+        assignments.push(node);
+      },
+      ForOfStatement(node: AstNode) {
+        forOfStatements.push(node);
+      },
+      ReturnStatement(node: AstNode) {
+        const owner = enclosingFunction(node);
 
-      if (!owner) {
-        return;
-      }
+        if (!owner) {
+          return;
+        }
 
-      const statements = returnStatementsByFunction.get(owner) ?? [];
-      statements.push(node);
-      returnStatementsByFunction.set(owner, statements);
+        const statements = returnStatementsByFunction.get(owner) ?? [];
+        statements.push(node);
+        returnStatementsByFunction.set(owner, statements);
+      },
     },
   };
-
-  const collected = (): CollectedPromiseAst => ({
-    ...base.program,
-    assignments,
-    forOfStatements,
-    importExpressions,
-    newExpressions,
-    returnStatementsByFunction,
-  });
-
-  return { collected, visitors };
 };
 
-const isPromiseMethodCall = (
+const isPromiseMethod = (
   context: ScopeContext,
   node: AstNode | null | undefined,
   methods: Set<string>
@@ -155,8 +123,7 @@ const isCryptoSubtleCall = (
   context: ScopeContext,
   node: AstNode | null | undefined
 ): boolean => {
-  const parts = memberCallParts(node);
-  const subtle = parts?.object;
+  const subtle = memberCallParts(node)?.object;
 
   return (
     subtle?.type === 'MemberExpression' &&
@@ -166,114 +133,77 @@ const isCryptoSubtleCall = (
   );
 };
 
-const isMemberMethodCall = (
-  node: AstNode | null | undefined,
-  methods: Set<string>
-): boolean => {
-  const parts = memberCallParts(node);
+const unwrapType = (node: AstNode | null | undefined): AstNode | undefined =>
+  node?.type === 'TSTypeAnnotation' ? node.typeAnnotation : (node ?? undefined);
 
-  return parts !== undefined && methods.has(parts.property);
-};
-
-const unwrapTypeAnnotation = (
-  typeAnnotation: AstNode | null | undefined
-): AstNode | undefined =>
-  typeAnnotation?.type === 'TSTypeAnnotation'
-    ? typeAnnotation.typeAnnotation
-    : (typeAnnotation ?? undefined);
-
-const isPromiseTypeAnnotation = (
+const isPromiseType = (
   context: ScopeContext,
-  typeAnnotation: AstNode | null | undefined
-): boolean => typeNameMatches(context, typeAnnotation, 'Promise', false);
+  node: AstNode | null | undefined
+): boolean => typeNameMatches(context, node, 'Promise', false);
 
-const isFunctionReturningPromiseType = (
+const isPromiseArrayType = (
   context: ScopeContext,
-  typeAnnotation: AstNode | null | undefined
+  node: AstNode | null | undefined
 ): boolean => {
-  const inner = unwrapTypeAnnotation(typeAnnotation);
+  const inner = unwrapType(node);
+
+  if (inner?.type === 'TSArrayType') {
+    return isPromiseType(context, inner.elementType);
+  }
 
   return (
-    inner?.type === 'TSFunctionType' &&
-    isPromiseTypeAnnotation(context, inner.returnType)
+    inner?.type === 'TSTypeReference' &&
+    inner.typeName?.type === 'Identifier' &&
+    (inner.typeName.name === 'Array' ||
+      inner.typeName.name === 'ReadonlyArray') &&
+    isPromiseType(context, inner.typeArguments?.params?.[0])
   );
 };
 
-const isPromiseArrayTypeAnnotation = (
-  context: ScopeContext,
-  typeAnnotation: AstNode | null | undefined
-): boolean => {
-  const inner = unwrapTypeAnnotation(typeAnnotation);
-
-  if (!inner) {
-    return false;
-  }
-
-  if (inner.type === 'TSArrayType') {
-    return isPromiseTypeAnnotation(context, inner.elementType);
-  }
-
-  if (
-    inner.type === 'TSTypeReference' &&
-    inner.typeName?.type === 'Identifier' &&
-    (inner.typeName.name === 'Array' || inner.typeName.name === 'ReadonlyArray')
-  ) {
-    return isPromiseTypeAnnotation(context, inner.typeArguments?.params?.[0]);
-  }
-
-  return false;
-};
-
-const appendUniqueNode = (
+const addUnique = (
   index: Map<ScopeVariable, AstNode[]>,
   variable: ScopeVariable,
-  sourceNode: AstNode
+  node: AstNode
 ): boolean => {
-  const sourceNodes = index.get(variable) ?? [];
+  const list = index.get(variable) ?? [];
 
-  if (sourceNodes.includes(sourceNode)) {
+  if (list.includes(node)) {
     return false;
   }
 
-  sourceNodes.push(sourceNode);
-  index.set(variable, sourceNodes);
+  list.push(node);
+  index.set(variable, list);
 
   return true;
 };
 
-const isChainedPromiseObject = (child: AstNode, parent: AstNode): boolean =>
+const isChainedObject = (child: AstNode, parent: AstNode): boolean =>
   parent.type === 'MemberExpression' &&
   parent.object === child &&
   !parent.computed &&
-  promiseChainMethods.has(propertyName(parent.property) ?? '') &&
+  chainMethods.has(propertyName(parent.property) ?? '') &&
   parent.parent?.type === 'CallExpression' &&
   parent.parent.callee === parent;
 
-const resolvedArrayAppendTarget = (
+const computeFindings = (
   context: ScopeContext,
-  call: AstNode,
-  promiseArrayVariables: Map<ScopeVariable, AstNode[]>
-): ScopeVariable | undefined => {
-  const parts = memberCallParts(call);
+  collected: CollectedPromiseAst,
+  mode: PromiseAnalysisMode
+): UnawaitedPromiseFindings => {
+  const regions = collectWorkflowRegions(context, collected);
 
-  if (!parts || !arrayAppendMethods.has(parts.property)) {
-    return undefined;
+  if (regions.workflowFunctions.size === 0) {
+    return { forEachCalls: [], promiseNodes: [] };
   }
 
-  const targetVariable = resolveVariable(context, parts.object);
+  const isStepsOnly = mode === 'steps-only';
+  const skipNestedSteps = isRuleActive(context, 'no-nested-steps');
+  const promiseVars = new Map<ScopeVariable, AstNode[]>();
+  const arrayVars = new Map<ScopeVariable, AstNode[]>();
+  const forOfParent = new Map<ScopeVariable, ScopeVariable>();
+  const executorCallbacks = new Set<ScopeVariable>();
 
-  return targetVariable && promiseArrayVariables.has(targetVariable)
-    ? targetVariable
-    : undefined;
-};
-
-const collectPromiseExecutorCallbacks = (
-  context: ScopeContext,
-  newExpressions: AstNode[]
-): Set<ScopeVariable> => {
-  const callbacks = new Set<ScopeVariable>();
-
-  for (const expr of newExpressions) {
+  for (const expr of collected.newExpressions) {
     if (!isUnshadowedGlobal(context, expr.callee, 'Promise')) {
       continue;
     }
@@ -284,35 +214,27 @@ const collectPromiseExecutorCallbacks = (
       continue;
     }
 
-    for (const param of (executor.params ?? []).slice(
-      0,
-      PROMISE_EXECUTOR_CALLBACK_COUNT
-    )) {
+    for (const param of (executor.params ?? []).slice(0, 2)) {
       const binding = parameterBindingNode(param);
 
-      if (binding?.type !== 'Identifier') {
-        continue;
-      }
-
-      const variable = declaredVariableByName(context, executor, binding.name);
+      const variable =
+        binding?.type === 'Identifier'
+          ? declaredVariableByName(context, executor, binding.name)
+          : undefined;
 
       if (variable) {
-        callbacks.add(variable);
+        executorCallbacks.add(variable);
       }
     }
   }
 
-  return callbacks;
-};
+  const declaratorBindings: {
+    declarator: AstNode;
+    init: AstNode;
+    variable: ScopeVariable;
+  }[] = [];
 
-const collectWorkflowDeclaratorBindings = (
-  context: ScopeContext,
-  declarators: AstNode[],
-  regions: WorkflowRegions
-): DeclaratorBinding[] => {
-  const bindings: DeclaratorBinding[] = [];
-
-  for (const declarator of declarators) {
+  for (const declarator of collected.declarators) {
     if (
       !regions.isInWorkflow(declarator) ||
       declarator.id?.type !== 'Identifier' ||
@@ -328,66 +250,36 @@ const collectWorkflowDeclaratorBindings = (
     );
 
     if (variable) {
-      bindings.push({ declarator, init: declarator.init, variable });
+      declaratorBindings.push({ declarator, init: declarator.init, variable });
     }
   }
 
-  return bindings;
-};
+  if (!isStepsOnly) {
+    for (const { declarator, init, variable } of declaratorBindings) {
+      const annotation = declarator.id?.typeAnnotation;
 
-const seedAnnotatedPromiseVariables = (
-  context: ScopeContext,
-  bindings: DeclaratorBinding[],
-  state: PromiseTrackingState
-) => {
-  for (const { declarator, init, variable } of bindings) {
-    const typeAnnotation = declarator.id?.typeAnnotation;
+      if (isPromiseType(context, annotation)) {
+        addUnique(promiseVars, variable, init);
+      } else if (isPromiseArrayType(context, annotation)) {
+        const unwrapped = unwrapNode(init);
 
-    if (isPromiseTypeAnnotation(context, typeAnnotation)) {
-      appendUniqueNode(state.promiseVariables, variable, init);
-
-      continue;
-    }
-
-    if (!isPromiseArrayTypeAnnotation(context, typeAnnotation)) {
-      continue;
-    }
-
-    const unwrappedInit = unwrapNode(init);
-
-    if (
-      unwrappedInit?.type === 'ArrayExpression' &&
-      (unwrappedInit.elements?.length ?? 0) === 0
-    ) {
-      state.promiseArrayVariables.set(
-        variable,
-        state.promiseArrayVariables.get(variable) ?? []
-      );
-    } else {
-      appendUniqueNode(state.promiseArrayVariables, variable, init);
+        if (
+          unwrapped?.type === 'ArrayExpression' &&
+          (unwrapped.elements?.length ?? 0) === 0
+        ) {
+          arrayVars.set(variable, arrayVars.get(variable) ?? []);
+        } else {
+          addUnique(arrayVars, variable, init);
+        }
+      }
     }
   }
-};
 
-const createPromisePredicates = (
-  context: ScopeContext,
-  collected: CollectedPromiseAst,
-  regions: WorkflowRegions,
-  state: PromiseTrackingState,
-  isStepsOnly: boolean
-): PromisePredicates => {
-  const shouldSkipNestedSteps = isRuleActive(context, 'no-nested-steps');
-
-  const isWorkflowStepCall = (node: AstNode): boolean =>
+  const isStepCall = (node: AstNode): boolean =>
     node.type === 'CallExpression' &&
     workflowStepCallMethod(context, node, regions.stepVariables) !== undefined;
 
-  const isSkippedNestedStep = (node: AstNode): boolean =>
-    shouldSkipNestedSteps &&
-    isWorkflowStepCall(node) &&
-    regions.isInsideStepDo(node);
-
-  const functionReturnsTrackedPromise = (
+  const fnReturnsPromise = (
     fn: AstNode | undefined,
     visited = new Set<AstNode>()
   ): boolean => {
@@ -395,10 +287,7 @@ const createPromisePredicates = (
       return false;
     }
 
-    if (
-      !isStepsOnly &&
-      (fn.async === true || isPromiseTypeAnnotation(context, fn.returnType))
-    ) {
+    if (!isStepsOnly && (fn.async || isPromiseType(context, fn.returnType))) {
       return true;
     }
 
@@ -410,104 +299,39 @@ const createPromisePredicates = (
       !Array.isArray(fn.body) &&
       fn.body.type !== 'BlockStatement'
     ) {
-      return isTrackedPromiseExpression(fn.body, visited);
+      return isPromiseExpr(fn.body, visited);
     }
 
     const returns = (collected.returnStatementsByFunction.get(fn) ?? []).filter(
-      (statement) =>
-        statement.argument !== null && statement.argument !== undefined
+      (s) => s.argument !== null && s.argument !== undefined
     );
 
     return (
       returns.length > 0 &&
-      returns.every((statement) =>
-        isTrackedPromiseExpression(statement.argument, visited)
-      )
+      returns.every((s) => isPromiseExpr(s.argument, visited))
     );
   };
 
-  const callsTrackedCallback = (
+  const callsCallback = (
     node: AstNode,
-    methodName: 'map' | 'forEach',
+    method: 'map' | 'forEach',
     visited = new Set<AstNode>()
   ): boolean => {
-    const parts = memberCallParts(node);
-
-    if (parts?.property !== methodName) {
+    if (memberCallParts(node)?.property !== method) {
       return false;
     }
 
-    const callbackArg = unwrapNode(node.arguments?.[0]);
+    const arg = unwrapNode(node.arguments?.[0]);
 
-    const callbackFn =
-      callbackArg && functionTypes.has(callbackArg.type)
-        ? callbackArg
-        : referencedFunction(context, callbackArg);
+    const cb =
+      arg && functionTypes.has(arg.type)
+        ? arg
+        : referencedFunction(context, arg);
 
-    return functionReturnsTrackedPromise(callbackFn, visited);
+    return fnReturnsPromise(cb, visited);
   };
 
-  const isTrackedCallExpression = (
-    target: AstNode,
-    visited: Set<AstNode>
-  ): boolean => {
-    if (isWorkflowStepCall(target)) {
-      return !isSkippedNestedStep(target);
-    }
-
-    if (isPromiseMethodCall(context, target, promiseCombinatorMethods)) {
-      return isStepsOnly
-        ? isTrackedPromiseArrayExpression(target.arguments?.[0], visited)
-        : true;
-    }
-
-    if (isMemberMethodCall(target, promiseChainMethods)) {
-      const parts = memberCallParts(target);
-
-      return isStepsOnly
-        ? isTrackedPromiseExpression(parts?.object, visited)
-        : true;
-    }
-
-    if (
-      !isStepsOnly &&
-      (isPromiseMethodCall(context, target, promiseStaticMethods) ||
-        isCryptoSubtleCall(context, target) ||
-        isUnshadowedGlobal(context, target.callee, 'fetch'))
-    ) {
-      return true;
-    }
-
-    const callee = unwrapNode(target.callee);
-
-    if (callee && functionTypes.has(callee.type)) {
-      return functionReturnsTrackedPromise(callee, visited);
-    }
-
-    const called = referencedFunction(context, callee);
-
-    if (called && functionReturnsTrackedPromise(called, visited)) {
-      return true;
-    }
-
-    if (isStepsOnly || callee?.type !== 'Identifier') {
-      return false;
-    }
-
-    const defNode = resolveVariable(context, callee)?.defs[0]?.node;
-
-    const typedId =
-      defNode?.type === 'VariableDeclarator'
-        ? defNode.id
-        : parameterBindingNode(defNode);
-
-    return (
-      typedId !== undefined &&
-      isFunctionReturningPromiseType(context, typedId.typeAnnotation)
-    );
-  };
-
-  const isTrackedPromiseExpression = (
+  const isPromiseExpr = (
     node: AstNode | null | undefined,
     visited = new Set<AstNode>()
   ): boolean => {
@@ -530,37 +354,89 @@ const createPromisePredicates = (
     }
 
     if (target.type === 'CallExpression') {
-      return isTrackedCallExpression(target, visited);
+      if (isStepCall(target)) {
+        return !(skipNestedSteps && regions.isInsideStepDo(target));
+      }
+
+      if (isPromiseMethod(context, target, combinatorMethods)) {
+        return isStepsOnly
+          ? isPromiseArrayExpr(target.arguments?.[0], visited)
+          : true;
+      }
+
+      const parts = memberCallParts(target);
+
+      if (parts && chainMethods.has(parts.property)) {
+        return isStepsOnly ? isPromiseExpr(parts.object, visited) : true;
+      }
+
+      if (
+        !isStepsOnly &&
+        (isPromiseMethod(context, target, staticPromiseMethods) ||
+          isCryptoSubtleCall(context, target) ||
+          isUnshadowedGlobal(context, target.callee, 'fetch'))
+      ) {
+        return true;
+      }
+
+      const callee = unwrapNode(target.callee);
+
+      if (callee && functionTypes.has(callee.type)) {
+        return fnReturnsPromise(callee, visited);
+      }
+
+      const called = referencedFunction(context, callee);
+
+      if (called && fnReturnsPromise(called, visited)) {
+        return true;
+      }
+
+      if (!isStepsOnly && callee?.type === 'Identifier') {
+        const defNode = resolveVariable(context, callee)?.defs[0]?.node;
+
+        const typedId =
+          defNode?.type === 'VariableDeclarator'
+            ? defNode.id
+            : parameterBindingNode(defNode);
+
+        const fnType = unwrapType(typedId?.typeAnnotation);
+
+        return (
+          fnType?.type === 'TSFunctionType' &&
+          isPromiseType(context, fnType.returnType)
+        );
+      }
+
+      return false;
     }
 
     if (target.type === 'Identifier') {
       const variable = resolveVariable(context, target);
 
-      return variable !== undefined && state.promiseVariables.has(variable);
+      return variable !== undefined && promiseVars.has(variable);
     }
 
     if (target.type === 'ConditionalExpression') {
-      const consequent = Array.isArray(target.consequent)
+      const cons = Array.isArray(target.consequent)
         ? undefined
         : target.consequent;
 
       return (
-        isTrackedPromiseExpression(consequent, visited) ||
-        isTrackedPromiseExpression(target.alternate, visited)
+        isPromiseExpr(cons, visited) || isPromiseExpr(target.alternate, visited)
       );
     }
 
     if (target.type === 'LogicalExpression') {
       return (
-        isTrackedPromiseExpression(target.left, visited) ||
-        isTrackedPromiseExpression(target.right, visited)
+        isPromiseExpr(target.left, visited) ||
+        isPromiseExpr(target.right, visited)
       );
     }
 
     return false;
   };
 
-  const isTrackedPromiseArrayExpression = (
+  const isPromiseArrayExpr = (
     node: AstNode | null | undefined,
     visited = new Set<AstNode>()
   ): boolean => {
@@ -573,65 +449,34 @@ const createPromisePredicates = (
     visited.add(target);
 
     if (target.type === 'ArrayExpression') {
-      return (target.elements ?? []).some((element) => {
-        if (!element) {
-          return false;
-        }
-
-        return element.type === 'SpreadElement'
-          ? isTrackedPromiseArrayExpression(element.argument, visited)
-          : isTrackedPromiseExpression(element, visited);
-      });
+      return (target.elements ?? []).some(
+        (el) =>
+          el !== null &&
+          (el.type === 'SpreadElement'
+            ? isPromiseArrayExpr(el.argument, visited)
+            : isPromiseExpr(el, visited))
+      );
     }
 
     if (target.type === 'CallExpression') {
-      return callsTrackedCallback(target, 'map', visited);
+      return callsCallback(target, 'map', visited);
     }
 
     if (target.type === 'Identifier') {
       const variable = resolveVariable(context, target);
 
-      return (
-        variable !== undefined && state.promiseArrayVariables.has(variable)
-      );
+      return variable !== undefined && arrayVars.has(variable);
     }
 
     return false;
   };
 
-  return {
-    callsTrackedCallback,
-    isTrackedPromiseArrayExpression,
-    isTrackedPromiseExpression,
-  };
-};
-
-const propagateTrackedVariables = (
-  context: ScopeContext,
-  collected: CollectedPromiseAst,
-  regions: WorkflowRegions,
-  declaratorBindings: DeclaratorBinding[],
-  state: PromiseTrackingState,
-  predicates: PromisePredicates
-) => {
-  const trackAssignedExpression = (
-    variable: ScopeVariable,
-    assignedNode: AstNode
-  ): boolean => {
-    if (predicates.isTrackedPromiseExpression(assignedNode)) {
-      return appendUniqueNode(state.promiseVariables, variable, assignedNode);
-    }
-
-    if (predicates.isTrackedPromiseArrayExpression(assignedNode)) {
-      return appendUniqueNode(
-        state.promiseArrayVariables,
-        variable,
-        assignedNode
-      );
-    }
-
-    return false;
-  };
+  const trackAssigned = (variable: ScopeVariable, expr: AstNode): boolean =>
+    isPromiseExpr(expr)
+      ? addUnique(promiseVars, variable, expr)
+      : isPromiseArrayExpr(expr)
+        ? addUnique(arrayVars, variable, expr)
+        : false;
 
   let trackedChanged = true;
 
@@ -639,7 +484,7 @@ const propagateTrackedVariables = (
     trackedChanged = false;
 
     for (const { init, variable } of declaratorBindings) {
-      if (trackAssignedExpression(variable, init)) {
+      if (trackAssigned(variable, init)) {
         trackedChanged = true;
       }
     }
@@ -656,7 +501,7 @@ const propagateTrackedVariables = (
 
       const variable = resolveVariable(context, assignment.left);
 
-      if (variable && trackAssignedExpression(variable, assignment.right)) {
+      if (variable && trackAssigned(variable, assignment.right)) {
         trackedChanged = true;
       }
     }
@@ -668,26 +513,19 @@ const propagateTrackedVariables = (
 
       const parts = memberCallParts(call);
 
-      if (!parts || !arrayAppendMethods.has(parts.property)) {
+      if (!parts || !appendMethods.has(parts.property)) {
         continue;
       }
 
-      const arrayVariable = resolveVariable(context, parts.object);
+      const arrVar = resolveVariable(context, parts.object);
 
-      if (!arrayVariable) {
-        continue;
-      }
-
-      const appendsPromise = (call.arguments ?? []).some((argument) =>
-        argument.type === 'SpreadElement'
-          ? predicates.isTrackedPromiseArrayExpression(argument.argument)
-          : predicates.isTrackedPromiseExpression(argument)
+      const appendsPromise = (call.arguments ?? []).some((arg) =>
+        arg.type === 'SpreadElement'
+          ? isPromiseArrayExpr(arg.argument)
+          : isPromiseExpr(arg)
       );
 
-      if (
-        appendsPromise &&
-        appendUniqueNode(state.promiseArrayVariables, arrayVariable, call)
-      ) {
+      if (arrVar && appendsPromise && addUnique(arrayVars, arrVar, call)) {
         trackedChanged = true;
       }
     }
@@ -697,69 +535,49 @@ const propagateTrackedVariables = (
         continue;
       }
 
-      const collectionVar = resolveVariable(context, unwrapNode(loop.right));
+      const collVar = resolveVariable(context, unwrapNode(loop.right));
 
-      if (!collectionVar || !state.promiseArrayVariables.has(collectionVar)) {
+      if (!collVar || !arrayVars.has(collVar)) {
         continue;
       }
 
       const left = loop.left;
 
-      const declarator =
+      const decl =
         left?.type === 'VariableDeclaration'
           ? left.declarations?.[0]
           : undefined;
 
-      const elementVar =
-        declarator?.id?.type === 'Identifier'
-          ? declaredVariableByName(context, declarator, declarator.id.name)
+      const elVar =
+        decl?.id?.type === 'Identifier'
+          ? declaredVariableByName(context, decl, decl.id.name)
           : left?.type === 'Identifier'
             ? resolveVariable(context, left)
             : undefined;
 
-      if (elementVar && !state.forOfElementToCollection.has(elementVar)) {
-        state.forOfElementToCollection.set(elementVar, collectionVar);
-        appendUniqueNode(state.promiseVariables, elementVar, loop);
+      if (elVar && !forOfParent.has(elVar)) {
+        forOfParent.set(elVar, collVar);
+        addUnique(promiseVars, elVar, loop);
         trackedChanged = true;
       }
     }
   }
-};
 
-const createConsumptionChecker = (
-  context: ScopeContext,
-  state: PromiseTrackingState,
-  consumedVariables: Set<ScopeVariable>
-) => {
-  const isCallArgumentConsumed = (call: AstNode): boolean => {
-    if (isPromiseMethodCall(context, call, promiseCombinatorMethods)) {
-      return true;
+  const consumed = new Set<ScopeVariable>();
+
+  const appendTargetVar = (call: AstNode): ScopeVariable | undefined => {
+    const parts = memberCallParts(call);
+
+    if (!parts || !appendMethods.has(parts.property)) {
+      return undefined;
     }
 
-    const callee = unwrapNode(call.callee);
+    const v = resolveVariable(context, parts.object);
 
-    if (callee?.type === 'Identifier') {
-      const calleeVar = resolveVariable(context, callee);
-
-      if (calleeVar && state.promiseExecutorCallbacks.has(calleeVar)) {
-        return true;
-      }
-    }
-
-    const appendTarget = resolvedArrayAppendTarget(
-      context,
-      call,
-      state.promiseArrayVariables
-    );
-
-    if (appendTarget) {
-      return consumedVariables.has(appendTarget);
-    }
-
-    return isExpressionConsumed(call);
+    return v && arrayVars.has(v) ? v : undefined;
   };
 
-  const isExpressionConsumed = (node: AstNode): boolean => {
+  const isConsumed = (node: AstNode): boolean => {
     let current = node;
 
     while (current.parent) {
@@ -772,7 +590,8 @@ const createConsumptionChecker = (
       if (
         parent.type === 'AwaitExpression' ||
         parent.type === 'ReturnStatement' ||
-        (parent.type === 'ArrowFunctionExpression' && parent.body === child)
+        (parent.type === 'ArrowFunctionExpression' && parent.body === child) ||
+        isChainedObject(child, parent)
       ) {
         return true;
       }
@@ -788,15 +607,28 @@ const createConsumptionChecker = (
         continue;
       }
 
-      if (isChainedPromiseObject(child, parent)) {
-        return true;
-      }
-
       if (
         parent.type === 'CallExpression' &&
         parent.arguments?.includes(child)
       ) {
-        return isCallArgumentConsumed(parent);
+        if (isPromiseMethod(context, parent, combinatorMethods)) {
+          return true;
+        }
+
+        const callee = unwrapNode(parent.callee);
+
+        const calleeVar =
+          callee?.type === 'Identifier'
+            ? resolveVariable(context, callee)
+            : undefined;
+
+        if (calleeVar && executorCallbacks.has(calleeVar)) {
+          return true;
+        }
+
+        const targetArr = appendTargetVar(parent);
+
+        return targetArr ? consumed.has(targetArr) : isConsumed(parent);
       }
 
       if (
@@ -804,13 +636,9 @@ const createConsumptionChecker = (
         parent.init === child &&
         parent.id?.type === 'Identifier'
       ) {
-        const targetVar = declaredVariableByName(
-          context,
-          parent,
-          parent.id.name
-        );
+        const v = declaredVariableByName(context, parent, parent.id.name);
 
-        return targetVar !== undefined && consumedVariables.has(targetVar);
+        return v !== undefined && consumed.has(v);
       }
 
       if (
@@ -818,161 +646,111 @@ const createConsumptionChecker = (
         parent.right === child &&
         parent.left?.type === 'Identifier'
       ) {
-        const targetVar = resolveVariable(context, parent.left);
+        const v = resolveVariable(context, parent.left);
 
-        return targetVar !== undefined && consumedVariables.has(targetVar);
+        return v !== undefined && consumed.has(v);
       }
 
-      if (parent.type === 'ForOfStatement' && parent.right === child) {
-        return parent.await === true;
-      }
-
-      return false;
+      return (
+        parent.type === 'ForOfStatement' &&
+        parent.right === child &&
+        parent.await === true
+      );
     }
 
     return false;
   };
 
-  return isExpressionConsumed;
-};
-
-const resolveConsumedVariables = (
-  state: PromiseTrackingState,
-  consumedVariables: Set<ScopeVariable>,
-  isExpressionConsumed: (node: AstNode) => boolean
-) => {
   let consumedChanged = true;
 
   while (consumedChanged) {
     consumedChanged = false;
 
-    const checkTracked = (variable: ScopeVariable) => {
-      if (consumedVariables.has(variable)) {
-        return;
+    for (const variable of [...promiseVars.keys(), ...arrayVars.keys()]) {
+      if (consumed.has(variable)) {
+        continue;
       }
 
-      for (const reference of variable.references) {
-        if (reference.isWrite() && !reference.isReadWrite()) {
-          continue;
-        }
+      const hasConsumingRead = variable.references.some(
+        (ref) =>
+          (!ref.isWrite() || ref.isReadWrite()) &&
+          ref.identifier !== undefined &&
+          isConsumed(ref.identifier)
+      );
 
-        const identifier = reference.identifier;
-
-        if (!identifier || !isExpressionConsumed(identifier)) {
-          continue;
-        }
-
-        consumedVariables.add(variable);
-        consumedChanged = true;
-
-        const parentCollection = state.forOfElementToCollection.get(variable);
-
-        if (parentCollection && !consumedVariables.has(parentCollection)) {
-          consumedVariables.add(parentCollection);
-        }
-
-        return;
+      if (!hasConsumingRead) {
+        continue;
       }
-    };
 
-    for (const variable of state.promiseVariables.keys()) {
-      checkTracked(variable);
-    }
+      consumed.add(variable);
+      consumedChanged = true;
 
-    for (const variable of state.promiseArrayVariables.keys()) {
-      checkTracked(variable);
+      const parentColl = forOfParent.get(variable);
+
+      if (parentColl) {
+        consumed.add(parentColl);
+      }
     }
   }
-};
 
-const collectFindings = (
-  context: ScopeContext,
-  collected: CollectedPromiseAst,
-  regions: WorkflowRegions,
-  state: PromiseTrackingState,
-  predicates: PromisePredicates,
-  consumedVariables: Set<ScopeVariable>,
-  isExpressionConsumed: (node: AstNode) => boolean,
-  isStepsOnly: boolean
-): UnawaitedPromiseFindings => {
   const reportedSet = new Set<AstNode>();
   const promiseNodes: AstNode[] = [];
   const forEachCalls: AstNode[] = [];
 
-  const recordPromiseNode = (node: AstNode) => {
-    if (reportedSet.has(node)) {
-      return;
+  const record = (node: AstNode) => {
+    if (!reportedSet.has(node)) {
+      reportedSet.add(node);
+      promiseNodes.push(node);
     }
-
-    reportedSet.add(node);
-    promiseNodes.push(node);
   };
 
-  const isHandledByParentExpression = (
-    child: AstNode,
-    parent: AstNode
-  ): boolean => {
-    if (
-      parent.type === 'VariableDeclarator' ||
-      parent.type === 'AssignmentExpression' ||
-      parent.type === 'ArrayExpression' ||
-      parent.type === 'SpreadElement' ||
-      isChainedPromiseObject(child, parent)
-    ) {
-      return true;
-    }
-
-    if (
-      parent.type !== 'CallExpression' ||
-      !parent.arguments?.includes(child)
-    ) {
-      return false;
-    }
-
-    return (
-      isPromiseMethodCall(context, parent, promiseCombinatorMethods) ||
-      resolvedArrayAppendTarget(
-        context,
-        parent,
-        state.promiseArrayVariables
-      ) !== undefined
-    );
-  };
-
-  const checkDirectExpression = (node: AstNode) => {
+  const checkDirect = (node: AstNode) => {
     if (!regions.isInWorkflow(node)) {
       return;
     }
 
     const { child, parent } = unwrappedParent(node);
 
-    if (!parent || isHandledByParentExpression(child, parent)) {
+    if (!parent) {
+      return;
+    }
+
+    const handledByParent =
+      parent.type === 'VariableDeclarator' ||
+      parent.type === 'AssignmentExpression' ||
+      parent.type === 'ArrayExpression' ||
+      parent.type === 'SpreadElement' ||
+      isChainedObject(child, parent) ||
+      (parent.type === 'CallExpression' &&
+        parent.arguments?.includes(child) === true &&
+        (isPromiseMethod(context, parent, combinatorMethods) ||
+          appendTargetVar(parent) !== undefined));
+
+    if (handledByParent) {
       return;
     }
 
     if (parent.type === 'UnaryExpression' && parent.operator === 'void') {
-      recordPromiseNode(parent);
+      record(parent);
 
       return;
     }
 
     if (parent.type === 'ExpressionStatement') {
-      recordPromiseNode(node);
+      record(node);
 
       return;
     }
 
     if (parent.type === 'SequenceExpression') {
-      const last = parent.expressions?.[parent.expressions.length - 1];
-
-      if (last !== child) {
-        recordPromiseNode(node);
+      if (parent.expressions?.[parent.expressions.length - 1] !== child) {
+        record(node);
       }
 
       return;
     }
 
-    if (isExpressionConsumed(node)) {
+    if (isConsumed(node)) {
       return;
     }
 
@@ -981,8 +759,7 @@ const collectFindings = (
     while (ancestor && !functionTypes.has(ancestor.type)) {
       if (
         ancestor.type === 'CallExpression' &&
-        (predicates.isTrackedPromiseExpression(ancestor) ||
-          predicates.callsTrackedCallback(ancestor, 'map'))
+        (isPromiseExpr(ancestor) || callsCallback(ancestor, 'map'))
       ) {
         return;
       }
@@ -990,7 +767,7 @@ const collectFindings = (
       ancestor = ancestor.parent;
     }
 
-    recordPromiseNode(node);
+    record(node);
   };
 
   for (const call of collected.calls) {
@@ -998,55 +775,39 @@ const collectFindings = (
       continue;
     }
 
-    if (!isStepsOnly && predicates.callsTrackedCallback(call, 'forEach')) {
+    if (!isStepsOnly && callsCallback(call, 'forEach')) {
       forEachCalls.push(call);
-
-      continue;
-    }
-
-    if (
-      predicates.isTrackedPromiseExpression(call) ||
-      predicates.callsTrackedCallback(call, 'map')
-    ) {
-      checkDirectExpression(call);
+    } else if (isPromiseExpr(call) || callsCallback(call, 'map')) {
+      checkDirect(call);
     }
   }
 
   if (!isStepsOnly) {
     for (const expr of collected.newExpressions) {
       if (isUnshadowedGlobal(context, expr.callee, 'Promise')) {
-        checkDirectExpression(expr);
+        checkDirect(expr);
       }
     }
 
     for (const expr of collected.importExpressions) {
-      checkDirectExpression(expr);
+      checkDirect(expr);
     }
   }
 
-  const collectUnconsumedMap = (
-    index: Map<ScopeVariable, AstNode[]>,
-    shouldSkipForOfElements: boolean
-  ) => {
-    for (const [variable, sources] of index) {
-      if (
-        consumedVariables.has(variable) ||
-        (shouldSkipForOfElements &&
-          state.forOfElementToCollection.has(variable))
-      ) {
-        continue;
-      }
+  for (const [variable, sources] of [
+    ...promiseVars.entries(),
+    ...arrayVars.entries(),
+  ]) {
+    if (consumed.has(variable) || forOfParent.has(variable)) {
+      continue;
+    }
 
-      for (const source of sources) {
-        if (!promiseNodes.some((node) => isAncestor(node, source))) {
-          recordPromiseNode(source);
-        }
+    for (const source of sources) {
+      if (!promiseNodes.some((node) => isAncestor(node, source))) {
+        record(source);
       }
     }
-  };
-
-  collectUnconsumedMap(state.promiseVariables, true);
-  collectUnconsumedMap(state.promiseArrayVariables, false);
+  }
 
   return { forEachCalls, promiseNodes };
 };
@@ -1056,99 +817,20 @@ export const findUnawaitedWorkflowPromises = (
   collected: CollectedPromiseAst,
   mode: PromiseAnalysisMode
 ): UnawaitedPromiseFindings => {
-  const programAst = context.sourceCode.ast;
-
-  const cachedByMode = programAst
-    ? findingsCacheByAst.get(programAst)
-    : undefined;
-
+  const ast = context.sourceCode.ast;
+  const cachedByMode = ast ? findingsCache.get(ast) : undefined;
   const cached = cachedByMode?.get(mode);
 
   if (cached) {
     return cached;
   }
 
-  const regions = collectWorkflowRegions(context, collected);
+  const findings = computeFindings(context, collected, mode);
 
-  if (regions.workflowFunctions.size === 0) {
-    const empty: UnawaitedPromiseFindings = {
-      forEachCalls: [],
-      promiseNodes: [],
-    };
-
-    if (programAst) {
-      const map = cachedByMode ?? new Map();
-      map.set(mode, empty);
-      findingsCacheByAst.set(programAst, map);
-    }
-
-    return empty;
-  }
-
-  const isStepsOnly = mode === 'steps-only';
-
-  const state: PromiseTrackingState = {
-    forOfElementToCollection: new Map(),
-    promiseArrayVariables: new Map(),
-    promiseExecutorCallbacks: collectPromiseExecutorCallbacks(
-      context,
-      collected.newExpressions
-    ),
-    promiseVariables: new Map(),
-  };
-
-  const declaratorBindings = collectWorkflowDeclaratorBindings(
-    context,
-    collected.declarators,
-    regions
-  );
-
-  if (!isStepsOnly) {
-    seedAnnotatedPromiseVariables(context, declaratorBindings, state);
-  }
-
-  const predicates = createPromisePredicates(
-    context,
-    collected,
-    regions,
-    state,
-    isStepsOnly
-  );
-
-  propagateTrackedVariables(
-    context,
-    collected,
-    regions,
-    declaratorBindings,
-    state,
-    predicates
-  );
-
-  const consumedVariables = new Set<ScopeVariable>();
-
-  const isExpressionConsumed = createConsumptionChecker(
-    context,
-    state,
-    consumedVariables
-  );
-
-  resolveConsumedVariables(state, consumedVariables, isExpressionConsumed);
-
-  const findings = collectFindings(
-    context,
-    collected,
-    regions,
-    state,
-    predicates,
-    consumedVariables,
-    isExpressionConsumed,
-    isStepsOnly
-  );
-
-  if (programAst) {
+  if (ast) {
     const map = cachedByMode ?? new Map();
     map.set(mode, findings);
-    findingsCacheByAst.set(programAst, map);
+    findingsCache.set(ast, map);
   }
 
   return findings;

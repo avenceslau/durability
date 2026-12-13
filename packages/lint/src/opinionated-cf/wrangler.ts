@@ -22,9 +22,7 @@ export type WranglerConfigInfo = {
   name: string | undefined;
 };
 
-type JsonPrimitive = string | number | boolean | null;
-
-type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
 
 type JsonObject = { [key: string]: JsonValue | undefined };
 
@@ -35,19 +33,9 @@ type ParsedWranglerConfig = {
   name: string | undefined;
 };
 
-type TomlDurableObjectBinding = {
-  className?: string;
-  scriptName?: string;
-};
+const skippedDirs = new Set(['build', 'coverage', 'dist', 'node_modules']);
 
-const skippedDirectoryNames = new Set([
-  'build',
-  'coverage',
-  'dist',
-  'node_modules',
-]);
-
-const sourceExtensions = [
+const sourceExts = [
   '.ts',
   '.tsx',
   '.mts',
@@ -57,8 +45,6 @@ const sourceExtensions = [
   '.mjs',
   '.cjs',
 ];
-
-const COMMENT_MARKER_CHARS = 2;
 
 export const canonicalPath = (targetPath: string): string => {
   const resolved = resolve(targetPath);
@@ -70,108 +56,30 @@ export const canonicalPath = (targetPath: string): string => {
   }
 };
 
-type DoubleQuoteState = {
-  isEscaped: boolean;
-  isInsideDoubleQuote: boolean;
-};
+// Matches JSON strings verbatim so comments inside URLs are preserved, and strips // and /* */ comments.
+const stripJsonc = (raw: string): string =>
+  raw
+    .replace(/"(?:\\.|[^"\\])*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match) =>
+      match.startsWith('"') ? match : ''
+    )
+    .replace(/,\s*([}\]])/g, '$1');
 
-const advanceDoubleQuoteState = (
-  state: DoubleQuoteState,
-  character: string
-) => {
-  if (state.isEscaped) {
-    state.isEscaped = false;
-  } else if (character === '\\') {
-    state.isEscaped = true;
-  } else if (character === '"') {
-    state.isInsideDoubleQuote = false;
-  }
-};
+const isJsonObject = (v: JsonValue | undefined): v is JsonObject =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
 
-const stripJsonc = (raw: string): string => {
-  let stripped = '';
+const isStr = (v: JsonValue | undefined): v is string => typeof v === 'string';
 
-  const quoteState: DoubleQuoteState = {
-    isEscaped: false,
-    isInsideDoubleQuote: false,
-  };
-
-  let index = 0;
-
-  while (index < raw.length) {
-    const character = raw[index] ?? '';
-    const nextCharacter = raw[index + 1] ?? '';
-
-    if (quoteState.isInsideDoubleQuote) {
-      stripped += character;
-      advanceDoubleQuoteState(quoteState, character);
-      index += 1;
-
-      continue;
-    }
-
-    if (character === '"') {
-      quoteState.isInsideDoubleQuote = true;
-      stripped += character;
-      index += 1;
-
-      continue;
-    }
-
-    if (character === '/' && nextCharacter === '/') {
-      index += COMMENT_MARKER_CHARS;
-
-      while (index < raw.length && raw[index] !== '\n') {
-        index += 1;
-      }
-
-      continue;
-    }
-
-    if (character === '/' && nextCharacter === '*') {
-      index += COMMENT_MARKER_CHARS;
-
-      while (
-        index < raw.length &&
-        !(raw[index] === '*' && raw[index + 1] === '/')
-      ) {
-        index += 1;
-      }
-
-      index += COMMENT_MARKER_CHARS;
-
-      continue;
-    }
-
-    stripped += character;
-    index += 1;
-  }
-
-  return stripped.replace(/,\s*([}\]])/g, '$1');
-};
-
-const isJsonObject = (
-  candidate: JsonValue | undefined
-): candidate is JsonObject =>
-  typeof candidate === 'object' &&
-  candidate !== null &&
-  !Array.isArray(candidate);
-
-const isStringValue = (candidate: JsonValue | undefined): candidate is string =>
-  typeof candidate === 'string';
-
-const addStringArray = (
+const addLocalBinding = (
   target: Set<string>,
-  candidate: JsonValue | undefined
+  className: string | undefined,
+  scriptName: string | undefined,
+  workerName: string | undefined
 ) => {
-  if (!Array.isArray(candidate)) {
-    return;
-  }
+  const isLocal =
+    !scriptName || (workerName !== undefined && scriptName === workerName);
 
-  for (const item of candidate) {
-    if (isStringValue(item) && item.length > 0) {
-      target.add(item);
-    }
+  if (isLocal && className) {
+    target.add(className);
   }
 };
 
@@ -188,12 +96,9 @@ const parseJsonWranglerConfig = (raw: string): ParsedWranglerConfig => {
     };
   }
 
-  const name = isStringValue(parsed['name']) ? parsed['name'] : undefined;
-  const main = isStringValue(parsed['main']) ? parsed['main'] : undefined;
-
-  const isPagesOnly =
-    isStringValue(parsed['pages_build_output_dir']) && main === undefined;
-
+  const name = isStr(parsed['name']) ? parsed['name'] : undefined;
+  const main = isStr(parsed['main']) ? parsed['main'] : undefined;
+  const isPagesOnly = isStr(parsed['pages_build_output_dir']) && !main;
   const durableObjects = parsed['durable_objects'];
 
   if (
@@ -205,233 +110,158 @@ const parseJsonWranglerConfig = (raw: string): ParsedWranglerConfig => {
         continue;
       }
 
-      const className = binding['class_name'];
-      const scriptName = binding['script_name'];
+      const className = isStr(binding['class_name'])
+        ? binding['class_name']
+        : undefined;
 
-      const isLocal =
-        !isStringValue(scriptName) ||
-        scriptName.length === 0 ||
-        (name !== undefined && scriptName === name);
+      const scriptName = isStr(binding['script_name'])
+        ? binding['script_name']
+        : undefined;
 
-      if (isLocal && isStringValue(className) && className.length > 0) {
-        localDurableObjectClasses.add(className);
-      }
+      addLocalBinding(localDurableObjectClasses, className, scriptName, name);
     }
   }
 
-  const migrations = parsed['migrations'];
-
-  if (Array.isArray(migrations)) {
-    for (const migration of migrations) {
+  if (Array.isArray(parsed['migrations'])) {
+    for (const migration of parsed['migrations']) {
       if (!isJsonObject(migration)) {
         continue;
       }
 
-      addStringArray(localDurableObjectClasses, migration['new_classes']);
-      addStringArray(
-        localDurableObjectClasses,
-        migration['new_sqlite_classes']
-      );
-    }
-  }
+      for (const field of ['new_classes', 'new_sqlite_classes']) {
+        const list = migration[field];
 
-  return {
-    isPagesOnly,
-    localDurableObjectClasses,
-    main,
-    name,
-  };
-};
+        if (!Array.isArray(list)) {
+          continue;
+        }
 
-const stripTomlComment = (line: string): string => {
-  let isInsideSingleQuote = false;
-
-  const quoteState: DoubleQuoteState = {
-    isEscaped: false,
-    isInsideDoubleQuote: false,
-  };
-
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line[index] ?? '';
-
-    if (quoteState.isInsideDoubleQuote) {
-      advanceDoubleQuoteState(quoteState, character);
-
-      continue;
-    }
-
-    if (isInsideSingleQuote) {
-      if (character === "'") {
-        isInsideSingleQuote = false;
+        for (const item of list) {
+          if (isStr(item) && item) {
+            localDurableObjectClasses.add(item);
+          }
+        }
       }
-
-      continue;
-    }
-
-    if (character === '"') {
-      quoteState.isInsideDoubleQuote = true;
-    } else if (character === "'") {
-      isInsideSingleQuote = true;
-    } else if (character === '#') {
-      return line.slice(0, index);
     }
   }
 
-  return line;
+  return { isPagesOnly, localDurableObjectClasses, main, name };
 };
 
-const parseTomlStringValue = (raw: string): string | undefined => {
+const stripTomlComment = (line: string): string =>
+  line.replace(/"(?:\\.|[^"\\])*"|'[^']*'|#.*$/g, (match) =>
+    match.startsWith('#') ? '' : match
+  );
+
+const unquoteToml = (raw: string): string | undefined => {
   const trimmed = raw.trim();
 
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+  return (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
-  }
-
-  return undefined;
-};
-
-const parseTomlStringList = (raw: string): string[] => {
-  const matches = raw.matchAll(/["']([^"']+)["']/g);
-  const quotedStrings: string[] = [];
-
-  for (const [, matchedItem] of matches) {
-    if (matchedItem) {
-      quotedStrings.push(matchedItem);
-    }
-  }
-
-  return quotedStrings;
-};
-
-const extractBracketedSection = (
-  line: string,
-  open: string,
-  close: string
-): string | undefined => {
-  if (!line.startsWith(open)) {
-    return undefined;
-  }
-
-  const end = line.indexOf(close, open.length);
-
-  return end > open.length ? line.slice(open.length, end).trim() : undefined;
+    ? trimmed.slice(1, -1)
+    : undefined;
 };
 
 const parseTomlHeader = (
   line: string
 ): { isArrayTable: boolean; section: string } | undefined => {
   if (line.startsWith('[[')) {
-    const arraySection = extractBracketedSection(line, '[[', ']]');
+    const end = line.indexOf(']]', 2);
 
-    return arraySection !== undefined
-      ? { isArrayTable: true, section: arraySection }
+    return end > 2
+      ? { isArrayTable: true, section: line.slice(2, end).trim() }
       : undefined;
   }
 
-  const tableSection = extractBracketedSection(line, '[', ']');
+  if (line.startsWith('[')) {
+    const end = line.indexOf(']', 1);
 
-  return tableSection !== undefined
-    ? { isArrayTable: false, section: tableSection }
-    : undefined;
+    return end > 1
+      ? { isArrayTable: false, section: line.slice(1, end).trim() }
+      : undefined;
+  }
+
+  return undefined;
 };
 
 const parseTomlWranglerConfig = (raw: string): ParsedWranglerConfig => {
   const localDurableObjectClasses = new Set<string>();
-  const bindings: TomlDurableObjectBinding[] = [];
-  let currentSection = '';
-  let currentBinding: TomlDurableObjectBinding | undefined;
+  const bindings: { className?: string; scriptName?: string }[] = [];
+  let section = '';
+  let binding: { className?: string; scriptName?: string } | undefined;
   let main: string | undefined;
   let name: string | undefined;
-  let pagesBuildOutputDir: string | undefined;
+  let pagesDir: string | undefined;
 
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = stripTomlComment(rawLine).trim();
 
-    if (line.length === 0) {
+    if (!line) {
       continue;
     }
 
     const header = parseTomlHeader(line);
 
     if (header) {
-      currentSection = header.section;
+      section = header.section;
+      binding =
+        header.isArrayTable && section === 'durable_objects.bindings'
+          ? {}
+          : undefined;
 
-      if (
-        header.isArrayTable &&
-        currentSection === 'durable_objects.bindings'
-      ) {
-        currentBinding = {};
-        bindings.push(currentBinding);
-      } else {
-        currentBinding = undefined;
+      if (binding) {
+        bindings.push(binding);
       }
 
       continue;
     }
 
-    const equalsIndex = line.indexOf('=');
+    const eq = line.indexOf('=');
 
-    if (equalsIndex === -1) {
+    if (eq === -1) {
       continue;
     }
 
-    const key = line.slice(0, equalsIndex).trim();
-    const rawValue = line.slice(equalsIndex + 1).trim();
+    const key = line.slice(0, eq).trim();
+    const rawVal = line.slice(eq + 1).trim();
+    const strVal = unquoteToml(rawVal);
 
-    if (currentSection === '') {
-      const stringValue = parseTomlStringValue(rawValue);
-
-      if (key === 'name' && stringValue !== undefined) {
-        name = stringValue;
-      } else if (key === 'main' && stringValue !== undefined) {
-        main = stringValue;
-      } else if (
-        key === 'pages_build_output_dir' &&
-        stringValue !== undefined
-      ) {
-        pagesBuildOutputDir = stringValue;
+    if (section === '' && strVal !== undefined) {
+      if (key === 'name') {
+        name = strVal;
+      } else if (key === 'main') {
+        main = strVal;
+      } else if (key === 'pages_build_output_dir') {
+        pagesDir = strVal;
       }
-
-      continue;
-    }
-
-    if (currentSection === 'durable_objects.bindings' && currentBinding) {
-      const stringValue = parseTomlStringValue(rawValue);
-
-      if (key === 'class_name' && stringValue !== undefined) {
-        currentBinding.className = stringValue;
-      } else if (key === 'script_name' && stringValue !== undefined) {
-        currentBinding.scriptName = stringValue;
+    } else if (section === 'durable_objects.bindings' && binding && strVal) {
+      if (key === 'class_name') {
+        binding.className = strVal;
+      } else if (key === 'script_name') {
+        binding.scriptName = strVal;
       }
-
-      continue;
-    }
-
-    if (
-      currentSection === 'migrations' &&
+    } else if (
+      section === 'migrations' &&
       (key === 'new_classes' || key === 'new_sqlite_classes')
     ) {
-      for (const className of parseTomlStringList(rawValue)) {
-        localDurableObjectClasses.add(className);
+      for (const [, className] of rawVal.matchAll(/["']([^"']+)["']/g)) {
+        if (className) {
+          localDurableObjectClasses.add(className);
+        }
       }
     }
   }
 
-  for (const binding of bindings) {
-    const isLocal =
-      !binding.scriptName ||
-      (name !== undefined && binding.scriptName === name);
-
-    if (isLocal && binding.className) {
-      localDurableObjectClasses.add(binding.className);
-    }
+  for (const entry of bindings) {
+    addLocalBinding(
+      localDurableObjectClasses,
+      entry.className,
+      entry.scriptName,
+      name
+    );
   }
 
   return {
-    isPagesOnly: pagesBuildOutputDir !== undefined && main === undefined,
+    isPagesOnly: pagesDir !== undefined && !main,
     localDurableObjectClasses,
     main,
     name,
@@ -439,29 +269,25 @@ const parseTomlWranglerConfig = (raw: string): ParsedWranglerConfig => {
 };
 
 export const resolveModuleFile = (basePath: string): string | undefined => {
-  if (existsSync(basePath)) {
-    try {
-      if (statSync(basePath).isFile()) {
-        return basePath;
-      }
-    } catch {
-      return undefined;
+  try {
+    if (existsSync(basePath) && statSync(basePath).isFile()) {
+      return basePath;
+    }
+  } catch {
+    return undefined;
+  }
+
+  for (const ext of sourceExts) {
+    if (existsSync(`${basePath}${ext}`)) {
+      return `${basePath}${ext}`;
     }
   }
 
-  for (const extension of sourceExtensions) {
-    const candidate = `${basePath}${extension}`;
+  for (const ext of sourceExts) {
+    const indexPath = join(basePath, `index${ext}`);
 
-    if (existsSync(candidate)) {
-      return candidate;
-    }
-  }
-
-  for (const extension of sourceExtensions) {
-    const candidate = join(basePath, `index${extension}`);
-
-    if (existsSync(candidate)) {
-      return candidate;
+    if (existsSync(indexPath)) {
+      return indexPath;
     }
   }
 
@@ -530,13 +356,9 @@ export const findNearestWranglerConfig = (
       return config;
     }
 
-    if (stopDirectory && current === stopDirectory) {
-      return undefined;
-    }
-
     const parent = dirname(current);
 
-    if (parent === current) {
+    if (parent === current || (stopDirectory && current === stopDirectory)) {
       return undefined;
     }
 
@@ -547,9 +369,7 @@ export const findNearestWranglerConfig = (
 const sortedVisibleEntries = (directory: string): string[] => {
   try {
     return readdirSync(directory)
-      .filter(
-        (entry) => !entry.startsWith('.') && !skippedDirectoryNames.has(entry)
-      )
+      .filter((entry) => !entry.startsWith('.') && !skippedDirs.has(entry))
       .sort();
   } catch {
     return [];
@@ -599,13 +419,11 @@ export const canonicalWorkerEntrypoint = (
     return canonicalPath(worker.mainPath);
   }
 
-  const defaultCandidates = [
+  for (const base of [
     join(worker.directory, 'src', 'index'),
     join(worker.directory, 'index'),
-  ];
-
-  for (const candidate of defaultCandidates) {
-    const resolved = resolveModuleFile(candidate);
+  ]) {
+    const resolved = resolveModuleFile(base);
 
     if (resolved) {
       return canonicalPath(resolved);
@@ -616,33 +434,31 @@ export const canonicalWorkerEntrypoint = (
     for (const entry of sortedVisibleEntries(directory)) {
       const entryPath = join(directory, entry);
 
-      let stats;
-
       try {
-        stats = statSync(entryPath);
+        const stats = statSync(entryPath);
+
+        if (stats.isFile() && sourceExts.includes(extname(entry))) {
+          return entryPath;
+        }
+
+        if (stats.isDirectory()) {
+          const nested = findFirstSource(entryPath);
+
+          if (nested) {
+            return nested;
+          }
+        }
       } catch {
         continue;
-      }
-
-      if (stats.isFile() && sourceExtensions.includes(extname(entry))) {
-        return entryPath;
-      }
-
-      if (stats.isDirectory()) {
-        const nested = findFirstSource(entryPath);
-
-        if (nested) {
-          return nested;
-        }
       }
     }
 
     return undefined;
   };
 
-  const firstSourceFile = findFirstSource(worker.directory);
+  const first = findFirstSource(worker.directory);
 
-  return firstSourceFile ? canonicalPath(firstSourceFile) : undefined;
+  return first ? canonicalPath(first) : undefined;
 };
 
 export const pathSegments = (
@@ -654,9 +470,5 @@ export const pathSegments = (
     canonicalPath(toDirectory)
   );
 
-  if (rel === '' || rel === '.') {
-    return [];
-  }
-
-  return rel.split(sep).filter((segment) => segment.length > 0);
+  return rel === '' || rel === '.' ? [] : rel.split(sep).filter(Boolean);
 };
