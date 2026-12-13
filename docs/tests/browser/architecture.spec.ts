@@ -404,7 +404,9 @@ test('state survives closing, theme changes, and client-side navigation', async 
   await root
     .getByRole('button', { name: 'Close code and architecture', exact: true })
     .click();
-  await page.locator('a[href="/internals/scheduler/"]').first().click();
+  await page
+    .getByRole('link', { name: 'DurabilityScheduler internals', exact: true })
+    .click();
   await expect(page).toHaveURL(/\/internals\/scheduler\//u);
   await page.goBack();
   await openExplorer(page);
