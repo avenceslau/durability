@@ -3,38 +3,28 @@ title: Durability
 description: Persist, retry, and retrieve the result of individually identified operations.
 ---
 
-Import `Durability` from `durability`. Use it for individually identified jobs whose results must survive retries and restarts. See [recurring billing](/compositions/recurring-billing/) for composition with named alarms.
+Import `Durability` from `durability`. Looking for SQLite tables, alarm reconciliation, and the interactive code walkthrough? See [Durability internals](/internals/operations/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-`Durability` adds no storage or infrastructure of its own. It uses the Durable Object it is constructed in:
+Use `Durability` when you need to accept an individually identified job — such as charging an invoice, resizing an uploaded image, or sending a webhook — retry transient failures across restarts, and read its final result later.
 
-- **`ctx.storage.sql`** holds its tables, so operations are as durable as the object and belong to it alone. Another object, even of the same class, has its own rows.
-- **The object's one alarm** (`ctx.storage.setAlarm`) brings the object back after eviction. `Durability` joins the object's one [scheduler](/primitives/scheduler/), which owns the alarm. Every write that adds or reschedules pending work sets the alarm in the same storage transaction, and your class's `alarm()` must delegate to `durability.alarm()`, the scheduler's, or any other helper's `alarm()`.
-- **The live instance** holds everything else: concurrency permits, the running attempts, and a timer for work due before the alarm. It is rebuilt with the helper whenever the runtime creates a new instance of the object.
+Choose `Durability` when:
 
-<ArchitectureWalkthrough example="operations">
+- Each unit of work has a **logical ID** (for example `resize:img-42`) that callers can safely resubmit without running the job twice.
+- You need to **query the outcome later** (`pending`, `completed`, `failed`, or `not_found`).
+- The work must survive Durable Object eviction and retry with backoff.
 
-<Render file="architecture-help" />
+Choose another primitive or a simpler approach when:
 
-</ArchitectureWalkthrough>
+- **A single request-response is enough** and the caller can handle retries: use a plain Durable Object method.
+- **You want a named reminder whose pending run should be replaced** rather than keeping per-job result history: use [`DurabilityAlarms`](/primitives/alarms/).
+- **Every message must be delivered and retried independently across multiple targets**: use [`DurabilityFanout`](/primitives/fanout/).
+- **You only want to publish the latest state of a key** and skip superseded updates: use [`DurabilityOutbox`](/primitives/outbox/).
 
-## Behind the scenes
+## Example
 
-**Durable state:** `durability_calls` holds one row per channel and operation ID, with primary key `(channel, id)`: handler name, serialized payload, generation, status, attempt count, retry time, error, and result. Shared `durability_memos` holds intermediate memoized results. Pending-time, per-channel pending-time, and creation-time indexes support scheduling and purge.
-
-1. Registration serializes the payload and inserts a pending row in a storage transaction. An existing ID must match both handler and canonical payload. The transaction also reconciles the physical alarm.
-2. A new operation starts eagerly only if the shared scheduler has an immediately available permit. Otherwise the persisted due row waits for a timer/alarm pass.
-3. Before calling the handler, the engine durably claims and increments its attempt. An in-memory active lock prevents overlapping same-instance execution.
-4. Successful settlement conditionally stores the JSON result. Failure either records the next retry time or a terminal failed state. Generation/attempt checks prevent a late old execution from overwriting a purged-and-reused ID.
-
-**After eviction:** the row survives, but locks and running promises do not. A pending handler can run again with the same ID. A remote effect may already have committed; receiver-side idempotency is still necessary. Abort is cooperative: a timeout ends the attempt and returns its permit, but a handler that ignores its signal keeps running, possibly beside the retry.
-
-**Lifetime:** completed and failed records stay indefinitely until destructive `purgeBefore()`, which removes only the instance's own channel. Purging also removes deduplication protection and memos.
-
-Implementation: [`operations/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/operations/index.ts) (`DurabilityCore`), [`storage.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/storage.ts) (attempt claims and conditional updates).
-
-## Durable operations
+This Durable Object accepts image-resize jobs by `imageId`, retries transient failures up to three times, and lets callers poll the result:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -46,8 +36,11 @@ export class ImageJobs extends DurableObject<Env> {
   private readonly durability = new Durability({
     context: this.ctx,
     handlers: {
-      resizeImage: async ({ id, payload }: DurableCall<ResizeInput>) =>
-        this.env.IMAGES.resize(payload.imageId, { idempotencyKey: id }),
+      resizeImage: async ({ id, payload, signal }: DurableCall<ResizeInput>) =>
+        this.env.IMAGES.resize(payload.imageId, {
+          idempotencyKey: id,
+          signal,
+        }),
     },
     retries: { maxAttempts: 3 },
     methods: { resizeImage: { attemptTimeoutMs: 60_000 } },
@@ -70,33 +63,34 @@ export class ImageJobs extends DurableObject<Env> {
 }
 ```
 
-Every handler becomes a method on the instance. Handler names that collide with instance members (`alarm`, `purgeBefore`) are rejected at construction.
+Every key in `handlers` becomes a method on `this.durability`. Handler names that collide with instance members (`alarm`, `purgeBefore`) are rejected at construction. Your class must delegate `alarm()` to `this.durability.alarm(info)` (or to a shared [`DurabilityScheduler`](/primitives/scheduler/)) so retries and queued work resume after eviction.
 
-### Honouring Retry-After
+**Expected behavior:**
 
-A handler that delivers to an HTTP endpoint can pass the receiver's `Retry-After` to the retry schedule by throwing `RetryAfterError`.
+- `resize('img-42')` resolves to `undefined` as soon as the job is durably registered — it does not wait for `IMAGES.resize` to finish.
+- Calling `resize('img-42')` again with the same ID and payload is a no-op.
+- If a scheduler concurrency permit is free, `resizeImage` starts right away; otherwise it runs from the object's alarm/timer queue. Failed attempts retry with jittered exponential backoff up to `maxAttempts`.
+- `result('img-42')` returns the current state (`pending`, `completed` with the typed return value, `failed` with a serialized error, or `not_found`).
 
-```ts
-import { RetryAfterError } from 'durability';
+## Why does it exist?
 
-const response = await fetch(payload.url, { method: 'POST', signal });
+Without `Durability`, calling `this.env.IMAGES.resize()` inside an RPC method ties the job to one request: a transient 503, a client disconnect, or a Durable Object eviction mid-flight leaves the job half-done or lost. Hand-rolling durable retries on SQLite and `ctx.storage.setAlarm()` requires persisting payloads, rejecting conflicting duplicate IDs, tracking attempts and backoff, handling timeouts, and reconciling the object's single physical alarm with any other scheduled work.
 
-if (response.status === 429) {
-  // Retry-After is either delay-seconds or an HTTP date.
-  const header = response.headers.get('Retry-After') ?? '';
-  const seconds = Number(header);
-  const at = Date.parse(header);
-  const delayMs = Number.isFinite(seconds) ? seconds * 1000 : at - Date.now();
-  throw new RetryAfterError(
-    'Receiver is rate limiting',
-    Math.max(0, delayMs || 0)
-  );
-}
-```
+**What `Durability` guarantees:**
 
-The hint is a floor on the policy's retry delay (see [Retries and timeouts](/reference/retries/#retries-timeouts-and-terminal-failures)). The constructor throws `RangeError` for a negative or non-finite delay.
+- **Idempotent registration:** once `resizeImage({ id, payload })` resolves, the job is committed in SQLite. Resubmitting the same operation, ID, and payload never creates a second job; submitting a different operation or payload under the same ID fails loudly instead of silently dropping work.
+- **At-least-once execution across restarts:** pending jobs survive eviction and retry according to your policy until they succeed or exhaust `maxAttempts`.
+- **Retained outcomes:** completed and failed records stay queryable and keep deduplicating their IDs until you explicitly call `purgeBefore()`.
 
-### Reading results
+**Where those guarantees stop:**
+
+- **Acceptance is not completion:** awaiting `resize()` only proves the job was persisted, not that it succeeded.
+- **At-least-once, not exactly-once:** if the object stops after `IMAGES.resize` succeeds but before completion commits, the handler runs again. Always forward `id` as an idempotency key to external services; never gate once-only side effects on `attempt === 1`.
+- **Cooperative timeouts:** exceeding `attemptTimeoutMs` aborts `signal` and frees the attempt's permit, but a handler that ignores `signal` keeps running.
+- **Purging removes deduplication:** `purgeBefore()` deletes completed and failed records and their memos, allowing those IDs to register new work again.
+- **JSON-only data:** payloads and return values must be JSON-serializable.
+
+## Reading results
 
 ```ts
 const result = await this.durability.resizeImage.getResult(`resize:${imageId}`);
@@ -116,17 +110,43 @@ switch (result.status) {
 }
 ```
 
-The completed result type is inferred from the handler. Looking up a key that belongs to another operation throws `DuplicateDurableCallError`. Payloads and results must be JSON-serializable; as with `JSON.stringify`, `undefined` properties are dropped and `undefined` array elements become `null`.
+The completed `result` type is inferred from the handler. Looking up a key that belongs to another operation throws `DuplicateDurableCallError`. Payloads and results must be JSON-serializable; as with `JSON.stringify`, `undefined` properties are dropped and `undefined` array elements become `null`.
 
-An ID stays bound to its operation and payload. Registering it again with the same operation and the same data (object key order does not matter; array order and values do) is a no-op, which is what makes retries safe. Registering it with another operation throws `DuplicateDurableCallError`, and with a different payload `DuplicateDurablePayloadError`, instead of silently dropping the new call.
+An ID stays bound to its operation and payload. Registering it again with the same operation and the same data (object key order does not matter; array order and values do) is a no-op, which is what makes submission retries safe. Registering it with another operation throws `DuplicateDurableCallError`, and with a different payload throws `DuplicateDurablePayloadError`.
+
+## Honouring Retry-After
+
+A handler that calls an HTTP endpoint can pass the receiver's `Retry-After` header to the retry schedule by throwing `RetryAfterError`:
+
+```ts
+import { RetryAfterError } from 'durability';
+
+const response = await fetch(payload.url, { method: 'POST', signal });
+
+if (response.status === 429) {
+  // Retry-After is either delay-seconds or an HTTP date.
+  const header = response.headers.get('Retry-After') ?? '';
+  const seconds = Number(header);
+  const at = Date.parse(header);
+  const delayMs = Number.isFinite(seconds) ? seconds * 1000 : at - Date.now();
+  throw new RetryAfterError(
+    'Receiver is rate limiting',
+    Math.max(0, delayMs || 0)
+  );
+}
+```
+
+The hint acts as a floor on the policy's retry delay (see [Retries and timeouts](/reference/retries/#retries-timeouts-and-terminal-failures)). The constructor throws `RangeError` for a negative or non-finite delay.
+
+To avoid repeating expensive intermediate steps on retries, wrap them in `memoize(key, callback)` (see [Memoization](/reference/memoization/#memoize)).
 
 ## Channels
 
-`channel` (default `default`) lets several `Durability` instances share one object and its scheduler. Call IDs are unique within a channel, and each instance registers, runs, reads, lists, and purges only its own channel's calls. A library should use a channel of its own so its calls never meet the application's:
+`channel` (default `default`) lets several `Durability` instances share one object and its scheduler. Call IDs are unique within a channel, and each instance registers, runs, reads, lists, and purges only its own channel's calls. A library should use a channel of its own so its calls never collide with the application's:
 
 ```ts
 // In a library
-const jobs = new Durability({
+const alerts = new Durability({
   context: ctx,
   channel: 'durable-alerts',
   handlers: { notify },
@@ -139,4 +159,6 @@ const jobs = new Durability({ context: this.ctx, handlers: { charge } });
 
 Each channel holds one instance per object: constructing a second on a channel already attached throws `Durability for channel "…" is already attached to this scheduler`. Due calls of a channel no instance attached are kept, postponed one minute at a time, and reported as `durability.channel_missing` until that channel's instance attaches again.
 
-The `durability_0015_calls_channel` migration moves existing calls and their memoized results to `default` without changing their IDs. Reverting it refuses to run while calls on other channels exist; drain or purge those channels first.
+## Related
+
+See [recurring billing](/compositions/recurring-billing/) for composition with named alarms.

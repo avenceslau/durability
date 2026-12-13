@@ -1,0 +1,37 @@
+---
+title: Durability internals
+description: How Durability uses SQLite storage, the shared alarm scheduler, in-memory locks, and recovery for durable operations.
+---
+
+Looking for when to use `Durability`, examples, and public API details? Read the [Durability guide](/primitives/operations/).
+
+## How it uses your Durable Object
+
+`Durability` adds no storage or infrastructure of its own. It uses the Durable Object it is constructed in:
+
+- **`ctx.storage.sql`** holds its tables, so operations are as durable as the object and belong to it alone. Another object, even of the same class, has its own rows.
+- **The object's one alarm** (`ctx.storage.setAlarm`) brings the object back after eviction. `Durability` joins the object's one [scheduler](/internals/scheduler/), which owns the alarm. Every write that adds or reschedules pending work sets the alarm in the same storage transaction, and your class's `alarm()` must delegate to `durability.alarm()`, the scheduler's, or any other helper's `alarm()`.
+- **The live instance** holds everything else: concurrency permits, the running attempts, and a timer for work due before the alarm. It is rebuilt with the helper whenever the runtime creates a new instance of the object.
+
+<ArchitectureWalkthrough example="operations">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** `durability_calls` holds one row per channel and operation ID, with primary key `(channel, id)`: handler name, serialized payload, generation, status, attempt count, retry time, error, and result. Shared `durability_memos` holds intermediate memoized results. Pending-time, per-channel pending-time, and creation-time indexes support scheduling and purge.
+
+1. Registration serializes the payload and inserts a pending row in a storage transaction. An existing ID must match both handler and canonical payload. The transaction also reconciles the physical alarm.
+2. A new operation starts eagerly only if the shared scheduler has an immediately available permit. Otherwise the persisted due row waits for a timer/alarm pass.
+3. Before calling the handler, the engine durably claims and increments its attempt. An in-memory active lock prevents overlapping same-instance execution.
+4. Successful settlement conditionally stores the JSON result. Failure either records the next retry time or a terminal failed state. Generation/attempt checks prevent a late old execution from overwriting a purged-and-reused ID.
+
+**After eviction:** the row survives, but locks and running promises do not. A pending handler can run again with the same ID. A remote effect may already have committed; receiver-side idempotency is still necessary. Abort is cooperative: a timeout ends the attempt and returns its permit, but a handler that ignores its signal keeps running, possibly beside the retry.
+
+**Lifetime:** completed and failed records stay indefinitely until destructive `purgeBefore()`, which removes only the instance's own channel. Purging also removes deduplication protection and memos.
+
+**Schema migrations:** `durability_0015_calls_channel` moves existing calls and their memoized results to `default` without changing their IDs. Reverting it refuses to run while calls on other channels exist; drain or purge those channels first.
+
+Implementation: [`operations/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/operations/index.ts) (`DurabilityCore`), [`storage.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/storage.ts) (attempt claims and conditional updates). See also [recurring billing](/compositions/recurring-billing/) for composition with named alarms.

@@ -1,0 +1,37 @@
+---
+title: DurabilitySocket internals
+description: How DurabilitySocket stores replayable outbound events, uses hibernatable WebSocket attachments, and routes channel frames.
+---
+
+Looking for when to use `DurabilitySocket`, examples, and public API details? Read the [DurabilitySocket guide](/primitives/socket/).
+
+## How it uses your Durable Object
+
+`DurabilitySocket` adds no infrastructure of its own. It uses the Durable Object it is constructed in:
+
+- **`ctx.storage.sql`** holds `durability_socket_events`, the outbound events kept for replay. Inbound calls are never stored; durable work behind a call needs its own primitive, such as a [`Durability`](/primitives/operations/) operation.
+- **Hibernatable WebSockets** (`ctx.acceptWebSocket`) carry everything per connection: each socket's attachment holds its upgrade metadata, its channel, and its subscribed event names, so the runtime can evict an idle object without closing connections, and pings are answered without waking it. Your class's `fetch()`, `webSocketMessage()`, and `webSocketClose()` must delegate to the socket.
+- **No alarm.** The socket joins the object's [scheduler](/internals/scheduler/) only to apply its schema and claim its channel, and never sets the object's alarm; anything that must happen later belongs to a primitive that does, and that primitive's `alarm()` delegation.
+- **The live instance** holds only configuration: its channel, the inbound allowlist, and the outbound methods. It is rebuilt with each new instance and finds existing connections again through `ctx.getWebSockets()`.
+
+<ArchitectureWalkthrough example="socket">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** `durability_socket_events` stores a channel, a sequence, event name, JSON payload, and creation time, keyed by `(channel, seq)`. Upgrade metadata, the connection's channel, and subscribed event names are kept in hibernatable WebSocket attachments. Runtime ping auto-responses avoid waking the object for idle keepalives.
+
+An outbound call inserts its event with its channel's next sequence and trims that channel's history to its retention window before sending it to the channel's current subscribers. Trimming always keeps the newest row, so a channel never reuses a sequence. Reconnection subscribes from a sequence: matching retained rows replay in order, while an absent or ahead-of-head cursor, or one whose next event was already trimmed, tells the client to resync from a snapshot.
+
+**Not durable RPC execution:** the socket does not persist or deduplicate inbound calls. A connection can disappear after a mutation committed but before its response arrives. Route retried mutations through an operation with a stable ID rather than assuming socket reconnect makes them safe.
+
+There are no durable per-client event acknowledgements or delivery cursors. Events can repeat on reconnect, and bounded history can require resync. The fronting Worker owns authentication and tenant authorization; stored metadata is context, not an authorization policy.
+
+**Schema migrations:** `durability_0023_socket_channels` changes the key to `(channel, seq)` and moves existing events to `default` with their sequence numbers. Reverting it refuses to discard events of other channels; delete them first.
+
+See [live job dashboards](/compositions/job-dashboard/) for composition with a durable read model, and [DurabilitySocketClient internals](/internals/client/) for the browser side.
+
+Implementation: [`socket/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/index.ts) (`DurabilitySocketCore`, publication/replay) and [`socket/protocol.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/protocol.ts).

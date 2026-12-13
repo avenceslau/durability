@@ -7,11 +7,26 @@ source file for every primitive.
 
 ## Content and navigation
 
-- `src/content/docs/primitives/*.mdx`: one primitive each, including API, internals,
-  durable versus in-memory state, and recovery semantics. Each has a
-  `## How it uses your Durable Object` section with its walkthrough: the tables it keeps
-  in `ctx.storage.sql`, how it uses the object's one alarm, what only the live instance
-  holds, and which methods the class must delegate.
+- `src/content/docs/primitives/*.mdx`: one usage guide per primitive, leading with
+  `## When should you use it?`, `## Example`, and `## Why does it exist?` in that order,
+  followed by public API details, constraints, failure behavior, and links to its
+  internals deep dive under `/internals/<primitive>/`. Do not put `<ArchitectureWalkthrough>`
+  on public primitive guides.
+- `src/content/docs/internals/*.mdx`: one implementation deep dive per primitive (plus
+  `index.md`), linking back to `/primitives/<primitive>/` and holding the
+  `## How it uses your Durable Object` section, interactive `<ArchitectureWalkthrough>`,
+  and `## Behind the scenes` breakdown (tables in `ctx.storage.sql`, how it uses the
+  object's one alarm, what only the live instance holds, recovery semantics, and links to
+  `packages/durability/src/`).
+- `src/content/docs/integrations/*.md`: one usage guide per companion integration
+  (TanStack DB, the Vite plugin) in the same When / Example / Why shape, linking to the
+  generated reference for the full API. Keep examples aligned with the package READMEs
+  and `examples/`.
+- `src/content/docs/{transforms,storage,lint}.md`: user guides for RPC transforms,
+  storage and migrations, and lint rules, each a top-level sidebar section with its
+  guide and links to the generated or authored reference pages. Same When / Example / Why
+  shape; link to the reference for full API detail instead of copying it. Integrations stay
+  limited to TanStack DB and the Vite plugin.
 - `src/content/docs/compositions/*.mdx`: end-to-end systems with code-linked
   walkthroughs. Failure sequences are walkthrough scenarios.
 - Every diagram is an interactive walkthrough. Do not add Mermaid or static images of

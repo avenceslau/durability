@@ -1,0 +1,37 @@
+---
+title: DurabilitySemaphore internals
+description: How DurabilitySemaphore stores grants and leases in SQLite, batches allocation rounds, reclaims expired permits, and recovers after failure.
+---
+
+Looking for when to use `DurabilitySemaphore`, examples, and public API details? Read the [DurabilitySemaphore guide](/primitives/semaphore/).
+
+## How it uses your Durable Object
+
+`DurabilitySemaphore` runs inside the holder object you define, one per semaphore key, and keeps the whole budget there:
+
+- **`ctx.storage.sql`** holds `durability_semaphore_grants` and `durability_semaphore_leases`, keyed by the semaphore's `channel`. Every round applies reports and writes new grants and leases in one storage transaction, before any client hears back.
+- **The object's one alarm** follows the earliest claim deadline of a grant with unclaimed permits, so unclaimed capacity comes back without another request. Your class's `alarm()` must delegate to the [scheduler](/internals/scheduler/). Lease expiry is checked when rounds and reports run, not on the alarm.
+- **The live instance** holds the requests waiting for a round, the round timer, and whatever your `limit` and `groupLimit` callbacks read. Eviction fails the waiting RPC calls; clients ask again.
+- **RPC with client objects** goes through `DurabilitySemaphore.client()`, which reaches the holder with `getByName(key)` and calls the method you choose. Clients keep their own copy of grants and leases and report cumulative counts.
+
+<ArchitectureWalkthrough example="semaphore">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** grant tables record the pool channel, the owning client (`clientId` and client channel) and group, permits, cumulative claimed/released counts, and expiry. Optional lease tables account for locally drawable capacity. The request array awaiting a round is in memory, not a persisted work queue.
+
+An allocation round first applies cumulative reports transactionally, reclaims expired unclaimed grants, and allocates grants in oldest-demand order. High-water marks only move forward and are clamped, so repeated or reordered reports cannot return the same capacity twice.
+
+**After failure:** eviction before allocation loses the waiting RPC; clients must request again. A response lost after allocation does not free capacity. Unclaimed grant permits expire, but a lease in a lost response stays counted after it expires until its client settles it, which a client that never received it cannot do; nothing reconciles such leases. Confirmed claims stay charged until released. Lowering a limit stops new admissions rather than revoking running work.
+
+**Leases:** the holder durably accounts for capacity that clients may draw locally. Strict provisioning counts grants and lease footprint against one limit. Expiry/retirement must not simply forget potentially running work. A permit is an admission/accounting contract, not a mechanism that can forcibly stop an external task.
+
+**Schema migrations:** the channel migration moves existing grants and leases to the default pool and client channel without changing their IDs. Reverting it refuses to run while any grant or lease has another pool or client channel.
+
+Use the [account concurrency composition](/compositions/account-concurrency/) for claim/release lifecycle, retry-safe admission, and reconciliation after a lost release notification, and see [DurabilitySemaphoreQueue internals](/internals/semaphore-queue/) for the client half.
+
+Implementation: [`semaphore/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/index.ts), [`semaphore/server.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/server.ts), and [`semaphore/store.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/store.ts).

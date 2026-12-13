@@ -108,9 +108,19 @@ test('canonical URLs and the sitemap use the docs domain', async () => {
   assert.doesNotMatch(sitemap, /https:\/\/shirei\.dev\//u);
 });
 
+function assertLeadingSections(guide, page) {
+  const whenIndex = guide.search(/^## When should you use it\?$/mu);
+  const exampleIndex = guide.search(/^## Example$/mu);
+  const whyIndex = guide.search(/^## Why does it exist\?$/mu);
+
+  assert.ok(whenIndex >= 0, `${page}: missing When section`);
+  assert.ok(exampleIndex > whenIndex, `${page}: Example must follow When`);
+  assert.ok(whyIndex > exampleIndex, `${page}: Why must follow Example`);
+}
+
 for (const primitive of primitives) {
-  test(`${primitive} has its own source file and explains its internals`, async () => {
-    const source = await readFile(
+  test(`${primitive} guide leads with When/Example/Why and links its internals`, async () => {
+    const guide = await readFile(
       new URL(
         `../src/content/docs/primitives/${primitive}.mdx`,
         import.meta.url
@@ -118,14 +128,62 @@ for (const primitive of primitives) {
       'utf8'
     );
 
-    assert.match(source, /^## How it uses your Durable Object$/mu);
+    assertLeadingSections(guide, `primitives/${primitive}`);
+    assert.doesNotMatch(guide, /<ArchitectureWalkthrough/u);
+    assert.match(guide, new RegExp(`/internals/${primitive}/`, 'u'));
+    assert.ok(routes.includes(`primitives/${primitive}`));
+  });
+
+  test(`${primitive} internals page has its walkthrough and links back`, async () => {
+    const internals = await readFile(
+      new URL(
+        `../src/content/docs/internals/${primitive}.mdx`,
+        import.meta.url
+      ),
+      'utf8'
+    );
+
+    assert.match(internals, /^## How it uses your Durable Object$/mu);
     assert.match(
-      source,
+      internals,
       new RegExp(`<ArchitectureWalkthrough example="${primitive}">`, 'u')
     );
-    assert.match(source, /^## Behind the scenes$/mu);
-    assert.match(source, /packages\/durability\/src\//u);
-    assert.ok(routes.includes(`primitives/${primitive}`));
+    assert.match(internals, /^## Behind the scenes$/mu);
+    assert.match(internals, /packages\/durability\/src\//u);
+    assert.match(internals, new RegExp(`/primitives/${primitive}/`, 'u'));
+    assert.ok(routes.includes(`internals/${primitive}`));
+  });
+}
+
+test('internals section overview route is built', () => {
+  assert.ok(routes.includes('internals'));
+});
+
+test('integrations section overview route is built', () => {
+  assert.ok(routes.includes('integrations'));
+});
+
+for (const [page, references] of [
+  ['integrations/tanstack-db', ['tanstack-db']],
+  ['integrations/vite', ['transforms']],
+  ['transforms', ['transforms']],
+  ['storage', ['migrations', 'storage']],
+  ['lint', ['lint']],
+]) {
+  test(`${page} guide leads with When/Example/Why and links its reference`, async () => {
+    const guide = await readFile(
+      new URL(`../src/content/docs/${page}.md`, import.meta.url),
+      'utf8'
+    );
+
+    assertLeadingSections(guide, page);
+
+    for (const reference of references) {
+      assert.match(guide, new RegExp(`/reference/${reference}/`, 'u'));
+      assert.ok(routes.includes(`reference/${reference}`));
+    }
+
+    assert.ok(routes.includes(page));
   });
 }
 
@@ -158,7 +216,7 @@ test('Nimbus publishes readable walkthrough fallbacks for agents', async () => {
       'compositions/job-dashboard',
       'compositions/account-concurrency',
       'compositions/event-stream',
-      ...primitives.map((primitive) => `primitives/${primitive}`),
+      ...primitives.map((primitive) => `internals/${primitive}`),
     ].map(async (slug) => {
       const markdown = await readFile(
         resolve(output, `${slug}/index.md`),

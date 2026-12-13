@@ -1,0 +1,37 @@
+---
+title: DurabilityFanout internals
+description: How DurabilityFanout persists manifests and per-target delivery rows, settles over RPC, and recovers after crashes.
+---
+
+Looking for when to use `DurabilityFanout`, examples, and public API details? Read the [DurabilityFanout guide](/primitives/fanout/).
+
+## How it uses your Durable Object
+
+`DurabilityFanout` adds no queue service of its own. It uses the Durable Object it is constructed in:
+
+- **`ctx.storage.sql`** holds every accepted message and one delivery row per target, so the shard that accepted a batch is the only one that delivers it. Several fanouts on one object share these tables, each in its own [channel](/primitives/fanout/#channels).
+- **The object's one alarm**, owned by the shared [`DurabilityScheduler`](/internals/scheduler/), is set in the same transaction as every write that adds or reschedules a delivery. Your class's `alarm()` must delegate to `scheduler.alarm()`.
+- **RPC in both directions:** targets are called outside any storage transaction, and each `ack()`, `retry()`, or `deadLetter()` is an RPC back into the object that settles one target's row.
+- **The live instance** holds only the running pass per target, the settlement closures of in-flight messages, and a cached pending count. Eviction loses them; the rows and the alarm bring the work back.
+
+<ArchitectureWalkthrough example="fanout">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** `durability_fanout_messages` stores a manifest per channel and active deduplication key, keyed by `(channel, key)`. `durability_fanout_deliveries` stores one obligation per message-target pair, keyed by `(channel, id)`, with sequence, phase, attempt, and due time. A sequence table orders first deliveries; retry memos are shared with other capabilities.
+
+`enqueue()` validates the whole batch, then transactionally inserts manifests and the frozen target set and reconciles the alarm. Due delivery runs in bounded batches per target under the scheduler's shared permits. Consumer RPC happens outside the acceptance transaction.
+
+**Settlement:** `ack()` removes one obligation and its memos. When no obligations remain, the manifest is removed too. A normal consumer return without settlement is not acknowledgement unless `ackOnReturn` is enabled. `retry()` persists another eligibility time. Dead-letter intent is committed before external DLQ writing, so a storage outage retries the DLQ path rather than resending to the consumer.
+
+**After a crash:** an outstanding target can receive the same delivery again. The consumer or storage sink must deduplicate the appropriate stable message/delivery identity. An already acknowledged sibling stays settled. Removed target IDs remain pending rather than being silently rerouted.
+
+**Lifetime:** deduplication ends when the last obligation settles; this is not permanent operation history. There is no automatic archive/DLQ retention policy and no public fanout purge API.
+
+**Schema migrations:** the channel migration keys manifests by `(channel, key)` and deliveries by `(channel, id)`, moving existing messages, deliveries, delivery IDs, and memoized results to `default` unchanged. A schema downgrade refuses to run while any other channel has records; drain them first.
+
+Implementation: [`fanout/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/fanout/index.ts) (`enqueue`, target delivery, settlement, and manifest removal); [`fanout/migrations.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/fanout/migrations.ts). See also the [email delivery composition](/compositions/email-delivery/).

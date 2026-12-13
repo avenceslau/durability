@@ -1,51 +1,52 @@
 ---
 title: DurabilityTracker
-description: DurabilityTracker API, behavior, and recovery contract.
+description: Inspect and wait on work across Durability helpers or custom sources.
 ---
 
-Import `DurabilityTracker` from `durability/experimental` and pin an exact version. Use one query/wait interface over capabilities or your own `TrackedSource` implementations.
+Import `DurabilityTracker` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for generation fencing, in-memory watch mechanics, and the interactive code walkthrough? See [DurabilityTracker internals](/internals/tracker/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-`DurabilityTracker` has no context, tables, or alarm of its own. It reads what its sources already keep in the object:
+Use `DurabilityTracker` when an admin UI, dashboard, or RPC caller needs one typed interface to list pending/settled work across multiple sources (`Durability`, `DurabilityAlarms`, or your own SQLite tables) and optionally wait for a record to finish without polling storage.
 
-- **`ctx.storage.sql`** belongs to the sources. `Durability` reads its channel's rows of `durability_calls`, `DurabilityAlarms` its channel's rows of `durability_alarms`, and a custom source reads whatever table you give it. A record is never copied into the tracker.
-- **The object's one alarm** is set by the sources' scheduler, not by the tracker. It settles pending work after an eviction, and the tracker needs no delegated method; your class's `alarm()` still delegates to the scheduler or capability.
-- **The live instance** holds every handle, `wait()` timer, and settlement listener. A deploy, eviction, or RPC disconnect discards them; reacquire a handle with `get(source, id)`.
-- **RPC between objects** copies a handle's data and turns `get` and `wait` into stubs that call back into the instance that created them. JSON transports get plain `records()` instead.
+Choose `DurabilityTracker` when:
 
-<ArchitectureWalkthrough example="tracker">
+- You want to **query across multiple helpers or channels** (plus custom `TrackedSource` tables) through one paginated `list()`, `get()`, or `records()` API.
+- An **RPC caller wants to await completion** (`handle.wait({ timeoutMs })`) without a polling loop.
+- A **browser dashboard** needs JSON-serializable `records()` snapshots to pair with [`DurabilitySocket`](/primitives/socket/) events.
 
-<Render file="architecture-help" />
+Choose a simpler approach when:
 
-</ArchitectureWalkthrough>
+- **You only ever look up one known operation by ID:** call `this.durability.<operation>.getResult(id)` directly.
+- **You want automatic event streaming to browsers:** compose `DurabilityTracker.records()` with [`DurabilitySocket`](/primitives/socket/) rather than trying to send callable handles over JSON.
 
-## Behind the scenes
+## Example
 
-**Durable state: none of its own.** The tracker delegates reads to its named sources. Each source owns its records, transactions, status semantics, and retention. Pagination visits sources in configured order; there is no globally ordered merged timeline.
-
-A handle contains a record snapshot, its generation, and `get()`/`wait()` methods. Later reads compare generations so an old handle cannot accidentally observe a new record reusing the same ID.
-
-**Waiting is in memory:** installing the watch before the initial read avoids a settlement-between-read-and-subscribe race, but watches and timers do not survive eviction, redeploy, or RPC disconnect. Reacquire a handle by ID and wait again. A custom source without `watch` is read at timeout; the tracker does not poll it continuously.
-
-**Transport:** Workers RPC can carry callable handles; JSON sockets cannot. Use `records()` for snapshots over sockets. A dashboard projection and authoritative pipeline can each expose a tracker, but querying the former does not automatically reconcile it with the latter.
-
-See [live job dashboards](/compositions/job-dashboard/) for both transports and their failure boundaries.
-
-Implementation: [`tracker/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/index.ts) (collection and waiting) and [`tracker/source.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/source.ts).
-
-## Tracking work (experimental)
-
-Everything under `durability/experimental` may change or be removed in a minor release and is excluded from the semver guarantee of the root package. Pin an exact version when depending on it. Nothing from this entry point is reachable from `durability`, and it adds nothing to the public types of `Durability` or `DurabilityAlarms`.
-
-`DurabilityTracker` lists records from several sources. Sources are keyed by names you choose; the key becomes each record's `source`.
+This Durable Object combines its `Durability` operations and `DurabilityAlarms` under one tracker, exposing paginated listings and generation-fenced handles over Workers RPC:
 
 ```ts
+import { DurableObject } from 'cloudflare:workers';
+import {
+  Durability,
+  DurabilityAlarms,
+  DurabilityScheduler,
+  type DurableCall,
+} from 'durability';
 import { DurabilityTracker } from 'durability/experimental';
 
 export class ImageJobs extends DurableObject<Env> {
-  // scheduler, durability, and alarms as above
-
+  private readonly scheduler = new DurabilityScheduler({ context: this.ctx });
+  private readonly durability = new Durability({
+    scheduler: this.scheduler,
+    handlers: {
+      resizeImage: async ({ id, payload }: DurableCall<{ imageId: string }>) =>
+        this.env.IMAGES.resize(payload.imageId, { idempotencyKey: id }),
+    },
+  });
+  private readonly alarms = new DurabilityAlarms({
+    scheduler: this.scheduler,
+    handlers: { cleanup: async () => this.env.IMAGES.cleanup() },
+  });
   private readonly tracker = new DurabilityTracker({
     sources: { jobs: this.durability, alarms: this.alarms },
   });
@@ -57,20 +58,14 @@ export class ImageJobs extends DurableObject<Env> {
   getWork(id: string) {
     return this.tracker.get('jobs', id);
   }
+
+  alarm(info?: AlarmInvocationInfo) {
+    return this.scheduler.alarm(info);
+  }
 }
 ```
 
-All three methods take the same query: `{ source, name, status, limit, cursor }`. `limit` defaults to 50 and is capped at 100. Pass `cursor` back with the same query to continue; it is present only while more records may follow. Sources are read one after another, so there is no ordering across sources.
-
-- `list(query)` returns `{ items, cursor }`. Each item has `source`, `id`, `name`, `generation`, `createdAt`, and `state`, plus `get()`, which reads the latest state, and `wait({ timeoutMs })`, which resolves once the record is `completed` or `failed`, or returns the latest state after the timeout without polling storage. Both return `not_found` once the record is purged or its ID is reused for new work.
-- `get(source, id)` returns one such handle, or `undefined`.
-- `records(query)` returns `{ records, cursor }` with the same data and no functions.
-
-Narrowing on `source` and `name` narrows `state.result` to that handler's result type. A pending operation or alarm also lists `state.memoized`, the keys its next attempt will [reuse](/reference/memoization/#memoize).
-
-### Handles over RPC
-
-Return handles from a Durable Object method. Over Workers RPC or [Cap'n Web](https://github.com/cloudflare/capnweb), the data fields are copied and `get` and `wait` become stubs, so a caller can wait without polling:
+From another Worker over Workers RPC, wait on returned handles without polling:
 
 ```ts
 const { items } = await env.IMAGE_JOBS.getByName('jobs').listWork();
@@ -79,9 +74,47 @@ for (const item of items) {
 }
 ```
 
-Workers RPC pipelining also lets a caller wait in the same round trip that returns the handle, for example `stub.getWork(id).wait({ timeoutMs })` when the method always returns a handle. Waiting is in memory: if a deployment, eviction, or disconnect interrupts it, get a new handle by ID and wait again. Stubs follow the RPC system's disposal rules; dispose them with `using` or let the request end.
+**Expected behavior:**
 
-### Records over sockets
+- `listWork()` returns `{ items, cursor }` containing typed handles across `jobs` and `alarms`, filtered by `status: 'pending'`.
+- `item.wait({ timeoutMs: 30_000 })` subscribes to settlement in memory and resolves as soon as the work reaches `completed` or `failed`, or returns the latest state after 30 seconds without polling SQLite.
+- If the record is purged or its ID is reused for new work, `item.get()` and `item.wait()` return `not_found` instead of returning a different generation's state.
+
+## Why does it exist?
+
+Without `DurabilityTracker`, inspecting work across operations, alarms, and application tables means writing separate query endpoints per source, polling storage repeatedly to detect completion, handling the race between reading a pending row and subscribing to its settlement, and guarding against an old handle observing a reused ID.
+
+**What `DurabilityTracker` guarantees:**
+
+- **Zero data duplication:** `DurabilityTracker` has no tables of its own and reads directly from its configured sources.
+- **Generation-fenced handles:** every handle carries the record's `generation`, so `get()` and `wait()` return `not_found` once the original record is purged or replaced.
+- **Race-free in-memory waiting:** `wait()` installs its watch before reading so a settlement between read and subscribe is not missed.
+- **Typed narrowing:** narrowing on `source` and `name` narrows `state.result` to that handler's return type, and pending operations/alarms expose `state.memoized` keys.
+
+**Where those guarantees stop:**
+
+- **No cross-source ordering:** pagination visits sources in configured order rather than merging a global timestamp timeline.
+- **Waiting does not survive restarts:** watches and timers live in memory; a deployment, eviction, or RPC disconnect interrupts `wait()` (reacquire a handle with `get(source, id)` and wait again).
+- **JSON transports cannot carry handles:** send `records(query)` over `DurabilitySocket`, not `list(query)`.
+- **Source retention still governs visibility:** `DurabilityAlarms` deletes successful occurrences, so `list()` only shows pending or failed alarms (an active waiter still observes `completed`). Custom sources without `watch` only re-read at timeout.
+
+## Querying and handles
+
+All three query methods take `{ source, name, status, limit, cursor }`. `limit` defaults to 50 and is capped at 100. Pass `cursor` back with the same query to continue; it is present only while more records may follow.
+
+- `list(query)` returns `{ items, cursor }`. Each item has `source`, `id`, `name`, `generation`, `createdAt`, and `state`, plus `get()` and `wait({ timeoutMs })`.
+- `get(source, id)` returns one such handle, or `undefined`.
+- `records(query)` returns `{ records, cursor }` with the same plain data and no functions.
+
+Narrowing on `source` and `name` narrows `state.result` to that handler's result type. A pending operation or alarm also lists `state.memoized`, the keys its next attempt will [reuse](/reference/memoization/#memoize).
+
+Nothing from `durability/experimental` is reachable from `durability`, and `DurabilityTracker` adds nothing to the public types of `Durability` or `DurabilityAlarms`.
+
+## Handles over RPC
+
+Return handles from a Durable Object method. Over Workers RPC or [Cap'n Web](https://github.com/cloudflare/capnweb), data fields are copied and `get` and `wait` become stubs. Workers RPC pipelining also lets a caller wait in the same round trip that returns the handle — for example `stub.getWork(id).wait({ timeoutMs })` when the method always returns a handle. Dispose stubs with `using` or let the request end according to the RPC system's disposal rules.
+
+## Records over sockets
 
 `DurabilitySocket` frames are JSON, so functions do not survive the trip. Expose `records` as an inbound snapshot and push changes as outbound events, for example from a lifecycle hook:
 
@@ -98,16 +131,18 @@ readonly socket = new DurabilitySocket({
 });
 ```
 
-A complete two-object version, with push through `DurabilityFanout` and request/response through a pipelined `wait`, lives in [`examples/job-dashboard`](https://github.com/avenceslau/durability/blob/main/examples/job-dashboard).
+A complete two-object version — with push through `DurabilityFanout` and request/response through a pipelined `wait` — lives in [`examples/job-dashboard`](https://github.com/avenceslau/durability/blob/main/examples/job-dashboard).
 
-### Sources
+## Sources
 
 `Durability` lists every operation. `DurabilityAlarms` lists pending and failed occurrences only, because success deletes an occurrence; a waiter still sees `completed`. Rescheduling an alarm replaces its occurrence, so waiters on the old one receive `not_found`.
 
 A `Durability` or `DurabilityAlarms` source covers only its own [channel](/primitives/operations/#channels). To track work on several channels, pass each instance as its own source; the same ID can then appear under two source keys as two different records:
 
 ```ts
-new DurabilityTracker({ sources: { app: this.durability, library: this.libraryJobs } });
+new DurabilityTracker({
+  sources: { app: this.durability, library: this.libraryJobs },
+});
 ```
 
 Any object implementing `TrackedSource` can be a source, for example work kept in the application's own table:
@@ -133,3 +168,7 @@ new DurabilityTracker({ sources: { jobs: this.durability, approvals } });
 - `watch(id, listener)` is optional and returns an unsubscribe function. Call `listener()` after a record may have settled; pass the settled record when it can no longer be read. Without `watch`, `wait` reads again only at its timeout.
 
 New members of `TrackedSource` are always optional, so a custom source keeps compiling across releases.
+
+## Related
+
+See [live job dashboards](/compositions/job-dashboard/) for both transports and their failure boundaries.

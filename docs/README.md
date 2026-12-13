@@ -31,7 +31,7 @@ pnpm --filter durability-docs test
 pnpm --filter durability-docs deploy:check
 ```
 
-The tests check every built page and internal link, search assets, and the separate primitive files and internals sections. To also exercise the code-linked walkthroughs and render every diagram in Chromium:
+The tests check every built page and internal link, search assets, the separate primitive guides and their leading sections, and the per-primitive internals deep dives. To also exercise the code-linked walkthroughs and render every diagram in Chromium:
 
 ```sh
 pnpm --filter durability-docs exec playwright install chromium
@@ -83,8 +83,10 @@ The `shirei.dev` zone must be active in the deploying Cloudflare account, with p
 ## Edit content
 
 - Guides live in [`src/content/docs/`](./src/content/docs/).
-- Every primitive has a separate authored Markdown file in [`src/content/docs/primitives/`](./src/content/docs/primitives/), including its behind-the-scenes implementation model. Keep these pages aligned with API/source changes.
-- End-to-end guides live in [`src/content/docs/compositions/`](./src/content/docs/compositions/). Their native architecture walkthroughs are authored as MDX; supplemental failure-sequence and primitive diagrams still use locally bundled Mermaid.
+- Every primitive has a separate authored guide in [`src/content/docs/primitives/`](./src/content/docs/primitives/) (leading with when to use it, an example, why it exists, and public API details) and a paired implementation deep dive with its interactive architecture walkthrough in [`src/content/docs/internals/`](./src/content/docs/internals/). Keep both aligned with API and source changes.
+- Guides for RPC transforms, storage and migrations, and lint rules live in [`src/content/docs/transforms.md`](./src/content/docs/transforms.md), [`storage.md`](./src/content/docs/storage.md), and [`lint.md`](./src/content/docs/lint.md). Each has its own sidebar section linking to its reference page.
+- Integration guides for TanStack DB and the Vite plugin live in [`src/content/docs/integrations/`](./src/content/docs/integrations/); they link to the generated companion references for the full API.
+- End-to-end guides live in [`src/content/docs/compositions/`](./src/content/docs/compositions/) with interactive code-linked walkthroughs authored as MDX.
 - Navigation and metadata live in [`astro.config.ts`](./astro.config.ts). Nimbus's layouts and UI are source-owned under `src/layouts/` and `src/components/`; `nimbus.json` records their scaffold provenance.
 - Theme tokens live in [`src/styles/globals.css`](./src/styles/globals.css); Durability overrides live in [`src/styles/custom.css`](./src/styles/custom.css).
 - Companion package references for storage types, transforms, lint, and TanStack DB are generated from their package READMEs by [`scripts/sync-reference.mjs`](./scripts/sync-reference.mjs) before development, build, and typecheck. Edit those READMEs, not their four ignored generated Markdown files. Cross-cutting references such as retries and migrations are authored separately. There is no monolithic Durability API page.
@@ -101,7 +103,7 @@ After editing a package README, restart the dev server or rerun the build to ref
 </ArchitectureWalkthrough>
 ```
 
-The composition models are `billing`, `email`, `dashboard`, `concurrency`, and `event-stream`. Every primitive page has a model named after it, such as `operations` or `semaphore-queue`.
+The composition models are `billing`, `email`, `dashboard`, `concurrency`, and `event-stream`. Every primitive internals page under `src/content/docs/internals/` has a model named after its primitive, such as `operations` or `semaphore-queue`.
 
 - The [Astro component](./src/components/architecture/ArchitectureWalkthrough.astro) shows a small diagram preview in the guide. Clicking it opens a full-screen native dialog with the diagram and **complete source files**, not snippets. Component selection switches files and scrolls to the relevant lines. ← / → keys and the on-screen arrows walk through the flow; Escape/close restores focus and the guide's scroll position. Keyboard shortcuts only apply in the open explorer and leave file selectors and text selection alone. The dialog header has the scenario menu, and each step's card says what is durable and what is only in memory; no-JavaScript readers get source links and an ordered text fallback. Its small client module synchronizes the views using Nimbus's `mount()` lifecycle; no React island or server is required.
 - Each model has its own file in [`src/architecture/`](./src/architecture/). A model declares nodes, edges, source excerpts, and named scenarios. Every step names the affected nodes/edges, a source range, and durable versus in-memory state.

@@ -3,47 +3,38 @@ title: DurabilityRouting
 description: Advisory load observation and application-owned shard selection.
 ---
 
-Import `DurabilityRouting` from `durability/routing`. It combines an object-side load observer with an application-wired routing client; it is not a durable queue or global shard registry.
+Import `DurabilityRouting` from `durability/routing`. Looking for in-memory bucket mechanics, isolate observation caches, and the interactive code walkthrough? See [DurabilityRouting internals](/internals/routing/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-Routing has two halves, and neither adds storage or infrastructure of its own:
+Use `DurabilityRouting` when stateless Workers need to push work across multiple Durable Object shards — either by stable application keys (such as tenant IDs) or by adaptive load selection — while composing `@durability/transforms` caller transforms and keeping full ownership of your RPC methods.
 
-- **The calling Worker** holds the routing client. Recent per-shard load and the adaptive shard width live in that isolate's memory and are never persisted or shared with other isolates.
-- **Your class is the shard.** The client resolves your exported class, calls `getByName(shard)`, and runs only the RPC your `invoke` callback makes. Each shard is an ordinary object with its own SQLite storage and its own deduplication records.
-- **Inside the object**, `DurabilityRouting` owns no table and no alarm. It counts in-flight work and keeps 60 one-second timing buckets in memory, which eviction discards; the backlog it reports is counted from the attached capability's rows.
+Choose `DurabilityRouting` when:
 
-<ArchitectureWalkthrough example="routing">
+- You want **object-side load snapshots** (in-flight counts, rolling timings, and durable backlog from `DurabilityFanout` or `DurabilityLog`) returned alongside enqueue/append results.
+- You want **keyed or adaptive shard selection** in the calling Worker without putting a central router Durable Object on the hot path.
+- You want to compose caller transforms such as `timeout` or tenant context propagation using `@durability/transforms`.
 
-<Render file="architecture-help" />
+Choose another primitive or a simpler approach when:
 
-</ArchitectureWalkthrough>
+- **Every caller addresses one known Durable Object name directly** and needs no load snapshots or adaptive sharding: call `env.MY_DO.getByName(key)` directly.
+- **Shard membership changes over time** (adding or draining shards) and readers must discover every shard holding data: use [`DurabilityTopology`](/primitives/topology/).
 
-## Behind the scenes
+## Example
 
-**Durable state: none.** `RoutingLoad` maintains rolling in-memory time buckets and instantaneous counters. Backlog values come from the attached capability's durable state; telemetry itself disappears on eviction.
-
-The client selects exactly one shard per push and invokes your `invoke(stub, input)` callback once. Custom sharding can inspect caller context and recent observations; the default compares two candidates within an adaptive in-memory shard width. Observations expire and are bounded to 1,024 entries, not coordinated globally.
-
-**On failure:** no durable retry intent is created, and routing does not silently switch destinations. A timed-out RPC may already have committed work. Retrying on another shard may bypass that object's deduplication record; stable application routing and receiver idempotency remain your responsibility. Context stays caller-local and is not automatically sent to consumers.
-
-See [email delivery](/compositions/email-delivery/) and [partitioned event streams](/compositions/event-stream/) for two different uses of the same routing abstraction.
-
-Implementation: [`routing/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/routing/index.ts), [`routing/client.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/routing/client.ts), and [`routing/load.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/routing/load.ts).
-
-## Routing and fanout
-
-A queue is a composition, not another exported abstraction. An application owns its DO class and attaches the capabilities it needs:
+Attach `DurabilityRouting` inside your shard Durable Object (here alongside `DurabilityFanout`), and create a typed routing client in your calling Worker:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
+import { timeout } from '@durability/transforms';
 import {
   DurabilityFanout,
   DurabilityScheduler,
   type FanoutInput,
-  type StoredMessage,
 } from 'durability';
 import { DurabilityRouting } from 'durability/routing';
+
+type Job = { customerId: string; kind: string };
 
 export class Mailbox extends DurableObject<Env> {
   private readonly scheduler = new DurabilityScheduler({ context: this.ctx });
@@ -53,18 +44,8 @@ export class Mailbox extends DurableObject<Env> {
     routing: this.routing,
     targets: {
       consumer: { deliver: (messages) => this.env.CONSUMER.consume(messages) },
-      archive: { storage: (message) => this.store('archive/', message) },
     },
-    dlq: (message) => this.store('dead-letters/', message),
   });
-
-  private async store(prefix: string, message: StoredMessage<Job>) {
-    await this.env.ARCHIVE.put(
-      `${prefix}${encodeURIComponent(message.id)}`,
-      JSON.stringify(message),
-      { onlyIf: { etagDoesNotMatch: '*' } }
-    );
-  }
 
   enqueue(messages: FanoutInput<Job>[]) {
     return this.fanout.enqueue(messages);
@@ -76,7 +57,7 @@ export class Mailbox extends DurableObject<Env> {
 }
 
 const routing = DurabilityRouting.client({
-  target: Mailbox,
+  target: Mailbox, // @durability/transforms/vite injects exportName
   invoke: (stub, messages: FanoutInput<Job>[]) => stub.enqueue(messages),
   sharding: (messages, context: { tenant?: string } | undefined) => ({
     shard: context?.tenant ?? messages[0]?.body.customerId ?? 'default',
@@ -84,32 +65,62 @@ const routing = DurabilityRouting.client({
   }),
 });
 
-const result = await routing.push([{ id: 'job:42', body: job }], {
-  tenant: 'acme',
-});
+const result = await routing
+  .with(timeout, 5_000)
+  .push([{ id: 'job:42', body: { customerId: 'acme', kind: 'email' } }], {
+    tenant: 'acme',
+  });
 ```
 
-The application chooses the RPC method via `invoke`; routing does not know about messages or fanout. A single push selects one shard for the entire input. Static fanout target IDs identify independent delivery obligations; each accepted message snapshots its recipients. Targets added later do not receive old work, and a removed target's work remains durable with an error and backoff until that ID is restored. Target callbacks/storage references are fixed at capability construction.
+Without the [Vite plugin](/integrations/vite/) (`doTransforms` from `@durability/transforms/vite`), pass `exportName: 'Mailbox'` (or `namespace: () => env.MAILBOXES`) explicitly.
 
-### Load and adaptive routing
+**Expected behavior:**
 
-A snapshot contains `observedAt`, `windowMs: 60000`, and:
+- `routing.push()` runs `sharding` to pick one shard name, resolves `getByName(shard)` on `Mailbox`, and invokes `stub.enqueue(messages)` once.
+- `Mailbox.enqueue()` returns `{ success, value, load }` (or `{ success: false, error, load }`). The client records `load` in isolate memory so future `sharding` calls — or the default adaptive router — can inspect recent per-shard snapshots.
+- Caller transforms like `.with(timeout, 5_000)` wrap the RPC cleanly without generating wrapper Durable Object classes.
 
-- `inbound`: instantaneous `inFlight`, rolling `completed`, and `averageProcessingMs` for enqueue calls through acceptance/rejection.
-- `outbound`: the same metrics for target delivery attempts (one batch to one target is one attempt), plus exact durable `pendingDeliveries` counting outstanding message-target pairs.
+## Why does it exist?
+
+Once a single Durable Object becomes a throughput bottleneck, spreading work across shards raises two problems: callers need to inspect per-shard backlog and processing latency without adding a central coordinator round trip, and custom routing code quickly entangles shard selection with RPC wiring and timeouts.
+
+**What `DurabilityRouting` guarantees:**
+
+- **Application-owned RPC:** `invoke` chooses the exact method called on your Durable Object class; routing never generates classes or hides the RPC contract.
+- **Exact durable backlog plus rolling telemetry:** each `LoadSnapshot` combines exact durable pending counts from the attached capability with 60-second rolling inbound and outbound timings.
+- **One shard per push:** a single `push()` selects one shard for the entire input and invokes `invoke` once.
+- **Best-effort adaptive sharding out of the box:** omitting `sharding` automatically compares candidate shards by backlog and in-flight pressure and widens or narrows shard count within the isolate.
+
+**Where those guarantees stop:**
+
+- **Advisory, isolate-local observations:** snapshots live only in the calling isolate's memory (bounded to 1,024 entries and expiring over time) and reset on Durable Object eviction. They are not global metrics or capacity reservations.
+- **No silent retries or shard switching:** on an RPC failure or timeout, routing throws rather than retrying on another shard. A timed-out call may have committed; retrying on a different shard bypasses the original shard's deduplication domain. Use stable shard keys whenever retry affinity matters.
+- **Timeouts are not cancellation:** a caller timeout transform stops waiting locally without aborting work already running inside the shard.
+- **Placement hints apply only at creation:** `locationHint` influences initial shard placement, not an existing Durable Object's location. Caller `context` stays local and is not sent to consumers.
+
+## Load and adaptive routing
+
+A `LoadSnapshot` contains `observedAt`, `windowMs: 60000`, and:
+
+- `inbound`: instantaneous `inFlight`, rolling `completed`, and `averageProcessingMs` for enqueue calls through acceptance or rejection.
+- `outbound`: the same metrics for target delivery attempts (one batch to one target is one attempt), plus exact durable `pendingDeliveries` counting outstanding message-target pairs (or consumer lag for `DurabilityLog`).
 
 When several fanouts share an object through [channels](/primitives/fanout/#channels), each reports `pendingDeliveries` for its own channel only. Each fanout records its timings in the `routing` load it is given, or in a private one when it is given none. Passing the same `DurabilityRouting` to two fanouts combines their in-flight counts and timings, while each snapshot still carries its own channel's backlog.
 
-Counts and averages share a rolling window with one-second buckets. No samples means `null`, not zero; telemetry resets on eviction while backlog survives. A DO cannot measure requests waiting in the platform before its handler starts. Snapshots are advisory, not capacity reservations or global metrics.
+Counts and averages share a rolling window with one-second buckets. No samples means `null`, not zero; telemetry resets on eviction while durable backlog survives. A Durable Object cannot measure requests waiting in the platform before its handler starts.
 
-`sharding(input, context, observations)` can inspect recent per-shard snapshots. Caller context can contain arbitrary local values; it is not persisted or sent to consumers. A location hint influences initial shard placement, not existing DO placement.
+`sharding(input, context, observations)` can inspect recent per-shard snapshots. Caller context can contain arbitrary local values; it is not persisted or sent to consumers.
 
-Without custom sharding, routing starts with one shard, samples two candidate shard keys, and compares backlog followed by in-flight processing pressure. It widens under backlog pressure (`softBacklogLimit`, default 1000) and narrows slowly when observations are shallow. Observations expire and are bounded per isolate; this is a best-effort adaptive router, not a globally coordinated autoscaler. Stable-key sharding gives affinity; random routing does not guarantee ordering between separate pushes.
+Without custom sharding, routing starts with one shard, samples two candidate shard keys, and compares backlog followed by in-flight processing pressure. It widens under backlog pressure (`softBacklogLimit`, default 1000) and narrows slowly when observations are shallow. Stable-key sharding gives affinity; adaptive/random routing does not guarantee ordering between separate pushes.
 
-### Transforms and build-time wiring
+## Transforms and build-time wiring
 
-Routing uses the actual `@durability/transforms` runtime. For example, `routing.with(timeout, 5000).with(tenant, 'acme').push(input)` composes existing caller transforms. `tenant` is created with `defineTransform<RoutingSession<Input, Value, Context>, Context>().caller(...)`; context contributions shallow-merge, with transform fields overriding matching positional fields. An RPC timeout is not cancellation. Retrying a push may select a new shard, so choose stable keys when retry affinity matters.
+Routing uses the `@durability/transforms` runtime. For example, `routing.with(timeout, 5000).with(tenant, 'acme').push(input)` composes caller transforms. `tenant` is created with `defineTransform<RoutingSession<Input, Value, Context>, Context>().caller(...)`; context contributions shallow-merge, with transform fields overriding matching positional fields.
 
-`doTransforms` from `@durability/transforms/vite` maps `DurabilityRouting.client({ target: Mailbox, ... })` to its same-module exported class name and validates it against Wrangler. It injects `exportName`, not a generated DO or a magic application method. Without the plugin, set `exportName: 'Mailbox'` explicitly; `namespace: () => env.MAILBOXES` is an escape hatch for explicit or remote bindings.
+The [Vite plugin](/integrations/vite/) (`doTransforms` from `@durability/transforms/vite`) maps `DurabilityRouting.client({ target: Mailbox, ... })` to its same-module exported class name and validates it against Wrangler. It injects `exportName`, not a generated Durable Object or magic method. Without the plugin, set `exportName: 'Mailbox'` explicitly; `namespace: () => env.MAILBOXES` is an escape hatch for explicit or remote bindings.
 
-Loopback namespaces need the application DO declared in Wrangler migrations (or the platform's supported class configuration), but no redundant DO binding block is needed. Consumer transport is explicitly wired by the application, such as a service binding or loopback entrypoint. See the typechecked [email queue composition](https://github.com/avenceslau/durability/blob/main/examples/email-queue).
+Loopback namespaces need the application Durable Object declared in Wrangler migrations, without a redundant DO binding block. Consumer transport is explicitly wired by the application, such as a service binding or loopback entrypoint. See the typechecked [email queue example](https://github.com/avenceslau/durability/blob/main/examples/email-queue).
+
+## Related
+
+See [email delivery](/compositions/email-delivery/) and [replayable event streams](/compositions/event-stream/) for two complete compositions using `DurabilityRouting`.

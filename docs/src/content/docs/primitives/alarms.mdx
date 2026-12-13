@@ -3,36 +3,27 @@ title: DurabilityAlarms
 description: Persist named reminders and replace their pending occurrences.
 ---
 
-Import `DurabilityAlarms` from `durability`. Use it for named, replaceable occurrences rather than retained job histories. See [recurring billing](/compositions/recurring-billing/).
+Import `DurabilityAlarms` from `durability`. Looking for SQLite tables, alarm reconciliation, and the interactive code walkthrough? See [DurabilityAlarms internals](/internals/alarms/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-`DurabilityAlarms` adds no storage or infrastructure of its own. It uses the Durable Object it is constructed in:
+Use `DurabilityAlarms` when a Durable Object needs deferred or periodic reminders keyed by a handler name — such as renewing a subscription in 30 days, expiring a trial, or running an activity-based cleanup sweep — where rescheduling the same name should replace its pending occurrence.
 
-- **`ctx.storage.sql`** holds one row per channel and alarm name, so occurrences are as durable as the object and belong to it alone. Success deletes the row, or for a [recurring alarm](#recurring-alarms) replaces it with the next occurrence.
-- **The object's one alarm** serves every name. The object's one scheduler sets it to the earliest pending row of every attached helper in the same transaction that schedules an occurrence, and your class's `alarm()` must delegate to the scheduler or to any helper's `alarm()`, including `alarms.alarm()`; each runs the due work of every helper on the object.
-- **The live instance** holds the map of running occurrences and their abort signals, plus the scheduler's permits and timer. Eviction discards them; a pending occurrence then runs again with the same `idempotencyKey`.
-- **Other helpers** on the same scheduler, such as `Durability` in the example below, share the alarm and the concurrency permits.
+Choose `DurabilityAlarms` when:
 
-<ArchitectureWalkthrough example="alarms">
+- Only **one pending occurrence per name** makes sense (for example, changing a subscription's renewal date replaces the previous scheduled renewal).
+- You do not need permanent history or stored return values after a run succeeds.
+- You want simple self-rescheduling cadence that adapts to object activity using `every()`.
 
-<Render file="architecture-help" />
+Choose another primitive or a simpler approach when:
 
-</ArchitectureWalkthrough>
+- **You need one simple unnamed alarm** and never plan to add a second timer or other Durability helper to the object: plain `ctx.storage.setAlarm()` is enough.
+- **Every job has its own ID, payload, and result you need to read later**: use [`Durability`](/primitives/operations/).
+- **You need a cron-style recurring schedule with overlapping, independently tracked runs and durable outcome delivery**: use [`DurabilitySchedule`](/primitives/schedule/).
 
-## Behind the scenes
+## Example
 
-**Durable state:** `durability_alarms` holds one current occurrence per channel and handler name, with primary key `(channel, name)`, a generation, scheduled time, attempt, retry time, status, and error. Occurrence-scoped intermediate results live in `durability_memos`.
-
-Scheduling transactionally upserts a fresh generation, resets its attempt counter, removes the previous occurrence's memos, and reconciles the physical alarm. It can replace a failed occurrence as well as a pending one. A currently executing handler is not forcibly stopped; its generation-fenced settlement cannot delete the replacement.
-
-**After eviction:** a pending occurrence can run again. Its `idempotencyKey` derives from its stored generation and stays stable across retries; the name and attempt number are not a substitute for that key. A replacement occurrence gets a new key.
-
-**Cancellation and lifetime:** success deletes the occurrence; no permanent result history remains. Failed rows remain until replacement or purge. Experimental `cancel()` deletes a pending occurrence and memos transactionally, then best-effort aborts a running attempt. It cannot undo an external effect or stop that handler from explicitly scheduling new work.
-
-Implementation: [`alarms/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/alarms/index.ts) (`DurabilityAlarmsCore`) and [`scheduler/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/index.ts) (`Engine.startExecution`).
-
-## Named alarms
+This Durable Object schedules a customer's next billing renewal, retries transient billing failures with a stable `idempotencyKey`, and replaces the pending renewal date if the subscription changes:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -63,19 +54,40 @@ export class Subscription extends DurableObject<Env> {
 }
 ```
 
-Scheduling a name again replaces its pending occurrence. If that name is already running, the current handler continues and the replacement runs afterward. Different names may run concurrently, but one name never has more than one attempt in progress in the same instance. A handler that ignores the abort of a timed-out attempt may still be running beside the next one.
+Your class must delegate `alarm()` to `this.alarms.alarm(info)` (or to a shared [`DurabilityScheduler`](/primitives/scheduler/)) so scheduled occurrences fire after eviction.
 
-Named alarms inside the scheduler's `alarmMinDelayMs` window start from an in-memory timer at their requested time. The option accepts 1 to 15 seconds and defaults to 15 seconds; the scheduler never sets the physical alarm sooner than that delay; the physical alarm remains as a durable fallback for restarts. If concurrency capacity is full when the timer fires, execution waits in the shared FIFO queue. The scheduling method resolves after persistence and never waits for the handler to finish.
+**Expected behavior:**
 
-A named alarm handler can throw `RetryAfterError(message, retryAfterMs)` to ask for its next retry no sooner than `retryAfterMs` from the failure (see [Retries and timeouts](/reference/retries/#retries-timeouts-and-terminal-failures)).
+- `scheduleRenewal(at)` resolves once the scheduled timestamp is persisted; it never waits for `renew` to execute.
+- Calling `scheduleRenewal(newAt)` replaces the pending `renew` occurrence with a fresh `idempotencyKey`. If `renew` is already running, the current run finishes and the replacement runs afterward.
+- On failure, `renew` retries with the same `idempotencyKey` up to `maxAttempts`. Once it succeeds, the occurrence is deleted rather than kept as history.
 
-Each occurrence receives a new internal generation. Its `idempotencyKey` stays stable across retries, while `attempt` records which attempt the handler is running. The ordinal advances each time an attempt is claimed and is retry context, not a unique per-handler-entry token (see [Identity and attempt numbers](/reference/identity/#identity-and-attempt-numbers)). A successful handler removes only the occurrence it executed, so it cannot delete a replacement scheduled while it was running.
+## Why does it exist?
 
-A timeout aborts the handler's `signal` and is terminal by default because the external outcome is unknown. Set `retryTimeouts: true` only when the handler's side effects use the idempotency key or reconcile their outcome before retrying. Named alarms remain at-least-once across eviction or restart.
+Cloudflare gives each Durable Object only one physical alarm (`ctx.storage.setAlarm()`). In the subscription example, adding a second reminder — like a dunning follow-up or a cleanup sweep — would overwrite `renew`'s alarm unless you maintain your own alarm table and always recompute the earliest timestamp. Even for one alarm, rescheduling `renew` while an attempt is already in flight creates a race where the finishing attempt deletes the replacement or shares an idempotency key with it.
 
-### Recurring alarms
+**What `DurabilityAlarms` guarantees:**
 
-Wrap a handler in `every(periods, run, options?)` to make it recur. After each run, the alarm replaces its own occurrence with the next one, in the transaction that settles the run. The period comes from the object's current activity level, which the `activity` option reports:
+- **Multiple independent names over one physical alarm:** different alarm names coexist and can run concurrently, while one name never runs two overlapping attempts in the same instance.
+- **Safe replacement:** rescheduling a name assigns a fresh `idempotencyKey`, clears old memos, and prevents a still-running earlier attempt from deleting the replacement when it settles.
+- **Stable retry identity:** retries of the same occurrence — including after eviction — receive the same `idempotencyKey`.
+
+**Where those guarantees stop:**
+
+- **At-least-once across eviction:** a crash between `BILLING.fetch` succeeding and settlement committing can run `renew` again with the same `idempotencyKey`. External receivers must deduplicate on it; `attempt` is retry context, not a once-only guard (see [Identity and attempt numbers](/reference/identity/#identity-and-attempt-numbers)).
+- **Timeouts are terminal by default:** because an aborted external request may still have succeeded, a timeout does not retry unless you opt into `retryTimeouts: true` with an idempotent or reconciling handler. A handler that ignores `signal` can keep running beside the next occurrence.
+- **No retained success history:** successful occurrences are deleted (failed occurrences stay until replaced or purged with `purgeBefore()`).
+- **Not a real-time clock:** occurrences inside `alarmMinDelayMs` (1–15 seconds, default 15 seconds) start from an in-memory timer while the physical alarm acts as the eviction fallback. When concurrency permits are full, execution waits in the shared FIFO queue.
+
+## Retries, timeouts, and timing
+
+A named alarm handler can throw `RetryAfterError(message, retryAfterMs)` to ask for its next retry no sooner than `retryAfterMs` from the failure (see [Retries and timeouts](/reference/retries/#retries-timeouts-and-terminal-failures)). You can also pass `memoize(key, callback)` inside handlers to reuse successful intermediate steps across retries (see [Memoization](/reference/memoization/#memoize)).
+
+Scheduling a name again replaces a failed occurrence as well as a pending one.
+
+## Recurring alarms
+
+Wrap a handler in `every(periods, run, options?)` to make it recur. After each run, the alarm replaces its own occurrence with the next one in the transaction that settles the run. The period comes from the object's current activity level, which the `activity` option reports:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -119,15 +131,15 @@ export class Shard extends DurableObject<Env> {
 - **Levels without a period.** An alarm runs only at the levels it lists a period for. An occurrence due at another level completes without calling `run` and is not scheduled again.
 - **Starting and raising.** Schedule the first occurrence with the alarm's method, as for any named alarm. When state changes that `activity` will report on, `await alarms.raiseActivity('active')` moves every recurring alarm to that level's period if that is sooner, and schedules the ones that have no occurrence. It never delays an occurrence, and it leaves one that is running or waiting to retry alone; the next run reads `activity` and settles the cadence.
 - **Failures.** Retries follow the alarm's policy. An occurrence that fails for good is replaced by the next one, so the alarm keeps its cadence; the failure is reported through lifecycle events only.
-- **Replacing and cancelling.** Scheduling the name by hand replaces the pending occurrence, and the run after it continues the cadence. `cancel()` stops it: a running attempt that settles after the cancel schedules nothing. `purgeBefore` also deletes a pending occurrence created before its cutoff, which stops the alarm until it is scheduled again.
+- **Replacing and cancelling.** Scheduling the name by hand replaces the pending occurrence, and the run after it continues the cadence. `cancel()` stops it: a running attempt that settles after the cancel schedules nothing. `purgeBefore()` also deletes a pending occurrence created before its cutoff, which stops the alarm until it is scheduled again.
 
 `activity` and period functions run inside storage transactions: they must be synchronous and must not throw. `options` holds the same policy as `methods.<name>`; setting both for one name throws.
 
 ## `cancel` (named alarm method)
 
-`alarms.<name>.cancel(): Promise<boolean>`. This deletes the alarm's pending occurrence and its memos and reconciles the physical alarm in one transaction, then aborts the `signal` of a running attempt of it. That attempt's settlement can no longer retry it. It resolves `true` when a pending occurrence was deleted. Failed occurrences are left for `purgeBefore`.
+`alarms.<name>.cancel(): Promise<boolean>` (experimental) deletes the alarm's pending occurrence and its memos and reconciles the physical alarm in one transaction, then aborts the `signal` of a running attempt of it. That attempt's settlement can no longer retry it. It resolves `true` when a pending occurrence was deleted. Failed occurrences are left for `purgeBefore()`.
 
-Gives up: cancelling does not stop later scheduling. A call to the scheduling method after `cancel`, including one from the running handler before it returns, schedules a new occurrence.
+Gives up: cancelling does not stop later scheduling. A call to the scheduling method after `cancel()`, including one from the running handler before it returns, schedules a new occurrence.
 
 ## Channels
 
@@ -148,4 +160,6 @@ const alerts = new DurabilityAlarms({
 
 Each channel holds one instance per object: constructing a second on a channel already attached throws. Within a channel, a due alarm whose name has no handler, such as one a deploy removed, fails through that channel's instance. Due alarms of a channel no instance attached are kept, postponed one minute at a time, and reported as `durability.channel_missing` until that channel's instance attaches again.
 
-The `durability_0016_alarms_channel` migration moves existing alarms and their memoized results to `default` without changing their names, so their `idempotencyKey` values stay the same. Reverting it refuses to run while alarms on other channels exist; drain or purge those channels first.
+## Related
+
+See [recurring billing](/compositions/recurring-billing/) for composition with operations.

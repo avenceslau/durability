@@ -6,6 +6,26 @@ import nimbus, {
 import { tableScroll } from '@cloudflare/nimbus-docs/markdown';
 import react from '@astrojs/react';
 
+const stablePrimitives = [
+  'operations',
+  'alarms',
+  'scheduler',
+  'fanout',
+  'log',
+  'routing',
+  'socket',
+  'client',
+];
+
+const experimentalPrimitives = [
+  'outbox',
+  'schedule',
+  'tracker',
+  'topology',
+  'semaphore',
+  'semaphore-queue',
+];
+
 const nimbusConfig = defineNimbusConfig({
   site: 'https://durability.shirei.dev',
   title: 'Durability',
@@ -26,28 +46,12 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: 'Primitives',
-        items: [
-          'primitives/operations',
-          'primitives/alarms',
-          'primitives/scheduler',
-          'primitives/fanout',
-          'primitives/log',
-          'primitives/routing',
-          'primitives/socket',
-          'primitives/client',
-        ],
+        items: stablePrimitives.map((name) => `primitives/${name}`),
       },
       {
         label: 'Experimental primitives',
         collapsed: true,
-        items: [
-          'primitives/outbox',
-          'primitives/schedule',
-          'primitives/tracker',
-          'primitives/topology',
-          'primitives/semaphore',
-          'primitives/semaphore-queue',
-        ],
+        items: experimentalPrimitives.map((name) => `primitives/${name}`),
       },
       {
         label: 'Composition guides',
@@ -61,6 +65,46 @@ const nimbusConfig = defineNimbusConfig({
         ],
       },
       {
+        label: 'Integrations',
+        items: [
+          'integrations',
+          'integrations/tanstack-db',
+          'integrations/vite',
+        ],
+      },
+      {
+        label: 'RPC transforms',
+        items: [
+          { label: 'Caller and callee transforms', link: '/transforms/' },
+          { label: 'API reference', link: '/reference/transforms/' },
+        ],
+      },
+      {
+        label: 'Storage & migrations',
+        items: [
+          { label: 'Reversible migrations', link: '/storage/' },
+          { label: 'Migrations reference', link: '/reference/migrations/' },
+          { label: 'Storage types reference', link: '/reference/storage/' },
+        ],
+      },
+      {
+        label: 'Lint rules',
+        items: [
+          { label: 'Set up Oxlint', link: '/lint/' },
+          { label: 'Rule reference', link: '/reference/lint/' },
+        ],
+      },
+      {
+        label: 'Internals',
+        collapsed: true,
+        items: [
+          'internals',
+          ...[...stablePrimitives, ...experimentalPrimitives].map(
+            (name) => `internals/${name}`
+          ),
+        ],
+      },
+      {
         label: 'Reference',
         collapsed: true,
         items: [
@@ -69,16 +113,12 @@ const nimbusConfig = defineNimbusConfig({
           'reference/retries',
           'reference/identity',
           'reference/memoization',
-          'reference/migrations',
           'reference/retention',
           'reference/lifecycle',
           'reference/tracing',
           'reference/load-envelope',
           'reference/experimental-options',
           'reference/migrating-v3',
-          'reference/storage',
-          'reference/transforms',
-          'reference/lint',
           'reference/tanstack-db',
         ],
       },
