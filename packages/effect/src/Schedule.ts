@@ -9,7 +9,7 @@ import {
   type ScheduledRunContext,
   type ScheduledRunOutcome,
 } from 'durability/experimental';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { AttemptRunner } from './AttemptRunner.js';
 import type { DurabilityError } from './DurabilityError.js';
 import { Scheduler } from './Scheduler.js';
@@ -74,8 +74,8 @@ export interface EffectSchedule {
   readonly alarm: (
     info?: AlarmInvocationInfo
   ) => Effect.Effect<void, DurabilityError>;
-  /** Reads the stored schedule, or `undefined` if none is set. */
-  readonly get: Effect.Effect<ScheduleState | undefined, DurabilityError>;
+  /** Reads the stored schedule. */
+  readonly get: Effect.Effect<Option.Option<ScheduleState>, DurabilityError>;
   /** Stores a schedule when its `version` is strictly newer than the stored one. */
   readonly set: (
     definition: ScheduleDefinition
@@ -186,7 +186,9 @@ export const make = <
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
         tryDurabilityPromise('schedule.alarm', () => raw.alarm(info)),
-      get: tryDurabilitySync('schedule.get', () => raw.get()),
+      get: tryDurabilitySync('schedule.get', () => raw.get()).pipe(
+        Effect.map(Option.fromUndefinedOr)
+      ),
       set: (definition) =>
         tryDurabilityPromise('schedule.set', () => raw.set(definition)),
       reschedule: tryDurabilityPromise('schedule.reschedule', () =>

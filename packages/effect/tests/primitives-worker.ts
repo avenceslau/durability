@@ -1,5 +1,14 @@
+import { timeout } from '@durability/transforms';
 import { DurableObject } from 'cloudflare:workers';
-import { Context, Effect, Layer, ManagedRuntime } from 'effect';
+import {
+  Context,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Schema,
+  Stream,
+} from 'effect';
 import { Alarms, Fanout, Log, Operations, Scheduler } from '../src/index.js';
 import { Outbox, Schedule, Topology, Tracker } from '../src/experimental.js';
 import { Semaphore, SemaphoreQueue } from '../src/experimental/semaphore.js';
@@ -8,6 +17,10 @@ import { RoutingLoad } from '../src/Routing.js';
 interface TagConfig {
   readonly tag: string;
 }
+
+class BatchFailed extends Schema.TaggedError<BatchFailed>()('BatchFailed', {
+  values: Schema.Array(Schema.Finite),
+}) {}
 
 class TagService extends Context.Service<TagService, TagConfig>()(
   '@durability/effect/tests/primitives-worker/TagService'
@@ -177,7 +190,14 @@ const makePrimitivesHandle = (
       },
     });
 
+    const streamLog = yield* Log.make({
+      channel: 'stream',
+      body: Log.body<{ readonly n: number }>(),
+      leases: { leaseMs: 60_000 },
+    });
+
     const outbox = yield* Outbox.make({
+      value: Outbox.value<string>(),
       retries: { delay: () => 5 },
       publish: (entries) =>
         Effect.gen(function* () {
@@ -291,10 +311,13 @@ const makePrimitivesHandle = (
       invoke: (stub, message) => stub.handleSemaphore(message),
     });
 
+    const timedSemaphoreClient = semaphoreClient.with(timeout, 5_000);
+
     const semaphoreQueue = yield* SemaphoreQueue.make({
-      server: semaphoreClient,
+      body: SemaphoreQueue.body<string>(),
+      server: timedSemaphoreClient,
       clientId: 'worker-do',
-      admit: (items: ReadonlyArray<SemaphoreQueue.AdmittedItem<string>>) =>
+      admit: (items) =>
         TagService.use((svc) =>
           Effect.sync(() => {
             for (const item of items) {
@@ -311,11 +334,13 @@ const makePrimitivesHandle = (
       tracker,
       fanout,
       log,
+      streamLog,
       outbox,
       topology,
       topologyClient,
       schedule,
       timeoutSchedule,
+      timedSemaphoreClient,
       semaphoreQueue,
     };
   });
@@ -467,36 +492,123 @@ export class EffectPrimitivesTestObject extends DurableObject<Cloudflare.Env> {
             limit: 4,
           });
 
+          const unsetCursor = yield* p.log.cursor('reader');
           yield* p.log.commit('reader', 2);
           const cursor = yield* p.log.cursor('reader');
           const cursors = yield* p.log.cursors;
 
           const firstLease = yield* p.log.lease('poison-consumer', 1);
 
-          if (firstLease !== undefined) {
-            yield* p.log.nack('poison-consumer', firstLease.batchId);
+          if (Option.isSome(firstLease)) {
+            yield* p.log.nack('poison-consumer', firstLease.value.batchId);
           }
 
           const secondLease = yield* p.log.lease('poison-consumer', 1);
 
-          if (secondLease !== undefined) {
-            yield* p.log.nack('poison-consumer', secondLease.batchId);
+          if (Option.isSome(secondLease)) {
+            yield* p.log.nack('poison-consumer', secondLease.value.batchId);
           }
 
           const thirdLease = yield* p.log.lease('poison-consumer', 1);
 
-          if (thirdLease !== undefined) {
-            yield* p.log.ack('poison-consumer', thirdLease.batchId);
+          if (Option.isSome(thirdLease)) {
+            yield* p.log.ack('poison-consumer', thirdLease.value.batchId);
           }
 
+          const staleAck = yield* p.log
+            .ack('poison-consumer', 'missing-batch')
+            .pipe(
+              Effect.as('acked'),
+              Effect.catchReason('DurabilityError', 'LogLease', (reason) =>
+                Effect.succeed(reason.detail)
+              )
+            );
+
           return {
+            unsetCursor: Option.getOrUndefined(unsetCursor),
+            staleAck,
             appended,
             trimmed,
             bounds,
             coldTexts: coldPage.records.map((r) => r.body.text),
             hotTexts: hotPage.records.map((r) => r.body.text),
-            cursor,
+            cursor: Option.getOrUndefined(cursor),
             cursors,
+          };
+        })
+      )
+    );
+  }
+
+  runLogStreamScenario() {
+    return this.#runtime.runPromise(
+      PrimitivesService.use(({ streamLog }) =>
+        Effect.gen(function* () {
+          yield* streamLog.append(
+            [1, 2, 3, 4, 5].map((n) => ({ body: { n } }))
+          );
+
+          const all = yield* Stream.runCollect(streamLog.stream({ limit: 2 }));
+
+          const tail = yield* Stream.runCollect(
+            streamLog.stream({ from: 3, limit: 1 })
+          );
+
+          const values = (lease: Log.LogLease<{ readonly n: number }>) =>
+            lease.records.map((record) => record.body.n);
+
+          const claim = () =>
+            streamLog
+              .withLease('worker', (lease) => Effect.succeed(values(lease)), {
+                limit: 2,
+              })
+              .pipe(Effect.map(Option.getOrUndefined));
+
+          const first = yield* claim();
+
+          const failed = yield* streamLog
+            .withLease(
+              'worker',
+              (lease) =>
+                Effect.fail(new BatchFailed({ values: values(lease) })),
+              { limit: 2 }
+            )
+            .pipe(
+              Effect.as(undefined),
+              Effect.catchTag('BatchFailed', (err) =>
+                Effect.succeed(err.values)
+              )
+            );
+
+          const redelivered = yield* claim();
+          const last = yield* claim();
+          const empty = yield* claim();
+          const cursor = yield* streamLog.cursor('worker');
+          const discarded = yield* streamLog.discardBefore(2);
+
+          const truncated = yield* Stream.runCollect(
+            streamLog.stream({ from: 0 })
+          ).pipe(
+            Effect.as(undefined),
+            Effect.catchReason('DurabilityError', 'LogTruncated', (reason) =>
+              Effect.succeed({
+                requestedOffset: reason.requestedOffset,
+                oldestOffset: reason.oldestOffset,
+              })
+            )
+          );
+
+          return {
+            all: all.map((record) => record.body.n),
+            tail: tail.map((record) => record.offset),
+            first,
+            failed,
+            redelivered,
+            last,
+            empty,
+            cursor: Option.getOrUndefined(cursor),
+            discarded,
+            truncated,
           };
         })
       )
@@ -516,16 +628,32 @@ export class EffectPrimitivesTestObject extends DurableObject<Cloudflare.Env> {
           });
 
           yield* p.ops.compute({ id: 'op-1', payload: 21 });
+          yield* p.ops.compute({ id: 'op-2', payload: 1 });
+          yield* p.ops.compute({ id: 'op-3', payload: 2 });
+          yield* p.alarms.ping(Date.now() + 60_000);
           const handle = yield* p.tracker.get('ops', 'op-1');
+          const missing = yield* p.tracker.get('ops', 'op-missing');
 
-          const waited =
-            handle === undefined ? undefined : yield* handle.wait('2 seconds');
+          const waited = Option.isSome(handle)
+            ? yield* handle.value.wait('2 seconds')
+            : undefined;
 
           const page = yield* p.tracker.records({});
 
+          const streamed = yield* Stream.runCollect(
+            p.tracker.stream({ limit: 2 })
+          );
+
+          const streamedOps = yield* Stream.runCollect(
+            p.tracker.streamRecords({ source: 'ops', limit: 1 })
+          );
+
           return {
             waited,
+            missing: Option.isNone(missing),
             sources: page.records.map((r) => r.source).sort(),
+            streamed: streamed.map((item) => `${item.source}:${item.id}`),
+            streamedOps: streamedOps.map((record) => record.id),
           };
         })
       )
@@ -552,7 +680,7 @@ export class EffectPrimitivesTestObject extends DurableObject<Cloudflare.Env> {
 
           return {
             published: updated.published,
-            snapVersion: snap?.version,
+            snapVersion: Option.getOrUndefined(snap)?.version,
             viewSource: view.source,
             zone: view.members[0]?.meta.zone,
           };
@@ -580,7 +708,9 @@ export class EffectPrimitivesTestObject extends DurableObject<Cloudflare.Env> {
 
   getNormalSchedule() {
     return this.#runtime.runPromise(
-      PrimitivesService.use((p) => p.schedule.get)
+      PrimitivesService.use((p) =>
+        p.schedule.get.pipe(Effect.map(Option.getOrUndefined))
+      )
     );
   }
 
@@ -612,6 +742,37 @@ export class EffectPrimitivesTestObject extends DurableObject<Cloudflare.Env> {
   releaseSemaphoreItem(id: string) {
     return this.#runtime.runPromise(
       PrimitivesService.use((p) => p.semaphoreQueue.release(id))
+    );
+  }
+
+  semaphoreItemStatus(id: string) {
+    return this.#runtime.runPromise(
+      PrimitivesService.use((p) =>
+        p.semaphoreQueue.status(id).pipe(Effect.map(Option.getOrUndefined))
+      )
+    );
+  }
+
+  semaphoreProtocolReason() {
+    return this.#runtime.runPromise(
+      PrimitivesService.use((p) =>
+        p.timedSemaphoreClient
+          .request('', {
+            type: 'request',
+            v: 1,
+            clientId: 'probe',
+            demand: [],
+            grants: [],
+          })
+          .pipe(
+            Effect.as(undefined),
+            Effect.catchReason(
+              'DurabilityError',
+              'SemaphoreProtocol',
+              (reason) => Effect.succeed(reason.detail)
+            )
+          )
+      )
     );
   }
 

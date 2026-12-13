@@ -1,63 +1,110 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Effect, Fiber, Predicate, Schema, Stream } from 'effect';
-import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { StandardSchemaV1 } from '@standard-schema/spec';
+import type { socketMessageMaps } from 'durability/client';
+import {
+  Context,
+  Effect,
+  Fiber,
+  Logger,
+  Predicate,
+  References,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+} from 'effect';
+import { TestClock } from 'effect/testing';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   SocketClient,
   SocketClientError,
-  type DurabilitySocketClientConfig,
+  SocketClosedReason,
+  SocketConnectionLostReason,
+  SocketProtocolReason,
+  SocketTimeoutReason,
   type OutboundOf,
+  type SocketCallLog,
+  type SocketClientConfig,
   type SocketClientEvent,
+  type SocketMessageMaps,
 } from './client.js';
-import type * as Socket from './Socket.js';
 
-type ClientWebSocketCtor = NonNullable<
-  DurabilitySocketClientConfig['webSocket']
->;
-
-type MockEvent = {
-  readonly data?: string;
-  readonly code?: number;
-  readonly reason?: string;
+type TestSocket = {
+  readonly [socketMessageMaps]: SocketMessageMaps<
+    {
+      readonly ping: {
+        readonly input: StandardSchemaV1<void>;
+        readonly handle: () => 'pong';
+      };
+      readonly double: {
+        readonly input: StandardSchemaV1<string, number>;
+        readonly handle: (n: number) => number;
+      };
+    },
+    {
+      readonly created: { readonly payload?: { readonly id: string } };
+      readonly deleted: { readonly payload?: string };
+      readonly 1: { readonly payload?: { readonly ok: boolean } };
+    }
+  >;
 };
 
+type Item = SocketClientEvent<OutboundOf<TestSocket>, 'created' | 'deleted'>;
+
+const ClientFrame = Schema.fromJsonString(
+  Schema.Union([
+    Schema.Struct({
+      v: Schema.Literal(1),
+      type: Schema.Literal('call'),
+      id: Schema.String,
+      method: Schema.String,
+      input: Schema.optionalKey(Schema.Unknown),
+    }),
+    Schema.Struct({
+      v: Schema.Literal(1),
+      type: Schema.Literal('subscribe'),
+      id: Schema.String,
+      names: Schema.Array(Schema.String),
+      since: Schema.optionalKey(Schema.Int),
+    }),
+    Schema.Struct({ v: Schema.Literal(1), type: Schema.Literal('ping') }),
+  ])
+);
+
+const decodeClientFrame = Schema.decodeUnknownSync(ClientFrame);
+
+type MockEvent = { readonly data?: unknown; readonly code?: number };
+
 type MockServerFrame =
+  | { readonly type: 'result'; readonly id: string; readonly output?: unknown }
   | {
-      readonly v: 1;
-      readonly type: 'result';
-      readonly id: string;
-      readonly output: unknown;
-    }
-  | {
-      readonly v: 1;
       readonly type: 'error';
       readonly id: string;
       readonly error: { readonly name: string; readonly message: string };
     }
   | {
-      readonly v: 1;
       readonly type: 'subscribed';
       readonly id: string;
       readonly seq: number;
       readonly replayed: boolean;
     }
   | {
-      readonly v: 1;
       readonly type: 'event';
       readonly seq: number;
       readonly name: string;
-      readonly payload: unknown;
+      readonly payload?: unknown;
     };
-
-type MockListener = (event: MockEvent) => void;
 
 class MockWebSocket {
   static instances: MockWebSocket[] = [];
   readonly url: string;
   readonly sent: string[] = [];
-  closed = false;
-  readonly #listeners = new Map<string, Set<MockListener>>();
+  closedWith:
+    | { readonly code: number | undefined; readonly reason: string | undefined }
+    | undefined;
+  readonly #listeners = new Map<string, Set<(event: MockEvent) => void>>();
 
   constructor(url: string) {
     this.url = url;
@@ -68,44 +115,46 @@ class MockWebSocket {
     type: string,
     listener: EventListenerOrEventListenerObject
   ): void {
-    const fn: MockListener = Predicate.isFunction(listener)
-      ? (event) => {
-          // SAFETY: test mock only dispatches `MockEvent` payloads read by
-          // `DurabilitySocketClient`'s message/close/open handlers.
-          listener(event as Event);
-        }
-      : (event) => {
-          // SAFETY: test mock only dispatches `MockEvent` payloads.
-          listener.handleEvent(event as Event);
-        };
+    const fn = (event: MockEvent) => {
+      // SAFETY: the client reads only `data` and `code` from the events this mock emits.
+      const dispatched = event as Event;
 
-    let set = this.#listeners.get(type);
+      if (Predicate.isFunction(listener)) {
+        listener(dispatched);
+      } else {
+        listener.handleEvent(dispatched);
+      }
+    };
 
-    if (set === undefined) {
-      set = new Set();
-      this.#listeners.set(type, set);
-    }
-
+    const set = this.#listeners.get(type) ?? new Set();
     set.add(fn);
+    this.#listeners.set(type, set);
   }
 
+  /** Number of upcoming `send` calls that throw, as a closing Workers socket does. */
+  static failingSends = 0;
+
   send(data: string): void {
+    if (MockWebSocket.failingSends > 0) {
+      MockWebSocket.failingSends -= 1;
+
+      throw new TypeError('WebSocket is not open');
+    }
+
     this.sent.push(data);
   }
 
-  close(): void {
-    this.closed = true;
-    this.emit('close', { code: 1000, reason: 'closed' });
-  }
-
-  emit(type: string, event: MockEvent = {}): void {
-    const set = this.#listeners.get(type);
-
-    if (set === undefined) {
+  close(code?: number, reason?: string): void {
+    if (this.closedWith !== undefined) {
       return;
     }
 
-    for (const listener of [...set]) {
+    this.closedWith = { code, reason };
+    this.emit('close', { code: code ?? 1005 });
+  }
+
+  emit(type: string, event: MockEvent = {}): void {
+    for (const listener of [...(this.#listeners.get(type) ?? [])]) {
       listener(event);
     }
   }
@@ -114,251 +163,1222 @@ class MockWebSocket {
     this.emit('open');
   }
 
+  /** The server side drops the connection. */
+  drop(code = 1006): void {
+    this.emit('close', { code });
+  }
+
+  receiveText(data: MessageEvent['data']): void {
+    this.emit('message', { data });
+  }
+
   receive(frame: MockServerFrame): void {
-    this.emit('message', { data: JSON.stringify(frame) });
+    this.receiveText(JSON.stringify({ v: 1, ...frame }));
+  }
+
+  result<Output>(id: string, output: Output): void {
+    this.receive({ type: 'result', id, output });
+  }
+
+  error(id: string, name: string, message: string): void {
+    this.receive({ type: 'error', id, error: { name, message } });
+  }
+
+  subscribed(id: string, seq: number, replayed: boolean): void {
+    this.receive({ type: 'subscribed', id, seq, replayed });
+  }
+
+  event<Payload>(seq: number, name: string, payload: Payload): void {
+    this.receive({ type: 'event', seq, name, payload });
+  }
+
+  frames() {
+    return this.sent.map((text) => decodeClientFrame(text));
+  }
+
+  calls() {
+    return this.frames().filter((frame) => frame.type === 'call');
+  }
+
+  subscribes() {
+    return this.frames().filter((frame) => frame.type === 'subscribe');
+  }
+
+  pings(): number {
+    return this.frames().filter((frame) => frame.type === 'ping').length;
+  }
+
+  call(index: number) {
+    const frame = this.calls()[index];
+
+    if (frame?.type !== 'call') {
+      throw new Error(`No call frame at ${index}`);
+    }
+
+    return frame;
+  }
+
+  subscribe(index: number) {
+    const frame = this.subscribes()[index];
+
+    if (frame?.type !== 'subscribe') {
+      throw new Error(`No subscribe frame at ${index}`);
+    }
+
+    return frame;
   }
 }
 
-const mockWebSocketCtor: ClientWebSocketCtor = MockWebSocket;
+const latest = (): MockWebSocket => {
+  const ws = MockWebSocket.instances[MockWebSocket.instances.length - 1];
 
-const clientCallFrameSchema = Schema.Struct({
-  id: Schema.String,
-  method: Schema.String,
-  input: Schema.optional(Schema.Unknown),
+  if (ws === undefined) {
+    throw new Error('No WebSocket was created');
+  }
+
+  return ws;
+};
+
+const makeClient = (config: Partial<SocketClientConfig> = {}) =>
+  SocketClient.make<TestSocket>({
+    url: (id) => `wss://example.test/rooms/${id}`,
+    webSocket: MockWebSocket,
+    ...config,
+  });
+
+/** Lets forked fibers run until they suspend. */
+const settle = Effect.gen(function* () {
+  for (let i = 0; i < 10; i++) {
+    yield* Effect.yieldNow;
+  }
 });
 
-const subscribeFrameSchema = Schema.Struct({
-  id: Schema.String,
-  names: Schema.Array(Schema.String),
-});
+const run = <A, E>(
+  effect: Effect.Effect<A, E, Scope.Scope>,
+  loggers: ReadonlyArray<Logger.Logger<unknown, unknown>> = []
+): Promise<A> => {
+  MockWebSocket.instances = [];
+  MockWebSocket.failingSends = 0;
 
-type TestEffectSocket = Effect.Success<
-  ReturnType<
-    typeof Socket.make<
-      {
-        readonly ping: {
-          readonly input: ReturnType<
-            typeof Schema.toStandardSchemaV1<typeof Schema.Undefined>
-          >;
-          readonly handle: () => Effect.Effect<'pong'>;
-        };
-        readonly double: {
-          readonly input: ReturnType<
-            typeof Schema.toStandardSchemaV1<typeof Schema.FiniteFromString>
-          >;
-          readonly handle: (n: number) => Effect.Effect<number>;
-        };
-      },
-      {
-        readonly created: Socket.SocketOutboundEvent<{ readonly id: string }>;
-        readonly deleted: Socket.SocketOutboundEvent<string>;
-      }
-    >
-  >
->;
+  return Effect.runPromise(
+    effect.pipe(
+      Effect.scoped,
+      Effect.provide([TestClock.layer(), Logger.layer(loggers)])
+    )
+  );
+};
+
+const collect = <A>(stream: Stream.Stream<A>) =>
+  Effect.forkChild(Stream.runCollect(stream));
 
 describe('SocketClient (@durability/effect/client)', () => {
-  it('runs typed RPC calls, narrows SocketClientError with catchReason, and closes on Scope finalization', async () => {
-    MockWebSocket.instances = [];
-    const seenTransforms: string[] = [];
+  it('runs typed calls, maps remote errors to the Remote reason, and closes the socket with the Scope', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('alpha');
+        const ping = yield* Effect.forkChild(conn.rpc.ping());
+        const double = yield* Effect.forkChild(conn.rpc.double('21'));
 
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      timeoutMs: 1000,
-      webSocket: mockWebSocketCtor,
-    }).with(async ({ method, next }) => {
-      seenTransforms.push(method);
-
-      return next();
-    });
-
-    let capturedSocket: MockWebSocket | undefined;
-
-    const result = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('alpha');
-
-          const pingFiber = yield* Effect.forkChild(conn.rpc.ping());
-          const doubleFiber = yield* Effect.forkChild(conn.rpc.double('21'));
-
-          const failFiber = yield* Effect.forkChild(
-            conn.rpc
-              .double('bad')
-              .pipe(
-                Effect.catchReason('SocketClientError', 'Remote', (reason) =>
-                  Effect.succeed(`remote:${reason.remoteName}:${reason.detail}`)
-                )
-              )
-          );
-
-          yield* Effect.yieldNow;
-
-          const ws =
-            MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-          expect(ws?.url).toBe('wss://example.test/rooms/alpha');
-          capturedSocket = ws;
-
-          ws?.open();
-
-          for (const text of ws?.sent ?? []) {
-            const frame = yield* Schema.decodeUnknownEffect(
-              clientCallFrameSchema
-            )(JSON.parse(text));
-
-            if (frame.method === 'ping') {
-              ws?.receive({
-                v: 1,
-                type: 'result',
-                id: frame.id,
-                output: 'pong',
-              });
-            } else if (frame.input === '21') {
-              ws?.receive({ v: 1, type: 'result', id: frame.id, output: 42 });
-            } else {
-              ws?.receive({
-                v: 1,
-                type: 'error',
-                id: frame.id,
-                error: { name: 'BadInput', message: 'not a number' },
-              });
-            }
-          }
-
-          const pong = yield* Fiber.join(pingFiber);
-          const doubled = yield* Fiber.join(doubleFiber);
-          const caught = yield* Fiber.join(failFiber);
-
-          return { pong, doubled, caught };
-        })
-      )
-    );
-
-    expect(result).toEqual({
-      pong: 'pong',
-      doubled: 42,
-      caught: 'remote:BadInput:not a number',
-    });
-    expect(seenTransforms).toEqual(['ping', 'double', 'double']);
-    expect(capturedSocket?.closed).toBe(true);
-  });
-
-  it('streams events and resync notices in exact wire order and ends on close', async () => {
-    MockWebSocket.instances = [];
-
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      webSocket: mockWebSocketCtor,
-    });
-
-    const collected = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('beta');
-
-          const eventFiber = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('created', 'deleted', 'created'))
-          );
-
-          const statusFiber = yield* Effect.forkChild(
-            Stream.runCollect(conn.statusChanges)
-          );
-
-          yield* Effect.yieldNow;
-
-          const ws =
-            MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-          ws?.open();
-
-          const subText = ws?.sent.find((text: string) =>
-            text.includes('"subscribe"')
-          );
-
-          expect(subText).toBeDefined();
-
-          const subFrame = yield* Schema.decodeUnknownEffect(
-            subscribeFrameSchema
-          )(JSON.parse(subText ?? '{}'));
-
-          expect(subFrame.names).toEqual(['created', 'deleted']);
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: subFrame.id,
-            seq: 10,
-            replayed: false,
-          });
-          ws?.receive({
-            v: 1,
-            type: 'event',
-            seq: 11,
-            name: 'created',
-            payload: { id: 'todo-1' },
-          });
-          ws?.receive({
-            v: 1,
-            type: 'event',
-            seq: 12,
-            name: 'deleted',
-            payload: 'todo-1',
-          });
-
-          yield* conn.close;
-
-          const events = yield* Fiber.join(eventFiber);
-          const statuses = yield* Fiber.join(statusFiber);
-
-          return { events, statuses };
-        })
-      )
-    );
-
-    expect(collected.events).toEqual([
-      { _tag: 'Resync', names: ['created', 'deleted'] },
-      { _tag: 'Event', name: 'created', payload: { id: 'todo-1' } },
-      { _tag: 'Event', name: 'deleted', payload: 'todo-1' },
-    ]);
-    expect(collected.statuses).toContain('connected');
-    expect(collected.statuses[collected.statuses.length - 1]).toBe('closed');
-  });
-
-  it('maps closed connections to SocketClientError with Closed reason', async () => {
-    MockWebSocket.instances = [];
-
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      webSocket: mockWebSocketCtor,
-    });
-
-    const caughtMessage = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('closed-room');
-          yield* conn.close;
-
-          return yield* conn.rpc
-            .ping()
+        const bad = yield* Effect.forkChild(
+          conn.rpc
+            .double('bad')
             .pipe(
-              Effect.catchReason('SocketClientError', 'Closed', (reason) =>
-                Effect.succeed(reason.message)
+              Effect.catchReason('SocketClientError', 'Remote', (reason) =>
+                Effect.succeed(`${reason.remoteName}: ${reason.detail}`)
               )
-            );
+            )
+        );
+
+        yield* settle;
+        const ws = latest();
+        expect(ws.url).toBe('wss://example.test/rooms/alpha');
+        expect(ws.sent).toEqual([]);
+        ws.open();
+
+        expect(ws.sent[0]).toBe(
+          '{"v":1,"type":"call","id":"1","method":"ping"}'
+        );
+        expect(ws.calls().map((call) => [call.method, call.input])).toEqual([
+          ['ping', undefined],
+          ['double', '21'],
+          ['double', 'bad'],
+        ]);
+
+        ws.result(ws.call(0).id, 'pong');
+        ws.result(ws.call(1).id, 42);
+        ws.error(ws.call(2).id, 'BadInput', 'not a number');
+
+        return {
+          ws,
+          ping: yield* Fiber.join(ping),
+          double: yield* Fiber.join(double),
+          bad: yield* Fiber.join(bad),
+        };
+      })
+    );
+
+    expect(result.ping).toBe('pong');
+    expect(result.double).toBe(42);
+    expect(result.bad).toBe('BadInput: not a number');
+    expect(result.ws.closedWith).toEqual({
+      code: 1000,
+      reason: 'Client closed',
+    });
+  });
+
+  it('fails calls after close with the Closed reason and ends statusChanges', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('closing');
+        const statuses = yield* collect(conn.statusChanges);
+        const queued = yield* Effect.forkChild(Effect.flip(conn.rpc.ping()));
+        yield* settle;
+        latest().open();
+        yield* conn.close;
+
+        return {
+          statuses: yield* Fiber.join(statuses),
+          queued: yield* Fiber.join(queued),
+          after: yield* Effect.flip(conn.rpc.ping()),
+          status: yield* conn.status,
+          afterClose: yield* Stream.runCollect(conn.statusChanges),
+        };
+      })
+    );
+
+    expect(result.statuses).toEqual([
+      'disconnected',
+      'connecting',
+      'connected',
+      'closed',
+    ]);
+    expect(result.queued.reason).toBeInstanceOf(SocketClosedReason);
+    expect(result.after.reason).toBeInstanceOf(SocketClosedReason);
+    expect(result.after.message).toBe('Socket connection was closed');
+    expect(result.status).toBe('closed');
+    expect(result.afterClose).toEqual(['closed']);
+  });
+
+  it('times out unanswered calls on the TestClock and ignores late results', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient({ timeout: '1 second' }).connect('slow');
+        const fiber = yield* Effect.forkChild(conn.rpc.double('1'));
+        yield* settle;
+        const ws = latest();
+        ws.open();
+        yield* TestClock.adjust('999 millis');
+        const pendingAt999 = fiber.pollUnsafe();
+        yield* TestClock.adjust('1 millis');
+        const timedOut = yield* Effect.flip(Fiber.join(fiber));
+        ws.result(ws.call(0).id, 2);
+        const next = yield* Effect.forkChild(conn.rpc.double('2'));
+        yield* settle;
+        ws.result(ws.call(1).id, 4);
+
+        return { pendingAt999, timedOut, next: yield* Fiber.join(next) };
+      })
+    );
+
+    expect(result.pendingAt999).toBeUndefined();
+    expect(result.timedOut.reason).toBeInstanceOf(SocketTimeoutReason);
+    expect(result.timedOut.message).toBe('"double" timed out after 1000ms');
+    expect(result.next).toBe(4);
+  });
+
+  it('sends keep-alive pings and closes a silent connection with 4000', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient({ pingInterval: '1 second' }).connect(
+          'keep-alive'
+        );
+
+        const inFlight = yield* Effect.forkChild(Effect.flip(conn.rpc.ping()));
+        yield* settle;
+        const ws = latest();
+        ws.open();
+        yield* settle;
+        yield* TestClock.adjust('1 second');
+        const afterOne = ws.pings();
+        yield* TestClock.adjust('500 millis');
+        ws.receiveText('{"v":1,"type":"pong"}');
+        yield* TestClock.adjust('500 millis');
+        yield* TestClock.adjust('1 second');
+        const beforeTimeout = { pings: ws.pings(), closed: ws.closedWith };
+        yield* TestClock.adjust('1 second');
+
+        return {
+          afterOne,
+          beforeTimeout,
+          closedWith: ws.closedWith,
+          pings: ws.pings(),
+          status: yield* conn.status,
+          inFlight: yield* Fiber.join(inFlight),
+        };
+      })
+    );
+
+    expect(result.afterOne).toBe(1);
+    expect(result.beforeTimeout).toEqual({ pings: 3, closed: undefined });
+    expect(result.closedWith).toEqual({
+      code: 4000,
+      reason: 'Keep-alive timeout',
+    });
+    expect(result.pings).toBe(3);
+    expect(result.status).toBe('disconnected');
+    expect(result.inFlight.reason).toBeInstanceOf(SocketConnectionLostReason);
+    expect(result.inFlight.message).toBe(
+      'Connection lost while "ping" was in flight'
+    );
+  });
+
+  it('reconnects with jittered exponential backoff, restarts it after an open, and flushes queued calls', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('backoff');
+        const counts: Array<number> = [];
+        const count = () => counts.push(MockWebSocket.instances.length);
+        const first = yield* Effect.forkChild(conn.rpc.double('1'));
+        yield* settle;
+        latest().open();
+        latest().drop();
+        const lost = yield* Effect.flip(Fiber.join(first));
+        const queued = yield* Effect.forkChild(conn.rpc.double('2'));
+        yield* settle;
+        count();
+        yield* TestClock.adjust('199 millis');
+        count();
+        yield* TestClock.adjust('101 millis');
+        count();
+        latest().drop();
+        yield* settle;
+        yield* TestClock.adjust('399 millis');
+        count();
+        yield* TestClock.adjust('201 millis');
+        count();
+        const ws = latest();
+        ws.open();
+        const flushed = ws.calls().map((call) => call.input);
+        ws.result(ws.call(0).id, 4);
+        const output = yield* Fiber.join(queued);
+        ws.drop();
+        yield* settle;
+        yield* TestClock.adjust('199 millis');
+        count();
+        yield* TestClock.adjust('101 millis');
+        count();
+
+        return { lost, counts, flushed, output };
+      })
+    );
+
+    expect(result.lost.reason).toBeInstanceOf(SocketConnectionLostReason);
+    expect(result.counts).toEqual([1, 1, 2, 2, 3, 3, 4]);
+    expect(result.flushed).toEqual(['2']);
+    expect(result.output).toBe(4);
+  });
+
+  it('closes the connection and fails queued calls when a finite reconnectSchedule ends', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient({
+          reconnectSchedule: Schedule.recurs(2),
+        }).connect('finite');
+
+        const statuses = yield* collect(conn.statusChanges);
+        const queued = yield* Effect.forkChild(Effect.flip(conn.rpc.ping()));
+        yield* settle;
+
+        for (let attempt = 0; attempt < 3; attempt++) {
+          latest().drop();
+          yield* settle;
+        }
+
+        return {
+          sockets: MockWebSocket.instances.length,
+          queued: yield* Fiber.join(queued),
+          statuses: yield* Fiber.join(statuses),
+        };
+      })
+    );
+
+    expect(result.sockets).toBe(3);
+    expect(result.queued.reason).toBeInstanceOf(SocketClosedReason);
+    expect(result.queued.message).toBe(
+      'Socket connection was closed after the reconnect schedule ended'
+    );
+    expect(result.statuses).toEqual([
+      'disconnected',
+      'connecting',
+      'disconnected',
+      'connecting',
+      'disconnected',
+      'connecting',
+      'disconnected',
+      'closed',
+    ]);
+  });
+
+  it('closes the connection scope when a reconnectSchedule of recurs(0) ends', async () => {
+    const isClosed = (scope: Scope.State.Open['finalizerKey']) =>
+      Predicate.hasProperty(scope, 'state') &&
+      Predicate.hasProperty(scope.state, 'exit');
+
+    const result = await run(
+      Effect.gen(function* () {
+        const parent = yield* Scope.make();
+
+        const conn = yield* makeClient({
+          reconnectSchedule: Schedule.recurs(0),
         })
+          .connect('recurs-zero')
+          .pipe(Scope.provide(parent));
+
+        const queued = yield* Effect.forkChild(Effect.flip(conn.rpc.ping()));
+        yield* settle;
+        const state = parent.state;
+
+        const connScope =
+          'finalizerKey' in state ? state.finalizerKey : undefined;
+
+        const before = isClosed(connScope);
+        latest().drop();
+        yield* settle;
+
+        return {
+          before,
+          after: isClosed(connScope),
+          parentHasFinalizers: 'finalizerKey' in parent.state,
+          status: yield* conn.status,
+          queued: yield* Fiber.join(queued),
+        };
+      })
+    );
+
+    expect(result.before).toBe(false);
+    expect(result.after).toBe(true);
+    expect(result.parentHasFinalizers).toBe(false);
+    expect(result.status).toBe('closed');
+    expect(result.queued.message).toBe(
+      'Socket connection was closed after the reconnect schedule ended'
+    );
+  });
+
+  it('keeps a call pending and resends it after a reconnect when send throws', async () => {
+    const logs: Array<{ readonly level: string; readonly message: unknown }> =
+      [];
+
+    const capture = Logger.make((options) => {
+      logs.push({ level: options.logLevel, message: options.message });
+    });
+
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('send-throws');
+        const fiber = yield* Effect.forkChild(conn.rpc.double('1'));
+        yield* settle;
+        const ws1 = latest();
+        MockWebSocket.failingSends = 1;
+        ws1.open();
+        yield* settle;
+        const statusAfterThrow = yield* conn.status;
+        yield* TestClock.adjust('1 second');
+        const ws2 = latest();
+        ws2.open();
+        ws2.result(ws2.call(0).id, 2);
+
+        return {
+          closedWith: ws1.closedWith,
+          statusAfterThrow,
+          sockets: MockWebSocket.instances.length,
+          output: yield* Fiber.join(fiber),
+        };
+      }),
+      [capture]
+    );
+
+    expect(result.closedWith).toEqual({ code: undefined, reason: undefined });
+    expect(result.statusAfterThrow).toBe('disconnected');
+    expect(result.sockets).toBe(2);
+    expect(result.output).toBe(2);
+    expect(logs).toContainEqual({
+      level: 'Warn',
+      message: [
+        'Could not send a WebSocket frame',
+        new TypeError('WebSocket is not open'),
+      ],
+    });
+  });
+
+  it('keeps an interrupted queued call off the wire', async () => {
+    const sent = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('interrupt-queued');
+        const fiber = yield* Effect.forkChild(conn.rpc.ping());
+        yield* settle;
+        yield* Fiber.interrupt(fiber);
+        const ws = latest();
+        ws.open();
+
+        return ws.sent;
+      })
+    );
+
+    expect(sent).toEqual([]);
+  });
+
+  it('stops waiting for an interrupted in-flight call and ignores its late result', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('interrupt-in-flight');
+        const fiber = yield* Effect.forkChild(conn.rpc.double('1'));
+        yield* settle;
+        const ws = latest();
+        ws.open();
+        yield* Fiber.interrupt(fiber);
+        ws.result(ws.call(0).id, 2);
+        ws.drop();
+        yield* settle;
+        yield* TestClock.adjust('1 second');
+        const next = yield* Effect.forkChild(conn.rpc.double('2'));
+        yield* settle;
+        const reconnected = latest();
+        reconnected.open();
+        reconnected.result(reconnected.call(0).id, 4);
+
+        return {
+          resent: reconnected.calls().map((call) => call.input),
+          next: yield* Fiber.join(next),
+        };
+      })
+    );
+
+    expect(result.resent).toEqual(['2']);
+    expect(result.next).toBe(4);
+  });
+
+  it('abandons the connection without reconnecting when the server closes with 4002', async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('rejected');
+        const statuses = yield* collect(conn.statusChanges);
+        const inFlight = yield* Effect.forkChild(Effect.flip(conn.rpc.ping()));
+        yield* settle;
+        latest().open();
+        latest().drop(4002);
+
+        const queuedWhileConnecting = yield* makeClient()
+          .connect('rejected-early')
+          .pipe(
+            Effect.flatMap((early) =>
+              Effect.gen(function* () {
+                const fiber = yield* Effect.forkChild(
+                  Effect.flip(early.rpc.ping())
+                );
+
+                yield* settle;
+                latest().drop(4002);
+
+                return yield* Fiber.join(fiber);
+              })
+            )
+          );
+
+        yield* TestClock.adjust('10 minutes');
+
+        return {
+          inFlight: yield* Fiber.join(inFlight),
+          queuedWhileConnecting,
+          statuses: yield* Fiber.join(statuses),
+          sockets: MockWebSocket.instances.length,
+        };
+      })
+    );
+
+    expect(result.inFlight.reason).toBeInstanceOf(SocketConnectionLostReason);
+    expect(result.queuedWhileConnecting.reason).toBeInstanceOf(
+      SocketProtocolReason
+    );
+    expect(result.queuedWhileConnecting.message).toBe(
+      'Server rejected the protocol'
+    );
+    expect(result.statuses).toEqual([
+      'disconnected',
+      'connecting',
+      'connected',
+      'closed',
+    ]);
+    expect(result.sockets).toBe(2);
+  });
+
+  it.each([
+    ['malformed JSON', 'not json'],
+    ['an unknown protocol version', '{"v":2,"type":"result","id":"1"}'],
+    ['a fractional seq', '{"v":1,"type":"event","seq":1.5,"name":"created"}'],
+    [
+      'an unsafe seq',
+      `{"v":1,"type":"event","seq":${2 ** 53},"name":"created"}`,
+    ],
+    ['an oversized frame', 'x'.repeat(1024 * 1024 + 1)],
+    ['binary data', new ArrayBuffer(4)],
+  ])('abandons the connection on %s', async (_label, data) => {
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* makeClient().connect('invalid');
+        const inFlight = yield* Effect.forkChild(Effect.flip(conn.rpc.ping()));
+        yield* settle;
+        const ws = latest();
+        ws.open();
+        ws.receiveText(data);
+        yield* TestClock.adjust('10 minutes');
+
+        return {
+          inFlight: yield* Fiber.join(inFlight),
+          closedWith: ws.closedWith,
+          status: yield* conn.status,
+          sockets: MockWebSocket.instances.length,
+        };
+      })
+    );
+
+    expect(result.inFlight.reason).toBeInstanceOf(SocketProtocolReason);
+    expect(result.inFlight.message).toBe('Received an invalid frame');
+    expect(result.closedWith).toEqual({ code: 1000, reason: 'Client closed' });
+    expect(result.status).toBe('closed');
+    expect(result.sockets).toBe(1);
+  });
+
+  it('fails only the call whose input cannot be sent as a frame', async () => {
+    interface CircularInput {
+      self?: CircularInput;
+    }
+
+    const circular: CircularInput = {};
+    circular.self = circular;
+
+    const badInputs = new Map<string, bigint | CircularInput | string>([
+      ['bigint', 10n],
+      ['circular', circular],
+      ['huge', 'x'.repeat(1024 * 1024)],
+    ]);
+
+    const client = makeClient().with((call) =>
+      call.next(
+        Predicate.isString(call.input)
+          ? (badInputs.get(call.input) ?? call.input)
+          : call.input
       )
     );
 
-    expect(caughtMessage).toContain('closed');
+    const result = await run(
+      Effect.gen(function* () {
+        const conn = yield* client.connect('encode');
+        const ok = yield* Effect.forkChild(conn.rpc.double('21'));
+        yield* settle;
+        const ws = latest();
+        ws.open();
+
+        const failures = yield* Effect.forEach(
+          ['bigint', 'circular', 'huge'],
+          (input) => Effect.flip(conn.rpc.double(input)),
+          { concurrency: 1 }
+        );
+
+        ws.result(ws.call(0).id, 42);
+
+        return {
+          failures: failures.map((err) => ({
+            isProtocol: err.reason instanceof SocketProtocolReason,
+            method: err.method,
+          })),
+          ok: yield* Fiber.join(ok),
+          sentCalls: ws.calls().length,
+          status: yield* conn.status,
+        };
+      })
+    );
+
+    expect(result.failures).toEqual([
+      { isProtocol: true, method: 'double' },
+      { isProtocol: true, method: 'double' },
+      { isProtocol: true, method: 'double' },
+    ]);
+    expect(result.ok).toBe(42);
+    expect(result.sentCalls).toBe(1);
+    expect(result.status).toBe('connected');
   });
 
-  it('infers RPC Encoded inputs, Outputs, and Event union types', () => {
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/${id}`,
+  describe('events', () => {
+    it('batches names into one subscribe frame and streams Resync and events in wire order', async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('batched');
+
+          const events = yield* collect(
+            conn.events('created', 'deleted', 'created')
+          );
+
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          const sub = ws.subscribe(0);
+          ws.subscribed(sub.id, 10, false);
+          ws.event(11, 'created', { id: 'todo-1' });
+          ws.event(12, 'deleted', 'todo-1');
+          ws.event(13, 'other', null);
+          yield* conn.close;
+
+          return {
+            sub,
+            subscribes: ws.subscribes().length,
+            events: yield* Fiber.join(events),
+          };
+        })
+      );
+
+      expect(result.sub.names).toEqual(['created', 'deleted']);
+      expect(result.sub.since).toBeUndefined();
+      expect(result.subscribes).toBe(1);
+      expect(result.events).toEqual([
+        { _tag: 'Resync', names: ['created', 'deleted'] },
+        { _tag: 'Event', name: 'created', payload: { id: 'todo-1' } },
+        { _tag: 'Event', name: 'deleted', payload: 'todo-1' },
+      ]);
     });
 
-    type Conn = Effect.Success<ReturnType<typeof client.connect>>;
+    it('sends a late subscriber of a subscribed name an immediate Resync without a new frame', async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('late');
+          const first = yield* collect(conn.events('created'));
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          ws.subscribed(ws.subscribe(0).id, 1, false);
+          const late = yield* collect(conn.events('created'));
+          yield* settle;
+          ws.event(2, 'created', { id: 'a' });
+          yield* conn.close;
+
+          return {
+            subscribes: ws.subscribes().length,
+            first: yield* Fiber.join(first),
+            late: yield* Fiber.join(late),
+          };
+        })
+      );
+
+      const expected: Array<Item> = [
+        { _tag: 'Resync', names: ['created'] },
+        { _tag: 'Event', name: 'created', payload: { id: 'a' } },
+      ];
+
+      expect(result.subscribes).toBe(1);
+      expect(result.first).toEqual(expected);
+      expect(result.late).toEqual(expected);
+    });
+
+    it.each([
+      [true, [{ _tag: 'Resync', names: ['created'] }]],
+      [
+        false,
+        [
+          { _tag: 'Resync', names: ['created'] },
+          { _tag: 'Resync', names: ['created'] },
+        ],
+      ],
+    ])(
+      'resubscribes from the last seq after a reconnect (replayed: %s)',
+      async (replayed, firstItems) => {
+        const result = await run(
+          Effect.gen(function* () {
+            const conn = yield* makeClient().connect('reconnect');
+            const first = yield* collect(conn.events('created'));
+            yield* settle;
+            const ws1 = latest();
+            ws1.open();
+            ws1.subscribed(ws1.subscribe(0).id, 1, false);
+            ws1.event(2, 'created', { id: 'a' });
+            ws1.drop();
+            yield* settle;
+            const late = yield* collect(conn.events('created'));
+            yield* settle;
+            yield* TestClock.adjust('1 second');
+            const ws2 = latest();
+            ws2.open();
+            const sub = ws2.subscribe(0);
+            ws2.subscribed(sub.id, 5, replayed);
+            yield* conn.close;
+
+            return {
+              sub,
+              first: yield* Fiber.join(first),
+              late: yield* Fiber.join(late),
+            };
+          })
+        );
+
+        expect(result.sub.names).toEqual(['created']);
+        expect(result.sub.since).toBe(2);
+        expect(result.first).toEqual([
+          ...firstItems.slice(0, 1),
+          { _tag: 'Event', name: 'created', payload: { id: 'a' } },
+          ...firstItems.slice(1),
+        ]);
+        expect(result.late).toEqual([{ _tag: 'Resync', names: ['created'] }]);
+      }
+    );
+
+    it('reconnects without a subscribe frame when no stream is active, then resyncs a new stream', async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('empty-reconnect');
+
+          const first = yield* collect(
+            conn.events('created', 'deleted').pipe(Stream.take(1))
+          );
+
+          yield* settle;
+          const ws1 = latest();
+          ws1.open();
+          ws1.subscribed(ws1.subscribe(0).id, 1, false);
+          const firstItems = yield* Fiber.join(first);
+          const unsubscribe = ws1.subscribe(1);
+          ws1.subscribed(unsubscribe.id, 2, true);
+          ws1.drop();
+          yield* settle;
+          yield* TestClock.adjust('1 second');
+          const ws2 = latest();
+          ws2.open();
+          const sentOnOpen = [...ws2.sent];
+          const next = yield* collect(conn.events('created', 'deleted'));
+          yield* settle;
+          const sub = ws2.subscribe(0);
+          ws2.subscribed(sub.id, 3, true);
+          yield* conn.close;
+
+          return {
+            firstItems,
+            unsubscribe,
+            sentOnOpen,
+            sub,
+            next: yield* Fiber.join(next),
+          };
+        })
+      );
+
+      expect(result.firstItems).toEqual([
+        { _tag: 'Resync', names: ['created', 'deleted'] },
+      ]);
+      expect(result.unsubscribe.names).toEqual([]);
+      expect(result.sentOnOpen).toEqual([]);
+      expect(result.sub).toMatchObject({
+        names: ['created', 'deleted'],
+        since: 2,
+      });
+      expect(result.next).toEqual([
+        { _tag: 'Resync', names: ['created', 'deleted'] },
+      ]);
+    });
+
+    it('waits for the last pipelined subscribe before resyncing a replacement stream', async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('pipelined');
+          const seen: Array<Item> = [];
+          const replaced = yield* collect(conn.events('created'));
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          yield* Fiber.interrupt(replaced);
+
+          const replacement = yield* Effect.forkChild(
+            Stream.runForEach(conn.events('created'), (item) =>
+              Effect.sync(() => {
+                seen.push(item);
+              })
+            )
+          );
+
+          yield* settle;
+          const [f1, f2, f3] = [0, 1, 2].map((i) => ws.subscribe(i));
+          const counts: Array<number> = [];
+          ws.subscribed(f1?.id ?? '', 1, false);
+          yield* settle;
+          counts.push(seen.length);
+          ws.subscribed(f2?.id ?? '', 2, true);
+          yield* settle;
+          counts.push(seen.length);
+          ws.subscribed(f3?.id ?? '', 3, true);
+          yield* settle;
+          yield* Fiber.interrupt(replacement);
+
+          return {
+            names: [f1, f2, f3].map((frame) => frame?.names),
+            counts,
+            seen,
+          };
+        })
+      );
+
+      expect(result.names).toEqual([['created'], [], ['created']]);
+      expect(result.counts).toEqual([0, 0]);
+      expect(result.seen).toEqual([{ _tag: 'Resync', names: ['created'] }]);
+    });
+
+    it('delivers a replayed event that arrives before its subscribed frame ahead of the Resync', async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('replayed-first');
+          const events = yield* collect(conn.events('created'));
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          ws.event(3, 'created', { id: 'replayed' });
+          ws.subscribed(ws.subscribe(0).id, 3, true);
+          yield* conn.close;
+
+          return yield* Fiber.join(events);
+        })
+      );
+
+      expect(result).toEqual([
+        { _tag: 'Event', name: 'created', payload: { id: 'replayed' } },
+        { _tag: 'Resync', names: ['created'] },
+      ]);
+    });
+
+    it('emits numeric event names as numbers', async () => {
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('numeric');
+          const events = yield* collect(conn.events(1));
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          const sub = ws.subscribe(0);
+          ws.subscribed(sub.id, 1, false);
+          ws.event(2, '1', { ok: true });
+          yield* conn.close;
+
+          return { names: sub.names, events: yield* Fiber.join(events) };
+        })
+      );
+
+      expect(result.names).toEqual(['1']);
+      expect(result.events).toStrictEqual([
+        { _tag: 'Resync', names: ['1'] },
+        { _tag: 'Event', name: 1, payload: { ok: true } },
+      ]);
+    });
+
+    it('logs a rejected subscription and keeps the connection open', async () => {
+      const logs: Array<{ readonly level: string; readonly message: unknown }> =
+        [];
+
+      const capture = Logger.make((options) => {
+        logs.push({ level: options.logLevel, message: options.message });
+      });
+
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* makeClient().connect('rejected-sub');
+          const events = yield* collect(conn.events('created'));
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          ws.error(ws.subscribe(0).id, 'Forbidden', 'nope');
+          yield* settle;
+          const status = yield* conn.status;
+          yield* conn.close;
+
+          return { status, events: yield* Fiber.join(events) };
+        }),
+        [capture]
+      );
+
+      expect(result).toEqual({ status: 'connected', events: [] });
+      expect(logs).toContainEqual({
+        level: 'Warn',
+        message: [
+          'The server rejected an event subscription',
+          { name: 'Forbidden', message: 'nope' },
+        ],
+      });
+    });
+  });
+
+  describe('middleware', () => {
+    class Tenant extends Context.Service<Tenant, { readonly id: string }>()(
+      '@durability/effect/client.test/Tenant'
+    ) {}
+
+    class Rejected extends Schema.TaggedError<Rejected>()('Rejected', {
+      method: Schema.String,
+      remote: Schema.String,
+    }) {}
+
+    it('composes Effect middleware with services, input and output transforms, and a typed error channel', async () => {
+      const order: Array<string> = [];
+
+      const client = makeClient()
+        .with((call) =>
+          Effect.gen(function* () {
+            const tenant = yield* Tenant;
+            order.push(`inner:${call.method}`);
+
+            return yield* call.next(`${tenant.id}:${String(call.input)}`);
+          })
+        )
+        .with((call) => {
+          order.push(`outer:${call.method}`);
+
+          return call.next().pipe(
+            Effect.map((output) =>
+              Predicate.isNumber(output) ? output + 1 : output
+            ),
+            Effect.catchTag('SocketClientError', (err) =>
+              Effect.fail(
+                new Rejected({ method: err.method, remote: err.reason.message })
+              )
+            )
+          );
+        });
+
+      const result = await run(
+        Effect.gen(function* () {
+          const conn = yield* client.connect('middleware');
+          const ok = yield* Effect.forkChild(conn.rpc.double('21'));
+
+          const bad = yield* Effect.forkChild(
+            Effect.flip(conn.rpc.double('x'))
+          );
+
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          ws.result(ws.call(0).id, 42);
+          ws.error(ws.call(1).id, 'BadInput', 'not a number');
+
+          return {
+            inputs: ws.calls().map((call) => call.input),
+            ok: yield* Fiber.join(ok),
+            bad: yield* Fiber.join(bad),
+          };
+        }).pipe(Effect.provideService(Tenant, { id: 't1' }))
+      );
+
+      expect(order).toEqual([
+        'outer:double',
+        'inner:double',
+        'outer:double',
+        'inner:double',
+      ]);
+      expect(result.inputs).toEqual(['t1:21', 't1:x']);
+      expect(result.ok).toBe(43);
+      expect(result.bad).toBeInstanceOf(Rejected);
+      expect(result.bad).toMatchObject({
+        method: 'double',
+        remote: 'not a number',
+      });
+
+      type Conn = Effect.Success<ReturnType<typeof client.connect>>;
+
+      expectTypeOf<Conn['rpc']['double']>().toEqualTypeOf<
+        (input: string) => Effect.Effect<number, Rejected, Tenant>
+      >();
+    });
+
+    it('logs each call with its duration from the Clock through SocketClient.logging', async () => {
+      const entries: Array<SocketCallLog> = [];
+
+      const client = makeClient().with(
+        SocketClient.logging((entry) =>
+          Effect.sync(() => {
+            entries.push(entry);
+          })
+        )
+      );
+
+      await run(
+        Effect.gen(function* () {
+          const conn = yield* client.connect('logging');
+          const ok = yield* Effect.forkChild(conn.rpc.double('21'));
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          yield* TestClock.adjust('250 millis');
+          ws.result(ws.call(0).id, 42);
+          yield* Fiber.join(ok);
+
+          const bad = yield* Effect.forkChild(
+            Effect.flip(conn.rpc.double('x'))
+          );
+
+          yield* settle;
+          yield* TestClock.adjust('100 millis');
+          ws.error(ws.call(1).id, 'BadInput', 'not a number');
+          yield* Fiber.join(bad);
+        })
+      );
+
+      expect(entries).toMatchObject([
+        {
+          ok: true,
+          method: 'double',
+          input: '21',
+          output: 42,
+          durationMs: 250,
+        },
+        {
+          ok: false,
+          method: 'double',
+          input: 'x',
+          error: { _tag: 'SocketClientError', method: 'double' },
+          durationMs: 100,
+        },
+      ]);
+    });
+
+    it('logs through the Effect logger by default', async () => {
+      const levels: Array<string> = [];
+
+      const capture = Logger.make((options) => {
+        levels.push(options.logLevel);
+      });
+
+      const client = makeClient().with(SocketClient.logging());
+
+      await run(
+        Effect.gen(function* () {
+          const conn = yield* client.connect('default-logging');
+          const ok = yield* Effect.forkChild(conn.rpc.double('21'));
+
+          const bad = yield* Effect.forkChild(
+            Effect.flip(conn.rpc.double('x'))
+          );
+
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          ws.result(ws.call(0).id, 42);
+          ws.error(ws.call(1).id, 'BadInput', 'not a number');
+          yield* Fiber.join(ok);
+          yield* Fiber.join(bad);
+        }).pipe(Effect.provideService(References.MinimumLogLevel, 'Debug')),
+        [capture]
+      );
+
+      expect(levels).toEqual(['Debug', 'Error']);
+    });
+  });
+
+  describe('logging after an error-mapping middleware', () => {
+    class Mapped extends Schema.TaggedError<Mapped>()('Mapped', {
+      detail: Schema.String,
+    }) {}
+
+    it('infers the mapped error and logs it with SocketClient.logging()', async () => {
+      const messages: Array<unknown> = [];
+
+      const capture = Logger.make((options) => {
+        messages.push(options.message);
+      });
+
+      const client = makeClient()
+        .with((call) =>
+          call
+            .next()
+            .pipe(
+              Effect.catchTag('SocketClientError', (err) =>
+                Effect.fail(new Mapped({ detail: err.message }))
+              )
+            )
+        )
+        .with(SocketClient.logging());
+
+      const failure = await run(
+        Effect.gen(function* () {
+          const conn = yield* client.connect('mapped-logging');
+
+          const bad = yield* Effect.forkChild(
+            Effect.flip(conn.rpc.double('x'))
+          );
+
+          yield* settle;
+          const ws = latest();
+          ws.open();
+          ws.error(ws.call(0).id, 'BadInput', 'not a number');
+
+          return yield* Fiber.join(bad);
+        }),
+        [capture]
+      );
+
+      type Conn = Effect.Success<ReturnType<typeof client.connect>>;
+
+      expectTypeOf<Conn['rpc']['double']>().toEqualTypeOf<
+        (input: string) => Effect.Effect<number, Mapped>
+      >();
+      expect(failure).toBeInstanceOf(Mapped);
+      expect(messages).toEqual([
+        [
+          'Socket call failed',
+          expect.objectContaining({
+            ok: false,
+            method: 'double',
+            error: failure,
+          }),
+        ],
+      ]);
+    });
+  });
+
+  describe('config', () => {
+    it.each<Partial<SocketClientConfig>>([
+      { timeout: 0 },
+      { timeout: -1 },
+      { timeout: Number.NaN },
+      { timeout: Number.POSITIVE_INFINITY },
+      { pingInterval: '0 millis' },
+    ])('rejects %o', (overrides) => {
+      expect(() => makeClient(overrides)).toThrow(RangeError);
+    });
+
+    it('reads each config property once', () => {
+      const reads: Array<string> = [];
+
+      class GetterConfig {
+        get url(): (id: string) => string {
+          reads.push('url');
+
+          return (id) => id;
+        }
+
+        get webSocket(): typeof MockWebSocket {
+          reads.push('webSocket');
+
+          return MockWebSocket;
+        }
+
+        get timeout(): '5 seconds' {
+          reads.push('timeout');
+
+          return '5 seconds';
+        }
+      }
+
+      const client = SocketClient.make<TestSocket>(new GetterConfig());
+
+      expect(client).toBeDefined();
+      expect([...reads].sort()).toEqual(['timeout', 'url', 'webSocket']);
+    });
+  });
+
+  it('infers RPC inputs, outputs, and event item types', () => {
+    type Conn = Effect.Success<
+      ReturnType<ReturnType<typeof makeClient>['connect']>
+    >;
 
     expectTypeOf<Conn['rpc']['ping']>().toEqualTypeOf<
       () => Effect.Effect<'pong', SocketClientError>
@@ -366,16 +1386,7 @@ describe('SocketClient (@durability/effect/client)', () => {
     expectTypeOf<Conn['rpc']['double']>().toEqualTypeOf<
       (input: string) => Effect.Effect<number, SocketClientError>
     >();
-
-    type Ev = SocketClientEvent<
-      {
-        readonly created: Socket.SocketOutboundEvent<{ readonly id: string }>;
-        readonly deleted: Socket.SocketOutboundEvent<string>;
-      },
-      'created' | 'deleted'
-    >;
-
-    expectTypeOf<Ev>().toEqualTypeOf<
+    expectTypeOf<Item>().toEqualTypeOf<
       | {
           readonly _tag: 'Event';
           readonly name: 'created';
@@ -393,1194 +1404,32 @@ describe('SocketClient (@durability/effect/client)', () => {
     >();
   });
 
-  it('scopes Resync notices per stream and sends initial Resync to late subscribers of an active event', async () => {
-    MockWebSocket.instances = [];
-
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      webSocket: mockWebSocketCtor,
-    });
-
-    const result = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('scoped-resync');
-
-          const createdFiber1 = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('created'))
-          );
-
-          yield* Effect.yieldNow;
-
-          const ws =
-            MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-          ws?.open();
-
-          const sub1 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[0] ?? '{}')
-          );
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: sub1.id,
-            seq: 1,
-            replayed: false,
-          });
-
-          const deletedFiber = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('deleted'))
-          );
-
-          yield* Effect.yieldNow;
-
-          const sub2 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[1] ?? '{}')
-          );
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: sub2.id,
-            seq: 2,
-            replayed: true,
-          });
-
-          const createdFiber2 = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('created'))
-          );
-
-          yield* Effect.yieldNow;
-
-          ws?.receive({
-            v: 1,
-            type: 'event',
-            seq: 3,
-            name: 'created',
-            payload: { id: 'todo-9' },
-          });
-
-          yield* conn.close;
-
-          return {
-            created1: yield* Fiber.join(createdFiber1),
-            deleted: yield* Fiber.join(deletedFiber),
-            created2: yield* Fiber.join(createdFiber2),
-          };
-        })
-      )
-    );
-
-    expect(result.created1).toEqual([
-      { _tag: 'Resync', names: ['created'] },
-      { _tag: 'Event', name: 'created', payload: { id: 'todo-9' } },
-    ]);
-    expect(result.deleted).toEqual([{ _tag: 'Resync', names: ['deleted'] }]);
-    expect(result.created2).toEqual([
-      { _tag: 'Resync', names: ['created'] },
-      { _tag: 'Event', name: 'created', payload: { id: 'todo-9' } },
-    ]);
-  });
-
-  it('delivers initial Resync to late subscribers after a replayed reconnect or raw.on subscription', async () => {
-    MockWebSocket.instances = [];
-
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      webSocket: mockWebSocketCtor,
-    });
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-
-    try {
-      const result = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('reconnect-resync');
-            const stopRaw = conn.raw.on.deleted(() => undefined);
-
-            const firstFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            const rawHeldLate = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('deleted'))
-            );
-
-            yield* Effect.yieldNow;
-
-            ws1?.emit('close', { code: 1006, reason: 'drop' });
-
-            const lateWhileDisconnected = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-            vi.advanceTimersByTime(1000);
-
-            const ws2 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws2?.open();
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[0] ?? '{}'));
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 2,
-              replayed: true,
-            });
-
-            stopRaw();
-            yield* conn.close;
-
-            return {
-              first: yield* Fiber.join(firstFiber),
-              lateWhileDisconnected: yield* Fiber.join(lateWhileDisconnected),
-              rawHeldLate: yield* Fiber.join(rawHeldLate),
-            };
-          })
-        )
-      );
-
-      expect(result.first).toEqual([{ _tag: 'Resync', names: ['created'] }]);
-      expect(result.lateWhileDisconnected).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-      expect(result.rawHeldLate).toEqual([
-        { _tag: 'Resync', names: ['deleted'] },
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('deduplicates Resync on connected resubscribe and preserves Resync across empty and partial reconnects', async () => {
-    MockWebSocket.instances = [];
-
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      webSocket: mockWebSocketCtor,
-    });
-
-    const connectedResub = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('connected-resub');
-
-          const firstFiber = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('created').pipe(Stream.take(1)))
-          );
-
-          yield* Effect.yieldNow;
-
-          const ws =
-            MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-          ws?.open();
-
-          const sub1 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[0] ?? '{}')
-          );
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: sub1.id,
-            seq: 1,
-            replayed: false,
-          });
-
-          const first = yield* Fiber.join(firstFiber);
-
-          const unsubFrame = yield* Schema.decodeUnknownEffect(
-            subscribeFrameSchema
-          )(JSON.parse(ws?.sent[1] ?? '{}'));
-
-          expect(unsubFrame.names).toEqual([]);
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: unsubFrame.id,
-            seq: 2,
-            replayed: true,
-          });
-
-          const secondFiber = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('created'))
-          );
-
-          yield* Effect.yieldNow;
-
-          const sub2 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[2] ?? '{}')
-          );
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: sub2.id,
-            seq: 3,
-            replayed: true,
-          });
-          ws?.receive({
-            v: 1,
-            type: 'event',
-            seq: 4,
-            name: 'created',
-            payload: { id: 'after-resub' },
-          });
-
-          yield* conn.close;
-
-          return {
-            first,
-            second: yield* Fiber.join(secondFiber),
-          };
-        })
-      )
-    );
-
-    expect(connectedResub.first).toEqual([
-      { _tag: 'Resync', names: ['created'] },
-    ]);
-    expect(connectedResub.second).toEqual([
-      { _tag: 'Resync', names: ['created'] },
-      { _tag: 'Event', name: 'created', payload: { id: 'after-resub' } },
-    ]);
-
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-
-    try {
-      MockWebSocket.instances = [];
-
-      const reconnectResult = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('reconnect-all-cases');
-            const stopCreated = conn.raw.on.created(() => undefined);
-            const stopDeleted = conn.raw.on.deleted(() => undefined);
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            ws1?.emit('close', { code: 1006, reason: 'drop-1' });
-            stopDeleted();
-
-            vi.advanceTimersByTime(1000);
-            expect(MockWebSocket.instances.length).toBeGreaterThan(1);
-
-            const ws2 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws2?.open();
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[0] ?? '{}'));
-
-            expect(sub2.names).toEqual(['created']);
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 2,
-              replayed: true,
-            });
-
-            const deletedFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('deleted').pipe(Stream.take(1)))
-            );
-
-            yield* Effect.yieldNow;
-
-            const sub3 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[1] ?? '{}'));
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub3.id,
-              seq: 3,
-              replayed: true,
-            });
-
-            const deleted = yield* Fiber.join(deletedFiber);
-
-            ws2?.emit('close', { code: 1006, reason: 'drop-2' });
-            stopCreated();
-
-            vi.advanceTimersByTime(1000);
-
-            const ws3 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws3?.open();
-            expect(ws3?.sent).toEqual([]);
-
-            const createdAfterEmptyReconnect = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const sub4 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws3?.sent[0] ?? '{}'));
-
-            ws3?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub4.id,
-              seq: 4,
-              replayed: true,
-            });
-
-            yield* conn.close;
-
-            return {
-              deleted,
-              created: yield* Fiber.join(createdAfterEmptyReconnect),
-            };
-          })
-        )
-      );
-
-      expect(reconnectResult.deleted).toEqual([
-        { _tag: 'Resync', names: ['deleted'] },
-      ]);
-      expect(reconnectResult.created).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-
-      MockWebSocket.instances = [];
-
-      const secondGapResult = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('second-replay-gap');
-
-            const fiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            ws1?.emit('close', { code: 1006, reason: 'gap-drop' });
-            vi.advanceTimersByTime(1000);
-
-            const ws2 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws2?.open();
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[0] ?? '{}'));
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 20,
-              replayed: false,
-            });
-            ws2?.receive({
-              v: 1,
-              type: 'event',
-              seq: 21,
-              name: 'created',
-              payload: { id: 'after-gap' },
-            });
-
-            yield* conn.close;
-
-            return yield* Fiber.join(fiber);
-          })
-        )
-      );
-
-      expect(secondGapResult).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Event', name: 'created', payload: { id: 'after-gap' } },
-      ]);
-
-      MockWebSocket.instances = [];
-
-      const lateJoinDuringReconnectGap = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('late-join-reconnect-gap');
-
-            const existingFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            ws1?.emit('close', { code: 1006, reason: 'gap-before-late-join' });
-            vi.advanceTimersByTime(1000);
-
-            const ws2 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws2?.open();
-
-            const lateFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[0] ?? '{}'));
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 30,
-              replayed: false,
-            });
-            ws2?.receive({
-              v: 1,
-              type: 'event',
-              seq: 31,
-              name: 'created',
-              payload: { id: 'after-late-gap' },
-            });
-
-            yield* conn.close;
-
-            return {
-              existing: yield* Fiber.join(existingFiber),
-              late: yield* Fiber.join(lateFiber),
-            };
-          })
-        )
-      );
-
-      expect(lateJoinDuringReconnectGap.existing).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Event', name: 'created', payload: { id: 'after-late-gap' } },
-      ]);
-      expect(lateJoinDuringReconnectGap.late).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Event', name: 'created', payload: { id: 'after-late-gap' } },
-      ]);
-
-      MockWebSocket.instances = [];
-
-      const connectedResyncAfterLateJoin = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('connected-resync-after-join');
-
-            const firstFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            const lateFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const deletedFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('deleted'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[1] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 50,
-              replayed: false,
-            });
-
-            yield* conn.close;
-
-            return {
-              first: yield* Fiber.join(firstFiber),
-              late: yield* Fiber.join(lateFiber),
-              deleted: yield* Fiber.join(deletedFiber),
-            };
-          })
-        )
-      );
-
-      expect(connectedResyncAfterLateJoin.first).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-      expect(connectedResyncAfterLateJoin.late).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-      expect(connectedResyncAfterLateJoin.deleted).toEqual([
-        { _tag: 'Resync', names: ['deleted'] },
-      ]);
-
-      MockWebSocket.instances = [];
-
-      const multiNameEmptyReconnect = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('multi-name-empty-reconnect');
-
-            const initialFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created', 'deleted'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            ws1?.emit('close', { code: 1006, reason: 'drop-after-both' });
-
-            yield* Fiber.interrupt(initialFiber);
-
-            vi.advanceTimersByTime(1000);
-
-            const ws2 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws2?.open();
-            expect(ws2?.sent).toEqual([]);
-
-            const bothFiber = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created', 'deleted'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[0] ?? '{}'));
-
-            const sub3 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[1] ?? '{}'));
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 2,
-              replayed: true,
-            });
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub3.id,
-              seq: 2,
-              replayed: true,
-            });
-
-            yield* conn.close;
-
-            return yield* Fiber.join(bothFiber);
-          })
-        )
-      );
-
-      expect(multiNameEmptyReconnect).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-        { _tag: 'Resync', names: ['deleted'] },
-      ]);
-
-      MockWebSocket.instances = [];
-
-      const resubscribeWithReplayGapAndReplayedEvent = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('resubscribe-gap-and-replay');
-
-            const seen: Array<
-              SocketClientEvent<OutboundOf<TestEffectSocket>, 'created'>
-            > = [];
-
-            const firstFiber = yield* Effect.forkChild(
-              Stream.runCollect(Stream.take(conn.events('created'), 1))
-            );
-
-            yield* Effect.yieldNow;
-
-            const ws =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws?.sent[0] ?? '{}'));
-
-            ws?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            yield* Fiber.join(firstFiber);
-
-            const unsub = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws?.sent[1] ?? '{}'));
-
-            ws?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: unsub.id,
-              seq: 2,
-              replayed: true,
-            });
-
-            const gapFiber = yield* Effect.forkChild(
-              Stream.runForEach(conn.events('created'), (item) =>
-                Effect.sync(() => {
-                  seen.push(item);
-                })
-              )
-            );
-
-            yield* Effect.yieldNow;
-
-            // No premature Resync before the server acknowledges the subscribe.
-            const beforeAckCount = seen.length;
-
-            const sub2 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws?.sent[2] ?? '{}'));
-
-            // Server sends a replayed event before `subscribed`.
-            ws?.receive({
-              v: 1,
-              type: 'event',
-              seq: 3,
-              name: 'created',
-              payload: { id: 'replayed-before-ack' },
-            });
-            ws?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub2.id,
-              seq: 3,
-              replayed: true,
-            });
-
-            yield* Effect.yieldNow;
-
-            // Pipelined `[created, deleted]` followed by `[deleted]` acked in order.
-            const stopDeleted = conn.raw.on.deleted(() => undefined);
-
-            yield* Fiber.interrupt(gapFiber);
-
-            const subBoth = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws?.sent[3] ?? '{}'));
-
-            const subOnlyDeleted = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws?.sent[4] ?? '{}'));
-
-            ws?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: subBoth.id,
-              seq: 4,
-              replayed: true,
-            });
-            ws?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: subOnlyDeleted.id,
-              seq: 4,
-              replayed: true,
-            });
-
-            // Two streams joining concurrently while resubscribe is in flight.
-            const thirdA = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const thirdB = yield* Effect.forkChild(
-              Stream.runCollect(conn.events('created'))
-            );
-
-            yield* Effect.yieldNow;
-
-            const subResub = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws?.sent[5] ?? '{}'));
-
-            ws?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: subResub.id,
-              seq: 10,
-              replayed: false,
-            });
-
-            stopDeleted();
-            yield* conn.close;
-
-            return {
-              beforeAckCount,
-              seen,
-              thirdA: yield* Fiber.join(thirdA),
-              thirdB: yield* Fiber.join(thirdB),
-            };
-          })
-        )
-      );
-
-      expect(resubscribeWithReplayGapAndReplayedEvent.beforeAckCount).toBe(0);
-      expect(resubscribeWithReplayGapAndReplayedEvent.seen).toEqual([
-        {
-          _tag: 'Event',
-          name: 'created',
-          payload: { id: 'replayed-before-ack' },
-        },
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-      expect(resubscribeWithReplayGapAndReplayedEvent.thirdA).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-      expect(resubscribeWithReplayGapAndReplayedEvent.thirdB).toEqual([
-        { _tag: 'Resync', names: ['created'] },
-      ]);
-
-      MockWebSocket.instances = [];
-
-      const statusReentrancyResult = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const conn = yield* client.connect('status-connected-reentrancy');
-            const stopCreated = conn.raw.on.created(() => undefined);
-            const stopDeleted = conn.raw.on.deleted(() => undefined);
-
-            const ws1 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws1?.open();
-
-            const sub1 = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws1?.sent[0] ?? '{}'));
-
-            ws1?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: sub1.id,
-              seq: 1,
-              replayed: false,
-            });
-
-            ws1?.emit('close', {
-              code: 1006,
-              reason: 'drop-before-reentrancy',
-            });
-            stopDeleted();
-
-            const services = yield* Effect.context<never>();
-            const runFork = Effect.runForkWith(services);
-
-            let reentrantFiber:
-              | Fiber.Fiber<
-                  ReadonlyArray<
-                    SocketClientEvent<OutboundOf<TestEffectSocket>, 'deleted'>
-                  >
-                >
-              | undefined;
-
-            const stopStatus = conn.raw.on.status((nextStatus) => {
-              if (nextStatus === 'connected' && reentrantFiber === undefined) {
-                reentrantFiber = runFork(
-                  Stream.runCollect(conn.events('deleted'))
-                );
-              }
-            });
-
-            vi.advanceTimersByTime(1000);
-
-            const ws2 =
-              MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-            ws2?.open();
-
-            yield* Effect.yieldNow;
-
-            const frames = ws2?.sent ?? [];
-
-            for (const rawFrame of frames) {
-              const parsed = yield* Schema.decodeUnknownEffect(
-                subscribeFrameSchema
-              )(JSON.parse(rawFrame));
-
-              ws2?.receive({
-                v: 1,
-                type: 'subscribed',
-                id: parsed.id,
-                seq: 2,
-                replayed: true,
-              });
-            }
-
-            // Trigger a subsequent genuine replay gap on the same connection.
-            const stopExtra = conn.raw.on.created(() => undefined);
-
-            stopCreated();
-            stopExtra();
-
-            const unsubCreated = yield* Schema.decodeUnknownEffect(
-              subscribeFrameSchema
-            )(JSON.parse(ws2?.sent[ws2.sent.length - 1] ?? '{}'));
-
-            ws2?.receive({
-              v: 1,
-              type: 'subscribed',
-              id: unsubCreated.id,
-              seq: 50,
-              replayed: false,
-            });
-
-            stopStatus();
-            yield* conn.close;
-
-            return reentrantFiber ? yield* Fiber.join(reentrantFiber) : [];
-          })
-        )
-      );
-
-      expect(statusReentrancyResult).toEqual([
-        { _tag: 'Resync', names: ['deleted'] },
-        { _tag: 'Resync', names: ['deleted'] },
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('ignores stale in-flight subscribe acknowledgments for replacement streams while preserving raw.on.resync', async () => {
-    MockWebSocket.instances = [];
-
-    const client = SocketClient.make<TestEffectSocket>({
-      url: (id) => `wss://example.test/rooms/${id}`,
-      webSocket: mockWebSocketCtor,
-    });
-
-    const result = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('stale-ack-pipeline');
-          const rawResyncs: Array<ReadonlyArray<string>> = [];
-
-          const seen: Array<
-            SocketClientEvent<OutboundOf<TestEffectSocket>, 'created'>
-          > = [];
-
-          const stopRawResync = conn.raw.on.resync((info) => {
-            rawResyncs.push(info.names);
-          });
-
-          const stopRawCreated = conn.raw.on.created(() => undefined);
-
-          const ws =
-            MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-          ws?.open();
-
-          // F1: `[created]` sent by raw listener, then F2: `[]` sent on removal.
-          stopRawCreated();
-
-          // F3: `[created]` sent by replacement Effect stream.
-          const replacementFiber = yield* Effect.forkChild(
-            Stream.runForEach(conn.events('created'), (item) =>
-              Effect.sync(() => {
-                seen.push(item);
-              })
-            )
-          );
-
-          yield* Effect.yieldNow;
-
-          const f1 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[0] ?? '{}')
-          );
-
-          const f2 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[1] ?? '{}')
-          );
-
-          const f3 = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[2] ?? '{}')
-          );
-
-          expect(f1.names).toEqual(['created']);
-          expect(f2.names).toEqual([]);
-          expect(f3.names).toEqual(['created']);
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: f1.id,
-            seq: 1,
-            replayed: false,
-          });
-
-          yield* Effect.yieldNow;
-
-          const afterF1Count = seen.length;
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: f2.id,
-            seq: 2,
-            replayed: true,
-          });
-
-          yield* Effect.yieldNow;
-
-          const afterF2Count = seen.length;
-
-          ws?.receive({
-            v: 1,
-            type: 'subscribed',
-            id: f3.id,
-            seq: 3,
-            replayed: true,
-          });
-
-          yield* Effect.yieldNow;
-
-          stopRawResync();
-          yield* conn.close;
-          yield* Fiber.join(replacementFiber);
-
-          return {
-            afterF1Count,
-            afterF2Count,
-            seen,
-            rawResyncs,
-          };
-        })
-      )
-    );
-
-    expect(result.afterF1Count).toBe(0);
-    expect(result.afterF2Count).toBe(0);
-    expect(result.seen).toEqual([{ _tag: 'Resync', names: ['created'] }]);
-    expect(result.rawResyncs).toEqual([['created'], ['created']]);
-  });
-
-  it('supports prototype getter configs and unicode-escaped subscribed frames', async () => {
-    MockWebSocket.instances = [];
-
-    let webSocketReads = 0;
-    let timeoutReads = 0;
-
-    class GetterConfig {
-      get url(): (id: string) => string {
-        return (id) => `wss://example.test/getters/${id}`;
-      }
-
-      get webSocket(): ClientWebSocketCtor {
-        webSocketReads += 1;
-
-        return mockWebSocketCtor;
-      }
-
-      get timeoutMs(): number {
-        timeoutReads += 1;
-
-        return 5000;
-      }
-    }
-
-    const client = SocketClient.make<TestEffectSocket>(new GetterConfig());
-
-    expect(webSocketReads).toBe(1);
-    expect(timeoutReads).toBe(1);
-
-    const items = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const conn = yield* client.connect('getter-room');
-
-          const fiber = yield* Effect.forkChild(
-            Stream.runCollect(conn.events('created'))
-          );
-
-          yield* Effect.yieldNow;
-
-          const ws =
-            MockWebSocket.instances[MockWebSocket.instances.length - 1];
-
-          expect(ws?.url).toBe('wss://example.test/getters/getter-room');
-          ws?.open();
-
-          const sub = yield* Schema.decodeUnknownEffect(subscribeFrameSchema)(
-            JSON.parse(ws?.sent[0] ?? '{}')
-          );
-
-          ws?.emit('message', {
-            data: `{"v":1,"type":"subscr\\u0069bed","id":${JSON.stringify(sub.id)},"seq":1,"replayed":false}`,
-          });
-
-          yield* conn.close;
-
-          return yield* Fiber.join(fiber);
-        })
-      )
-    );
-
-    expect(items).toEqual([{ _tag: 'Resync', names: ['created'] }]);
-  });
-
-  it('keeps client sources and built bundles free of server durability imports', async () => {
+  it('keeps client sources and built bundles free of runtime durability and server imports', async () => {
     const dir = dirname(fileURLToPath(import.meta.url));
-    const distDir = resolve(dir, '../dist');
+    const read = (path: string) => readFile(resolve(dir, path), 'utf8');
 
-    const files = await Promise.all([
-      readFile(resolve(dir, 'client.ts'), 'utf8'),
-      readFile(resolve(dir, 'SocketClient.ts'), 'utf8'),
-      readFile(resolve(distDir, 'client.js'), 'utf8'),
-      readFile(resolve(distDir, 'client.d.ts'), 'utf8'),
-      readFile(resolve(distDir, 'SocketClient.js'), 'utf8'),
-      readFile(resolve(distDir, 'SocketClient.d.ts'), 'utf8'),
+    const [clientSource, socketClientSource, ...dist] = await Promise.all([
+      read('client.ts'),
+      read('SocketClient.ts'),
+      read('../dist/client.js'),
+      read('../dist/client.d.ts'),
+      read('../dist/SocketClient.js'),
+      read('../dist/SocketClient.d.ts'),
     ]);
 
-    for (const source of files) {
-      expect(source).not.toMatch(/from\s+['"]durability['"]/);
-      expect(source).not.toMatch(/from\s+['"]durability\/socket['"]/);
-      expect(source).not.toMatch(/from\s+['"]durability\/routing['"]/);
-      expect(source).not.toMatch(/from\s+['"]durability\/experimental/);
-      expect(source).not.toMatch(/from\s+['"]\.\/internal\/bridge/);
-      expect(source).not.toMatch(/from\s+['"]\.\/DurabilityError/);
-      expect(source).not.toMatch(/from\s+['"]cloudflare:workers['"]/);
+    const forbidden =
+      /from\s+['"](node:|cloudflare:|\.\/internal\/bridge|\.\/DurabilityError)/;
+
+    const runtimeDurabilityImport =
+      /(?:import|export)\s+(?!type\b)[^;]*?from\s+['"]durability(?:\/[^'"]*)?['"]/;
+
+    for (const source of [clientSource, socketClientSource, ...dist]) {
+      expect(source).not.toMatch(forbidden);
+      expect(source).not.toMatch(runtimeDurabilityImport);
     }
+
+    expect(socketClientSource).not.toMatch(
+      /\b(setTimeout|clearTimeout|Date\.now|Math\.random|console\.|JSON\.(parse|stringify)|runForkWith)\b/
+    );
   });
 });

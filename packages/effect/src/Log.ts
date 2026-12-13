@@ -16,7 +16,7 @@ import {
   type LogRetention,
   type LogSegment,
 } from 'durability';
-import { Effect } from 'effect';
+import { Effect, Exit, Option, Stream } from 'effect';
 import { AttemptRunner } from './AttemptRunner.js';
 import type { DurabilityError } from './DurabilityError.js';
 import { Scheduler } from './Scheduler.js';
@@ -99,6 +99,17 @@ export type LogConfig<
   readonly leases?: EffectLogLeaseOptions<Body, PE, PR> | undefined;
 };
 
+/** Options for `EffectLog.stream`; `from` defaults to the log's oldest readable offset. */
+export type LogStreamOptions = Omit<LogReadOptions, 'from'> & {
+  readonly from?: number | undefined;
+};
+
+/** Options for `EffectLog.withLease`. */
+export type LogWithLeaseOptions = LogLeaseReadOptions & {
+  /** Most records to claim. */
+  readonly limit?: number | undefined;
+};
+
 /** Effect facade over `DurabilityLog`. */
 export interface EffectLog<Body = unknown> {
   /** Underlying `DurabilityLog` instance for migrations or interop. */
@@ -115,12 +126,20 @@ export interface EffectLog<Body = unknown> {
   readonly read: (
     options: LogReadOptions
   ) => Effect.Effect<LogPage<Body>, DurabilityError>;
+  /**
+   * Reads pages from `options.from`, or from `bounds.oldestOffset` when `from`
+   * is omitted, until the log has no records beyond the last page. A
+   * `LogTruncated` failure ends the stream.
+   */
+  readonly stream: (
+    options?: LogStreamOptions
+  ) => Stream.Stream<LogRecord<Body>, DurabilityError>;
   /** Returns the log's readable, hot, and next offset bounds. */
   readonly bounds: Effect.Effect<LogBounds, DurabilityError>;
-  /** Returns the committed offset for `consumer`, or `undefined`. */
+  /** Returns the committed offset for `consumer`, or `None` before its first commit. */
   readonly cursor: (
     consumer: string
-  ) => Effect.Effect<number | undefined, DurabilityError>;
+  ) => Effect.Effect<Option.Option<number>, DurabilityError>;
   /** Persists `consumer`'s committed offset. */
   readonly commit: (
     consumer: string,
@@ -139,12 +158,25 @@ export interface EffectLog<Body = unknown> {
   readonly forgetColdBefore: (
     offset: number
   ) => Effect.Effect<number, DurabilityError>;
-  /** Claims the next unleased range for `consumer`, or `undefined` if none is available. */
+  /** Claims the next unleased range for `consumer`, or `None` if none is available. */
   readonly lease: (
     consumer: string,
     limit?: number,
     options?: LogLeaseReadOptions
-  ) => Effect.Effect<LogLease<Body> | undefined, DurabilityError>;
+  ) => Effect.Effect<Option.Option<LogLease<Body>>, DurabilityError>;
+  /**
+   * Claims the next range for `consumer` and runs `use` with it. The claim is
+   * uninterruptible so an interrupt cannot strand a lease. Acks the lease
+   * when `use` succeeds; an ack failure fails the Effect. Nacks the lease when
+   * `use` fails, dies, or is interrupted, ignoring nack failures and keeping
+   * the original cause. Returns `None` without running `use` when no range is
+   * available.
+   */
+  readonly withLease: <A, E, R>(
+    consumer: string,
+    use: (lease: LogLease<Body>) => Effect.Effect<A, E, R>,
+    options?: LogWithLeaseOptions
+  ) => Effect.Effect<Option.Option<A>, E | DurabilityError, R>;
   /** Acknowledges a leased batch. */
   readonly ack: (
     consumer: string,
@@ -267,6 +299,35 @@ export const make = <
 
     const raw = new DurabilityLog<Body>(logConfig);
 
+    const read = (
+      options: LogReadOptions
+    ): Effect.Effect<LogPage<Body>, DurabilityError> =>
+      tryDurabilityPromise('log.read', () => raw.read(options));
+
+    const lease = (
+      consumer: string,
+      limit?: number,
+      options?: LogLeaseReadOptions
+    ): Effect.Effect<Option.Option<LogLease<Body>>, DurabilityError> =>
+      tryDurabilityPromise('log.lease', () =>
+        raw.lease(consumer, limit, options)
+      ).pipe(Effect.map(Option.fromUndefinedOr));
+
+    const bounds: Effect.Effect<LogBounds, DurabilityError> =
+      tryDurabilityPromise('log.bounds', () => raw.bounds());
+
+    const ack = (
+      consumer: string,
+      batchId: string
+    ): Effect.Effect<void, DurabilityError> =>
+      tryDurabilityPromise('log.ack', () => raw.ack(consumer, batchId));
+
+    const nack = (
+      consumer: string,
+      batchId: string
+    ): Effect.Effect<void, DurabilityError> =>
+      tryDurabilityPromise('log.nack', () => raw.nack(consumer, batchId));
+
     const handle: EffectLog<Body> = {
       raw,
       append: (records) =>
@@ -275,11 +336,46 @@ export const make = <
 
           return raw.append(input);
         }),
-      read: (options) =>
-        tryDurabilityPromise('log.read', () => raw.read(options)),
-      bounds: tryDurabilityPromise('log.bounds', () => raw.bounds()),
+      read,
+      stream: (options) => {
+        const paginateFrom = (start: number) =>
+          Stream.paginate(start, (from) => {
+            const pageOptions: LogReadOptions = { from };
+
+            if (options?.limit !== undefined) {
+              pageOptions.limit = options.limit;
+            }
+
+            if (options?.maxBytes !== undefined) {
+              pageOptions.maxBytes = options.maxBytes;
+            }
+
+            return read(pageOptions).pipe(
+              Effect.map(
+                (page) =>
+                  [
+                    page.records,
+                    page.lag > 0 && page.nextOffset > from
+                      ? Option.some(page.nextOffset)
+                      : Option.none(),
+                  ] as const
+              )
+            );
+          });
+
+        if (options?.from !== undefined) {
+          return paginateFrom(options.from);
+        }
+
+        return Stream.unwrap(
+          Effect.map(bounds, (b) => paginateFrom(b.oldestOffset))
+        );
+      },
+      bounds,
       cursor: (consumer) =>
-        tryDurabilityPromise('log.cursor', () => raw.cursor(consumer)),
+        tryDurabilityPromise('log.cursor', () => raw.cursor(consumer)).pipe(
+          Effect.map(Option.fromUndefinedOr)
+        ),
       commit: (consumer, offset) =>
         tryDurabilityPromise('log.commit', () => raw.commit(consumer, offset)),
       cursors: tryDurabilityPromise('log.cursors', () => raw.cursors()),
@@ -292,14 +388,45 @@ export const make = <
         tryDurabilityPromise('log.forgetColdBefore', () =>
           raw.forgetColdBefore(offset)
         ),
-      lease: (consumer, limit, options) =>
-        tryDurabilityPromise('log.lease', () =>
-          raw.lease(consumer, limit, options)
+      lease,
+      withLease: (consumer, use, options) =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const leaseOptions: LogLeaseReadOptions = {};
+
+            if (options?.maxBytes !== undefined) {
+              leaseOptions.maxBytes = options.maxBytes;
+            }
+
+            const claimed = yield* lease(
+              consumer,
+              options?.limit,
+              leaseOptions
+            );
+
+            if (Option.isNone(claimed)) {
+              return Option.none();
+            }
+
+            const { batchId } = claimed.value;
+
+            const exit = yield* Effect.exit(
+              restore(Effect.suspend(() => use(claimed.value)))
+            );
+
+            if (Exit.isFailure(exit)) {
+              yield* nack(consumer, batchId).pipe(Effect.ignore);
+
+              return yield* Effect.failCause(exit.cause);
+            }
+
+            yield* ack(consumer, batchId);
+
+            return Option.some(exit.value);
+          })
         ),
-      ack: (consumer, batchId) =>
-        tryDurabilityPromise('log.ack', () => raw.ack(consumer, batchId)),
-      nack: (consumer, batchId) =>
-        tryDurabilityPromise('log.nack', () => raw.nack(consumer, batchId)),
+      ack,
+      nack,
       leases: (consumer) =>
         tryDurabilityPromise('log.leases', () => raw.leases(consumer)),
       load: tryDurabilityPromise('log.load', () => raw.load()),

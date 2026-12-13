@@ -12,14 +12,18 @@ import {
   Tracer,
 } from 'effect';
 import type { AttemptInfo, AttemptRunnerService } from '../AttemptRunner.js';
-import { DurabilityError } from '../DurabilityError.js';
+import {
+  fromDurabilityCause,
+  type DurabilityError,
+  type DurabilityErrorClassifier,
+} from '../DurabilityError.js';
 
 /** Widest Effect type used only in generic handler-map constraints. */
 // oxlint-disable-next-line @typescript-eslint/no-explicit-any
 export type AnyEffect = Effect.Effect<any, any, any>;
 
 /** Timestamp accepted by Effect alarm scheduling and purge methods. */
-export type TimestampInput = number | Date | DateTime.Utc;
+export type TimestampInput = number | Date | DateTime.DateTime;
 
 const alwaysReservedNames = new Set([
   'raw',
@@ -47,20 +51,22 @@ export const assertAllowedNames = (
 
 export const tryDurabilityPromise = <A>(
   method: string,
-  evaluate: () => Promise<A>
+  evaluate: () => Promise<A>,
+  classify?: DurabilityErrorClassifier
 ): Effect.Effect<A, DurabilityError> =>
   Effect.tryPromise({
     try: evaluate,
-    catch: (cause) => new DurabilityError({ method, cause }),
+    catch: (cause) => fromDurabilityCause(method, cause, classify),
   });
 
 export const tryDurabilitySync = <A>(
   method: string,
-  evaluate: () => A
+  evaluate: () => A,
+  classify?: DurabilityErrorClassifier
 ): Effect.Effect<A, DurabilityError> =>
   Effect.try({
     try: evaluate,
-    catch: (cause) => new DurabilityError({ method, cause }),
+    catch: (cause) => fromDurabilityCause(method, cause, classify),
   });
 
 export const toEpochMillis = (time: TimestampInput): number => {
@@ -229,11 +235,11 @@ const readNonNegativeRetryAfterMs = (cause: unknown): number | undefined => {
 };
 
 const toNonRetryable = (cause: unknown): NonRetryableError => {
-  const message = readNonEmptyString(cause, 'message') ?? '';
-  const nonRetryable = new NonRetryableError(message);
-
   const name =
-    readNonEmptyString(cause, 'name') ?? readNonEmptyString(cause, '_tag');
+    readNonEmptyString(cause, '_tag') ?? readNonEmptyString(cause, 'name');
+
+  const message = readNonEmptyString(cause, 'message') ?? name ?? '';
+  const nonRetryable = new NonRetryableError(message);
 
   if (name !== undefined) {
     nonRetryable.name = name;
@@ -262,12 +268,50 @@ const throwNormalizedFailure = (
   }
 
   if (cause instanceof Error) {
+    const tag = readNonEmptyString(cause, '_tag');
+
+    if (
+      mapRetryControl &&
+      (tag === 'RetryAfterError' || cause.name === 'RetryAfterError')
+    ) {
+      const retryAfterMs = readNonNegativeRetryAfterMs(cause);
+
+      if (retryAfterMs !== undefined) {
+        const retryAfter = new RetryAfterError(
+          cause.message.length > 0 ? cause.message : 'RetryAfterError',
+          retryAfterMs
+        );
+
+        Object.defineProperty(retryAfter, 'cause', { value: cause });
+
+        throw retryAfter;
+      }
+    }
+
+    if (
+      mapRetryControl &&
+      (tag === 'NonRetryableError' || cause.name === 'NonRetryableError')
+    ) {
+      throw toNonRetryable(cause);
+    }
+
+    if (
+      tag !== undefined &&
+      (cause.name !== tag || cause.message.length === 0)
+    ) {
+      const wrapped = new Error(cause.message.length > 0 ? cause.message : tag);
+      wrapped.name = tag;
+      Object.defineProperty(wrapped, 'cause', { value: cause });
+
+      throw wrapped;
+    }
+
     throw cause;
   }
 
   if (Predicate.isObject(cause)) {
     const name =
-      readNonEmptyString(cause, 'name') ?? readNonEmptyString(cause, '_tag');
+      readNonEmptyString(cause, '_tag') ?? readNonEmptyString(cause, 'name');
 
     if (mapRetryControl && name === 'RetryAfterError') {
       const retryAfterMs = readNonNegativeRetryAfterMs(cause);

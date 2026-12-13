@@ -18,11 +18,18 @@ import {
   type TopologySource,
   type TopologyStateUpdate,
   type TopologyView,
+  TopologyError,
+  TopologyUnavailableError,
 } from 'durability/experimental';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import type { Context, Scope, Tracer } from 'effect';
 import { AttemptRunner, type AttemptRunnerService } from './AttemptRunner.js';
-import type { DurabilityError } from './DurabilityError.js';
+import {
+  TopologyInvalidReason,
+  TopologyUnavailableReason,
+  type DurabilityError,
+  type DurabilityErrorClassifier,
+} from './DurabilityError.js';
 import { Scheduler } from './Scheduler.js';
 import {
   executeAttempt,
@@ -179,10 +186,10 @@ export interface EffectTopology<Meta, States extends Record<string, unknown>> {
   readonly delete: (
     group: string
   ) => Effect.Effect<{ readonly published: boolean }, DurabilityError>;
-  /** Reads the latest committed snapshot for `group`, or `undefined`. */
+  /** Reads the latest committed snapshot for `group`. */
   readonly snapshot: (
     group: string
-  ) => Effect.Effect<TopologySnapshot<Meta> | undefined, DurabilityError>;
+  ) => Effect.Effect<Option.Option<TopologySnapshot<Meta>>, DurabilityError>;
 }
 
 interface BoundChannel<Meta, R> extends TopologyRetryOptions {
@@ -194,6 +201,22 @@ interface BoundChannel<Meta, R> extends TopologyRetryOptions {
 }
 
 const defaultTopologyTimeoutMs = 30_000;
+
+const classifyTopologyCause: DurabilityErrorClassifier = (cause) => {
+  if (cause instanceof TopologyUnavailableError) {
+    return new TopologyUnavailableReason({
+      group: cause.group,
+      fallbackReason: cause.reason,
+      detail: cause.message,
+    });
+  }
+
+  if (cause instanceof TopologyError) {
+    return new TopologyInvalidReason({ detail: cause.message });
+  }
+
+  return undefined;
+};
 
 const wrapStateChannel = <Meta, R>(
   name: string,
@@ -381,13 +404,29 @@ export const make = <
     const handle: EffectTopology<Meta, States> = {
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
-        tryDurabilityPromise('topology.alarm', () => raw.alarm(info)),
+        tryDurabilityPromise(
+          'topology.alarm',
+          () => raw.alarm(info),
+          classifyTopologyCause
+        ),
       update: (group, next) =>
-        tryDurabilityPromise('topology.update', () => raw.update(group, next)),
+        tryDurabilityPromise(
+          'topology.update',
+          () => raw.update(group, next),
+          classifyTopologyCause
+        ),
       delete: (group) =>
-        tryDurabilityPromise('topology.delete', () => raw.delete(group)),
+        tryDurabilityPromise(
+          'topology.delete',
+          () => raw.delete(group),
+          classifyTopologyCause
+        ),
       snapshot: (group) =>
-        tryDurabilitySync('topology.snapshot', () => raw.snapshot(group)),
+        tryDurabilitySync(
+          'topology.snapshot',
+          () => raw.snapshot(group),
+          classifyTopologyCause
+        ).pipe(Effect.map(Option.fromUndefinedOr)),
     };
 
     registerRawHandle(handle, raw);
@@ -492,7 +531,11 @@ export const client = <
     const handle: EffectTopologyClient<Meta> = {
       raw,
       get: (group) =>
-        tryDurabilityPromise('topology.client.get', () => raw.get(group)),
+        tryDurabilityPromise(
+          'topology.client.get',
+          () => raw.get(group),
+          classifyTopologyCause
+        ),
     };
 
     registerRawHandle(handle, raw);

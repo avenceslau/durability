@@ -12,7 +12,7 @@ import {
   type SocketOutboundEvent,
   type SocketOutboundMap,
 } from 'durability/socket';
-import { Effect } from 'effect';
+import { Effect, Schema } from 'effect';
 import type { Context, Scope, Tracer } from 'effect';
 import { AttemptRunner, type AttemptRunnerService } from './AttemptRunner.js';
 import type { DurabilityError } from './DurabilityError.js';
@@ -41,30 +41,56 @@ export type {
   SocketOutboundMap,
 };
 
+/** Inbound input schema: an Effect `Schema` or any Standard Schema such as Zod. */
+export type SocketInputSchema =
+  | StandardSchemaV1
+  | Schema.ConstraintDecoder<unknown>;
+
+/** Decoded value an inbound handler receives for an input schema. */
+export type InferSocketInputOutput<S> = S extends StandardSchemaV1
+  ? StandardSchemaV1.InferOutput<S>
+  : S extends Schema.ConstraintDecoder<unknown>
+    ? S['Type']
+    : never;
+
+/** Standard Schema exposed to `durability/client` for an input schema. */
+export type ToStandardSocketSchema<S> = S extends StandardSchemaV1
+  ? S
+  : S extends Schema.ConstraintDecoder<unknown>
+    ? StandardSchemaV1<S['Encoded'], S['Type']>
+    : never;
+
+const isStandardSchema = (
+  input: SocketInputSchema
+): input is StandardSchemaV1 => '~standard' in input;
+
+const toStandardSchema = (input: SocketInputSchema): StandardSchemaV1 =>
+  isStandardSchema(input) ? input : Schema.toStandardSchemaV1(input);
+
 /** Constraint for a map of Effect inbound WebSocket RPC handlers. */
 export type EffectSocketInboundMap = Record<
   string,
   {
-    readonly input: StandardSchemaV1;
+    readonly input: SocketInputSchema;
     readonly handle: (...args: never[]) => AnyEffect;
   }
 >;
 
-/** Extracts the Standard Schema of each inbound handler. */
+/** Extracts the input schema of each inbound handler. */
 export type EffectSocketInboundSchemas<Inbound extends EffectSocketInboundMap> =
   {
     [Name in keyof Inbound]: Inbound[Name]['input'];
   };
 
-/** Requires each inbound handler to accept its Standard Schema's decoded output. */
+/** Requires each inbound handler to accept its input schema's decoded output. */
 export type EffectSocketValidatedInbound<
   Inbound extends EffectSocketInboundMap,
-  Schemas extends Record<keyof Inbound, StandardSchemaV1>,
+  Schemas extends Record<keyof Inbound, SocketInputSchema>,
 > = {
   [Name in keyof Schemas]: {
     readonly input: Schemas[Name];
     readonly handle: (
-      input: StandardSchemaV1.InferOutput<Schemas[Name]>,
+      input: InferSocketInputOutput<Schemas[Name]>,
       call: SocketCall<never>
     ) => AnyEffect;
   };
@@ -111,9 +137,9 @@ export type EffectSocketInboundServices<
 /** Promise-returning inbound map passed to upstream `DurabilitySocket`. */
 export type SocketPromiseInbound<Inbound extends EffectSocketInboundMap> = {
   [Name in Exclude<keyof Inbound, symbol>]: {
-    input: Inbound[Name]['input'];
+    input: ToStandardSocketSchema<Inbound[Name]['input']>;
     handle: (
-      input: StandardSchemaV1.InferOutput<Inbound[Name]['input']>,
+      input: InferSocketInputOutput<Inbound[Name]['input']>,
       call: SocketCall<HandlerMetadata<Inbound[Name]>>
     ) => Promise<Effect.Success<ReturnType<Inbound[Name]['handle']>>>;
   };
@@ -137,15 +163,12 @@ export type SocketConfig<
   Inbound extends EffectSocketInboundMap,
   Outbound extends SocketOutboundMap,
   Metadata extends EffectSocketInboundMetadata<Inbound>,
-  Schemas extends Record<keyof Inbound, StandardSchemaV1> =
+  Schemas extends Record<keyof Inbound, SocketInputSchema> =
     EffectSocketInboundSchemas<Inbound>,
   ME = never,
   MR = never,
 > = {
-  /**
-   * Inbound RPC handlers validated with Standard Schema (for Effect Schemas,
-   * pass `Schema.toStandardSchemaV1(MySchema)`).
-   */
+  /** Inbound RPC handlers validated with an Effect `Schema` or any Standard Schema. */
   readonly inbound: Inbound & EffectSocketValidatedInbound<Inbound, Schemas>;
   /** Events the object may push, declared with `event<Payload>()`. */
   readonly outbound: Outbound;
@@ -206,7 +229,7 @@ interface RawSocketConfig<
 }
 
 interface BoundInboundEntry<Input, Metadata, A, E, R> {
-  readonly input: StandardSchemaV1;
+  readonly input: SocketInputSchema;
   readonly handle: (
     input: Input,
     call: SocketCall<Metadata>
@@ -245,7 +268,7 @@ export const make = <
   const Outbound extends SocketOutboundMap,
   Metadata extends EffectSocketInboundMetadata<Inbound> =
     EffectSocketInboundMetadata<Inbound>,
-  Schemas extends Record<keyof Inbound, StandardSchemaV1> =
+  Schemas extends Record<keyof Inbound, SocketInputSchema> =
     EffectSocketInboundSchemas<Inbound>,
   ME = never,
   MR = never,
@@ -282,7 +305,7 @@ export const make = <
     const attachInbound = <Name extends Exclude<keyof Inbound, symbol>>(
       name: Name
     ): void => {
-      type Input = StandardSchemaV1.InferOutput<Inbound[Name]['input']>;
+      type Input = InferSocketInputOutput<Inbound[Name]['input']>;
 
       type Output = Effect.Success<ReturnType<Inbound[Name]['handle']>>;
 
@@ -305,8 +328,15 @@ export const make = <
         CapturedServices
       >;
 
+      // SAFETY: `toStandardSchema` returns the entry's own Standard Schema, or
+      // `Schema.toStandardSchemaV1` of its Effect Schema, which validates
+      // `Encoded` into `Type` as `ToStandardSocketSchema` describes.
+      const input = toStandardSchema(entry.input) as ToStandardSocketSchema<
+        Inbound[Name]['input']
+      >;
+
       rawInbound[name] = {
-        input: entry.input,
+        input,
         handle: wrapInboundHandler(`${name}`, boundEntry, runner, captured),
       };
     };

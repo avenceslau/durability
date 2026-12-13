@@ -25,7 +25,11 @@ import {
 } from 'durability/experimental/semaphore';
 import { Effect, Predicate } from 'effect';
 import { AttemptRunner } from './AttemptRunner.js';
-import type { DurabilityError } from './DurabilityError.js';
+import {
+  SemaphoreProtocolReason,
+  type DurabilityError,
+  type DurabilityErrorClassifier,
+} from './DurabilityError.js';
 import { Scheduler } from './Scheduler.js';
 import {
   executeAttempt,
@@ -58,6 +62,29 @@ export type {
   SemaphoreSession,
   SemaphoreUsage,
 };
+
+const classifySemaphoreCause: DurabilityErrorClassifier = (cause) =>
+  cause instanceof SemaphoreProtocolError
+    ? new SemaphoreProtocolReason({ detail: cause.message })
+    : undefined;
+
+declare const semaphoreStubWith: TransformStub<SemaphoreSession>['with'];
+
+type SemaphoreStubWithArgs<TTransform> = Parameters<
+  typeof semaphoreStubWith<TTransform>
+>;
+
+type SemaphoreStubWithOptions<TTransform> =
+  SemaphoreStubWithArgs<TTransform> extends [unknown, ...infer Options]
+    ? Options
+    : never;
+
+type RequireSemaphoreResult<TTransform> =
+  ReturnType<
+    typeof semaphoreStubWith<TTransform>
+  > extends TransformStub<SemaphoreSession>
+    ? unknown
+    : { readonly semaphoreClientTransformMustKeepResultTypes: never };
 
 /** Configuration for `Semaphore.make`. */
 export type SemaphoreConfig<
@@ -123,6 +150,16 @@ export interface EffectSemaphoreClient {
    * transforms via `raw.with(...)` or passing directly to `SemaphoreQueue.make`.
    */
   readonly raw: TransformStub<SemaphoreSession>;
+  /**
+   * Returns a new client with the caller transform appended, as
+   * `raw.with(...)` does. Transforms that change result types are rejected.
+   */
+  readonly with: <TTransform>(
+    transform: TTransform &
+      SemaphoreStubWithArgs<TTransform>[0] &
+      RequireSemaphoreResult<TTransform>,
+    ...options: SemaphoreStubWithOptions<TTransform>
+  ) => EffectSemaphoreClient;
   readonly request: (
     key: string,
     message: PermitRequest
@@ -232,10 +269,22 @@ export const make = <
     const handle: EffectSemaphore = {
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
-        tryDurabilityPromise('semaphore.alarm', () => raw.alarm(info)),
+        tryDurabilityPromise(
+          'semaphore.alarm',
+          () => raw.alarm(info),
+          classifySemaphoreCause
+        ),
       handle: (message) =>
-        tryDurabilityPromise('semaphore.handle', () => raw.handle(message)),
-      usage: tryDurabilityPromise('semaphore.usage', () => raw.usage()),
+        tryDurabilityPromise(
+          'semaphore.handle',
+          () => raw.handle(message),
+          classifySemaphoreCause
+        ),
+      usage: tryDurabilityPromise(
+        'semaphore.usage',
+        () => raw.usage(),
+        classifySemaphoreCause
+      ),
     };
 
     registerRawHandle(handle, raw);
@@ -254,13 +303,27 @@ export const fromStub = (
   // registers `handle -> raw` in the private WeakMap before returning.
   const handle = {
     raw,
+    with: (transform, ...options) => {
+      // SAFETY: `EffectSemaphoreClient.with` accepts exactly `raw.with`'s
+      // arguments for `TTransform`, and `RequireSemaphoreResult` admits only
+      // transforms whose stub keeps `SemaphoreSession`'s result types.
+      const withTransform = raw.with as (
+        ...args: readonly unknown[]
+      ) => TransformStub<SemaphoreSession>;
+
+      return fromStub(withTransform(transform, ...options));
+    },
     request: (key: string, message: PermitRequest) =>
-      tryDurabilityPromise('semaphore.client.request', () =>
-        raw.request(key, message)
+      tryDurabilityPromise(
+        'semaphore.client.request',
+        () => raw.request(key, message),
+        classifySemaphoreCause
       ),
     sync: (key: string, message: PermitSync) =>
-      tryDurabilityPromise('semaphore.client.sync', () =>
-        raw.sync(key, message)
+      tryDurabilityPromise(
+        'semaphore.client.sync',
+        () => raw.sync(key, message),
+        classifySemaphoreCause
       ),
   } as EffectSemaphoreClient;
 

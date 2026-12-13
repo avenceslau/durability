@@ -18,7 +18,28 @@ export {
   type AttemptRunnerService,
 } from './AttemptRunner.js';
 
-export { DurabilityError } from './DurabilityError.js';
+export {
+  DuplicateCallReason,
+  DuplicatePayloadReason,
+  DurabilityError,
+  DurabilityErrorReasonSchema,
+  FanoutEnqueueReason,
+  FanoutSettlementReason,
+  fromDurabilityCause,
+  LogAppendReason,
+  LogLeaseReason,
+  LogTruncatedReason,
+  MemoLimitReason,
+  MemoSerializationReason,
+  NonRetryableReason,
+  RoutingReason,
+  SemaphoreProtocolReason,
+  TopologyInvalidReason,
+  TopologyUnavailableReason,
+  UnknownDurabilityReason,
+  type DurabilityErrorClassifier,
+  type DurabilityErrorReason,
+} from './DurabilityError.js';
 
 export { maxLogBytes } from './Log.js';
 

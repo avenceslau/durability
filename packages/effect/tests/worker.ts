@@ -40,6 +40,14 @@ class FatalError extends Schema.TaggedError<FatalError>()('FatalError', {
   }
 }
 
+class TodoNotFound extends Schema.TaggedError<TodoNotFound>(
+  '@app/TodoNotFound'
+)('TodoNotFound', { id: Schema.String }) {
+  override get message(): string {
+    return `Todo ${this.id} not found`;
+  }
+}
+
 class StorageLog extends Context.Service<
   StorageLog,
   {
@@ -404,6 +412,50 @@ export class EffectDurabilityTestObject extends DurableObject {
     );
   }
 
+  duplicateReasons(id: string): Promise<{
+    readonly call: string;
+    readonly payload: string;
+    readonly isRetryable: boolean;
+  }> {
+    return this.#runtime.runPromise(
+      DurabilityBundleService.use((bundle) =>
+        Effect.gen(function* () {
+          yield* bundle.operations.double({ id, payload: { value: 1 } });
+
+          const call = yield* bundle.operations
+            .flaky({ id, payload: { succeedOn: 1 } })
+            .pipe(
+              Effect.as('accepted'),
+              Effect.catchReason('DurabilityError', 'DuplicateCall', (reason) =>
+                Effect.succeed(reason.detail)
+              )
+            );
+
+          const payload = yield* bundle.operations
+            .double({ id, payload: { value: 2 } })
+            .pipe(
+              Effect.as({ detail: 'accepted', isRetryable: true }),
+              Effect.catchReason(
+                'DurabilityError',
+                'DuplicatePayload',
+                (reason) =>
+                  Effect.succeed({
+                    detail: reason.detail,
+                    isRetryable: reason.isRetryable,
+                  })
+              )
+            );
+
+          return {
+            call,
+            payload: payload.detail,
+            isRetryable: payload.isRetryable,
+          };
+        })
+      )
+    );
+  }
+
   purgeOpsBefore(epochMs: number): Promise<number> {
     return this.#runtime.runPromise(
       DurabilityBundleService.use((bundle) =>
@@ -460,17 +512,22 @@ const makeTestSocket = (ctx: DurableObjectState) =>
       Effect.succeed(request.headers.get('x-user') ?? 'anonymous'),
     inbound: {
       echo: {
-        input: Schema.toStandardSchemaV1(
-          Schema.Struct({ text: Schema.String })
-        ),
+        input: Schema.Struct({ text: Schema.String }),
         handle: (input, call: Socket.SocketCall<string>) =>
           PrefixService.use(({ prefix }) =>
             Effect.succeed(`${prefix}:${call.metadata}:${input.text}`)
           ),
       },
       doubleFromString: {
-        input: Schema.toStandardSchemaV1(Schema.FiniteFromString),
+        input: Schema.FiniteFromString,
         handle: (value) => Effect.succeed(value * 2),
+      },
+      findTodo: {
+        input: Schema.Struct({ id: Schema.String }),
+        handle: ({ id }) =>
+          id === 'known'
+            ? Effect.succeed({ id, title: 'Write tests' })
+            : Effect.fail(new TodoNotFound({ id })),
       },
       usesThis: {
         input: Schema.toStandardSchemaV1(Schema.Undefined),

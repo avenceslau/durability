@@ -1,6 +1,9 @@
 import type { DurableMemoize } from 'durability';
 import { Cause, Effect, Exit, Fiber } from 'effect';
-import { DurabilityError } from './DurabilityError.js';
+import {
+  fromDurabilityCause,
+  type DurabilityError,
+} from './DurabilityError.js';
 
 /**
  * Effectful durable memoization for one operation or alarm occurrence.
@@ -69,9 +72,7 @@ export const wrapMemoize =
                 return resume(Effect.failCause(cause.cause as Cause.Cause<E>));
               }
 
-              return resume(
-                Effect.fail(new DurabilityError({ method: 'memoize', cause }))
-              );
+              return resume(Effect.fail(fromDurabilityCause('memoize', cause)));
             }
           );
 

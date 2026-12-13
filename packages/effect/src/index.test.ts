@@ -1,21 +1,36 @@
 import type {
+  betterResultCodec,
+  defineTransform,
+  retry,
+  timeout,
+} from '@durability/transforms';
+import type {
   AnyDurabilitySocket,
   DurabilitySocketClient,
   SocketConnection,
 } from 'durability/client';
 import {
+  DuplicateDurableCallError,
+  DuplicateDurablePayloadError,
   DurableAlarmTimeoutError,
   DurableAttemptTimeoutError,
   DurableMemoLimitError,
   DurableMemoSerializationError,
+  FanoutEnqueueError,
+  FanoutSettlementError,
+  LogAppendError,
+  LogLeaseError,
+  LogTruncatedError,
   NonRetryableError,
   RetryAfterError,
+  RoutingError,
   type DurabilityContext,
   type DurableMemoize,
 } from 'durability';
 import {
   Cause,
   Context,
+  Data,
   DateTime,
   Deferred,
   Duration,
@@ -26,19 +41,38 @@ import {
   Option,
   Schema,
   Scope,
+  Stream,
   Tracer,
 } from 'effect';
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  vi,
+} from 'vitest';
+import {
+  contextFor,
+  FakeStorage,
+  FakeWebSocket,
+  socketContextFor,
+} from '../../durability/src/test-fakes.js';
 import {
   Alarms,
   AttemptRunner,
   DurabilityError,
+  fromDurabilityCause,
+  Log,
   Operations,
   Scheduler,
   Socket,
+  TopologyInvalidReason,
   event,
   type AttemptInfo,
   type AttemptRunnerService,
+  type DurabilityErrorReason,
 } from './index.js';
 import {
   assertAllowedNames,
@@ -48,6 +82,7 @@ import {
   toPeriodMillis,
 } from './internal/bridge.js';
 import { wrapMemoize } from './Memoize.js';
+import type { EffectRoutingClient } from './Routing.js';
 
 class TransientError extends Schema.TaggedError<TransientError>()(
   'TransientError',
@@ -71,6 +106,18 @@ class FatalError extends Schema.TaggedError<FatalError>()('FatalError', {
     return false;
   }
 }
+
+class TodoNotFound extends Schema.TaggedError<TodoNotFound>(
+  '@app/TodoNotFound'
+)('TodoNotFound', {
+  id: Schema.String,
+}) {}
+
+const QuotaExceeded = Data.TaggedError('QuotaExceeded')<{
+  readonly limit: number;
+}>;
+
+const quotaExceeded = new QuotaExceeded({ limit: 3 });
 
 class Greeter extends Context.Service<
   Greeter,
@@ -96,57 +143,129 @@ const defaultRunner: AttemptRunnerService = {
     Effect.runPromiseExitWith(context)(effect, options),
 };
 
+const failureOf = <A, E>(exit: Exit.Exit<A, E>): E | undefined =>
+  Exit.isFailure(exit)
+    ? Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+    : undefined;
+
 describe('DurabilityError', () => {
-  it('marks NonRetryableError and isRetryable=false causes as non-retryable', () => {
-    const transient = new DurabilityError({
-      method: 'operations.run',
-      cause: new Error('network blip'),
-    });
+  const nonRetryableCases: ReadonlyArray<
+    readonly [DurabilityErrorReason['_tag'], unknown]
+  > = [
+    ['DuplicateCall', new DuplicateDurableCallError('c1', 'charge', 'refund')],
+    ['DuplicatePayload', new DuplicateDurablePayloadError('c1', 'charge')],
+    ['MemoLimit', new DurableMemoLimitError('too large')],
+    ['MemoSerialization', new DurableMemoSerializationError('k')],
+    ['LogAppend', new LogAppendError('Append requires at least one record')],
+    ['FanoutEnqueue', new FanoutEnqueueError('batch rejected')],
+    ['LogLease', new LogLeaseError('batch-1')],
+    ['FanoutSettlement', new FanoutSettlementError('delivery-1')],
+    ['Routing', new RoutingError('bad shard')],
+    ['NonRetryable', new NonRetryableError('stop')],
+    ['NonRetryable', new FatalError({ detail: 'bad payload' })],
+    ['NonRetryable', { isRetryable: false, message: 'plain' }],
+  ];
 
-    const nonRetryable = new DurabilityError({
-      method: 'memoize',
-      cause: new DurableMemoLimitError('too large'),
-    });
+  it.each(nonRetryableCases)(
+    'classifies a thrown value as a non-retryable %s reason',
+    (tag, cause) => {
+      const err = fromDurabilityCause('operations.run', cause);
 
-    const serialization = new DurabilityError({
-      method: 'memoize',
-      cause: new DurableMemoSerializationError('k'),
-    });
+      expect(err).toBeInstanceOf(DurabilityError);
+      expect(err.reason).toMatchObject({ _tag: tag, isRetryable: false });
+      expect(err.isRetryable).toBe(false);
+      expect(err.cause).toBe(cause);
+      expect(err.message).toBe(
+        `Durability operations.run failed: ${err.reason.message}`
+      );
+    }
+  );
 
-    const fatal = new DurabilityError({
-      method: 'operations.run',
-      cause: new FatalError({ detail: 'bad payload' }),
-    });
+  it('classifies LogTruncatedError with its offsets and narrows it with Effect.catchReason', async () => {
+    const truncated = new LogTruncatedError(3, 10);
+    const err = fromDurabilityCause('log.read', truncated);
 
+    expect(err.reason).toMatchObject({
+      _tag: 'LogTruncated',
+      requestedOffset: 3,
+      oldestOffset: 10,
+      isRetryable: false,
+    });
+    expect(err.isRetryable).toBe(false);
+
+    const program = (cause: unknown) =>
+      Effect.fail(fromDurabilityCause('log.read', cause)).pipe(
+        Effect.catchReason('DurabilityError', 'LogTruncated', (reason) =>
+          Effect.succeed(reason.oldestOffset)
+        )
+      );
+
+    expectTypeOf<ReturnType<typeof program>>().toEqualTypeOf<
+      Effect.Effect<number, DurabilityError>
+    >();
+
+    expect(await Effect.runPromise(program(truncated))).toBe(10);
+
+    const unmatched = await Effect.runPromiseExit(
+      program(new Error('network blip'))
+    );
+
+    expect(failureOf(unmatched)?.reason).toMatchObject({ _tag: 'Unknown' });
+  });
+
+  it('classifies unknown thrown values as retryable Unknown reasons', () => {
+    const transient = fromDurabilityCause(
+      'operations.run',
+      new Error('network blip')
+    );
+
+    expect(transient.reason).toMatchObject({ _tag: 'Unknown' });
     expect(transient.isRetryable).toBe(true);
-    expect(transient.message).toContain('operations.run');
-    expect(transient.message).toContain('network blip');
-    expect(nonRetryable.isRetryable).toBe(false);
-    expect(serialization.isRetryable).toBe(false);
-    expect(fatal.isRetryable).toBe(false);
+    expect(transient.message).toBe(
+      'Durability operations.run failed: network blip'
+    );
 
     const nullProto: object = Object.create(null, {
       _tag: { value: 'NullProtoError', enumerable: true },
     });
 
-    const nullProtoErr = new DurabilityError({
-      method: 'operations.run',
-      cause: nullProto,
-    });
+    const nullProtoErr = fromDurabilityCause('operations.run', nullProto);
 
+    expect(nullProtoErr.reason).toMatchObject({ _tag: 'Unknown' });
+    expect(nullProtoErr.isRetryable).toBe(true);
     expect(nullProtoErr.message).toBe(
       'Durability operations.run failed: Unknown thrown value'
     );
   });
+
+  it('tries a classifier before the built-in classes', () => {
+    const cause = new Error('cycle');
+
+    const err = fromDurabilityCause('topology.apply', cause, (thrown) =>
+      thrown === cause
+        ? new TopologyInvalidReason({ detail: 'cycle' })
+        : undefined
+    );
+
+    expect(err.reason).toMatchObject({ _tag: 'TopologyInvalid' });
+    expect(err.isRetryable).toBe(false);
+    expect(
+      fromDurabilityCause('topology.apply', new Error('x'), () => undefined)
+        .reason
+    ).toMatchObject({ _tag: 'Unknown' });
+  });
 });
 
 describe('time and period conversion', () => {
-  it('converts epoch millis, Date, and DateTime.Utc', () => {
+  it('converts epoch millis, Date, DateTime.Utc, and DateTime.Zoned', () => {
     const ms = 1_750_000_000_000;
 
     expect(toEpochMillis(ms)).toBe(ms);
     expect(toEpochMillis(new Date(ms))).toBe(ms);
     expect(toEpochMillis(DateTime.makeUnsafe(ms))).toBe(ms);
+    expect(
+      toEpochMillis(DateTime.makeZonedUnsafe(ms, { timeZone: 'Asia/Tokyo' }))
+    ).toBe(ms);
   });
 
   it('converts valid Duration.Input values and rejects non-positive or NaN periods', () => {
@@ -1197,5 +1316,727 @@ describe('type inference', () => {
     expectTypeOf<
       Extract<keyof Conn['on'], typeof sym>
     >().toEqualTypeOf<never>();
+  });
+});
+
+describe('type inference for Effect Schema sockets and routing transforms', () => {
+  it('infers Encoded client inputs and Type handler inputs from direct Effect Schemas', () => {
+    const makeSocket = (ctx: Socket.DurabilitySocketContext) =>
+      Socket.make(ctx, {
+        inbound: {
+          double: {
+            input: Schema.FiniteFromString,
+            handle: (n) => {
+              expectTypeOf(n).toEqualTypeOf<number>();
+
+              return Effect.succeed(n * 2);
+            },
+          },
+          create: {
+            input: Schema.Struct({ title: Schema.String }),
+            handle: (todo) => {
+              expectTypeOf(todo).toEqualTypeOf<{ readonly title: string }>();
+
+              return Effect.succeed(todo.title.length);
+            },
+          },
+          ping: {
+            input: Schema.Void,
+            handle: () => Effect.succeed('pong' as const),
+          },
+          standard: {
+            input: Schema.toStandardSchemaV1(Schema.FiniteFromString),
+            handle: (n) => {
+              expectTypeOf(n).toEqualTypeOf<number>();
+
+              return Effect.succeed(n + 1);
+            },
+          },
+        },
+        outbound: {},
+      });
+
+    type Sock = Effect.Success<ReturnType<typeof makeSocket>>;
+
+    type Conn = SocketConnection<Sock>;
+
+    expectTypeOf<Sock>().toExtend<AnyDurabilitySocket>();
+    expectTypeOf<Conn['rpc']['double']>().toEqualTypeOf<
+      (input: string) => Promise<number>
+    >();
+    expectTypeOf<Conn['rpc']['create']>().toEqualTypeOf<
+      (input: { readonly title: string }) => Promise<number>
+    >();
+    expectTypeOf<Conn['rpc']['standard']>().toEqualTypeOf<
+      (input: string) => Promise<number>
+    >();
+  });
+
+  it('accepts DateTime.Zoned wherever a TimestampInput is expected', () => {
+    type AlarmHandle = Effect.Success<
+      ReturnType<
+        typeof Alarms.make<{ readonly expire: () => Effect.Effect<void> }>
+      >
+    >;
+
+    expectTypeOf<AlarmHandle['expire']>().toBeCallableWith(
+      DateTime.makeZonedUnsafe(0, { timeZone: 'UTC' })
+    );
+    expectTypeOf<AlarmHandle['purgeBefore']>().toBeCallableWith(
+      DateTime.makeZonedUnsafe(0, { timeZone: 'UTC' })
+    );
+    expectTypeOf<
+      Operations.Operations<never>['purgeBefore']
+    >().toBeCallableWith(DateTime.makeZonedUnsafe(0, { timeZone: 'UTC' }));
+  });
+
+  it('attaches result-preserving caller transforms with EffectRoutingClient.with', () => {
+    type Client = EffectRoutingClient<{ readonly id: string }, number>;
+
+    type With = Client['with'];
+
+    type DurableObjectTransform = ReturnType<
+      ReturnType<
+        typeof defineTransform<Rpc.DurableObjectBranded & object>
+      >['caller']
+    >;
+
+    type ContextTransform = ReturnType<
+      ReturnType<typeof defineTransform<object, { traceId: string }>>['caller']
+    >;
+
+    type CalleeOnlyTransform = ReturnType<
+      ReturnType<typeof defineTransform<object>>['callee']
+    >;
+
+    const attach = (
+      client: Client,
+      withTimeout: typeof timeout,
+      withRetry: typeof retry,
+      codec: typeof betterResultCodec,
+      durableObjectOnly: DurableObjectTransform,
+      withContext: ContextTransform,
+      calleeOnly: CalleeOnlyTransform
+    ) => {
+      expectTypeOf(client.with(withTimeout, 5_000)).toEqualTypeOf<Client>();
+      expectTypeOf(
+        client.with(withRetry, { retries: 3 }).with(withRetry, 3)
+      ).toEqualTypeOf<Client>();
+      // @ts-expect-error `timeout` requires its options
+      client.with(withTimeout);
+      // @ts-expect-error `timeout` options are a number
+      client.with(withTimeout, '5s');
+      // @ts-expect-error `betterResultCodec` changes push's result type
+      client.with(codec);
+      // @ts-expect-error a routing session has no Durable Object `actorId`
+      client.with(durableObjectOnly);
+      // A routing session's `setContext` merges transform context into push's context.
+      client.raw.with(withContext);
+      expectTypeOf(client.with(withContext)).toEqualTypeOf<Client>();
+      // @ts-expect-error a callee-only transform has no caller side
+      client.with(calleeOnly);
+    };
+
+    expectTypeOf<ReturnType<With>>().toEqualTypeOf<Client>();
+    expectTypeOf(attach).returns.toEqualTypeOf<void>();
+  });
+});
+
+describe('Socket.make runtime', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'WebSocketRequestResponsePair',
+      class {
+        constructor(
+          readonly request: string,
+          readonly response: string
+        ) {}
+      }
+    );
+    vi.stubGlobal(
+      'WebSocketPair',
+      class {
+        0 = new FakeWebSocket();
+        1 = new FakeWebSocket();
+      }
+    );
+    // Node's Response rejects status 101; the Workers runtime accepts it with `webSocket`.
+    vi.stubGlobal(
+      'Response',
+      class {
+        readonly status: number;
+        readonly webSocket: unknown;
+
+        constructor(
+          _body: BodyInit | null,
+          init: { status: number; webSocket?: unknown }
+        ) {
+          this.status = init.status;
+          this.webSocket = init.webSocket;
+        }
+      }
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('validates Effect Schema and Standard Schema inputs and serializes tagged errors by _tag', async () => {
+    const context = socketContextFor(new FakeStorage());
+
+    const socket = await Effect.runPromise(
+      Socket.make(context, {
+        inbound: {
+          double: {
+            input: Schema.FiniteFromString,
+            handle: (n) => Effect.succeed(n * 2),
+          },
+          create: {
+            input: Schema.Struct({ title: Schema.String }),
+            handle: (todo) => Effect.succeed(todo.title.length),
+          },
+          ping: {
+            input: Schema.Void,
+            handle: () => Effect.succeed('pong' as const),
+          },
+          standard: {
+            input: Schema.toStandardSchemaV1(Schema.FiniteFromString),
+            handle: (n) => Effect.succeed(n + 1),
+          },
+          find: {
+            input: Schema.String,
+            handle: (id) => Effect.fail(new TodoNotFound({ id })),
+          },
+          spend: {
+            input: Schema.Void,
+            handle: () => Effect.fail(quotaExceeded),
+          },
+        },
+        outbound: {},
+      })
+    );
+
+    await Effect.runPromise(
+      socket.fetch(
+        new Request('https://do/ws', { headers: { Upgrade: 'websocket' } })
+      )
+    );
+
+    const ws = context.sockets[context.sockets.length - 1]!;
+
+    const call = (
+      id: string,
+      method: string,
+      input?: string | { readonly title: string | number }
+    ) =>
+      Effect.runPromise(
+        socket.webSocketMessage(
+          ws,
+          JSON.stringify({ v: 1, type: 'call', id, method, input })
+        )
+      );
+
+    await call('d', 'double', '21');
+    await call('c', 'create', { title: 'four' });
+    await call('p', 'ping');
+    await call('s', 'standard', '41');
+    await call('bad-number', 'double', 'abc');
+    await call('bad-struct', 'create', { title: 4 });
+    await call('f', 'find', 't1');
+    await call('q', 'spend');
+
+    const frames = ws.frames();
+
+    expect(frames.slice(0, 4)).toEqual([
+      { v: 1, type: 'result', id: 'd', output: 42 },
+      { v: 1, type: 'result', id: 'c', output: 4 },
+      { v: 1, type: 'result', id: 'p', output: 'pong' },
+      { v: 1, type: 'result', id: 's', output: 42 },
+    ]);
+    expect(frames.slice(4, 6)).toMatchObject([
+      { type: 'error', id: 'bad-number', error: { name: 'SocketInputError' } },
+      { type: 'error', id: 'bad-struct', error: { name: 'SocketInputError' } },
+    ]);
+    expect(frames.slice(6)).toEqual([
+      {
+        v: 1,
+        type: 'error',
+        id: 'f',
+        error: { name: 'TodoNotFound', message: 'TodoNotFound' },
+      },
+      {
+        v: 1,
+        type: 'error',
+        id: 'q',
+        error: { name: 'QuotaExceeded', message: 'QuotaExceeded' },
+      },
+    ]);
+  });
+});
+
+describe('executeAttempt tagged errors', () => {
+  it('rejects Schema.TaggedError and Data.TaggedError failures with _tag as name and a non-empty message', async () => {
+    const run = async (failure: TodoNotFound | typeof quotaExceeded) => {
+      try {
+        await executeAttempt(
+          defaultRunner,
+          Context.empty(),
+          { kind: 'operation', name: 'call', id: '1', attempt: 1 },
+          {},
+          Effect.fail(failure)
+        );
+      } catch (err) {
+        return err;
+      }
+
+      return undefined;
+    };
+
+    const notFound = new TodoNotFound({ id: 't1' });
+    const schemaCaught = await run(notFound);
+
+    expect(schemaCaught).toBeInstanceOf(Error);
+    expect(schemaCaught).toMatchObject({
+      name: 'TodoNotFound',
+      message: 'TodoNotFound',
+    });
+    expect(Object.getOwnPropertyDescriptor(schemaCaught, 'cause')?.value).toBe(
+      notFound
+    );
+
+    expect(await run(quotaExceeded)).toMatchObject({
+      name: 'QuotaExceeded',
+      message: 'QuotaExceeded',
+    });
+  });
+
+  it('keeps retryAfterMs from tagged RetryAfterError failures', async () => {
+    class SchemaRetryAfter extends Schema.TaggedError<SchemaRetryAfter>()(
+      'RetryAfterError',
+      { retryAfterMs: Schema.Finite }
+    ) {}
+
+    const DataRetryAfter = Data.TaggedError('RetryAfterError')<{
+      readonly retryAfterMs: number;
+    }>;
+
+    const run = async (failure: SchemaRetryAfter | DataRetryAfter) => {
+      try {
+        await executeAttempt(
+          defaultRunner,
+          Context.empty(),
+          { kind: 'operation', name: 'call', id: '1', attempt: 1 },
+          {},
+          Effect.fail(failure)
+        );
+      } catch (err) {
+        return err;
+      }
+
+      return undefined;
+    };
+
+    type DataRetryAfter = InstanceType<typeof DataRetryAfter>;
+
+    const failures = [
+      new SchemaRetryAfter({ retryAfterMs: 250 }),
+      new DataRetryAfter({ retryAfterMs: 500 }),
+    ];
+
+    const caught = await Promise.all(failures.map(run));
+
+    for (const [index, failure] of failures.entries()) {
+      expect(caught[index]).toBeInstanceOf(RetryAfterError);
+      expect(caught[index]).toMatchObject({
+        name: 'RetryAfterError',
+        retryAfterMs: failure.retryAfterMs,
+      });
+      expect(
+        Object.getOwnPropertyDescriptor(caught[index], 'cause')?.value
+      ).toBe(failure);
+    }
+  });
+
+  it('names a plain-object failure by _tag before name', async () => {
+    const failure = { _tag: 'UserNotFound', name: 'Alice' };
+
+    let caught: unknown;
+
+    try {
+      await executeAttempt(
+        defaultRunner,
+        Context.empty(),
+        { kind: 'operation', name: 'call', id: '1', attempt: 1 },
+        {},
+        Effect.fail(failure)
+      );
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught).toMatchObject({ name: 'UserNotFound' });
+  });
+});
+
+describe('TimestampInput with DateTime.Zoned', () => {
+  it('schedules alarms and purges records with DateTime.Zoned', async () => {
+    const storage = new FakeStorage();
+    const at = Date.now() + 60_000;
+
+    const purgeCutoff = DateTime.makeZonedUnsafe(Date.now(), {
+      timeZone: 'Asia/Tokyo',
+    });
+
+    const purged = await Effect.runPromise(
+      Effect.gen(function* () {
+        const alarms = yield* Alarms.make({
+          handlers: { expire: () => Effect.void },
+        });
+
+        const ops = yield* Operations.make({
+          handlers: {
+            charge: (call: Operations.EffectDurableCall<number>) =>
+              Effect.succeed(call.payload),
+          },
+        });
+
+        yield* alarms.expire(
+          DateTime.makeZonedUnsafe(at, { timeZone: 'America/New_York' })
+        );
+
+        return [
+          yield* alarms.purgeBefore(purgeCutoff),
+          yield* ops.purgeBefore(purgeCutoff),
+        ];
+      }).pipe(Effect.provide(Scheduler.layer(contextFor(storage))))
+    );
+
+    expect(storage.alarmAt).toBe(at);
+    expect(purged).toEqual([0, 0]);
+  });
+});
+
+describe('Log', () => {
+  const makeLog = (config: Log.LogConfig<string> = {}) =>
+    Effect.runPromise(
+      Log.make({ ...config, body: Log.body<string>() }).pipe(
+        Effect.provide(Scheduler.layer(contextFor(new FakeStorage())))
+      )
+    );
+
+  const append = (log: Log.EffectLog<string>, bodies: string[]) =>
+    Effect.runPromise(log.append(bodies.map((body) => ({ body }))));
+
+  it('returns Option from cursor and lease', async () => {
+    const log = await makeLog({ leases: {} });
+
+    expect(await Effect.runPromise(log.cursor('reader'))).toEqual(
+      Option.none()
+    );
+
+    await Effect.runPromise(log.commit('reader', 2));
+
+    expect(await Effect.runPromise(log.cursor('reader'))).toEqual(
+      Option.some(2)
+    );
+
+    expect(await Effect.runPromise(log.lease('worker'))).toEqual(Option.none());
+
+    await append(log, ['a']);
+
+    const claimed = await Effect.runPromise(log.lease('worker'));
+
+    expect(Option.getOrUndefined(claimed)).toMatchObject({
+      consumer: 'worker',
+      firstOffset: 0,
+      lastOffset: 0,
+      attempt: 1,
+    });
+  });
+
+  it('streams every page from an offset and stops when the log has no lag', async () => {
+    const log = await makeLog();
+    const readSpy = vi.spyOn(log.raw, 'read');
+
+    expect(
+      await Effect.runPromise(Stream.runCollect(log.stream({ limit: 2 })))
+    ).toEqual([]);
+
+    await append(log, ['a', 'b', 'c', 'd', 'e']);
+    readSpy.mockClear();
+
+    const all = await Effect.runPromise(
+      Stream.runCollect(log.stream({ limit: 2 }))
+    );
+
+    expect(all.map((record) => [record.offset, record.body])).toEqual([
+      [0, 'a'],
+      [1, 'b'],
+      [2, 'c'],
+      [3, 'd'],
+      [4, 'e'],
+    ]);
+    expect(readSpy.mock.calls.map(([options]) => options)).toEqual([
+      { from: 0, limit: 2 },
+      { from: 2, limit: 2 },
+      { from: 4, limit: 2 },
+    ]);
+
+    const tail = await Effect.runPromise(
+      Stream.runCollect(log.stream({ from: 3 }))
+    );
+
+    expect(tail.map((record) => record.body)).toEqual(['d', 'e']);
+  });
+
+  it('fails the stream with a LogTruncated reason below the retained window', async () => {
+    const log = await makeLog({ retention: { maxRecords: 2 } });
+
+    await append(log, ['a', 'b', 'c', 'd', 'e']);
+    await Effect.runPromise(log.trim);
+
+    const oldest = await Effect.runPromise(
+      log.stream({ from: 0 }).pipe(
+        Stream.runCollect,
+        Effect.as(-1),
+        Effect.catchReason('DurabilityError', 'LogTruncated', (reason) =>
+          Effect.succeed(reason.oldestOffset)
+        )
+      )
+    );
+
+    expect(oldest).toBe(3);
+  });
+
+  it('starts an unbounded stream at the oldest readable offset of a trimmed log', async () => {
+    const log = await makeLog({ retention: { maxRecords: 2 } });
+
+    await append(log, ['a', 'b', 'c', 'd', 'e']);
+    await Effect.runPromise(log.trim);
+
+    const records = await Effect.runPromise(Stream.runCollect(log.stream()));
+
+    expect(records.map((record) => [record.offset, record.body])).toEqual([
+      [3, 'd'],
+      [4, 'e'],
+    ]);
+
+    const explicit = await Effect.runPromiseExit(
+      Stream.runCollect(log.stream({ from: 0 }))
+    );
+
+    expect(failureOf(explicit)).toMatchObject({
+      method: 'log.read',
+      reason: { _tag: 'LogTruncated', requestedOffset: 0, oldestOffset: 3 },
+    });
+  });
+
+  describe('withLease', () => {
+    it('returns None without running use when no range is available', async () => {
+      const log = await makeLog({ leases: {} });
+      const use = vi.fn(() => Effect.succeed('ran'));
+
+      expect(await Effect.runPromise(log.withLease('worker', use))).toEqual(
+        Option.none()
+      );
+      expect(use).not.toHaveBeenCalled();
+    });
+
+    it('acks the lease after use succeeds and passes limit and maxBytes', async () => {
+      const log = await makeLog({ leases: {} });
+      const leaseSpy = vi.spyOn(log.raw, 'lease');
+
+      await append(log, ['a', 'b', 'c']);
+
+      const result = await Effect.runPromise(
+        log.withLease(
+          'worker',
+          (lease) => Effect.succeed(lease.records.map((record) => record.body)),
+          { limit: 2, maxBytes: 1_000 }
+        )
+      );
+
+      expect(result).toEqual(Option.some(['a', 'b']));
+      expect(leaseSpy).toHaveBeenCalledWith('worker', 2, { maxBytes: 1_000 });
+
+      const next = await Effect.runPromise(log.lease('worker'));
+
+      expect(Option.getOrUndefined(next)).toMatchObject({
+        firstOffset: 2,
+        attempt: 1,
+      });
+    });
+
+    it('nacks and keeps the original failure or defect when use fails', async () => {
+      const log = await makeLog({ leases: {} });
+      const nackSpy = vi.spyOn(log.raw, 'nack');
+
+      await append(log, ['a']);
+
+      const transient = new TransientError({ detail: 'retry me' });
+
+      const failed = await Effect.runPromiseExit(
+        log.withLease('worker', () => Effect.fail(transient))
+      );
+
+      expect(failureOf(failed)).toBe(transient);
+      expect(nackSpy).toHaveBeenCalledTimes(1);
+
+      const defect = new Error('boom');
+
+      const died = await Effect.runPromiseExit(
+        log.withLease('worker', () => Effect.die(defect))
+      );
+
+      expect(Exit.isFailure(died) ? Cause.squash(died.cause) : undefined).toBe(
+        defect
+      );
+      expect(nackSpy).toHaveBeenCalledTimes(2);
+
+      const redelivered = await Effect.runPromise(log.lease('worker'));
+
+      expect(Option.getOrUndefined(redelivered)).toMatchObject({
+        firstOffset: 0,
+        attempt: 3,
+      });
+    });
+
+    it('nacks and stays interrupted when use is interrupted', async () => {
+      const log = await makeLog({ leases: {} });
+      const nackSpy = vi.spyOn(log.raw, 'nack');
+      const started = Deferred.makeUnsafe<void>();
+
+      await append(log, ['a']);
+
+      const exit = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(
+            log.withLease('worker', () =>
+              Deferred.succeed(started, undefined).pipe(
+                Effect.andThen(Effect.never)
+              )
+            )
+          );
+
+          yield* Deferred.await(started);
+          yield* Fiber.interrupt(fiber);
+
+          return yield* Fiber.await(fiber);
+        })
+      );
+
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(
+        true
+      );
+      expect(nackSpy).toHaveBeenCalledTimes(1);
+
+      const redelivered = await Effect.runPromise(log.lease('worker'));
+
+      expect(Option.getOrUndefined(redelivered)).toMatchObject({
+        firstOffset: 0,
+        attempt: 2,
+      });
+    });
+
+    it('nacks and keeps the defect when use throws synchronously', async () => {
+      const log = await makeLog({ leases: {} });
+      const nackSpy = vi.spyOn(log.raw, 'nack');
+
+      await append(log, ['a']);
+
+      const defect = new Error('sync boom');
+
+      const exit = await Effect.runPromiseExit(
+        log.withLease('worker', () => {
+          throw defect;
+        })
+      );
+
+      expect(Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined).toBe(
+        defect
+      );
+      expect(nackSpy).toHaveBeenCalledTimes(1);
+
+      const redelivered = await Effect.runPromise(log.lease('worker'));
+
+      expect(Option.getOrUndefined(redelivered)).toMatchObject({
+        firstOffset: 0,
+        attempt: 2,
+      });
+    });
+
+    it('nacks a lease claimed while the fiber was being interrupted', async () => {
+      const log = await makeLog({ leases: {} });
+      const nackSpy = vi.spyOn(log.raw, 'nack');
+      const rawLease = log.raw.lease.bind(log.raw);
+      const leaseStarted = Deferred.makeUnsafe<void>();
+      const releaseLease = Deferred.makeUnsafe<void>();
+
+      vi.spyOn(log.raw, 'lease').mockImplementationOnce(
+        async (...args: Parameters<typeof log.raw.lease>) => {
+          Effect.runSync(Deferred.succeed(leaseStarted, undefined));
+          await Effect.runPromise(Deferred.await(releaseLease));
+
+          return rawLease(...args);
+        }
+      );
+
+      await append(log, ['a']);
+
+      const use = vi.fn(() => Effect.succeed('ran'));
+
+      const exit = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(log.withLease('worker', use));
+
+          yield* Deferred.await(leaseStarted);
+
+          const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber));
+
+          yield* Effect.yieldNow;
+          yield* Deferred.succeed(releaseLease, undefined);
+          yield* Fiber.join(interrupting);
+
+          return yield* Fiber.await(fiber);
+        })
+      );
+
+      expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(
+        true
+      );
+      expect(use).not.toHaveBeenCalled();
+      expect(nackSpy).toHaveBeenCalledTimes(1);
+
+      const redelivered = await Effect.runPromise(log.lease('worker'));
+
+      expect(Option.getOrUndefined(redelivered)).toMatchObject({
+        firstOffset: 0,
+        attempt: 2,
+      });
+    });
+
+    it('fails with a LogLease reason and does not nack when ack fails', async () => {
+      const log = await makeLog({ leases: {} });
+      const nackSpy = vi.spyOn(log.raw, 'nack');
+
+      await append(log, ['a']);
+
+      const exit = await Effect.runPromiseExit(
+        log.withLease('worker', (lease) =>
+          log.ack('worker', lease.batchId).pipe(Effect.as('done'))
+        )
+      );
+
+      const err = failureOf(exit);
+
+      expect(err).toBeInstanceOf(DurabilityError);
+      expect(err).toMatchObject({
+        method: 'log.ack',
+        reason: { _tag: 'LogLease' },
+      });
+      expect(nackSpy).not.toHaveBeenCalled();
+    });
   });
 });

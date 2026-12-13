@@ -38,6 +38,14 @@ export interface EffectOutboxEntry<Value> {
   ) => Effect.Effect<void, DurabilityError>;
 }
 
+/** Phantom type marker allowing `Outbox.make` to fix `Value` while inferring services. */
+export interface OutboxValue<Value> {
+  readonly _value?: Value;
+}
+
+/** Declares the staged value type for `Outbox.make` without disabling service inference. */
+export const value = <Value>(): OutboxValue<Value> => ({});
+
 /** Configuration for `Outbox.make`. */
 export type OutboxConfig<
   Value,
@@ -49,6 +57,8 @@ export type OutboxConfig<
   Extract<DurabilityOutboxConfig<Value>, { scheduler: unknown }>,
   'scheduler' | 'context' | 'publish' | 'onLifecycleEvent'
 > & {
+  /** Optional phantom value marker created with `Outbox.value<MyValue>()`. */
+  readonly value?: OutboxValue<Value> | undefined;
   /**
    * Publishes a batch of the newest pending versions as an Effect. Succeeding
    * acknowledges every entry not marked with `retry()`; failing retries the
@@ -118,7 +128,7 @@ export const make = <Value, PE = never, PR = never, LE = never, LR = never>(
       yield* Effect.context<CapturedServices>()
     );
 
-    const { publish, onLifecycleEvent, ...rest } = config;
+    const { value: _value, publish, onLifecycleEvent, ...rest } = config;
     const channel = rest.channel ?? 'default';
     const timeoutMs = rest.attemptTimeoutMs ?? 60_000;
 
@@ -167,8 +177,8 @@ export const make = <Value, PE = never, PR = never, LE = never, LR = never>(
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
         tryDurabilityPromise('outbox.alarm', () => raw.alarm(info)),
-      stage: (key, value) =>
-        tryDurabilityPromise('outbox.stage', () => raw.stage(key, value)),
+      stage: (key, staged) =>
+        tryDurabilityPromise('outbox.stage', () => raw.stage(key, staged)),
     };
 
     registerRawHandle(handle, raw);

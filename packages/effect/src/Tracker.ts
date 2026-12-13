@@ -17,7 +17,7 @@ import {
   type TrackerRecord,
   type TrackerRecordPage,
 } from 'durability/experimental';
-import { Effect, Predicate } from 'effect';
+import { Effect, Option, Predicate, Stream } from 'effect';
 import type { Context, Duration, Scope, Tracer } from 'effect';
 import { AttemptRunner, type AttemptRunnerService } from './AttemptRunner.js';
 import type { DurabilityError } from './DurabilityError.js';
@@ -249,13 +249,38 @@ export interface EffectTracker<Sources extends EffectTrackerSources> {
     TrackerRecordPage<RawTrackerSources<Sources>, Key>,
     DurabilityError
   >;
+  /** Streams Effect handles across every page, following each page's cursor. */
+  readonly stream: <
+    Key extends Extract<keyof RawTrackerSources<Sources>, string> = Extract<
+      keyof RawTrackerSources<Sources>,
+      string
+    >,
+  >(
+    query?: Omit<TrackerQuery<RawTrackerSources<Sources>, Key>, 'cursor'>
+  ) => Stream.Stream<
+    EffectTrackerHandle<TrackerHandle<RawTrackerSources<Sources>, Key>>,
+    DurabilityError
+  >;
+  /** Streams plain records across every page, following each page's cursor. */
+  readonly streamRecords: <
+    Key extends Extract<keyof RawTrackerSources<Sources>, string> = Extract<
+      keyof RawTrackerSources<Sources>,
+      string
+    >,
+  >(
+    query?: Omit<TrackerQuery<RawTrackerSources<Sources>, Key>, 'cursor'>
+  ) => Stream.Stream<
+    TrackerRecord<RawTrackerSources<Sources>, Key>,
+    DurabilityError
+  >;
   /** Reacquires one Effect handle by source key and record ID. */
   readonly get: <Key extends Extract<keyof RawTrackerSources<Sources>, string>>(
     source: Key,
     id: string
   ) => Effect.Effect<
-    | EffectTrackerHandle<TrackerHandle<RawTrackerSources<Sources>, Key>>
-    | undefined,
+    Option.Option<
+      EffectTrackerHandle<TrackerHandle<RawTrackerSources<Sources>, Key>>
+    >,
     DurabilityError
   >;
 }
@@ -417,24 +442,48 @@ export const make = <const Sources extends EffectTrackerSources>(
       sources: rawSources,
     });
 
+    const list: EffectTracker<Sources>['list'] = (query) =>
+      tryDurabilityPromise('tracker.list', () => raw.list(query)).pipe(
+        Effect.map((page) => {
+          const items = page.items.map((item) => wrapHandle(item));
+
+          return page.cursor === undefined
+            ? { items }
+            : { items, cursor: page.cursor };
+        })
+      );
+
+    const records: EffectTracker<Sources>['records'] = (query) =>
+      tryDurabilityPromise('tracker.records', () => raw.records(query));
+
     const handle: EffectTracker<Sources> = {
       raw,
-      list: (query) =>
-        tryDurabilityPromise('tracker.list', () => raw.list(query)).pipe(
-          Effect.map((page) => {
-            const items = page.items.map((item) => wrapHandle(item));
-
-            return page.cursor === undefined
-              ? { items }
-              : { items, cursor: page.cursor };
-          })
+      list,
+      records,
+      stream: (query) =>
+        Stream.paginate(undefined, (cursor: string | undefined) =>
+          list(cursor === undefined ? query : { ...query, cursor }).pipe(
+            Effect.map(
+              (page) =>
+                [page.items, Option.fromUndefinedOr(page.cursor)] as const
+            )
+          )
         ),
-      records: (query) =>
-        tryDurabilityPromise('tracker.records', () => raw.records(query)),
+      streamRecords: (query) =>
+        Stream.paginate(undefined, (cursor: string | undefined) =>
+          records(cursor === undefined ? query : { ...query, cursor }).pipe(
+            Effect.map(
+              (page) =>
+                [page.records, Option.fromUndefinedOr(page.cursor)] as const
+            )
+          )
+        ),
       get: (sourceKey, id) =>
         tryDurabilityPromise('tracker.get', () => raw.get(sourceKey, id)).pipe(
           Effect.map((found) =>
-            found === undefined ? undefined : wrapHandle(found)
+            Option.map(Option.fromUndefinedOr(found), (item) =>
+              wrapHandle(item)
+            )
           )
         ),
     };

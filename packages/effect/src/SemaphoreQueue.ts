@@ -6,10 +6,15 @@ import {
   type SemaphoreHolder,
   type SemaphoreInput,
   type SemaphoreItemStatus,
+  SemaphoreProtocolError,
 } from 'durability/experimental/semaphore';
-import { Effect } from 'effect';
+import { Effect, Option } from 'effect';
 import { AttemptRunner } from './AttemptRunner.js';
-import type { DurabilityError } from './DurabilityError.js';
+import {
+  SemaphoreProtocolReason,
+  type DurabilityError,
+  type DurabilityErrorClassifier,
+} from './DurabilityError.js';
 import { Scheduler } from './Scheduler.js';
 import type { EffectSemaphoreClient } from './Semaphore.js';
 import {
@@ -40,6 +45,19 @@ export type SemaphoreQueueUsage = Awaited<
   ReturnType<DurabilitySemaphoreQueue<unknown>['usage']>
 >;
 
+/** Phantom type marker allowing `SemaphoreQueue.make` to fix `Body` while inferring services. */
+export interface SemaphoreQueueBody<Body> {
+  readonly _body?: Body;
+}
+
+/** Declares the item body type for `SemaphoreQueue.make` without disabling service inference. */
+export const body = <Body>(): SemaphoreQueueBody<Body> => ({});
+
+const classifySemaphoreCause: DurabilityErrorClassifier = (cause) =>
+  cause instanceof SemaphoreProtocolError
+    ? new SemaphoreProtocolReason({ detail: cause.message })
+    : undefined;
+
 /** Configuration for `SemaphoreQueue.make`. */
 export type SemaphoreQueueConfig<
   Body,
@@ -53,6 +71,8 @@ export type SemaphoreQueueConfig<
   Extract<DurabilitySemaphoreQueueConfig<Body>, { scheduler: unknown }>,
   'scheduler' | 'context' | 'server' | 'admit' | 'finished' | 'onLifecycleEvent'
 > & {
+  /** Optional phantom body marker created with `SemaphoreQueue.body<MyBody>()`. */
+  readonly body?: SemaphoreQueueBody<Body> | undefined;
   /** Holder client from `Semaphore.client()`, `Semaphore.fromStub()`, or a raw `SemaphoreHolder`. */
   readonly server: SemaphoreHolder | EffectSemaphoreClient;
   /**
@@ -93,10 +113,10 @@ export interface EffectSemaphoreQueue<Body = unknown> {
   readonly release: (id: string) => Effect.Effect<boolean, DurabilityError>;
   /** Cancels a queued or claiming item. */
   readonly cancel: (id: string) => Effect.Effect<boolean, DurabilityError>;
-  /** Reads the current status of one item, or `undefined` if unknown/released. */
+  /** Reads the current status of one item; `None` if unknown or released. */
   readonly status: (
     id: string
-  ) => Effect.Effect<SemaphoreItemStatus | undefined, DurabilityError>;
+  ) => Effect.Effect<Option.Option<SemaphoreItemStatus>, DurabilityError>;
   /** Counts items in each queue status. */
   readonly usage: Effect.Effect<SemaphoreQueueUsage, DurabilityError>;
 }
@@ -130,7 +150,15 @@ export const make = <
       yield* Effect.context<CapturedServices>()
     );
 
-    const { server, admit, finished, onLifecycleEvent, ...rest } = config;
+    const {
+      body: _body,
+      server,
+      admit,
+      finished,
+      onLifecycleEvent,
+      ...rest
+    } = config;
+
     const timeoutMs = rest.attemptTimeoutMs ?? 60_000;
 
     // SAFETY: `unwrapRawHandle` checks the private WeakMap first and falls back
@@ -193,18 +221,40 @@ export const make = <
     const handle: EffectSemaphoreQueue<Body> = {
       raw,
       alarm: (info?: AlarmInvocationInfo) =>
-        tryDurabilityPromise('semaphoreQueue.alarm', () => raw.alarm(info)),
+        tryDurabilityPromise(
+          'semaphoreQueue.alarm',
+          () => raw.alarm(info),
+          classifySemaphoreCause
+        ),
       enqueue: (items) =>
-        tryDurabilityPromise('semaphoreQueue.enqueue', () =>
-          raw.enqueue(items)
+        tryDurabilityPromise(
+          'semaphoreQueue.enqueue',
+          () => raw.enqueue(items),
+          classifySemaphoreCause
         ),
       release: (id) =>
-        tryDurabilityPromise('semaphoreQueue.release', () => raw.release(id)),
+        tryDurabilityPromise(
+          'semaphoreQueue.release',
+          () => raw.release(id),
+          classifySemaphoreCause
+        ),
       cancel: (id) =>
-        tryDurabilityPromise('semaphoreQueue.cancel', () => raw.cancel(id)),
+        tryDurabilityPromise(
+          'semaphoreQueue.cancel',
+          () => raw.cancel(id),
+          classifySemaphoreCause
+        ),
       status: (id) =>
-        tryDurabilityPromise('semaphoreQueue.status', () => raw.status(id)),
-      usage: tryDurabilityPromise('semaphoreQueue.usage', () => raw.usage()),
+        tryDurabilityPromise(
+          'semaphoreQueue.status',
+          () => raw.status(id),
+          classifySemaphoreCause
+        ).pipe(Effect.map(Option.fromUndefinedOr)),
+      usage: tryDurabilityPromise(
+        'semaphoreQueue.usage',
+        () => raw.usage(),
+        classifySemaphoreCause
+      ),
     };
 
     registerRawHandle(handle, raw);

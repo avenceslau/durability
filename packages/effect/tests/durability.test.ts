@@ -1,6 +1,6 @@
 import { runInDurableObject, SELF } from 'cloudflare:test';
 import { env } from 'cloudflare:workers';
-import { DurabilitySocketClient } from 'durability/client';
+import { DurabilitySocketClient, SocketRemoteError } from 'durability/client';
 import { describe, expect, it } from 'vitest';
 import type { EffectSocketTestObject } from './worker.js';
 
@@ -245,6 +245,17 @@ describe('Operations in workerd', () => {
     });
   });
 
+  it('narrows DuplicateCall and DuplicatePayload reasons with Effect.catchReason', async () => {
+    const stub = effectStub();
+
+    expect(await stub.duplicateReasons('dup-1')).toEqual({
+      call: 'Durable call "dup-1" already belongs to operation "double", not "flaky"',
+      payload:
+        'Durable call "dup-1" for operation "double" was registered with a different payload',
+      isRetryable: false,
+    });
+  });
+
   it('purges completed records using DateTime.Utc timestamps', async () => {
     const stub = effectStub();
 
@@ -327,7 +338,7 @@ describe('Alarms in workerd', () => {
 });
 
 describe('Socket in workerd', () => {
-  it('connects with durability/client, decodes Effect Schema inputs, captures metadata, and broadcasts events', async () => {
+  it('connects with durability/client, decodes direct Effect Schema and Standard Schema inputs, captures metadata, and broadcasts events', async () => {
     const objectId = crypto.randomUUID();
 
     const client = new DurabilitySocketClient<EffectSocketTestObject['socket']>(
@@ -353,6 +364,17 @@ describe('Socket in workerd', () => {
     expect(await conn.rpc.echo({ text: 'hello' })).toBe('srv:alice:hello');
     expect(await conn.rpc.doubleFromString('21')).toBe(42);
     expect(await conn.rpc.usesThis()).toBe(true);
+    expect(await conn.rpc.findTodo({ id: 'known' })).toEqual({
+      id: 'known',
+      title: 'Write tests',
+    });
+
+    const missing = conn.rpc.findTodo({ id: 'missing' });
+    await expect(missing).rejects.toBeInstanceOf(SocketRemoteError);
+    await expect(missing).rejects.toMatchObject({
+      name: 'TodoNotFound',
+      message: 'Todo missing not found',
+    });
 
     const stub = env.EFFECT_SOCKET_TEST.get(
       env.EFFECT_SOCKET_TEST.idFromName(objectId)

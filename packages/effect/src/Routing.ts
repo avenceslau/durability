@@ -28,11 +28,34 @@ export type {
   Sharding,
 };
 
+declare const routingValue: unique symbol;
+
+/** `with`'s transform checks do not read `Input`, `Value`, or `Context`; `RoutingValue` only marks `push`'s result. */
+type RoutingValue = typeof routingValue;
+
+type RoutingStub = TransformStub<RoutingSession<never, RoutingValue>>;
+
+declare const routingStubWith: RoutingStub['with'];
+
+type RoutingStubWithArgs<TTransform> = Parameters<
+  typeof routingStubWith<TTransform>
+>;
+
+type RoutingStubWithOptions<TTransform> =
+  RoutingStubWithArgs<TTransform> extends [unknown, ...infer Options]
+    ? Options
+    : never;
+
+type RequireRoutingResult<TTransform> =
+  ReturnType<typeof routingStubWith<TTransform>> extends RoutingStub
+    ? unknown
+    : { readonly routingClientTransformMustKeepResultTypes: never };
+
 /** Effect facade over a `DurabilityRouting` client session. */
 export interface EffectRoutingClient<Input, Value, Context = unknown> {
   /**
-   * Underlying `TransformStub<RoutingSession>` for attaching caller transforms
-   * via `raw.with(...)` or direct Promise interop.
+   * Underlying `TransformStub<RoutingSession>` for transforms that change the
+   * result type or direct Promise interop.
    */
   readonly raw: TransformStub<RoutingSession<Input, Value, Context>>;
   /**
@@ -44,12 +67,19 @@ export interface EffectRoutingClient<Input, Value, Context = unknown> {
     input: Input,
     context?: Context
   ) => Effect.Effect<EnqueueResult<Value>, DurabilityError>;
+  /**
+   * Returns a new client with a caller transform from `@durability/transforms`
+   * appended, for example `client.with(timeout, 5_000)`.
+   */
+  readonly with: <TTransform>(
+    transform: TTransform &
+      RoutingStubWithArgs<TTransform>[0] &
+      RequireRoutingResult<TTransform>,
+    ...options: RoutingStubWithOptions<TTransform>
+  ) => EffectRoutingClient<Input, Value, Context>;
 }
 
-/**
- * Wraps an existing `TransformStub<RoutingSession>` (for example after
- * attaching caller transforms with `client.raw.with(...)`) as an Effect client.
- */
+/** Wraps an existing `TransformStub<RoutingSession>` as an Effect client. */
 export const fromStub = <Input, Value, Context = unknown>(
   raw: TransformStub<RoutingSession<Input, Value, Context>>
 ): EffectRoutingClient<Input, Value, Context> => {
@@ -57,6 +87,16 @@ export const fromStub = <Input, Value, Context = unknown>(
     raw,
     push: (input, context) =>
       tryDurabilityPromise('routing.push', () => raw.push(input, context)),
+    with: (transform, ...options) => {
+      // SAFETY: `EffectRoutingClient.with` accepts exactly `raw.with`'s
+      // arguments for `TTransform`, and `RequireRoutingResult` admits only
+      // transforms whose stub keeps `RoutingSession`'s result types.
+      const withTransform = raw.with as (
+        ...args: readonly unknown[]
+      ) => TransformStub<RoutingSession<Input, Value, Context>>;
+
+      return fromStub(withTransform(transform, ...options));
+    },
   };
 
   registerRawHandle(handle, raw);
