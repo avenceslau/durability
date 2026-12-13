@@ -80,6 +80,7 @@ const nimbusConfig = defineNimbusConfig({
           'reference/transforms',
           'reference/lint',
           'reference/tanstack-db',
+          'reference/effect',
         ],
       },
     ],
