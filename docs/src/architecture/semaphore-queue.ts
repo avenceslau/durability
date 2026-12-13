@@ -27,7 +27,7 @@ const routing = sourceExcerpt(
   'routing',
   'Route jobs to shards',
   'const shardFor = (accountId: string, width = 4): string => {',
-  '    return Response.json(results, { status: 202 });'
+  '  return c.json(results, 202);'
 );
 
 const finishedOption = sourceExcerpt(
@@ -409,7 +409,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             routing,
             'const shard = shardFor(job.accountId);',
-            'env.JOB_SHARDS.getByName(shard).submit(shardJobs)'
+            'c.env.JOB_SHARDS.getByName(shard).submit(shardJobs)'
           ),
           durable: 'Nothing is written until the transaction commits.',
           volatile: 'The RPC call is waiting on enqueue().',

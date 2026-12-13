@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { Durability, type DurableCall } from 'durability';
+import { Hono } from 'hono';
 
 type Env = {
   JOBS: DurableObjectNamespace<Jobs>;
@@ -36,55 +37,54 @@ const isCountWords = (body: unknown): body is CountWords =>
   'text' in body &&
   typeof body.text === 'string';
 
-export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
-    const match = /^\/jobs\/([^/]+)$/u.exec(new URL(request.url).pathname);
+const app = new Hono<{ Bindings: Env }>();
 
-    if (!match) {
-      return new Response('Use POST or GET /jobs/:id', { status: 404 });
+app.post('/jobs/:id', async (c) => {
+  let body: unknown;
+
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.text('Expected JSON', 400);
+  }
+
+  if (!isCountWords(body)) {
+    return c.text('Expected { "text": string }', 400);
+  }
+
+  const id = c.req.param('id');
+  // One object keeps the demo simple; choose object names for your workload.
+  const jobs = c.env.JOBS.getByName('demo');
+
+  try {
+    await jobs.submit(id, body.text);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.name === 'DuplicateDurableCallError' ||
+        error.name === 'DuplicateDurablePayloadError')
+    ) {
+      return c.json({ error: error.message }, 409);
     }
 
-    const id = match[1]!;
-    // One object keeps the demo simple; choose object names for your workload.
-    const jobs = env.JOBS.getByName('demo');
+    throw error;
+  }
 
-    if (request.method === 'POST') {
-      let body: unknown;
+  return c.json({ id }, 202);
+});
 
-      try {
-        body = await request.json();
-      } catch {
-        return new Response('Expected JSON', { status: 400 });
-      }
+app.get('/jobs/:id', async (c) => {
+  const id = c.req.param('id');
+  // One object keeps the demo simple; choose object names for your workload.
+  const jobs = c.env.JOBS.getByName('demo');
 
-      if (!isCountWords(body)) {
-        return new Response('Expected { "text": string }', { status: 400 });
-      }
+  return c.json(await jobs.result(id));
+});
 
-      try {
-        await jobs.submit(id, body.text);
-      } catch (error) {
-        if (
-          error instanceof Error &&
-          (error.name === 'DuplicateDurableCallError' ||
-            error.name === 'DuplicateDurablePayloadError')
-        ) {
-          return Response.json({ error: error.message }, { status: 409 });
-        }
+app.all('/jobs/:id', (c) =>
+  c.text('Method not allowed', 405, { Allow: 'GET, POST' })
+);
 
-        throw error;
-      }
+app.notFound((c) => c.text('Use POST or GET /jobs/:id', 404));
 
-      return Response.json({ id }, { status: 202 });
-    }
-
-    if (request.method === 'GET') {
-      return Response.json(await jobs.result(id));
-    }
-
-    return new Response('Method not allowed', {
-      status: 405,
-      headers: { Allow: 'GET, POST' },
-    });
-  },
-} satisfies ExportedHandler<Env>;
+export default app;

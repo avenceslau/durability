@@ -17,6 +17,7 @@ import {
   retry,
   timeout,
 } from '@durability/transforms';
+import { Hono } from 'hono';
 
 type Env = {
   COUNTERS: DurableObjectNamespace<Counter>;
@@ -72,24 +73,25 @@ applyTransforms(Counter, {
   all: [registerTransform(observability, 'counter_rpc')],
 });
 
-export default {
-  async fetch(request, env): Promise<Response> {
-    const requestId =
-      request.headers.get('x-request-id') ?? crypto.randomUUID();
+const app = new Hono<{ Bindings: Env }>();
 
-    // The Vite plugin (`doTransforms`) wraps configured binding stubs
-    // automatically and generates the matching types; `createTransformStub`
-    // is the explicit equivalent when building without it.
-    const counter = createTransformStub(env.COUNTERS.getByName('global'));
+app.all('*', async (c) => {
+  const requestId = c.req.header('x-request-id') ?? crypto.randomUUID();
 
-    // Transforms chain in order: attach context-producing transforms first,
-    // then generic ones. Here the timeout bounds the retries as a whole.
-    const value = await counter
-      .with(observability, requestId)
-      .with(timeout, 5_000)
-      .with(retry, { retries: 2 })
-      .increment(1);
+  // The Vite plugin (`doTransforms`) wraps configured binding stubs
+  // automatically and generates the matching types; `createTransformStub`
+  // is the explicit equivalent when building without it.
+  const counter = createTransformStub(c.env.COUNTERS.getByName('global'));
 
-    return Response.json({ requestId, value });
-  },
-} satisfies ExportedHandler<Env>;
+  // Transforms chain in order: attach context-producing transforms first,
+  // then generic ones. Here the timeout bounds the retries as a whole.
+  const value = await counter
+    .with(observability, requestId)
+    .with(timeout, 5_000)
+    .with(retry, { retries: 2 })
+    .increment(1);
+
+  return c.json({ requestId, value });
+});
+
+export default app;

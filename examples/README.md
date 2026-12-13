@@ -1,6 +1,6 @@
 # Examples
 
-Source recipes for the durability primitives, typechecked and linted by `pnpm check` against current workspace source.
+Source recipes for the durability primitives, using Hono for Worker HTTP routing and typechecked and linted by `pnpm check` against current workspace source.
 
 For a self-contained Worker with no external services, start with [`getting-started`](./getting-started) and follow the [quickstart guide](../docs/src/content/docs/getting-started.md).
 

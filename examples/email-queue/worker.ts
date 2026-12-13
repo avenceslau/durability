@@ -13,6 +13,7 @@ import {
   type RoutingAddress,
   type RoutingSession,
 } from 'durability/routing';
+import { Hono } from 'hono';
 
 type Env = {
   DEAD_LETTERS: R2Bucket;
@@ -207,20 +208,20 @@ export async function redrive(env: Env, after: number): Promise<number> {
   return accepted;
 }
 
-export default {
-  async fetch(request): Promise<Response> {
-    if (request.method !== 'POST') {
-      return new Response('POST an email array', { status: 405 });
-    }
+const app = new Hono<{ Bindings: Env }>();
 
-    // Demo input only: authenticate and validate untrusted payloads in an application.
-    const messages = (await request.json<Email[]>()).map((body) => ({ body }));
+app.post('*', async (c) => {
+  // Demo input only: authenticate and validate untrusted payloads in an application.
+  const messages = (await c.req.json<Email[]>()).map((body) => ({ body }));
 
-    const result = await routing
-      .with(lane, 'vip')
-      .with(timeout, 5_000)
-      .push({ messages });
+  const result = await routing
+    .with(lane, 'vip')
+    .with(timeout, 5_000)
+    .push({ messages });
 
-    return Response.json(result, { status: result.success ? 202 : 409 });
-  },
-} satisfies ExportedHandler<Env>;
+  return c.json(result, result.success ? 202 : 409);
+});
+
+app.all('*', (c) => c.text('POST an email array', 405));
+
+export default app;

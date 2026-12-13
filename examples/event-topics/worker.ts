@@ -9,6 +9,7 @@ import {
   type LogRecord,
 } from 'durability';
 import { DurabilityRouting } from 'durability/routing';
+import { Hono } from 'hono';
 
 type Env = {
   COLD: R2Bucket;
@@ -197,82 +198,84 @@ const topics = DurabilityRouting.client({
   },
 });
 
-export default {
-  async fetch(request, env): Promise<Response> {
-    const url = new URL(request.url);
-    const topic = url.searchParams.get('topic') ?? 'events';
+const app = new Hono<{ Bindings: Env }>();
 
-    // Demo input only: authenticate and validate untrusted payloads.
-    if (request.method === 'POST') {
-      const events = await request.json<
-        Array<{ partitionKey: string; payload: string; key?: string }>
-      >();
+app.post('*', async (c) => {
+  const topic = c.req.query('topic') ?? 'events';
 
-      // A batch must share a partition, so group by key before pushing.
-      const byPartition = new Map<string, LogAppendInput<Event>[]>();
+  // Demo input only: authenticate and validate untrusted payloads.
+  const events = await c.req.json<
+    Array<{ partitionKey: string; payload: string; key?: string }>
+  >();
 
-      for (const event of events) {
-        const shard = `${topic}:${partitionFor(event.partitionKey)}`;
+  // A batch must share a partition, so group by key before pushing.
+  const byPartition = new Map<string, LogAppendInput<Event>[]>();
 
-        const body: Event = {
-          topic,
-          partitionKey: event.partitionKey,
-          payload: event.payload,
-        };
+  for (const event of events) {
+    const shard = `${topic}:${partitionFor(event.partitionKey)}`;
 
-        byPartition.set(shard, [
-          ...(byPartition.get(shard) ?? []),
-          event.key === undefined
-            ? { body }
-            : { deduplicationKey: event.key, body },
-        ]);
+    const body: Event = {
+      topic,
+      partitionKey: event.partitionKey,
+      payload: event.payload,
+    };
+
+    byPartition.set(shard, [
+      ...(byPartition.get(shard) ?? []),
+      event.key === undefined
+        ? { body }
+        : { deduplicationKey: event.key, body },
+    ]);
+  }
+
+  const accepted = await Promise.all(
+    [...byPartition.values()].map((group) =>
+      topics.with(timeout, 5_000).push({ events: group })
+    )
+  );
+
+  // A rejected push is definite; a thrown one is uncertain and may retry.
+  return c.json(
+    accepted,
+    accepted.every((result) => result.success) ? 202 : 409
+  );
+});
+
+app.get('*', async (c) => {
+  const topic = c.req.query('topic') ?? 'events';
+
+  // Each partition is polled independently: a slow group never blocks others.
+  const group = c.req.query('group') ?? 'default';
+
+  const partitions = [...Array(partitionCount).keys()].map((index) =>
+    c.env.PARTITIONS.getByName(`${topic}:${index}`)
+  );
+
+  const pages = await Promise.all(
+    partitions.map(async (stub) => {
+      const page = await stub.consume(group, 100);
+
+      if (page.records.length === 0) {
+        return { nextOffset: page.nextOffset, lag: page.lag, handled: 0 };
       }
 
-      const accepted = await Promise.all(
-        [...byPartition.values()].map((group) =>
-          topics.with(timeout, 5_000).push({ events: group })
-        )
-      );
+      // Commit only once the work succeeded. Committing first would make
+      // this at-most-once, silently skipping a page on a crash. Throwing
+      // instead re-reads it, so processing must tolerate duplicates.
+      await handle(page.records);
+      await stub.commit(group, page.nextOffset);
 
-      // A rejected push is definite; a thrown one is uncertain and may retry.
-      return Response.json(accepted, {
-        status: accepted.every((result) => result.success) ? 202 : 409,
-      });
-    }
+      return {
+        nextOffset: page.nextOffset,
+        lag: page.lag,
+        handled: page.records.length,
+      };
+    })
+  );
 
-    if (request.method !== 'GET') {
-      return new Response('POST events or GET ?group=', { status: 405 });
-    }
+  return c.json(pages);
+});
 
-    // Each partition is polled independently: a slow group never blocks others.
-    const group = url.searchParams.get('group') ?? 'default';
+app.all('*', (c) => c.text('POST events or GET ?group=', 405));
 
-    const partitions = [...Array(partitionCount).keys()].map((index) =>
-      env.PARTITIONS.getByName(`${topic}:${index}`)
-    );
-
-    const pages = await Promise.all(
-      partitions.map(async (stub) => {
-        const page = await stub.consume(group, 100);
-
-        if (page.records.length === 0) {
-          return { nextOffset: page.nextOffset, lag: page.lag, handled: 0 };
-        }
-
-        // Commit only once the work succeeded. Committing first would make
-        // this at-most-once, silently skipping a page on a crash. Throwing
-        // instead re-reads it, so processing must tolerate duplicates.
-        await handle(page.records);
-        await stub.commit(group, page.nextOffset);
-
-        return {
-          nextOffset: page.nextOffset,
-          lag: page.lag,
-          handled: page.records.length,
-        };
-      })
-    );
-
-    return Response.json(pages);
-  },
-} satisfies ExportedHandler<Env>;
+export default app;

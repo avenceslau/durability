@@ -13,6 +13,7 @@ import {
   type DurabilityLifecycleEvent,
 } from 'durability';
 import { DurabilitySocket, event, type SocketCall } from 'durability/socket';
+import { Hono } from 'hono';
 import * as v from 'valibot';
 
 type Env = { TODO_LISTS: DurableObjectNamespace<TodoList> };
@@ -129,26 +130,27 @@ export class TodoList extends DurableObject<Env> {
   }
 }
 
-export default {
-  async fetch(request: Request, env: Env) {
-    const match = /^\/lists\/([^/]+)\/ws$/.exec(new URL(request.url).pathname);
+const app = new Hono<{ Bindings: Env }>();
 
-    if (!match?.[1]) {
-      return new Response('Not found', { status: 404 });
-    }
+app.get('/lists/:listId/ws', async (c) => {
+  const userId = await authenticate(c.req.raw);
 
-    const userId = await authenticate(request);
+  if (!userId) {
+    return c.text('Unauthorized', 401);
+  }
 
-    if (!userId) {
-      return new Response('Unauthorized', { status: 401 });
-    }
+  const upgrade = new Request(c.req.raw, {
+    headers: {
+      ...Object.fromEntries(c.req.raw.headers),
+      'x-user-id': userId,
+    },
+  });
 
-    const upgrade = new Request(request, {
-      headers: { ...Object.fromEntries(request.headers), 'x-user-id': userId },
-    });
+  return c.env.TODO_LISTS.getByName(c.req.param('listId')).fetch(upgrade);
+});
 
-    return env.TODO_LISTS.getByName(match[1]).fetch(upgrade);
-  },
-};
+app.notFound((c) => c.text('Not found', 404));
+
+export default app;
 
 declare function authenticate(request: Request): Promise<string | undefined>;

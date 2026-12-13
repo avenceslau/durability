@@ -35,8 +35,8 @@ const fetchHandler = sourceExcerpt(
   exampleFile,
   'fetch',
   'Route a batch to one shard',
-  '  async fetch(request): Promise<Response> {',
-  '    return Response.json(result, { status: result.success ? 202 : 409 });'
+  "app.post('*', async (c) => {",
+  '  return c.json(result, result.success ? 202 : 409);'
 );
 
 const construct = sourceExcerpt(
