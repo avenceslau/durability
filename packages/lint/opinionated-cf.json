@@ -3,6 +3,7 @@
   "rules": {
     "durability/no-zero-retries": "error",
     "durability/one-durable-object-per-worker": "error",
+    "durability/require-hono": "error",
     "durability/service-worker-layout": "error",
     "durability/workflow-await-promises": "error"
   }

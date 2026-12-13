@@ -36,6 +36,7 @@ Add the JavaScript plugin and enable the rules in `.oxlintrc.json`:
 The `opinionated-cf` category groups optional rules for Cloudflare Workers, Durable Objects, and Workflows architecture preferences. These rules reflect team conventions rather than platform requirements, so they are opt-in and leave existing defaults unchanged:
 
 - [`one-durable-object-per-worker`](#one-durable-object-per-worker) (`error`)
+- [`require-hono`](#require-hono) (`error`)
 - [`workflow-await-promises`](#workflow-await-promises) (`error`)
 - [`no-zero-retries`](#no-zero-retries) (`error`)
 - [`service-worker-layout`](#service-worker-layout) (`error`)
@@ -383,6 +384,84 @@ await step.do(
 ```
 
 Local `const` config objects and object spreads are followed so `{ retries: { ...base, limit: 0 } }` is also caught. Non-retry step APIs (`step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) and unrelated `.do()` methods are ignored.
+
+## `require-hono`
+
+_Category: `opinionated-cf` (opt-in)_
+
+Requires Cloudflare Worker HTTP entrypoints to route inbound `fetch` requests through [Hono](https://hono.dev/) instead of hand-written `fetch` handlers.
+
+Raw Worker `fetch` handlers on a default export object or a `WorkerEntrypoint` subclass are rejected:
+
+```ts
+export default {
+  async fetch(request: Request, env: Env) {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/health') {
+      return new Response('ok');
+    }
+
+    return new Response('Not found', { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+```ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+
+export default class ApiWorker extends WorkerEntrypoint<Env> {
+  override fetch(request: Request) {
+    return new Response('ok'); // rejected
+  }
+}
+```
+
+Export a Hono app directly, bind `fetch` to `app.fetch`, or delegate inbound requests directly to `app.fetch` in mixed Workers and `WorkerEntrypoint` classes:
+
+```ts
+import { Hono } from 'hono';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.get('/health', (c) => c.text('ok'));
+
+export default app;
+```
+
+```ts
+import { Hono } from 'hono';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.get('/health', (c) => c.text('ok'));
+
+export default {
+  fetch: app.fetch,
+  async scheduled(controller: ScheduledController, env: Env) {
+    // non-HTTP handler
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+```ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { Hono } from 'hono';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.get('/health', (c) => c.text('ok'));
+
+export default class ApiWorker extends WorkerEntrypoint<Env> {
+  override fetch(request: Request) {
+    return app.fetch(request, this.env, this.ctx);
+  }
+}
+```
+
+The rule checks for an actual `Hono` instance constructed from `hono` or `hono/*` (including fluent method chains, local subclasses, local factories, and relative-module exports), not merely an unused import or an arbitrary object with a `fetch` method. Durable Object `fetch()` methods, outbound `fetch()` calls, RPC-only `WorkerEntrypoint` classes, non-HTTP handlers (`queue`, `scheduled`, `tail`, `email`), and non-entrypoint helper or test files are ignored.
+
+**Analysis limits:** When a nearby `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml` declares `main`, only that entrypoint file is checked. Without a Wrangler `main`, test files (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/`, `__mocks__/`) are skipped, while a non-test file with an `export default { fetch(...) {} }` object is treated as a Worker entrypoint. Hono apps constructed inside external packages or re-exported verbatim through `export { default } from '...'` cannot be verified without cross-package type information, and reassigned variables are conservatively rejected.
 
 ## `service-worker-layout`
 
