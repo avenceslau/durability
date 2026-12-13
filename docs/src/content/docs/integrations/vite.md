@@ -15,7 +15,7 @@ Use `doTransforms` when a Worker built with Vite calls Durable Objects or other 
 
 Choose it when:
 
-- You want `.with(timeout, …)`, `.with(retry, …)`, or your own caller transforms on `env` bindings, typed from Wrangler's inferred binding types.
+- You want `.with(timeout, …)`, `.with(retry, …)`, or your own [caller transforms](/transforms/) on `env` bindings, typed from Wrangler's inferred binding types.
 - You create routing or semaphore clients with `target: SomeDurableObject` and want the export name injected and checked against Wrangler.
 - You want broken Durable Object stubs replaced automatically after a failed call (`restoreBrokenStubs`) or generated Workers cache entrypoints (`cacheEntrypoints`).
 

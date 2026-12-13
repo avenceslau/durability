@@ -22,6 +22,11 @@ source file for every primitive.
   (TanStack DB, the Vite plugin) in the same When / Example / Why shape, linking to the
   generated reference for the full API. Keep examples aligned with the package READMEs
   and `examples/`.
+- `src/content/docs/{transforms,storage,lint}.md`: user guides for RPC transforms,
+  storage and migrations, and lint rules, each a top-level sidebar section with its
+  guide and links to the generated or authored reference pages. Same When / Example / Why
+  shape; link to the reference for full API detail instead of copying it. Integrations stay
+  limited to TanStack DB and the Vite plugin.
 - `src/content/docs/compositions/*.mdx`: end-to-end systems with code-linked
   walkthroughs. Failure sequences are walkthrough scenarios.
 - Every diagram is an interactive walkthrough. Do not add Mermaid or static images of

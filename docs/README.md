@@ -84,6 +84,7 @@ The `shirei.dev` zone must be active in the deploying Cloudflare account, with p
 
 - Guides live in [`src/content/docs/`](./src/content/docs/).
 - Every primitive has a separate authored guide in [`src/content/docs/primitives/`](./src/content/docs/primitives/) (leading with when to use it, an example, why it exists, and public API details) and a paired implementation deep dive with its interactive architecture walkthrough in [`src/content/docs/internals/`](./src/content/docs/internals/). Keep both aligned with API and source changes.
+- Guides for RPC transforms, storage and migrations, and lint rules live in [`src/content/docs/transforms.md`](./src/content/docs/transforms.md), [`storage.md`](./src/content/docs/storage.md), and [`lint.md`](./src/content/docs/lint.md). Each has its own sidebar section linking to its reference page.
 - Integration guides for TanStack DB and the Vite plugin live in [`src/content/docs/integrations/`](./src/content/docs/integrations/); they link to the generated companion references for the full API.
 - End-to-end guides live in [`src/content/docs/compositions/`](./src/content/docs/compositions/) with interactive code-linked walkthroughs authored as MDX.
 - Navigation and metadata live in [`astro.config.ts`](./astro.config.ts). Nimbus's layouts and UI are source-owned under `src/layouts/` and `src/components/`; `nimbus.json` records their scaffold provenance.

@@ -73,6 +73,28 @@ const nimbusConfig = defineNimbusConfig({
         ],
       },
       {
+        label: 'RPC transforms',
+        items: [
+          { label: 'Caller and callee transforms', link: '/transforms/' },
+          { label: 'API reference', link: '/reference/transforms/' },
+        ],
+      },
+      {
+        label: 'Storage & migrations',
+        items: [
+          { label: 'Reversible migrations', link: '/storage/' },
+          { label: 'Migrations reference', link: '/reference/migrations/' },
+          { label: 'Storage types reference', link: '/reference/storage/' },
+        ],
+      },
+      {
+        label: 'Lint rules',
+        items: [
+          { label: 'Set up Oxlint', link: '/lint/' },
+          { label: 'Rule reference', link: '/reference/lint/' },
+        ],
+      },
+      {
         label: 'Internals',
         collapsed: true,
         items: [
@@ -91,16 +113,12 @@ const nimbusConfig = defineNimbusConfig({
           'reference/retries',
           'reference/identity',
           'reference/memoization',
-          'reference/migrations',
           'reference/retention',
           'reference/lifecycle',
           'reference/tracing',
           'reference/load-envelope',
           'reference/experimental-options',
           'reference/migrating-v3',
-          'reference/storage',
-          'reference/transforms',
-          'reference/lint',
           'reference/tanstack-db',
         ],
       },

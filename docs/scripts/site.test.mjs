@@ -163,22 +163,27 @@ test('integrations section overview route is built', () => {
   assert.ok(routes.includes('integrations'));
 });
 
-for (const [integration, reference] of [
-  ['tanstack-db', 'tanstack-db'],
-  ['vite', 'transforms'],
+for (const [page, references] of [
+  ['integrations/tanstack-db', ['tanstack-db']],
+  ['integrations/vite', ['transforms']],
+  ['transforms', ['transforms']],
+  ['storage', ['migrations', 'storage']],
+  ['lint', ['lint']],
 ]) {
-  test(`${integration} integration leads with When/Example/Why and links its reference`, async () => {
+  test(`${page} guide leads with When/Example/Why and links its reference`, async () => {
     const guide = await readFile(
-      new URL(
-        `../src/content/docs/integrations/${integration}.md`,
-        import.meta.url
-      ),
+      new URL(`../src/content/docs/${page}.md`, import.meta.url),
       'utf8'
     );
 
-    assertLeadingSections(guide, `integrations/${integration}`);
-    assert.match(guide, new RegExp(`/reference/${reference}/`, 'u'));
-    assert.ok(routes.includes(`integrations/${integration}`));
+    assertLeadingSections(guide, page);
+
+    for (const reference of references) {
+      assert.match(guide, new RegExp(`/reference/${reference}/`, 'u'));
+      assert.ok(routes.includes(`reference/${reference}`));
+    }
+
+    assert.ok(routes.includes(page));
   });
 }
 

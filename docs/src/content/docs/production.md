@@ -90,7 +90,7 @@ Durability tracks capability migrations in `durability_migrations`. Application 
 
 Explicitly moving a capability to `null` removes its schema and records. Treat this as destructive maintenance, not routine startup. Stored down scripts support downgrades, but construction rejects more than two unknown migrations rather than silently reverting an arbitrarily old deployment. A downgrade past the migration that added channels fails while records exist on a channel other than `default`; remove that state first.
 
-[Storage and migrations](/reference/migrations/#storage)
+[Storage & migrations guide](/storage/) · [Migrations reference](/reference/migrations/#storage)
 
 ## Observability without an accidental audit log
 
