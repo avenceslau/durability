@@ -6,6 +6,26 @@ import nimbus, {
 import { tableScroll } from '@cloudflare/nimbus-docs/markdown';
 import react from '@astrojs/react';
 
+const stablePrimitives = [
+  'operations',
+  'alarms',
+  'scheduler',
+  'fanout',
+  'log',
+  'routing',
+  'socket',
+  'client',
+];
+
+const experimentalPrimitives = [
+  'outbox',
+  'schedule',
+  'tracker',
+  'topology',
+  'semaphore',
+  'semaphore-queue',
+];
+
 const nimbusConfig = defineNimbusConfig({
   site: 'https://durability.shirei.dev',
   title: 'Durability',
@@ -26,28 +46,12 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: 'Primitives',
-        items: [
-          'primitives/operations',
-          'primitives/alarms',
-          'primitives/scheduler',
-          'primitives/fanout',
-          'primitives/log',
-          'primitives/routing',
-          'primitives/socket',
-          'primitives/client',
-        ],
+        items: stablePrimitives.map((name) => `primitives/${name}`),
       },
       {
         label: 'Experimental primitives',
         collapsed: true,
-        items: [
-          'primitives/outbox',
-          'primitives/schedule',
-          'primitives/tracker',
-          'primitives/topology',
-          'primitives/semaphore',
-          'primitives/semaphore-queue',
-        ],
+        items: experimentalPrimitives.map((name) => `primitives/${name}`),
       },
       {
         label: 'Composition guides',
@@ -58,6 +62,16 @@ const nimbusConfig = defineNimbusConfig({
           'compositions/job-dashboard',
           'compositions/account-concurrency',
           'compositions/event-stream',
+        ],
+      },
+      {
+        label: 'Internals',
+        collapsed: true,
+        items: [
+          'internals',
+          ...[...stablePrimitives, ...experimentalPrimitives].map(
+            (name) => `internals/${name}`
+          ),
         ],
       },
       {

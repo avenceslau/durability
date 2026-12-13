@@ -14,20 +14,20 @@ const pages = [
   'compositions/job-dashboard',
   'compositions/account-concurrency',
   'compositions/event-stream',
-  'primitives/operations',
-  'primitives/alarms',
-  'primitives/scheduler',
-  'primitives/fanout',
-  'primitives/log',
-  'primitives/routing',
-  'primitives/socket',
-  'primitives/client',
-  'primitives/outbox',
-  'primitives/schedule',
-  'primitives/tracker',
-  'primitives/topology',
-  'primitives/semaphore',
-  'primitives/semaphore-queue',
+  'internals/operations',
+  'internals/alarms',
+  'internals/scheduler',
+  'internals/fanout',
+  'internals/log',
+  'internals/routing',
+  'internals/socket',
+  'internals/client',
+  'internals/outbox',
+  'internals/schedule',
+  'internals/tracker',
+  'internals/topology',
+  'internals/semaphore',
+  'internals/semaphore-queue',
 ];
 
 async function openExplorer(page: Page) {
@@ -198,7 +198,7 @@ for (const slug of pages) {
 test('clicking code or a component keeps the complete file and moves the highlight', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
 
   const model: WalkthroughState = JSON.parse(
@@ -239,7 +239,7 @@ test('clicking code or a component keeps the complete file and moves the highlig
 test('arrow keys move the diagram after a node is clicked, and the step card follows', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
   const card = root.locator('[data-step-card]');
   await expect(card).toHaveAttribute('data-side', /.+/u);
@@ -265,7 +265,7 @@ test('arrow keys move the diagram after a node is clicked, and the step card fol
 test('arrow keys keep working when a focused code line belongs to a file that is replaced', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
 
   const model: WalkthroughState = JSON.parse(
@@ -291,7 +291,7 @@ test('arrow keys keep working when a focused code line belongs to a file that is
 test('arrow shortcuts leave native selectors, modified keys, and source selection alone', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
   const selector = root.getByLabel('Example source file');
   await selector.focus();
@@ -330,7 +330,7 @@ test('arrow shortcuts leave native selectors, modified keys, and source selectio
 test('multi-file diagrams switch to the component’s owning file', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
   await root
     .getByLabel('Example source file')
@@ -355,7 +355,7 @@ test('multi-file diagrams switch to the component’s owning file', async ({
 test('Escape closes the zoom, restores focus, and leaves the guide in place', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
 
   const opener = page.getByRole('button', {
     name: 'Explore code and architecture',
@@ -384,7 +384,7 @@ test('Escape closes the zoom, restores focus, and leaves the guide in place', as
 test('state survives closing, theme changes, and client-side navigation', async ({
   page,
 }) => {
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
   await root
     .getByRole('button', { name: 'Next architecture step', exact: true })
@@ -404,8 +404,8 @@ test('state survives closing, theme changes, and client-side navigation', async 
   await root
     .getByRole('button', { name: 'Close code and architecture', exact: true })
     .click();
-  await page.locator('a[href="/primitives/scheduler/"]').first().click();
-  await expect(page).toHaveURL(/\/primitives\/scheduler\//u);
+  await page.locator('a[href="/internals/scheduler/"]').first().click();
+  await expect(page).toHaveURL(/\/internals\/scheduler\//u);
   await page.goBack();
   await openExplorer(page);
   await expect(root).toHaveAttribute('data-active-step', 'field');
@@ -420,7 +420,7 @@ test('mobile zoom confines scrolling to the graph and full source', async ({
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/primitives/operations/');
+  await page.goto('/internals/operations/');
   const root = await openExplorer(page);
   await root
     .getByRole('button', { name: 'Next architecture step', exact: true })
@@ -447,7 +447,7 @@ test('the guide has meaningful source links and content without JavaScript', asy
 }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
-  await page.goto('http://localhost:8793/primitives/operations/');
+  await page.goto('http://localhost:8793/internals/operations/');
   await expect(page.locator('noscript p').first()).toContainText(
     'complete ordered walkthrough'
   );

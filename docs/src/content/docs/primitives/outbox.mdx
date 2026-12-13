@@ -1,42 +1,29 @@
 ---
 title: DurabilityOutbox
-description: DurabilityOutbox API, behavior, and recovery contract.
+description: Publish the newest version of each key atomically with application state until acknowledged.
 ---
 
-Import `DurabilityOutbox` from `durability/experimental` and pin an exact version. Use it for latest-state convergence, not delivery of every intermediate change.
+Import `DurabilityOutbox` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for SQLite tables, version sequencing, and the interactive code walkthrough? See [DurabilityOutbox internals](/internals/outbox/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-`DurabilityOutbox` adds no storage or infrastructure of its own. It uses the Durable Object it is constructed in:
+Use `DurabilityOutbox` when a Durable Object updates its own local SQLite state and must reliably publish the **latest value of each key** to an external sink — such as another Durable Object, a search index, or an external API — until that sink acknowledges it.
 
-- **`ctx.storage.sql`** holds `durability_outbox` and `durability_outbox_seq` next to your own tables, so `stage()` inside `ctx.storage.transaction()` commits or rolls back with the state it describes.
-- **The object's one alarm** is owned by the object's one scheduler, which the outbox joins along with every other helper on the object. Every stage, claim, and retry reconciles it in the same storage transaction. The target is the earliest pending time, but no sooner than `alarmMinDelayMs` from now; an existing alarm between the earliest pending time and the target is kept, otherwise the alarm is set to the target, and it is deleted when nothing is pending. Your class's `alarm()` must delegate to `scheduler.alarm()`.
-- **The live instance** holds the channel's running batch, the `retry()` marks and timeout of a `publish` in flight, and the scheduler's permits and timer. Eviction loses them; the claimed row becomes due again at its publish deadline.
-- **The sink** is outside the object. It can receive a version again after an eviction, or an old timed-out write after a newer one, so it must keep the highest version per key.
+Choose `DurabilityOutbox` when:
 
-<ArchitectureWalkthrough example="outbox">
+- **Consumers only need the latest state per key**, not every intermediate edit (restaging a key before publication replaces the pending value).
+- The publication intent must **commit or roll back atomically** with your Durable Object's own SQLite writes.
+- Dropping the latest state is unacceptable: retries must keep going until the sink accepts it.
 
-<Render file="architecture-help" />
+Choose another primitive when:
 
-</ArchitectureWalkthrough>
+- **Every individual message or change must be delivered** and cannot be coalesced: use [`DurabilityFanout`](/primitives/fanout/).
+- **You need a finite attempt budget and queryable job results:** use [`Durability`](/primitives/operations/).
+- **Consumers pull an ordered history they can rewind:** use [`DurabilityLog`](/primitives/log/).
 
-## Behind the scenes
+## Example
 
-**Durable state:** `durability_outbox` holds the newest value per channel/key, with version, generation, attempt, and retry time. `durability_outbox_seq` allocates object-wide monotonically increasing versions, even after acknowledged entries are deleted.
-
-`stage()` replaces the key's pending row. Inside an application storage transaction it commits atomically with the state being described. A new generation fences settlement from an older in-flight publication. The scheduler claims due batches, then calls `publish` outside the transaction.
-
-**Recovery:** returning acknowledges entries not marked `retry()`. Throw/timeout retries the whole batch without an attempt limit. A crash can repeat an already-successful external write, and a slow old write can arrive after a new one. Sinks must deduplicate `(key, version)` and reject version regressions; a plain unconditional KV write does not provide that guarantee.
-
-**Lifetime:** superseded pending versions may never publish. Acknowledged rows disappear; detached channels retain/postpone their work. Use [fanout](/primitives/fanout/) when every message matters. The [semaphore queue](/primitives/semaphore-queue/) composes an internal outbox for cumulative accounting.
-
-Implementation: [`outbox/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/outbox/index.ts) (staging, batch claims, and publication).
-
-## Outbox (experimental)
-
-`DurabilityOutbox` is exported from `durability/experimental` and may change in a minor release; pin an exact version when depending on it.
-
-`DurabilityOutbox` publishes the newest state of a key to something outside the object — a KV namespace, another Durable Object, an API — and keeps retrying until the sink accepts it. Use it when consumers need the latest value, not every change: restaging a key before it is published replaces the pending version, so superseded versions may never be sent. For message delivery where every message matters, use `DurabilityFanout`.
+This `Account` Durable Object updates a workflow topology in its own SQLite table and stages the newest snapshot atomically in the same transaction, publishing batches to a version-aware index sink:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -82,11 +69,43 @@ export class Account extends DurableObject<Env> {
 }
 ```
 
-- **Atomic with application state.** `stage()` inside `ctx.storage.transaction()` commits or rolls back with the application's writes.
-- **Versions.** Every `stage()` returns a version that is monotonic across the whole object, including after acknowledged entries are deleted. Sinks must be idempotent on `(key, version)` and keep the highest version they have seen: a slow publication of an older version can land after a newer one. A plain `KV.put` cannot do this; compare versions in a Durable Object, a transactional store, or a conditional write.
-- **Acknowledgement.** `publish` returning acknowledges every entry not marked with `entry.retry(delayMs?)`; throwing or exceeding `attemptTimeoutMs` (default 60 seconds) retries the whole batch. Acknowledging a version deletes the entry only if it is still the newest, so an in-flight publication can never discard a later stage.
+Your class must delegate `alarm()` to `this.scheduler.alarm(info)` (or `this.topology.alarm(info)`) so retries continue after eviction.
+
+**Expected behavior:**
+
+- `saveTopology()` writes to `topologies` and stages the outbox entry in one storage transaction; if either fails, neither commits.
+- If `saveTopology()` is called twice for the same `workflowId` before publication finishes, the pending entry is replaced with the newer value and a higher monotonic `version`.
+- `publish()` receives up to `maxBatchSize` (default 50) pending entries. Returning acknowledges every entry except those on which you called `entry.retry()`; throwing or timing out retries the entire batch.
+
+## Why does it exist?
+
+Keeping an external index or secondary store in sync with a Durable Object's SQLite state is a classic dual-write problem. In the example above, calling `TOPOLOGY_INDEX.replace()` directly inside `saveTopology()` leaves the index permanently stale if the object evicts or the RPC fails after the SQLite write commits. Retrying naive per-edit messages also wastes work during bursts and risks a slow, older write landing after a newer one and regressing the sink.
+
+**What `DurabilityOutbox` guarantees:**
+
+- **Atomic staging:** calling `stage()` inside `ctx.storage.transaction()` binds publication intent to your application write.
+- **Monotonic object-wide versions:** every `stage()` returns a strictly increasing version across the object, even after acknowledged entries are deleted.
+- **Safe coalescing:** acknowledging an older in-flight version never deletes a newer version staged while `publish` was running.
+- **Eventual convergence:** retries never give up; there is no attempt limit that silently drops the newest state.
+
+**Where those guarantees stop:**
+
+- **Superseded versions may never publish:** do not rely on the outbox as an audit log of every intermediate transition.
+- **Sinks must reject older versions:** a crash can repeat a write that already succeeded, and a slow timed-out write can arrive after a newer one. Sinks must be idempotent on `(key, version)` and keep the highest version — a plain unconditional `KV.put` does not provide this.
+- **No dead-letter queue or attempt cap:** a permanently broken sink retries forever with backoff until fixed.
+
+## Versions, acknowledgement, and retries
+
+- **Versions.** Every `stage(key, value)` returns a version that is monotonic across the whole object, including after acknowledged entries are deleted. Compare versions in a Durable Object, a transactional store, or a conditional write on the sink side.
+- **Acknowledgement.** `publish` returning acknowledges every entry not marked with `entry.retry(delayMs?)`; throwing or exceeding `attemptTimeoutMs` (default 60 seconds) retries the whole batch. Acknowledging a version deletes the entry only if it is still the newest.
 - **Retries never give up.** Dropping the newest state would leave the sink stale forever, so there is no attempt limit or dead-letter queue; `retries.delay(attempt)` controls backoff (default: jittered exponential capped at 5 minutes).
-- **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. An outbox attaches its channel to the scheduler through the same mechanism as every other helper's channels, so attaching two outboxes with the same channel to one scheduler throws `An outbox for channel "<channel>" is already attached to this scheduler`. Due entries of a channel no outbox attaches, such as one a deploy removed, are kept and postponed 60 seconds at a time, with a `durability.channel_missing` report, until that channel's outbox attaches again. [Topology](/primitives/topology/) and the [semaphore queue](/primitives/semaphore-queue/) publish through outbox channels of their own on the same table, named `durability.topology…` and `durability.semaphore-queue` or JSON arrays starting with those names; do not give an application outbox one of those channels.
-- **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
+
+## Batching and channels
+
+- **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` (default 0) rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
+- **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. Attaching two outboxes with the same channel to one scheduler throws `An outbox for channel "<channel>" is already attached to this scheduler`. Due entries of a channel no outbox attaches, such as one a deploy removed, are kept and postponed 60 seconds at a time, with a `durability.channel_missing` report, until that channel's outbox attaches again.
+- **Reserved internal channels.** [Topology](/primitives/topology/) and the [semaphore queue](/primitives/semaphore-queue/) publish through internal outbox channels named `durability.topology…` and `durability.semaphore-queue` (or JSON arrays starting with those names); do not use those names for an application outbox.
+
+## Removing the schema
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the outbox schema.

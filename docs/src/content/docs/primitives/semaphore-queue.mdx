@@ -3,60 +3,56 @@ title: DurabilitySemaphoreQueue
 description: Queue and admit work against a shared semaphore budget.
 ---
 
-Import `DurabilitySemaphoreQueue` from `durability/experimental/semaphore` and pin an exact version. It is the durable client-side admission queue for a [semaphore holder](/primitives/semaphore/), not another global budget.
+Import `DurabilitySemaphoreQueue` from `durability/experimental/semaphore`. Experimental APIs may change in a minor release; pin an exact version of `durability`. It is the durable client-side admission queue for a [`DurabilitySemaphore`](/primitives/semaphore/) holder. Looking for local queue/grant tables, internal outbox reporting, and the interactive code walkthrough? See [DurabilitySemaphoreQueue internals](/internals/semaphore-queue/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-`DurabilitySemaphoreQueue` runs in each client object that queues work, next to the operations it admits, and talks to the holder object only over RPC:
+Use `DurabilitySemaphoreQueue` inside client Durable Object shards that queue work — such as tenant job shards — and must wait for permits from a [`DurabilitySemaphore`](/primitives/semaphore/) holder before starting durable operations.
 
-- **`ctx.storage.sql`** holds the queue's items, this object's copy of every grant and lease, per-key request pacing, and pending reports as rows of the shared outbox. Every queue row is keyed by the queue's `channel`. Claims and their reports commit in one transaction.
-- **The object's one alarm** is shared with every helper on the scheduler. It drives permit requests for due keys, `admit()` retries, `finished()` checks, lease renewals, and report publishing, so your class's `alarm()` must delegate to the scheduler.
-- **The live instance** holds only the keys with a request in flight, the holder's last blocked reasons, and the running `admit()` and `finished()` calls. Eviction loses an open request; the key is asked again after its deadline.
-- **RPC to the holder** goes through `DurabilitySemaphore.client()`: `request` waits for the holder's round, and `sync` carries cumulative claimed, released, and drawn counts from the outbox. The holder never calls the client.
+Choose `DurabilitySemaphoreQueue` when:
 
-<ArchitectureWalkthrough example="semaphore-queue">
+- Client shards accept bursts of jobs that must **wait durably in arrival order** until an account-wide or tenant-wide semaphore admits them.
+- You want **reliable cumulative claim/release reporting** and local lease drawing handled automatically instead of wiring raw `SemaphoreRequest` RPCs yourself.
+- You want built-in **release reconciliation** (`finished(ids)`) so a dropped lifecycle hook cannot permanently leak concurrency capacity.
 
-<Render file="architecture-help" />
+Choose another primitive when:
 
-</ArchitectureWalkthrough>
+- **Concurrency is only bounded inside one Durable Object:** use [`Durability`](/primitives/operations/) with `alarmConcurrency` on [`DurabilityScheduler`](/primitives/scheduler/) instead of a cross-object semaphore.
+- **You are building the central concurrency authority itself:** use [`DurabilitySemaphore`](/primitives/semaphore/).
 
-## Behind the scenes
+## Example
 
-**Durable state:** queue item, grant, pacing-key, and optional lease tables hold local demand and allocated capacity. An internal [outbox](/primitives/outbox/) channel persists cumulative claim/release reports on the same scheduler: `durability.semaphore-queue` for the default queue, and the JSON tuple `["durability.semaphore-queue","<channel>"]` for a named one.
-
-`enqueue()` idempotently inserts items by ID. Demand is aggregated per semaphore key and group. Returned grants are stored transactionally; local claims and their outbound reports commit together. Grant-based work becomes admitted after holder confirmation. Lease-drawn work can be admitted locally because its capacity was already reserved at the holder.
-
-**After a crash:** `admit()` runs after admission commits and may be called again until it returns. Register actual operations using the same stable item ID so repeat admission is a no-op. Lost report replies are repaired by durable cumulative accounting, not by assuming a failed RPC did nothing.
-
-**Releasing:** a successful lifecycle hook is a fast path, not a guarantee. Supply `finished(ids)` to check authoritative durable outcomes and recover a missed release. Without it, capacity can remain charged indefinitely. Define how `not_found` should be interpreted before purging operation history.
-
-Request-in-flight state and blocked-reason diagnostics are in memory and advisory. The [account concurrency composition](/compositions/account-concurrency/) explains the complete holder/queue/operation design and its external-task limits.
-
-Implementation: [`semaphore/queue.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/queue.ts), [`semaphore/queue-store.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/queue-store.ts).
-
-## Queueing work in a client Durable Object
-
-`DurabilitySemaphoreQueue` is the client half: it queues items per semaphore key in arrival order, drives the protocol above against the holder, and hands items to the application once a permit is confirmed. Claims and releases are published through an internal `DurabilityOutbox` channel as cumulative counts, so a crash or lost response never loses or double-counts a permit.
+This `JobShard` Durable Object queues incoming jobs per account and workflow, starts each admitted job as a `Durability` operation using the same ID, releases permits fast on lifecycle settlement, and recovers missed releases with `finished()`:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
 import { timeout } from '@durability/transforms';
-import { Durability, DurabilityScheduler } from 'durability';
+import { Durability, DurabilityScheduler, type DurableCall } from 'durability';
 import { DurabilitySemaphoreQueue } from 'durability/experimental/semaphore';
+import { limits } from './account-limit';
+
+type Job = {
+  id: string;
+  accountId: string;
+  workflowId: string;
+  payload: unknown;
+};
 
 /** Many shards, each queueing jobs for many accounts. */
 export class JobShard extends DurableObject<Env> {
   private readonly scheduler = new DurabilityScheduler({ context: this.ctx });
   private readonly jobs = new Durability({
     scheduler: this.scheduler,
-    handlers: { run: (job: Job) => runJob(this.env, job) },
-    // Fast path only: a failed final attempt emits attempt_settled with
-    // outcome 'failed', which this skips; finished() releases those.
+    handlers: {
+      run: ({ id, payload, signal }: DurableCall<Job>) =>
+        runJob(this.env, { id, job: payload, signal }),
+    },
+    // Fast path only: a crash can skip this hook, and finished() recovers it.
     onLifecycleEvent: (event) => {
-      if (
+      const done =
         event.type === 'terminal' ||
-        (event.type === 'attempt_settled' && event.outcome === 'completed')
-      ) {
+        (event.type === 'attempt_settled' && event.outcome === 'completed');
+      if (done && 'id' in event) {
         return this.permits.release(event.id).then(() => undefined);
       }
     },
@@ -65,17 +61,18 @@ export class JobShard extends DurableObject<Env> {
     scheduler: this.scheduler,
     clientId: this.ctx.id.toString(),
     server: limits.with(timeout, 5_000),
+    // Operation IDs equal item IDs, so a repeated admit() is a no-op.
     admit: async (items) => {
       await Promise.all(
         items.map((item) => this.jobs.run({ id: item.id, payload: item.body }))
       );
     },
-    // The hook above is best-effort; this check returns any permit it missed.
+    // Authoritative check that returns any permit the lifecycle hook missed.
     finished: async (ids) => {
       const results = await Promise.all(
         ids.map((id) => this.jobs.run.getResult(id))
       );
-      return ids.filter((_, index) => results[index]!.status !== 'pending');
+      return ids.filter((_, index) => results[index]?.status !== 'pending');
     },
   });
 
@@ -91,18 +88,51 @@ export class JobShard extends DurableObject<Env> {
 }
 ```
 
-- **States.** An item is `queued` until permits arrive, `claiming` while the holder confirms the claim, and `admitted` once the holder has confirmed it; `admit()` is then handed the item. Items drawn from a lease skip `claiming` and are admitted at once; `AdmittedItem.via` says which path admitted an item. `admit()` runs after the admission commits and is retried under `retries.delay` until it returns, so it must be idempotent on item ID. `release(id)` returns the permit; `cancel(id)` removes an item that is still `queued`.
-- **Releasing.** Call `release(id)` when the work ends, and pass `finished(ids)` so a release that never happens — a lifecycle hook is best-effort, a crash can come between the work ending and the call — does not hold the permit forever. The queue asks `finished` about each admitted item `finishedCheckMs` (default 60 seconds) after `admit()` returned, and again at that interval, releasing the ones it reports done. Without `finished`, a lost `release()` leaks the permit until the item is released by hand.
-- **Requests.** Each key is asked at most once per `nextRequestAt`, with demand aggregated per group from the oldest queued items. A failed request, or one unanswered after `attemptTimeoutMs`, is retried with backoff. Requests for due keys run alongside pending `admit()` and `finished()` calls, not after them. A failed alarm pass is retried from an in-memory timer after 1 second, doubling up to `alarmMinDelayMs`, so a claim report due in that pass does not wait for the fallback alarm. Items whose key already holds unclaimed permits — a grant sized for demand that was cancelled, say — are admitted without a request.
-- **Blocked attribution.** `status(id)` on a queued item carries the holder's most recent reason for that key and group (`limit`, `group_limit`, …); `blocked` lifecycle events report counts per group. Attribution is in-memory and best-effort.
-- **Composition.** The queue shares the scheduler with everything else in the object and creates its own outbox channel on it; one queue per channel. Pass `DurabilitySemaphore.client()` as `server` — caller transforms apply to every request and sync.
+Your class must delegate `alarm()` to `this.scheduler.alarm(info)` (or `this.permits.alarm(info)`).
 
-### Channels
+**Expected behavior:**
+
+- `submit(job)` idempotently persists the item as `queued` under `key: job.accountId` and `group: job.workflowId`.
+- The queue paces requests to `limits` per key, confirms claims with the holder (or draws immediately from a local lease), and calls `admit(items)` once permits are secured.
+- When `jobs.run` finishes, `onLifecycleEvent` calls `permits.release(id)` immediately; if that hook is missed because of a crash or eviction, `finished(ids)` runs every `finishedCheckMs` (default 60 seconds) and releases the permit from `getResult()`.
+
+## Why does it exist?
+
+Calling a `DurabilitySemaphore` holder directly from each client shard requires you to persist queued demand per key, pace requests to `nextRequestAt`, save grants and cumulative claim/release counts transactionally so crashes never double-count or drop reports, manage local leases, retry admission safely, and detect completed work whose release hook never ran.
+
+**What `DurabilitySemaphoreQueue` guarantees:**
+
+- **Durable, idempotent queueing:** `enqueue()` persists items by ID in arrival order and aggregates demand per key and group across restarts.
+- **Crash-safe permit accounting:** claims and releases publish through an internal outbox as cumulative counts, so lost RPC responses self-heal without losing or double-counting permits.
+- **Zero-round-trip lease admission:** when the holder issues a lease, queued items draw locally and enter `admitted` immediately.
+- **Self-healing releases:** `finished(ids)` periodically reconciles admitted items against authoritative durable state so missed lifecycle hooks do not leak capacity.
+
+**Where those guarantees stop:**
+
+- **`admit()` is at-least-once:** admission commits before `admit()` runs, and failures retry until `admit()` returns. Always pass the item's stable `id` to an idempotent target (such as `Durability`) so repeat calls are no-ops.
+- **Omitting `finished()` risks permit leaks:** because lifecycle hooks are best-effort, a crash between job completion and `release()` leaves a permit held indefinitely unless `finished()` is configured (or the item is released manually).
+- **Define `not_found` before purging:** if you purge completed operation history from `Durability`, decide how `finished()` interprets `not_found` so purged jobs do not misreport state.
+- **Advisory blocked attribution:** `status(id)` blocked reasons and `blocked` lifecycle events are kept in memory and are best-effort.
+
+## Item states and releasing
+
+- **States.** An item is `queued` until permits arrive, `claiming` while the holder confirms the claim, and `admitted` once confirmed; `admit()` is then handed the item. Items drawn from a lease skip `claiming` and are admitted at once; `AdmittedItem.via` indicates which path admitted an item. `admit()` retries under `retries.delay` until it returns. `release(id)` returns the permit; `cancel(id)` removes an item that is still `queued`.
+- **Releasing.** Call `release(id)` when the work ends and supply `finished(ids)`. The queue asks `finished` about each admitted item `finishedCheckMs` (default 60 seconds) after `admit()` returned, and again at that interval, releasing any IDs it reports done.
+
+## Requests, blocked attribution, and composition
+
+- **Requests.** Each key is asked at most once per `nextRequestAt`, with demand aggregated per group from the oldest queued items. Failed requests or ones unanswered after `attemptTimeoutMs` retry with backoff. Requests for due keys run alongside pending `admit()` and `finished()` calls, not after them. Items whose key already holds unclaimed permits (for example from a grant sized for demand that was later cancelled) are admitted without a request.
+- **Blocked attribution.** `status(id)` on a queued item carries the holder's most recent reason for that key and group (`limit`, `group_limit`, …); `blocked` lifecycle events report counts per group.
+- **Composition.** The queue shares the scheduler with every other helper in the object and creates its own internal outbox channel on it (one queue per channel). Pass `DurabilitySemaphore.client()` as `server` — caller transforms apply to every `request` and `sync`.
+
+## Channels
 
 Several queues can share one object: give each its own `channel` (default `default`). Items, grants, keys, and leases are scoped to the queue, so two queues may use the same item IDs and keys. Which holder pool a key reaches is decided by `server`, not by the channel.
 
-The default queue sends version-1 messages without `clientChannel`, as before. A named queue sends version 2 with `clientChannel`, so the holder counts its permits apart from other queues sharing its `clientId`. The queue applies a response only if it echoes the same version and channel. A mismatched grant is ignored and the key is asked again after `attemptTimeoutMs`; a mismatched sync leaves its reports pending for retry. A holder from before channels rejects version 2 before allocating anything, so the named queue's items stay queued until a compatible holder answers. Upgrade holders before giving queues a channel.
+The default queue sends version-1 messages without `clientChannel`. A named queue sends version 2 with `clientChannel`, so the holder counts its permits apart from other queues sharing its `clientId`. The queue applies a response only if it echoes the same version and channel: a mismatched grant is ignored and retried after `attemptTimeoutMs`, and a mismatched sync leaves reports pending for retry. A holder from before channels rejects version 2 before allocating anything, so upgrade holders before giving queues a channel.
 
-Records of a queue channel that no instance attached are kept unchanged until it attaches again. The schema migration moves existing items, grants, keys, and leases to the default queue without changing their IDs, and their pending reports stay on the default queue's outbox channel. Reverting it refuses to run while any queue other than `default` has records.
+Records of a queue channel that no instance attached are kept unchanged until it attaches again. `DurabilitySemaphoreQueue.migrate(this.ctx, null)` removes the queue schema.
 
-`DurabilitySemaphoreQueue.migrate(this.ctx, null)` removes the queue schema. See the typechecked [account concurrency composition](https://github.com/avenceslau/durability/blob/main/examples/account-concurrency).
+## Related
+
+See the [account concurrency composition](/compositions/account-concurrency/) and [`examples/account-concurrency`](https://github.com/avenceslau/durability/blob/main/examples/account-concurrency) for the complete system.

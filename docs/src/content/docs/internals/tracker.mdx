@@ -1,0 +1,35 @@
+---
+title: DurabilityTracker internals
+description: How DurabilityTracker delegates reads to sources, fences handles by generation, watches settlements in memory, and bridges RPC vs JSON transports.
+---
+
+Looking for when to use `DurabilityTracker`, examples, and public API details? Read the [DurabilityTracker guide](/primitives/tracker/).
+
+## How it uses your Durable Object
+
+`DurabilityTracker` has no context, tables, or alarm of its own. It reads what its sources already keep in the object:
+
+- **`ctx.storage.sql`** belongs to the sources. `Durability` reads its channel's rows of `durability_calls`, `DurabilityAlarms` its channel's rows of `durability_alarms`, and a custom source reads whatever table you give it. A record is never copied into the tracker.
+- **The object's one alarm** is set by the sources' [scheduler](/internals/scheduler/), not by the tracker. It settles pending work after an eviction, and the tracker needs no delegated method; your class's `alarm()` still delegates to the scheduler or capability.
+- **The live instance** holds every handle, `wait()` timer, and settlement listener. A deploy, eviction, or RPC disconnect discards them; reacquire a handle with `get(source, id)`.
+- **RPC between objects** copies a handle's data and turns `get` and `wait` into stubs that call back into the instance that created them. JSON transports get plain `records()` instead.
+
+<ArchitectureWalkthrough example="tracker">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state: none of its own.** The tracker delegates reads to its named sources. Each source owns its records, transactions, status semantics, and retention. Pagination visits sources in configured order; there is no globally ordered merged timeline.
+
+A handle contains a record snapshot, its generation, and `get()`/`wait()` methods. Later reads compare generations so an old handle cannot accidentally observe a new record reusing the same ID.
+
+**Waiting is in memory:** installing the watch before the initial read avoids a settlement-between-read-and-subscribe race, but watches and timers do not survive eviction, redeploy, or RPC disconnect. Reacquire a handle by ID and wait again. A custom source without `watch` is read at timeout; the tracker does not poll it continuously.
+
+**Transport:** Workers RPC can carry callable handles; JSON sockets cannot. Use `records()` for snapshots over sockets. A dashboard projection and authoritative pipeline can each expose a tracker, but querying the former does not automatically reconcile it with the latter.
+
+See [live job dashboards](/compositions/job-dashboard/) for both transports and their failure boundaries.
+
+Implementation: [`tracker/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/index.ts) (collection and waiting) and [`tracker/source.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/source.ts).

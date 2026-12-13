@@ -3,48 +3,48 @@ title: DurabilitySocketClient
 description: Browser-side RPC, reconnects, replay, and resynchronization.
 ---
 
-Import `DurabilitySocketClient` from `durability/client`. This browser-safe entry point has no Workers runtime import. Connect it to a [DurabilitySocket](/primitives/socket/) server.
+Import `DurabilitySocketClient` from `durability/client`. This entry point is browser-safe with no Workers runtime imports and connects to a [`DurabilitySocket`](/primitives/socket/) server. Looking for connection state management and the interactive code walkthrough? See [DurabilitySocketClient internals](/internals/client/).
 
-## How it uses your Durable Object
+## When should you use it?
 
-`DurabilitySocketClient` runs in the browser and stores nothing. Everything durable lives in the one Durable Object a connection talks to:
+Use `DurabilitySocketClient` in browser or non-Worker client code that needs end-to-end typed RPC and live, replayable event subscriptions against a Durable Object running [`DurabilitySocket`](/primitives/socket/).
 
-- **One object per connection.** `connect(id)` builds the URL for one object; your Worker forwards the upgrade, and the object's `fetch()`, `webSocketMessage()`, and `webSocketClose()` must delegate to its [`DurabilitySocket`](/primitives/socket/). In the example, `alarm()` also delegates to `durability.alarm()` so the durable `createTodo` operations run.
-- **The object's `ctx.storage.sql`** holds the outbound events with their sequence numbers. The client only remembers the last sequence it saw, so a reconnect replays from the object's table. After a gap the client only fires `resync`; your handler must reload a snapshot from your own tables, as the example does with `list()`. The example's `created` events come from a best-effort lifecycle hook: if the hook fails or the object crashes after the operation completes, no event is stored, so there is nothing to replay and no gap to trigger `resync`.
-- **The hibernatable WebSocket** keeps the subscribed names in its attachment, and the runtime answers keep-alive pings itself, so the object can be evicted while the tab stays connected without the client noticing.
-- **The browser tab** holds everything else: pending calls, handlers, timers, and the last sequence. A sent call that loses its connection is rejected, never replayed, and a page reload starts from nothing.
+Choose `DurabilitySocketClient` when:
 
-<ArchitectureWalkthrough example="client">
+- You want **type-safe `conn.rpc.*` calls and `conn.on.*` event handlers** inferred straight from your Durable Object's `socket` property without bundling any Workers code.
+- You want **lazy connection opening, automatic reconnect backoff, sequence replay, and explicit resync callbacks** handled for you.
+- You want lightweight client transforms (such as call logging) via `.with(transform)`.
 
-<Render file="architecture-help" />
+Choose another primitive or a simpler approach when:
 
-</ArchitectureWalkthrough>
+- **Your UI only fetches REST/JSON snapshots** and does not need realtime server push: plain `fetch` is simpler.
+- **You want automatic local collection syncing** (optimistic updates, snapshots, and live patches for TanStack DB): use [`@durability/tanstack-db`](/reference/tanstack-db/) on top of `DurabilitySocketClient`.
 
-## Behind the scenes
+## Example
 
-**Durable state: none.** A connection keeps its handlers, pending RPCs, subscriptions, and last observed sequence in browser memory. It opens lazily on the first call/subscription, reconnects with jittered backoff, and resubscribes from that in-memory sequence. A page reload loses it.
-
-**On disconnect:** sent unanswered calls reject with `SocketConnectionLostError` rather than being replayed; the server may already have performed them. Unsent calls can wait for connection until their local timeout. The default RPC timeout is two minutes, not remote cancellation.
-
-**Recovery belongs to the application:** `on.resync` must rebuild affected state from an authoritative snapshot. A snapshot of an already-stale projection cannot repair an event lost before it reached that projection. Explicit `close()` ends reconnection, removes handlers, and rejects remaining calls.
-
-See [live job dashboards](/compositions/job-dashboard/) for push, replay, snapshots, and the difference between transport recovery and projection reconciliation.
-
-Implementation: [`socket/client.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/client.ts) (`Connection`, `DurabilitySocketClient`).
-
-## Browser client
-
-The browser client derives every method and event type from the socket:
+This browser module connects to the [`TodoList`](/primitives/socket/) Durable Object using a type-only import, loads a snapshot, sends mutations, and handles live updates and resyncs:
 
 ```ts
 import { DurabilitySocketClient, logging } from 'durability/client';
-import type { TodoList } from '../worker'; // type-only: nothing from the Worker is bundled
+// Type-only: nothing from the Worker is bundled into the browser build.
+import type { TodoList } from '../worker';
 
 const client = new DurabilitySocketClient<TodoList['socket']>({
   url: (listId) => `wss://example.com/lists/${listId}/ws`,
 }).with(logging());
 
 const conn = client.connect('personal');
+
+// Register resync and event listeners, then load and mutate state.
+conn.on.updated((todo) => render(todo));
+conn.on.lifecycle((e) => {
+  if (e.entityKind === 'operation' && e.type === 'attempt_settled') {
+    markSettled(e.id);
+  }
+});
+conn.on.resync(({ names }) => reload(names));
+conn.on.status((status) => showStatus(status)); // connecting | connected | disconnected | closed
+
 const todos = await conn.rpc.list();
 await conn.rpc.createTodo({
   id: crypto.randomUUID(),
@@ -52,21 +52,54 @@ await conn.rpc.createTodo({
 });
 await conn.rpc.toggle('todo-1');
 
-conn.on.updated((todo) => render(todo));
-conn.on.lifecycle((e) => {
-  if (e.entityKind === 'operation' && e.type === 'attempt_settled') {
-    markSettled(e.id);
-  }
-});
-conn.on.resync(({ names }) => reload(names)); // first subscription, and after an unreplayable gap
-conn.on.status((status) => showStatus(status)); // connecting | connected | disconnected | closed
+// When leaving the view:
 conn.close();
 ```
 
-`on.resync` reports the outbound events whose subscribers have no continuous history: every mapped name on their first subscription, newly added names on a live connection, and all names after an unreplayable gap. Rebuild the affected state from an inbound snapshot call; `@durability/tanstack-db` does this for collections.
+**Expected behavior:**
 
-Connections open lazily on the first call or subscription and reconnect with jittered exponential backoff. Calls queued before the socket opens are sent once; calls already sent when the connection drops reject with `SocketConnectionLostError` and are never replayed, because the server may have run them. Route retried mutations through `Durability` with a stable idempotency key rather than re-calling. Calls reject with `SocketTimeoutError` after `timeoutMs` (default 2 minutes). Server-side handler failures reject with `SocketRemoteError`, carrying the server error's `name` and `message`. `with(transform)` returns a new client that wraps every call; transforms receive `{ method, input, next }` and may replace the input.
+- `connect('personal')` opens lazily on the first `rpc` call or `on` subscription; it does not open a socket until needed.
+- On the first subscription, whenever new event names are subscribed on a live connection, or after an unreplayable disconnect gap, `on.resync` fires with the affected event `names` so your UI reloads an authoritative snapshot via `conn.rpc.list()`.
+- If the connection drops, the client reconnects with jittered exponential backoff and resubscribes from the last event sequence it saw.
+- Calling `conn.close()` stops reconnection, removes listeners, and rejects any remaining calls.
+
+## Why does it exist?
+
+Using raw browser `WebSocket` directly against a Durable Object forces every frontend to rebuild request/response correlation, typed method wrappers, jittered reconnect backoff, subscription state tracking, sequence replay, and safe handling of in-flight calls across disconnects.
+
+**What `DurabilitySocketClient` guarantees:**
+
+- **Zero Workers runtime leakage:** `durability/client` imports nothing from `cloudflare:workers` and is typechecked against DOM types only.
+- **Typed RPC and events:** method names, inputs, return types, and event payloads stay checked against `TodoList['socket']`.
+- **Safe disconnect semantics:** calls queued before the socket opens send once; calls already sent when the socket drops reject with `SocketConnectionLostError` instead of being blindly replayed.
+- **Explicit gap detection:** `on.resync` fires whenever continuous event history cannot be guaranteed.
+
+**Where those guarantees stop:**
+
+- **Browser-memory state only:** pending calls, handlers, and the last observed sequence vanish on page reload.
+- **No automatic mutation replay:** rejecting sent unanswered calls with `SocketConnectionLostError` is intentional because the server may already have executed them. Route retried mutations through `Durability` with a stable operation ID (as `createTodo` does).
+- **Local timeouts are not remote cancellation:** exceeding `timeoutMs` (default 2 minutes) rejects with `SocketTimeoutError` locally while the server handler may keep running.
+- **Application owns resync state:** `on.resync` only tells you _when_ to reload; your handler must fetch an authoritative snapshot.
+
+## Reconnects, resync, and errors
+
+`on.resync` reports the outbound events whose subscribers have no continuous history: every mapped name on their first subscription, newly added names on a live connection, and all names after an unreplayable gap. Rebuild the affected state from an inbound snapshot call.
+
+Error types you can handle on `conn.rpc.*`:
+
+- `SocketConnectionLostError`: the call was already sent when the connection dropped; do not assume it failed on the server.
+- `SocketTimeoutError`: the server did not reply within `timeoutMs` (default 2 minutes).
+- `SocketRemoteError`: the server handler threw; carries the server error's `name` and `message`.
+- `SocketClosedError`: the connection was closed with `conn.close()`.
+
+## Transforms and multi-channel endpoints
+
+`with(transform)` returns a new client that wraps every RPC call; transforms receive `{ method, input, next }` and may inspect or replace the input. `logging()` is included as a built-in transform.
 
 The client has no `channel` option. When an object has [sockets on several channels](/primitives/socket/#channels), a connection talks to the socket whose `fetch` accepted its upgrade, so point `url` at the endpoint your Worker and the object's `fetch()` route to that socket. If no socket on that channel is attached, the object closes the connection with code `1011` and the client reconnects with backoff, as after any drop.
 
-`durability/client` imports nothing from `cloudflare:workers` and is typechecked against DOM types only. The complete, typechecked version of this example lives in [`examples/realtime-todos`](https://github.com/avenceslau/durability/blob/main/examples/realtime-todos).
+The complete, typechecked version of this example lives in [`examples/realtime-todos`](https://github.com/avenceslau/durability/blob/main/examples/realtime-todos).
+
+## Related
+
+See [live job dashboards](/compositions/job-dashboard/) for push, replay, and projection reconciliation.

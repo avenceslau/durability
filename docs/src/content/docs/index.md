@@ -9,13 +9,13 @@ Add durable capabilities to the Cloudflare Durable Objects you already own. Pers
 
 ## Small capabilities, composed together
 
-| You need to…                                          | Reach for…                                                   |
-| ----------------------------------------------------- | ------------------------------------------------------------ |
-| Accept a job, retry it, and retrieve its result       | [`Durability`](/primitives/operations/#durable-operations)   |
-| Run named reminders or deferred work                  | [`DurabilityAlarms`](/primitives/alarms/#named-alarms)       |
-| Deliver each message independently to several targets | [`DurabilityFanout`](/primitives/fanout/#routing-and-fanout) |
-| Keep a stream consumers can rewind                    | [`DurabilityLog`](/primitives/log/#retained-log)             |
-| Connect browsers with typed RPC and replayable events | [`DurabilitySocket`](/primitives/socket/#browser-sockets)    |
+| You need to…                                          | Reach for…                                |
+| ----------------------------------------------------- | ----------------------------------------- |
+| Accept a job, retry it, and retrieve its result       | [`Durability`](/primitives/operations/)   |
+| Run named reminders or deferred work                  | [`DurabilityAlarms`](/primitives/alarms/) |
+| Deliver each message independently to several targets | [`DurabilityFanout`](/primitives/fanout/) |
+| Keep a stream consumers can rewind                    | [`DurabilityLog`](/primitives/log/)       |
+| Connect browsers with typed RPC and replayable events | [`DurabilitySocket`](/primitives/socket/) |
 
 All durable capabilities store their records in your object's SQLite database. Compose them with one shared scheduler and keep ownership of your class, RPC methods, and application schema.
 
@@ -23,7 +23,7 @@ All durable capabilities store their records in your object's SQLite database. C
 
 Explore [composition guides](/compositions/) for recurring billing, email delivery, live job dashboards, account-wide concurrency, and replayable streams. Each follows a complete application's data flow, with diagrams showing where a simpler design breaks and what recovers after failure.
 
-Every [primitive](/capabilities/) has its own page, including its API, durable versus in-memory state, and behind-the-scenes execution model.
+Every [primitive](/capabilities/) has its own usage guide, paired with a dedicated deep dive in [Internals](/internals/) covering SQLite tables, alarms, recovery, and an interactive code walkthrough.
 
 ## Know the contract
 

@@ -1,0 +1,37 @@
+---
+title: DurabilityTopology internals
+description: How DurabilityTopology stores groups, state values, and write records, publishes through internal outbox channels, and caches snapshots in reader isolates.
+---
+
+Looking for when to use `DurabilityTopology`, examples, and public API details? Read the [DurabilityTopology guide](/primitives/topology/).
+
+## How it uses your Durable Object
+
+`DurabilityTopology` turns one Durable Object into the coordinator of its groups. It uses that object, and only reads or calls the others:
+
+- **`ctx.storage.sql`** holds the membership, state values, and write records in `durability_topology_*` tables, plus every staged publication and delivery as rows in the shared `durability_outbox` table. They commit in one transaction with each change.
+- **The object's one alarm** is set in that same transaction to the earliest pending outbox row, so publication and deliveries resume after eviction. Your class's `alarm()` must delegate to the object's [scheduler](/internals/scheduler/), which the helper joins.
+- **The live instance** holds the in-flight store writes, member calls, and their timeouts. An eviction loses them; the outbox rows and write records in storage are what recovery relies on.
+- **Other objects and Workers** never share that storage. Members receive state values over RPC and must check versions themselves; readers use `DurabilityTopology.client`, which reads the published copy and never calls the coordinator.
+
+<ArchitectureWalkthrough example="topology">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** `durability_topology_groups` and `durability_topology_states` hold membership and state channel values. `durability_topology_writes` tracks publication requests that could still land after timeout or eviction. Every row carries an `owner_channel`, the [instance channel](/primitives/topology/#instance-channels) it belongs to, as part of its key. Internal [outbox](/internals/outbox/) channels drive group publication (`durability.topology` on the default instance channel, or `["durability.topology", <channel>, "publication"]`) and per-member state delivery (`durability.topology.<state>` or `["durability.topology", <channel>, "state", <state>]`).
+
+`update(group, next)` evaluates your synchronous draft inside a transaction. It commits membership changes, changed state values, and staged publication/deliveries together. Membership versions advance on actual membership changes; outbox delivery versions prevent applying stale channel values at members.
+
+**Recovery:** a failed member retries independently through its outbox entry; newer values coalesce. An active member participates in writes and reads; draining members remain in the read set. Already in-flight deliveries may still arrive after removal.
+
+For unconditional publication stores such as plain KV, write tracking closes the stale-write window durably: every write is recorded before it starts and forgotten once it settles. A record that outlives its write (after timeout or eviction) keeps a newer write from being acknowledged until the old write's landing deadline (`start + attemptTimeoutMs + 5 minutes`) has passed, and writes again at that point; an abandoned write that settles while the object is still live restages the latest snapshot immediately. An older write arriving beyond that landing deadline can still overwrite a newer snapshot; only a version-aware sink removes that bound. The client rejects same-coordinator version regressions in its own cache but cannot make a stale store globally consistent.
+
+**Reader state is in memory:** TTL caches and fallback decisions are not durable membership. The client reads the published store rather than the coordinator, unless application fallback deliberately adds that dependency.
+
+**Schema migrations:** the channel migration adds `owner_channel` to the three topology tables and moves existing groups, states, and write records to `default`. A schema downgrade refuses to run while rows of another instance channel exist, including the rows `delete` leaves behind; delete those rows explicitly before rolling back.
+
+Implementation: [`topology/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/index.ts), [`topology/client.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/client.ts).

@@ -43,7 +43,7 @@ Pass **either** `context` **or** `scheduler`, not both. Either way the helper jo
 
 ## Primitive reference
 
-Each primitive has its own source file and navigation entry, with an API explanation and a **Behind the scenes** section:
+Each primitive has its own source file and navigation entry covering when to use it, a working example, guarantees, and API details, paired with an architecture deep dive in [Internals](/internals/):
 
 - [Durability](/primitives/operations/), [DurabilityAlarms](/primitives/alarms/), and [DurabilityScheduler](/primitives/scheduler/).
 - [DurabilityFanout](/primitives/fanout/), [DurabilityLog](/primitives/log/), and [DurabilityRouting](/primitives/routing/).
@@ -63,4 +63,4 @@ These reference pages are generated from their respective package READMEs:
 - [Lint rules](/reference/lint/) — plugin configuration and diagnostics.
 - [TanStack DB](/reference/tanstack-db/) — collections, snapshots, mutation handlers, and connection sharing.
 
-Edit primitive pages directly in `docs/src/content/docs/primitives/`. Edit a companion package's README to update its generated reference page; its edit link points to that source.
+Edit primitive guides in `docs/src/content/docs/primitives/` and implementation walkthroughs in `docs/src/content/docs/internals/`. Edit a companion package's README to update its generated reference page; its edit link points to that source.

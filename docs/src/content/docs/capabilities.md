@@ -11,7 +11,7 @@ Start with the smallest capability that matches your data's lifetime. Helpers in
 
 Use `Durability` for an individually identified operation whose outcome you need to retrieve. Registration deduplicates the same ID and payload, and completed or failed records remain until purged.
 
-[Operations reference](/primitives/operations/#durable-operations) · [Runnable quickstart](/getting-started/)
+[Operations guide](/primitives/operations/) · [Runnable quickstart](/getting-started/)
 
 ### Named alarms: replace a pending reminder
 
@@ -19,7 +19,7 @@ Use `DurabilityAlarms` for deferred work keyed by a handler name. Scheduling tha
 
 A named alarm is not a cron parser. For simple recurrence, wrap the handler in `every()`, which schedules the next occurrence from the period of the object's current activity level. For independently tracked overlapping runs, consider experimental `DurabilitySchedule`.
 
-[Named alarms reference](/primitives/alarms/#named-alarms) · [Subscription example](https://github.com/avenceslau/durability/tree/main/examples/subscription-renewals)
+[Named alarms guide](/primitives/alarms/) · [Subscription example](https://github.com/avenceslau/durability/tree/main/examples/subscription-renewals)
 
 ### Fanout: every message, independently delivered
 
@@ -27,7 +27,7 @@ Use `DurabilityFanout` when every accepted message must reach one or more static
 
 Consumer delivery must explicitly settle messages, or configure `ackOnReturn: true` for whole-batch acknowledgement. Storage targets acknowledge successful writes. DLQ storage, retention, and redrive are application-owned.
 
-[Fanout reference](/primitives/fanout/#routing-and-fanout) · [Email queue example](https://github.com/avenceslau/durability/tree/main/examples/email-queue)
+[Fanout guide](/primitives/fanout/) · [Email queue example](https://github.com/avenceslau/durability/tree/main/examples/email-queue)
 
 ### Retained log: consumers own their positions
 
@@ -35,7 +35,7 @@ Use `DurabilityLog` when readers need a history they can rewind or consume at di
 
 Retention ignores consumer position. A reader that falls behind the readable history gets `LogTruncatedError`; provide a rebuild policy. Optional cold storage keeps flushed segments readable.
 
-[Log reference](/primitives/log/#retained-log) · [Event topics example](https://github.com/avenceslau/durability/tree/main/examples/event-topics)
+[Log guide](/primitives/log/) · [Event topics example](https://github.com/avenceslau/durability/tree/main/examples/event-topics)
 
 ### Routing: select an object, not a global queue
 
@@ -53,19 +53,19 @@ Authenticate and authorize in your fronting Worker. A reconnect can require a sn
 
 Add `@durability/tanstack-db` to synchronize TanStack DB collections with socket snapshots and events.
 
-[Socket reference](/primitives/socket/#browser-sockets) · [TanStack DB reference](/reference/tanstack-db/)
+[Socket guide](/primitives/socket/) · [TanStack DB reference](/reference/tanstack-db/)
 
 ## Experimental capabilities
 
 These APIs can change in a minor release. Pin exact versions and evaluate their failure semantics before depending on them.
 
-| Capability                                                                                          | Use when                                                | Important distinction                                                                              |
-| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| [`DurabilityOutbox`](/primitives/outbox/#outbox-experimental)                                       | Publish the latest value of a key until acknowledged    | Superseded versions may never be delivered; sinks must reject older versions                       |
-| [`DurabilitySchedule`](/primitives/schedule/#recurring-schedules)                                   | Run a recurring schedule with overlapping, tracked runs | You supply the next-occurrence calculator; runs are attempted once, while outcome delivery retries |
-| [`DurabilityTracker`](/primitives/tracker/#tracking-work-experimental)                              | Inspect work across helpers or custom sources           | RPC handles can wait; socket clients need plain records instead                                    |
-| [`DurabilityTopology`](/primitives/topology/#shard-topology-experimental)                           | Publish shard membership and push shared configuration  | One coordinator owns each group; readers use the published read store                              |
-| [`DurabilitySemaphore`](/primitives/semaphore/#semaphore-experimental)                              | Share a concurrency limit across many client objects    | The holder allocates permits; clients must report claims and releases                              |
-| [`DurabilitySemaphoreQueue`](/primitives/semaphore-queue/#queueing-work-in-a-client-durable-object) | Queue work until a semaphore admits it                  | Provide a durable completion check so missed release hooks do not leak permits                     |
+| Capability                                                 | Use when                                                | Important distinction                                                                              |
+| ---------------------------------------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| [`DurabilityOutbox`](/primitives/outbox/)                  | Publish the latest value of a key until acknowledged    | Superseded versions may never be delivered; sinks must reject older versions                       |
+| [`DurabilitySchedule`](/primitives/schedule/)              | Run a recurring schedule with overlapping, tracked runs | You supply the next-occurrence calculator; runs are attempted once, while outcome delivery retries |
+| [`DurabilityTracker`](/primitives/tracker/)                | Inspect work across helpers or custom sources           | RPC handles can wait; socket clients need plain records instead                                    |
+| [`DurabilityTopology`](/primitives/topology/)              | Publish shard membership and push shared configuration  | One coordinator owns each group; readers use the published read store                              |
+| [`DurabilitySemaphore`](/primitives/semaphore/)            | Share a concurrency limit across many client objects    | The holder allocates permits; clients must report claims and releases                              |
+| [`DurabilitySemaphoreQueue`](/primitives/semaphore-queue/) | Queue work until a semaphore admits it                  | Provide a durable completion check so missed release hooks do not leak permits                     |
 
 Most experimental APIs are exported from `durability/experimental`. Semaphores and their queue use the separate `durability/experimental/semaphore` entry point.

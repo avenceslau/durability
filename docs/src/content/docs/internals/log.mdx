@@ -1,0 +1,37 @@
+---
+title: DurabilityLog internals
+description: How DurabilityLog stores hot records, multi-part payloads, cursors, cold-segment flushes, and consumer leases.
+---
+
+Looking for when to use `DurabilityLog`, examples, and public API details? Read the [DurabilityLog guide](/primitives/log/).
+
+## How it uses your Durable Object
+
+`DurabilityLog` adds no stream service of its own. It uses the Durable Object it is constructed in:
+
+- **`ctx.storage.sql`** holds the hot records, the offset sequence, every consumer's cursor, the index of flushed segments, the range of a cold flush still in progress, and, with leases, each held range, all keyed by the log's [channel](/primitives/log/#channels). A partition's history and positions belong to that object alone.
+- **The object's one alarm** is never set by the log. The log joins the object's one [scheduler](/internals/scheduler/) and claims its channel there, but registers no due work with it, so retention runs only when your code calls `trim()`, typically from a [`DurabilityAlarms`](/primitives/alarms/) handler whose `alarm()` your class delegates to `scheduler.alarm()`.
+- **RPC from outside:** producers call your object to append and pollers call it to read and commit. Cold segments are the only external I/O, written by `trim()` and read back for consumers behind the hot window.
+- **The live instance** holds only configuration. Lease expiry is a stored timestamp rather than a timer, so eviction loses nothing the log needs. A producer whose reply was lost retries with the same deduplication keys.
+
+<ArchitectureWalkthrough example="log">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** `durability_log_records` holds hot records by `(channel, offset)`, with a retained deduplication key unique within the channel. A payload over 1 MiB keeps its first part in the record row and the rest in `durability_log_parts`. Cursor, sequence/byte-count, and cold-segment metadata tables track readers and storage, and `durability_log_pending_flushes` holds the range of a cold flush that has not finished, each keyed by channel first. Optional leasing adds durable lease/allocation tables, keyed the same way.
+
+`append()` allocates offsets and inserts the batch atomically. Reading does not acknowledge anything: `commit()` only advances one consumer cursor. Optional `lease()` persists an exclusive range before returning records; fresh batch IDs fence expired or superseded holders, and acknowledgements advance only across contiguous settled ranges.
+
+**Not an automatic background loop:** the log joins the object's one scheduler but does not register a due-work participant. Nothing periodically calls `trim()` for you. Compose a named alarm when retention needs a clock.
+
+**Cold-storage failure:** the run's first and last offsets are recorded before the external segment is written, and its locator is committed, its hot records removed, and the recorded run cleared in one transaction. A failed write preserves hot data. A crash after the remote write may repeat it, and the retry carries exactly the same records under the same first offset, so a key that refuses to overwrite is safe. The cold store's lifecycle and removal of obsolete locators are application policy.
+
+**Lifetime:** retention ignores consumer cursors. A slow reader can lose readable history and gets `LogTruncatedError`. Append deduplication ends when the original hot record is flushed or deleted. Processing can repeat after an effect succeeds but before cursor/lease settlement, so effects still need idempotency.
+
+**Schema migrations:** upgrading moves existing records, cursors, segments, leases, and allocations to `default` unchanged. A schema downgrade refuses to run while a non-default channel has records, cursors, segments, an offset counter, leases, or allocations.
+
+Implementation: [`log/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/log/index.ts) (`appendRecords`, `read`, `trim`, `lease`, `ack`, `nack`). See also the [event-stream composition](/compositions/event-stream/).

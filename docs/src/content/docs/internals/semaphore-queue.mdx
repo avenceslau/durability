@@ -1,0 +1,37 @@
+---
+title: DurabilitySemaphoreQueue internals
+description: How DurabilitySemaphoreQueue stores queued items, grants, leases, and cumulative outbox reports inside client Durable Objects.
+---
+
+Looking for when to use `DurabilitySemaphoreQueue`, examples, and public API details? Read the [DurabilitySemaphoreQueue guide](/primitives/semaphore-queue/).
+
+## How it uses your Durable Object
+
+`DurabilitySemaphoreQueue` runs in each client object that queues work, next to the operations it admits, and talks to the [holder object](/internals/semaphore/) only over RPC:
+
+- **`ctx.storage.sql`** holds the queue's items, this object's copy of every grant and lease, per-key request pacing, and pending reports as rows of the shared outbox. Every queue row is keyed by the queue's `channel`. Claims and their reports commit in one transaction.
+- **The object's one alarm** is shared with every helper on the [scheduler](/internals/scheduler/). It drives permit requests for due keys, `admit()` retries, `finished()` checks, lease renewals, and report publishing, so your class's `alarm()` must delegate to the scheduler.
+- **The live instance** holds only the keys with a request in flight, the holder's last blocked reasons, and the running `admit()` and `finished()` calls. Eviction loses an open request; the key is asked again after its deadline.
+- **RPC to the holder** goes through `DurabilitySemaphore.client()`: `request` waits for the holder's round, and `sync` carries cumulative claimed, released, and drawn counts from the outbox. The holder never calls the client.
+
+<ArchitectureWalkthrough example="semaphore-queue">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** queue item, grant, pacing-key, and optional lease tables hold local demand and allocated capacity. An internal [outbox](/internals/outbox/) channel persists cumulative claim/release reports on the same scheduler: `durability.semaphore-queue` for the default queue, and the JSON tuple `["durability.semaphore-queue","<channel>"]` for a named one.
+
+`enqueue()` idempotently inserts items by ID. Demand is aggregated per semaphore key and group. Returned grants are stored transactionally; local claims and their outbound reports commit together. Grant-based work becomes admitted after holder confirmation. Lease-drawn work can be admitted locally because its capacity was already reserved at the holder.
+
+**After a crash:** `admit()` runs after admission commits and may be called again until it returns. Register actual operations using the same stable item ID so repeat admission is a no-op. Lost report replies are repaired by durable cumulative accounting, not by assuming a failed RPC did nothing. A failed alarm pass is retried from an in-memory timer after 1 second, doubling up to `alarmMinDelayMs`, so a claim report due in that pass does not wait for the fallback alarm.
+
+**Releasing:** a successful lifecycle hook is a fast path, not a guarantee. Supply `finished(ids)` to check authoritative durable outcomes and recover a missed release. Without it, capacity can remain charged indefinitely. Define how `not_found` should be interpreted before purging operation history.
+
+**Schema migrations:** the channel migration moves existing items, grants, keys, and leases to the default queue without changing their IDs, and their pending reports stay on the default queue's outbox channel. Reverting it refuses to run while any queue other than `default` has records.
+
+Request-in-flight state and blocked-reason diagnostics are in memory and advisory. The [account concurrency composition](/compositions/account-concurrency/) explains the complete holder/queue/operation design and its external-task limits.
+
+Implementation: [`semaphore/queue.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/queue.ts), [`semaphore/queue-store.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/semaphore/queue-store.ts).
