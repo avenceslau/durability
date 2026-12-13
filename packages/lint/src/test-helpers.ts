@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { expect } from 'vitest';
 
 export const pluginPath = fileURLToPath(new URL('./index.ts', import.meta.url));
 
@@ -87,6 +88,33 @@ export const lintWorkspace = (
     rmSync(directory, { recursive: true, force: true });
   }
 };
+
+type WorkflowSourceOptions = {
+  members?: string;
+  preamble?: string;
+};
+
+/** Wraps `body` in a `WorkflowEntrypoint` whose `run(event, step)` it becomes. */
+export const workflowRun = (
+  body: string,
+  options: WorkflowSourceOptions = {}
+) => `
+import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+${options.preamble ?? ''}
+export class TestWorkflow extends WorkflowEntrypoint {
+  async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
+${body}
+  }
+${options.members ?? ''}
+}
+`;
+
+export const cleanOutcome = { status: 0, output: '' };
+
+export const reportedOutcome = (message: string) => ({
+  status: 1,
+  output: expect.stringContaining(message),
+});
 
 export const lintSingle = (
   source: string,

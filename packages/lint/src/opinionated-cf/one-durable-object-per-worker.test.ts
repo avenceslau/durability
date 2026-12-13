@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { lintSingle, lintWorkspace } from '../test-helpers.ts';
+import {
+  cleanOutcome,
+  reportedOutcome,
+  lintSingle,
+  lintWorkspace,
+} from '../test-helpers.ts';
 
 const ruleName = 'one-durable-object-per-worker';
 
@@ -61,7 +66,7 @@ describe('one-durable-object-per-worker', () => {
   ])('accepts valid Worker and helper module exports', (source) => {
     const lintOutcome = lintSingle(source, ruleName);
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 
   it('ignores helper modules in a Wrangler project while allowing one re-exported DO', () => {
@@ -84,7 +89,7 @@ describe('one-durable-object-per-worker', () => {
       ['src/objects.ts', 'src/index.ts']
     );
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 
   it.each([
@@ -123,9 +128,8 @@ describe('one-durable-object-per-worker', () => {
     (source) => {
       const lintOutcome = lintSingle(source, ruleName);
 
-      expect(lintOutcome.status).toBe(1);
-      expect(lintOutcome.output).toContain(
-        'This Worker exports multiple Durable Object classes'
+      expect(lintOutcome).toEqual(
+        reportedOutcome('This Worker exports multiple Durable Object classes')
       );
     }
   );
@@ -153,8 +157,9 @@ describe('one-durable-object-per-worker', () => {
       ['src/index.ts']
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain('BillingObject and InvoiceObject');
+    expect(lintOutcome).toEqual(
+      reportedOutcome('BillingObject and InvoiceObject')
+    );
   });
 
   it('rejects multiple local Durable Objects declared in wrangler.toml', () => {
@@ -180,8 +185,9 @@ describe('one-durable-object-per-worker', () => {
       ['src/index.ts']
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain('LegacyFirst and LegacySecond');
+    expect(lintOutcome).toEqual(
+      reportedOutcome('LegacyFirst and LegacySecond')
+    );
   });
 
   it('ignores remote Durable Object bindings with script_name in wrangler.jsonc', () => {
@@ -208,7 +214,7 @@ describe('one-durable-object-per-worker', () => {
       ['src/index.ts']
     );
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 
   it('rejects multiple Durable Objects re-exported through export * or local imports', () => {
@@ -228,8 +234,7 @@ describe('one-durable-object-per-worker', () => {
       ['src/index.ts']
     );
 
-    expect(starExportOutcome.status).toBe(1);
-    expect(starExportOutcome.output).toContain('FirstDO and SecondDO');
+    expect(starExportOutcome).toEqual(reportedOutcome('FirstDO and SecondDO'));
 
     const localImportOutcome = lintDoWorkspace(
       {
@@ -254,7 +259,6 @@ describe('one-durable-object-per-worker', () => {
       ['src/index.ts']
     );
 
-    expect(localImportOutcome.status).toBe(1);
-    expect(localImportOutcome.output).toContain('FirstDO and SecondDO');
+    expect(localImportOutcome).toEqual(reportedOutcome('FirstDO and SecondDO'));
   });
 });

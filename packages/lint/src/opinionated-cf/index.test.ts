@@ -12,6 +12,7 @@ import {
   pluginPath,
   workflowsPresetPath,
   writeFiles,
+  cleanOutcome,
 } from '../test-helpers.ts';
 
 describe('opt-in categories', () => {
@@ -163,7 +164,7 @@ describe('opt-in categories', () => {
       ['worker.ts']
     );
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 
   it('avoids duplicate diagnostics when opinionated-cf and workflows are both enabled', () => {

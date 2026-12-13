@@ -1,98 +1,84 @@
 import { describe, expect, it } from 'vitest';
 
-import { lintSingle, lintWorkspace } from '../test-helpers.ts';
+import {
+  cleanOutcome,
+  reportedOutcome,
+  lintSingle,
+  lintWorkspace,
+  workflowRun,
+} from '../test-helpers.ts';
 
 const ruleName = 'workflow-await-promises';
+const unawaitedMessage = 'Promises in a Cloudflare Workflow should be awaited';
 
 describe('workflow-await-promises', () => {
   it.each([
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+    workflowRun(`
+      const customer = await step.do('load', async () => {
+        const response = await fetch('https://example.com');
+        return response;
+      });
+      await step.sleep('pause', '5 seconds');
+      await step.sleepUntil('deadline', new Date());
+      await step.waitForEvent('paid', { type: 'paid' });
+      return customer;
+    `),
+    workflowRun(`
+      await Promise.all([
+        step.do('a', async () => 1),
+        step.do('b', async () => 2),
+      ]);
 
-      export class BillingWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          const customer = await step.do('load', async () => {
-            const response = await fetch('https://example.com');
-            return response;
-          });
-          await step.sleep('pause', '5 seconds');
-          await step.sleepUntil('deadline', new Date());
-          await step.waitForEvent('paid', { type: 'paid' });
-          return customer;
-        }
+      const first = step.do('first', async () => 1);
+      const second = step.do('second', async () => 2);
+      await Promise.allSettled([first, second]);
+
+      const raced = await Promise.race([
+        step.do('work', async () => 'ok'),
+        step.sleep('timeout', '10 seconds'),
+      ]);
+
+      const tasks = event.payload.map((id) =>
+        step.do(\`item-\${id}\`, async () => id)
+      );
+      await Promise.all(tasks);
+
+      const queued: Promise<string>[] = [];
+      for (const id of event.payload) {
+        queued.push(step.do(\`q-\${id}\`, async () => id));
       }
+      for (const task of queued) {
+        await task;
+      }
+
+      return raced;
+    `),
+    workflowRun(
+      `
+      console.log('starting');
+      const labels = event.payload.map((item) => formatLabel(item));
+      const id = this.env.COUNTER.idFromName('main');
+      const result = await step.do('compute', async () => {
+        console.log(labels, id);
+        return labels.join(',');
+      });
+      return result;
     `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class ParallelWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<string[]>, step: WorkflowStep) {
-          await Promise.all([
-            step.do('a', async () => 1),
-            step.do('b', async () => 2),
-          ]);
-
-          const first = step.do('first', async () => 1);
-          const second = step.do('second', async () => 2);
-          await Promise.allSettled([first, second]);
-
-          const raced = await Promise.race([
-            step.do('work', async () => 'ok'),
-            step.sleep('timeout', '10 seconds'),
-          ]);
-
-          const tasks = event.payload.map((id) =>
-            step.do(\`item-\${id}\`, async () => id)
-          );
-          await Promise.all(tasks);
-
-          const queued: Promise<string>[] = [];
-          for (const id of event.payload) {
-            queued.push(step.do(\`q-\${id}\`, async () => id));
-          }
-          for (const task of queued) {
-            await task;
-          }
-
-          return raced;
-        }
+      {
+        preamble: `function formatLabel(value: string) {
+  return value.trim().toUpperCase();
+}`,
       }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      function formatLabel(value: string) {
-        return value.trim().toUpperCase();
+    ),
+    workflowRun(`
+      let task;
+      if (event.payload) {
+        task = step.do('a', async () => 1);
+      } else {
+        task = step.do('b', async () => 2);
       }
-
-      export class SyncCallsWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<string[]>, step: WorkflowStep) {
-          console.log('starting');
-          const labels = event.payload.map((item) => formatLabel(item));
-          const id = this.env.COUNTER.idFromName('main');
-          const result = await step.do('compute', async () => {
-            console.log(labels, id);
-            return labels.join(',');
-          });
-          return result;
-        }
-      }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class ConditionalWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<boolean>, step: WorkflowStep) {
-          let task;
-          if (event.payload) {
-            task = step.do('a', async () => 1);
-          } else {
-            task = step.do('b', async () => 2);
-          }
-          return await task;
-        }
-      }
-    `,
+      return await task;
+    `),
     `
       export default {
         async fetch() {
@@ -104,105 +90,52 @@ describe('workflow-await-promises', () => {
   ])(
     'accepts awaited promises, sync calls, and non-workflow code',
     (source) => {
-      const lintOutcome = lintSingle(source, ruleName);
-
-      expect(lintOutcome).toEqual({ status: 0, output: '' });
+      expect(lintSingle(source, ruleName)).toEqual(cleanOutcome);
     }
   );
 
   it.each([
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          step.do('charge', async () => 'done');
-        }
-      }
+    workflowRun("step.do('charge', async () => 'done');"),
+    workflowRun("void step.sleep('wait', '10 seconds');"),
+    workflowRun(`
+      await step.do('notify', async () => {
+        fetch('https://example.com/webhook');
+      });
+    `),
+    workflowRun(`
+      Promise.all([
+        step.do('a', async () => 1),
+        step.do('b', async () => 2),
+      ]);
+    `),
+    workflowRun(`
+      const pending = step.do('a', async () => 1);
+      console.log('done');
+    `),
+    workflowRun(`
+      const tasks = event.payload.map((id) =>
+        step.do(\`item-\${id}\`, async () => id)
+      );
+      console.log(tasks.length);
+    `),
+    workflowRun(
+      `
+      await step.do('audit', async () => {
+        this.recordMetric();
+        sendAudit();
+      });
     `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          void step.sleep('wait', '10 seconds');
-        }
+      {
+        preamble: `async function sendAudit() {
+  await fetch('https://example.com/audit');
+}`,
+        members: `
+  async recordMetric() {
+    await fetch('https://example.com/metric');
+  }`,
       }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          await step.do('notify', async () => {
-            fetch('https://example.com/webhook');
-          });
-        }
-      }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          Promise.all([
-            step.do('a', async () => 1),
-            step.do('b', async () => 2),
-          ]);
-        }
-      }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          const pending = step.do('a', async () => 1);
-          console.log('done');
-        }
-      }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<string[]>, step: WorkflowStep) {
-          const tasks = event.payload.map((id) =>
-            step.do(\`item-\${id}\`, async () => id)
-          );
-          console.log(tasks.length);
-        }
-      }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      async function sendAudit() {
-        await fetch('https://example.com/audit');
-      }
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          await step.do('audit', async () => {
-            this.recordMetric();
-            sendAudit();
-          });
-        }
-
-        async recordMetric() {
-          await fetch('https://example.com/metric');
-        }
-      }
-    `,
-    `
-      import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
-
-      export class BadWorkflow extends WorkflowEntrypoint {
-        async run(event: WorkflowEvent<unknown>, step: WorkflowStep) {
-          fetch('https://example.com').then((res) => res.text());
-        }
-      }
-    `,
+    ),
+    workflowRun("fetch('https://example.com').then((res) => res.text());"),
     `
       import { type WorkflowStep } from 'cloudflare:workers';
 
@@ -213,63 +146,42 @@ describe('workflow-await-promises', () => {
   ])(
     'rejects unawaited promises in workflow code and step callbacks',
     (source) => {
-      const lintOutcome = lintSingle(source, ruleName);
-
-      expect(lintOutcome.status).toBe(1);
-      expect(lintOutcome.output).toContain(
-        'Promises in a Cloudflare Workflow should be awaited'
+      expect(lintSingle(source, ruleName)).toEqual(
+        reportedOutcome(unawaitedMessage)
       );
     }
   );
 
   it('rejects async callbacks passed to Array.prototype.forEach in workflows', () => {
-    const lintOutcome = lintSingle(
-      `
-        import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+    const source = workflowRun(`
+      event.payload.forEach(async (id) => {
+        await step.do(id, async () => id);
+      });
+    `);
 
-        export class BadWorkflow extends WorkflowEntrypoint {
-          async run(event: WorkflowEvent<string[]>, step: WorkflowStep) {
-            event.payload.forEach(async (id) => {
-              await step.do(id, async () => id);
-            });
-          }
-        }
-      `,
-      ruleName
-    );
-
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain(
-      'Array.prototype.forEach() does not await async callbacks'
+    expect(lintSingle(source, ruleName)).toEqual(
+      reportedOutcome(
+        'Array.prototype.forEach() does not await async callbacks'
+      )
     );
   });
 
   it('detects unawaited Promise, fetch, crypto.subtle, and pushed arrays when browser/builtin envs are enabled', () => {
-    const lintOutcome = lintWorkspace(
-      {
-        'workflow.ts': `
-          import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
+    const source = workflowRun(`
+      new Promise((resolve) => resolve(1));
+      crypto.subtle.digest('SHA-256', event.payload);
+      const queued: Promise<number>[] = [];
+      queued.push(step.do('a', async () => 1));
+    `);
 
-          export class EnvWorkflow extends WorkflowEntrypoint {
-            async run(event: WorkflowEvent<Uint8Array>, step: WorkflowStep) {
-              new Promise((resolve) => resolve(1));
-              crypto.subtle.digest('SHA-256', event.payload);
-              const queued: Promise<number>[] = [];
-              queued.push(step.do('a', async () => 1));
-            }
-          }
-        `,
-      },
+    const lintOutcome = lintWorkspace(
+      { 'workflow.ts': source },
       { [`durability/${ruleName}`]: 'error' },
       ['workflow.ts'],
       { builtin: true, browser: true }
     );
 
     expect(lintOutcome.status).toBe(1);
-    expect(
-      lintOutcome.output.match(
-        /Promises in a Cloudflare Workflow should be awaited/g
-      ) ?? []
-    ).toHaveLength(3);
+    expect(lintOutcome.output.split(unawaitedMessage)).toHaveLength(4);
   });
 });

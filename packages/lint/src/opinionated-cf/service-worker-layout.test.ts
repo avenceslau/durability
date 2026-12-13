@@ -5,6 +5,8 @@ import {
   workerFiles,
   workerSource,
   type RuleConfigEntry,
+  cleanOutcome,
+  reportedOutcome,
 } from '../test-helpers.ts';
 
 const lintLayout = (
@@ -37,7 +39,7 @@ describe('service-worker-layout', () => {
       ]
     );
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 
   it('accepts custom root folder names and services directly at repo root', () => {
@@ -51,7 +53,7 @@ describe('service-worker-layout', () => {
       ['domains/billing/api/src/index.ts', 'domains/orders/api/src/index.ts']
     );
 
-    expect(customRootOutcome).toEqual({ status: 0, output: '' });
+    expect(customRootOutcome).toEqual(cleanOutcome);
 
     const rootLevelOutcome = lintLayout(
       {
@@ -63,7 +65,7 @@ describe('service-worker-layout', () => {
       ['billing/api/src/index.ts', 'orders/events/src/index.ts']
     );
 
-    expect(rootLevelOutcome).toEqual({ status: 0, output: '' });
+    expect(rootLevelOutcome).toEqual(cleanOutcome);
   });
 
   it('accepts single-service repos with multiple Workers in sibling directories', () => {
@@ -75,7 +77,7 @@ describe('service-worker-layout', () => {
       ['api/src/index.ts', 'events/src/index.ts']
     );
 
-    expect(flatSingleOutcome).toEqual({ status: 0, output: '' });
+    expect(flatSingleOutcome).toEqual(cleanOutcome);
 
     const groupedSingleOutcome = lintLayout(
       {
@@ -85,7 +87,7 @@ describe('service-worker-layout', () => {
       ['workers/api/src/index.ts', 'workers/events/src/index.ts']
     );
 
-    expect(groupedSingleOutcome).toEqual({ status: 0, output: '' });
+    expect(groupedSingleOutcome).toEqual(cleanOutcome);
 
     const singleServiceInServicesDir = lintLayout(
       {
@@ -96,7 +98,7 @@ describe('service-worker-layout', () => {
       ['error', { roots: ['services'], mode: 'multi-service' }]
     );
 
-    expect(singleServiceInServicesDir).toEqual({ status: 0, output: '' });
+    expect(singleServiceInServicesDir).toEqual(cleanOutcome);
   });
 
   it('supports explicit roots to ignore unrelated Workers outside service roots', () => {
@@ -110,7 +112,7 @@ describe('service-worker-layout', () => {
       ['error', { roots: ['services'] }]
     );
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 
   it('rejects a single Worker placed at the repository root', () => {
@@ -125,8 +127,9 @@ describe('service-worker-layout', () => {
       ['src/index.ts']
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain('is placed at the repository root');
+    expect(lintOutcome).toEqual(
+      reportedOutcome('is placed at the repository root')
+    );
   });
 
   it('rejects a single-Worker service even when non-Worker folders or deep source files exist', () => {
@@ -138,9 +141,8 @@ describe('service-worker-layout', () => {
       ['services/billing/api/src/index.ts', 'services/billing/shared/utils.ts']
     );
 
-    expect(nonWorkerSiblingOutcome.status).toBe(1);
-    expect(nonWorkerSiblingOutcome.output).toContain(
-      'contains only one Worker'
+    expect(nonWorkerSiblingOutcome).toEqual(
+      reportedOutcome('contains only one Worker')
     );
 
     const deepSourceOutcome = lintLayout(
@@ -151,8 +153,9 @@ describe('service-worker-layout', () => {
       ['services/billing/src/a/b/c/index.ts']
     );
 
-    expect(deepSourceOutcome.status).toBe(1);
-    expect(deepSourceOutcome.output).toContain('contains only one Worker');
+    expect(deepSourceOutcome).toEqual(
+      reportedOutcome('contains only one Worker')
+    );
   });
 
   it('rejects a service with only one Worker in a multi-service monorepo', () => {
@@ -169,9 +172,8 @@ describe('service-worker-layout', () => {
       ]
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain(
-      'Service "apps/orders" contains only one Worker'
+    expect(lintOutcome).toEqual(
+      reportedOutcome('Service "apps/orders" contains only one Worker')
     );
     expect(lintOutcome.output).not.toContain('apps/billing');
   });
@@ -186,9 +188,10 @@ describe('service-worker-layout', () => {
       ['apps/billing/api/src/index.ts', 'apps/orders/src/index.ts']
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain(
-      'Worker "apps/orders" is not grouped inside a service directory'
+    expect(lintOutcome).toEqual(
+      reportedOutcome(
+        'Worker "apps/orders" is not grouped inside a service directory'
+      )
     );
   });
 
@@ -202,9 +205,8 @@ describe('service-worker-layout', () => {
       ['error', { roots: ['apps'], mode: 'multi-service' }]
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain(
-      'is not grouped inside a service directory'
+    expect(lintOutcome).toEqual(
+      reportedOutcome('is not grouped inside a service directory')
     );
   });
 
@@ -217,9 +219,8 @@ describe('service-worker-layout', () => {
       ['apps/billing/src/index.ts', 'apps/billing/events/src/index.ts']
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain(
-      'is nested with another Worker directory'
+    expect(lintOutcome).toEqual(
+      reportedOutcome('is nested with another Worker directory')
     );
   });
 
@@ -235,9 +236,10 @@ describe('service-worker-layout', () => {
       ['error', { mode: 'single-service' }]
     );
 
-    expect(lintOutcome.status).toBe(1);
-    expect(lintOutcome.output).toContain(
-      'Workers in single-service mode must share one service directory'
+    expect(lintOutcome).toEqual(
+      reportedOutcome(
+        'Workers in single-service mode must share one service directory'
+      )
     );
   });
 
@@ -265,6 +267,6 @@ describe('service-worker-layout', () => {
       ]
     );
 
-    expect(lintOutcome).toEqual({ status: 0, output: '' });
+    expect(lintOutcome).toEqual(cleanOutcome);
   });
 });
