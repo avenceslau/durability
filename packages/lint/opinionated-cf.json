@@ -1,0 +1,9 @@
+{
+  "jsPlugins": [{ "name": "durability", "specifier": "@durability/lint" }],
+  "rules": {
+    "durability/no-zero-retries": "error",
+    "durability/one-durable-object-per-worker": "error",
+    "durability/service-worker-layout": "error",
+    "durability/workflow-await-promises": "error"
+  }
+}

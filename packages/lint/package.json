@@ -7,6 +7,8 @@
   "sideEffects": false,
   "files": [
     "dist",
+    "opinionated-cf.json",
+    "workflows.json",
     "LICENSE",
     "README.md"
   ],
@@ -18,7 +20,9 @@
     "typecheck": "tsc --noEmit"
   },
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./opinionated-cf.json": "./opinionated-cf.json",
+    "./workflows.json": "./workflows.json"
   },
   "publishConfig": {
     "access": "public",
@@ -27,7 +31,9 @@
       ".": {
         "types": "./dist/index.d.ts",
         "import": "./dist/index.js"
-      }
+      },
+      "./opinionated-cf.json": "./opinionated-cf.json",
+      "./workflows.json": "./workflows.json"
     }
   },
   "repository": {
