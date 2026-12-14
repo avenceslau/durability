@@ -1,5 +1,14 @@
 # @durability/lint
 
+## 0.6.0
+
+### Minor Changes
+
+- bd9ff77: Add `durability/require-hono` (`error`) to the opt-in `opinionated-cf` category and preset to require Worker HTTP entrypoints to route inbound `fetch` requests through Hono while excluding Durable Objects, outbound `fetch` calls, RPC-only Workers, non-HTTP handlers, and non-entrypoint helpers and tests.
+- 29ce916: Add two opt-in categories and presets while keeping existing defaults unchanged:
+  - `opinionated-cf` (`categories['opinionated-cf']` and `./opinionated-cf.json`): `one-durable-object-per-worker`, `workflow-await-promises`, `no-zero-retries`, and `service-worker-layout`.
+  - `workflows` (`categories.workflows` and `./workflows.json`): `no-nested-steps`, `no-step-outer-mutation`, `no-workflow-event-mutation`, `no-nondeterminism-outside-step`, `deterministic-step-name`, `no-unsafe-promise-race`, `await-workflow-steps` (errors), and `no-console-outside-step` (warning), with automatic deduplication when overlapping rules are enabled together.
+
 ## 0.5.2
 
 ### Patch Changes
