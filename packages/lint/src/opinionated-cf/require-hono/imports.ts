@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-import { resolveModuleFile } from './wrangler.ts';
+import { resolveModuleFile } from '../wrangler.ts';
+
+export type HonoSymbolKind = 'apps' | 'classes' | 'factories';
 
 export type ExportedHonoSymbols = {
   apps: Set<string>;
@@ -18,7 +20,11 @@ type AliasSpecifier = {
   localName: string;
 };
 
-const honoSymbolKinds = ['apps', 'classes', 'factories'] as const;
+const honoSymbolKinds: readonly HonoSymbolKind[] = [
+  'apps',
+  'classes',
+  'factories',
+];
 
 export const honoFluentMethods = new Set([
   'all',
@@ -107,6 +113,19 @@ const propagateRemoteSymbols = (
   for (const kind of honoSymbolKinds) {
     if (remote[kind].has(sourceName)) {
       target[kind].add(targetName);
+    }
+  }
+};
+
+const copyNonDefaultSymbols = (
+  remote: ExportedHonoSymbols,
+  exported: ExportedHonoSymbols
+) => {
+  for (const kind of honoSymbolKinds) {
+    for (const name of remote[kind]) {
+      if (name !== 'default') {
+        exported[kind].add(name);
+      }
     }
   }
 };
@@ -295,13 +314,14 @@ const collectRelativeImports = (
 const collectFactoryMatches = (
   source: string,
   pattern: RegExp,
+  returnsHono: (text: string, bindings: FileHonoBindings) => boolean,
   bindings: FileHonoBindings,
   exported: ExportedHonoSymbols
 ) => {
   for (const match of source.matchAll(pattern)) {
     const [, exportPrefix, name, body] = match;
 
-    if (!name || !body || !blockTextReturnsHono(body, bindings)) {
+    if (!name || !body || !returnsHono(body, bindings)) {
       continue;
     }
 
@@ -363,29 +383,24 @@ const collectLocalHonoDeclarations = (
     return true;
   });
 
-  for (const match of source.matchAll(
-    /(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*\([^)]*\)\s*(?::[^=]+)?=>\s*([^\n;{]+)/g
-  )) {
-    const [, exportPrefix, name, expr] = match;
-
-    if (name && expr && isHonoTextInit(expr.trim(), bindings)) {
-      bindings.factories.add(name);
-
-      if (exportPrefix) {
-        exported.factories.add(name);
-      }
-    }
-  }
-
+  collectFactoryMatches(
+    source,
+    /(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*\([^)]*\)\s*(?::[^=]+)?=>\s*([^\n;{]+)/g,
+    (expr, currentBindings) => isHonoTextInit(expr.trim(), currentBindings),
+    bindings,
+    exported
+  );
   collectFactoryMatches(
     source,
     /(export\s+)?const\s+([A-Za-z_$][\w$]*)\s*=\s*\([^)]*\)\s*(?::[^{=]+)?=>\s*\{([\s\S]*?)\n\s*\}/g,
+    blockTextReturnsHono,
     bindings,
     exported
   );
   collectFactoryMatches(
     source,
     /(export\s+)?function\s+([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{]+)?\{([\s\S]*?)\n\s*\}/g,
+    blockTextReturnsHono,
     bindings,
     exported
   );
@@ -473,13 +488,7 @@ const collectExplicitExports = (
       visited
     );
 
-    for (const kind of honoSymbolKinds) {
-      for (const name of remote[kind]) {
-        if (name !== 'default') {
-          exported[kind].add(name);
-        }
-      }
-    }
+    copyNonDefaultSymbols(remote, exported);
   }
 };
 

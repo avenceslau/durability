@@ -11,7 +11,7 @@ import {
   oxlintPath,
   pluginPath,
   reportedOutcome,
-} from '../test-helpers.ts';
+} from '../../test-helpers.ts';
 
 const expectedDiagnostic =
   'Worker HTTP entrypoint must route inbound fetch requests through a Hono app';

@@ -18,7 +18,8 @@ import {
   type AstNode,
   type RuleContext,
   type ScopeVariable,
-} from '../ast.ts';
+} from '../../ast.ts';
+import { canonicalPath, findNearestWranglerConfig } from '../wrangler.ts';
 import {
   emptyHonoSymbols,
   exportedHonoSymbolsInFile,
@@ -26,13 +27,8 @@ import {
   isHonoPackageExport,
   isRelativeSpecifier,
   type ExportedHonoSymbols,
-} from './require-hono-imports.ts';
-import { canonicalPath, findNearestWranglerConfig } from './wrangler.ts';
-
-type ReturnRecord = {
-  inGuardedCatch: boolean;
-  node: AstNode;
-};
+  type HonoSymbolKind,
+} from './imports.ts';
 
 type InboundRequestParams = {
   requestVars: Set<ScopeVariable>;
@@ -142,36 +138,32 @@ const shouldInspectFile = (
   return !testFilePattern.test(testCheckPath);
 };
 
-const importedRelativeExport = (
+const isImportedRelativeHonoSymbol = (
   analyzer: HonoAnalyzer,
-  definition: { node: AstNode; type: string } | undefined
-): { exports: ExportedHonoSymbols; name: string } | undefined => {
+  definition: { node: AstNode; type: string } | undefined,
+  kind: HonoSymbolKind
+): boolean => {
   if (definition?.type !== 'ImportBinding') {
-    return undefined;
+    return false;
   }
 
   const source = propertyName(definition.node.parent?.source);
 
   if (!isRelativeSpecifier(source)) {
-    return undefined;
+    return false;
   }
 
-  if (definition.node.type === 'ImportDefaultSpecifier') {
-    return { exports: analyzer.relativeHonoExports(source), name: 'default' };
-  }
+  const importedName =
+    definition.node.type === 'ImportDefaultSpecifier'
+      ? 'default'
+      : definition.node.type === 'ImportSpecifier'
+        ? propertyName(definition.node.imported)
+        : undefined;
 
-  if (definition.node.type === 'ImportSpecifier') {
-    const importedName = propertyName(definition.node.imported);
-
-    if (importedName) {
-      return {
-        exports: analyzer.relativeHonoExports(source),
-        name: importedName,
-      };
-    }
-  }
-
-  return undefined;
+  return (
+    importedName !== undefined &&
+    analyzer.relativeHonoExports(source)[kind].has(importedName)
+  );
 };
 
 const resolveDeclaredClass = (
@@ -269,12 +261,7 @@ const isHonoConstructorCallee = (
       return true;
     }
 
-    const relativeExport = importedRelativeExport(analyzer, definition);
-
-    return (
-      relativeExport !== undefined &&
-      relativeExport.exports.classes.has(relativeExport.name)
-    );
+    return isImportedRelativeHonoSymbol(analyzer, definition, 'classes');
   }
 
   return isHonoClassNode(
@@ -447,12 +434,8 @@ const isHonoAppExpression = (
 
     if (callee?.type === 'Identifier') {
       const definition = resolveVariable(analyzer.context, callee)?.defs[0];
-      const relativeExport = importedRelativeExport(analyzer, definition);
 
-      if (
-        relativeExport &&
-        relativeExport.exports.factories.has(relativeExport.name)
-      ) {
+      if (isImportedRelativeHonoSymbol(analyzer, definition, 'factories')) {
         return true;
       }
     }
@@ -489,9 +472,7 @@ const isHonoAppExpression = (
     return false;
   }
 
-  const relativeExport = importedRelativeExport(analyzer, appBinding.defs[0]);
-
-  if (relativeExport && relativeExport.exports.apps.has(relativeExport.name)) {
+  if (isImportedRelativeHonoSymbol(analyzer, appBinding.defs[0], 'apps')) {
     return true;
   }
 
@@ -812,23 +793,15 @@ const blockReturnsOnlyHonoDelegation = (
     return false;
   };
 
-  const returns: ReturnRecord[] = [];
+  const primaryReturns: AstNode[] = [];
 
   walkDirectStatements(bodyBlock, (stmt) => {
-    if (stmt.type === 'ReturnStatement') {
-      returns.push({
-        inGuardedCatch: isInsideGuardedCatch(stmt),
-        node: stmt,
-      });
+    if (stmt.type === 'ReturnStatement' && !isInsideGuardedCatch(stmt)) {
+      primaryReturns.push(stmt);
     }
   });
 
-  const primaryReturns = returns.filter((entry) => !entry.inGuardedCatch);
-
-  return (
-    primaryReturns.length > 0 &&
-    primaryReturns.every((entry) => isValidReturn(entry.node))
-  );
+  return primaryReturns.length > 0 && primaryReturns.every(isValidReturn);
 };
 
 const functionDelegatesToHono = (
@@ -1114,10 +1087,10 @@ const checkDefaultExportTarget = (
     return;
   }
 
-  const resolved = resolveLocalValue(analyzer.context, node);
+  const localValue = resolveLocalValue(analyzer.context, node);
 
-  if (resolved && resolved.type !== 'Identifier') {
-    checkDefaultExportTarget(analyzer, resolved, reportFetch);
+  if (localValue && localValue.type !== 'Identifier') {
+    checkDefaultExportTarget(analyzer, localValue, reportFetch);
   }
 };
 
