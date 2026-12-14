@@ -71,8 +71,7 @@ describe('dev mode', () => {
     );
     expect(entries[0]).toMatchObject({
       event: 'durability.dev.sql',
-      query:
-        'SELECT name, down FROM durability_migrations WHERE capability = ?',
+      query: 'SELECT capability, name, down FROM durability_migrations',
     });
     expect(entries).toContainEqual(
       expect.objectContaining({

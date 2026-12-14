@@ -529,7 +529,7 @@ class DurabilityCore<Handlers extends HandlerMap> {
       this.#engine.sql
         .exec(
           `SELECT id FROM durability_calls
-           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
+           WHERE +channel = ? AND status = 'pending' AND next_attempt_at <= ?
            ORDER BY next_attempt_at ASC
            LIMIT 100`,
           this.#channel,
@@ -598,6 +598,26 @@ class DurabilityCore<Handlers extends HandlerMap> {
           )
           .toArray().length > 0;
 
+      if (created) {
+        const createdRow: CallRow = {
+          id: key,
+          channel: this.#channel,
+          operation: input.operation,
+          payload,
+          status: 'pending',
+          result: null,
+          attempt: 0,
+          next_attempt_at: now,
+          last_error: null,
+          last_error_name: null,
+          completed_at: null,
+          created_at: now,
+          generation_id: generation,
+        };
+
+        return { inserted: true, winner: createdRow };
+      }
+
       const current = readCall(sql, this.#channel, key);
 
       if (!current) {
@@ -608,11 +628,11 @@ class DurabilityCore<Handlers extends HandlerMap> {
 
       // Reuse is idempotent only for the same data; anything else is a caller
       // bug that would otherwise be dropped silently.
-      if (!created && canonical(current.payload) !== canonical(payload)) {
+      if (canonical(current.payload) !== canonical(payload)) {
         throw new DuplicateDurablePayloadError(input.id, input.operation);
       }
 
-      return { inserted: created, winner: current };
+      return { inserted: false, winner: current };
     });
 
     if (!inserted) {
@@ -639,9 +659,7 @@ class DurabilityCore<Handlers extends HandlerMap> {
         cause
       );
 
-    const background = this.#execute(key, eagerPermit)
-      .then(() => this.#engine.scheduleNextAlarm())
-      .catch(onError);
+    const background = this.#execute(key, eagerPermit).catch(onError);
 
     this.#engine.waitUntil(background, onError);
   }

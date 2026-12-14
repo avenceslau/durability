@@ -490,7 +490,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             register,
             'const { inserted, winner } = await this.#engine.transaction((sql) => {',
-            'return { inserted: created, winner: current };'
+            'return { inserted: false, winner: current };'
           ),
           durable: 'The operation row and the alarm, committed together.',
           volatile:

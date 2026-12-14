@@ -91,6 +91,7 @@ const splitPayload = (
 
 type LogAppendRow = {
   dedup_key: string;
+  explicitDedup: boolean;
   parts: string[];
   bytes: number;
 };
@@ -197,6 +198,12 @@ const appendRecords = (
   const assigned = new Map<string, number>();
 
   for (const record of records) {
+    // Generated UUID keys cannot collide with existing rows, so only explicit
+    // caller-supplied keys need a deduplication lookup.
+    if (!record.explicitDedup || assigned.has(record.dedup_key)) {
+      continue;
+    }
+
     const existing = v.parse(
       v.optional(offsetRowSchema),
       sql
@@ -221,28 +228,31 @@ const appendRecords = (
     return records.map((record) => assigned.get(record.dedup_key)!);
   }
 
-  // A channel's counter row is created by its first append.
+  const addedBytes = distinct.reduce((sum, [, row]) => sum + row.bytes, 0);
+
+  // A channel's counter row is created by its first append, advancing both
+  // next_offset and total_bytes in a single write.
   const first = v.parse(
     seqRowSchema,
     sql
       .exec(
         `INSERT INTO durability_log_seq (channel, next_offset, total_bytes)
-         VALUES (?, ?, 0)
+         VALUES (?, ?, ?)
          ON CONFLICT(channel) DO UPDATE
-           SET next_offset = durability_log_seq.next_offset + excluded.next_offset
+           SET next_offset = durability_log_seq.next_offset + excluded.next_offset,
+               total_bytes = durability_log_seq.total_bytes + excluded.total_bytes
          RETURNING next_offset - ? AS seq`,
         channel,
         distinct.length,
+        addedBytes,
         distinct.length
       )
       .toArray()[0]
   ).seq;
 
-  let added = 0;
   distinct.forEach(([dedupKey, row], index) => {
     const offset = first + index;
     assigned.set(dedupKey, offset);
-    added += row.bytes;
     const [inline = '', ...rest] = row.parts;
 
     sql.exec(
@@ -270,12 +280,6 @@ const appendRecords = (
       );
     }
   });
-  sql.exec(
-    `UPDATE durability_log_seq SET total_bytes = total_bytes + ?
-     WHERE channel = ?`,
-    added,
-    channel
-  );
 
   return records.map((record) => assigned.get(record.dedup_key)!);
 };
@@ -1111,6 +1115,7 @@ export class DurabilityLog<Body = unknown> {
 
           return {
             dedup_key: input.deduplicationKey ?? crypto.randomUUID(),
+            explicitDedup: input.deduplicationKey !== undefined,
             parts: splitPayload(this.#encoder, payload, bytes),
             bytes,
           };
@@ -1590,13 +1595,14 @@ export class DurabilityLog<Body = unknown> {
         allocated ?? 0
       );
 
-      // eslint-disable-next-line no-await-in-loop
-      const records = await this.#readFrom(
-        from,
-        size,
-        bounds,
-        options.maxBytes
-      );
+      const isCold = from < bounds.hotOffset && from < bounds.nextOffset;
+
+      const records = isCold
+        ? // eslint-disable-next-line no-await-in-loop
+          await this.#rehydrate(from, size, bounds, options.maxBytes)
+        : readRecords(sql, this.#channel, from, size, options.maxBytes).map(
+            (row) => this.#record(row)
+          );
 
       if (records.length === 0) {
         return undefined;
@@ -1608,15 +1614,18 @@ export class DurabilityLog<Body = unknown> {
       const expiresAt = now + this.#leaseMs;
 
       const claimed = this.#engine.transactionSync((transaction) => {
-        // The read yields, so another call may have taken these offsets or
-        // the last free slot meanwhile.
-        const changed =
-          readAllocation(transaction, this.#channel, consumer) !== allocated ||
-          countHeld(transaction, this.#channel, consumer, now) >=
-            this.#maxParallelism;
+        // Cold reads yield across external I/O, so another call may have taken
+        // these offsets or the last free slot meanwhile.
+        if (isCold) {
+          const changed =
+            readAllocation(transaction, this.#channel, consumer) !==
+              allocated ||
+            countHeld(transaction, this.#channel, consumer, now) >=
+              this.#maxParallelism;
 
-        if (changed) {
-          return false;
+          if (changed) {
+            return false;
+          }
         }
 
         insertLease(transaction, this.#channel, {

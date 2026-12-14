@@ -180,4 +180,33 @@ export const durabilityFanoutMigrations = [
       ON durability_fanout_deliveries (created_at);
     `,
   },
+  {
+    // Replace four overlapping/unused delivery indexes with one covering
+    // pending index for alarm scheduling and one immutable per-target sequence index.
+    name: 'durability_0029_fanout_compact_indexes',
+    up: `
+      DROP INDEX IF EXISTS durability_fanout_deliveries_due_idx;
+      DROP INDEX IF EXISTS durability_fanout_deliveries_pending_idx;
+      DROP INDEX IF EXISTS durability_fanout_deliveries_created_idx;
+      DROP INDEX IF EXISTS durability_fanout_deliveries_channel_pending_idx;
+      CREATE INDEX durability_fanout_deliveries_pending_idx
+      ON durability_fanout_deliveries (next_attempt_at, channel, id)
+      WHERE status = 'pending';
+      CREATE INDEX durability_fanout_deliveries_due_idx
+      ON durability_fanout_deliveries (channel, target_id, seq);
+    `,
+    down: `
+      DROP INDEX IF EXISTS durability_fanout_deliveries_pending_idx;
+      DROP INDEX IF EXISTS durability_fanout_deliveries_due_idx;
+      CREATE INDEX durability_fanout_deliveries_due_idx
+      ON durability_fanout_deliveries
+        (channel, target_id, phase, status, attempt, seq, next_attempt_at);
+      CREATE INDEX durability_fanout_deliveries_pending_idx
+      ON durability_fanout_deliveries (phase, status, next_attempt_at);
+      CREATE INDEX durability_fanout_deliveries_created_idx
+      ON durability_fanout_deliveries (created_at);
+      CREATE INDEX durability_fanout_deliveries_channel_pending_idx
+      ON durability_fanout_deliveries (channel, status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;

@@ -565,9 +565,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   async #runDue(now: number): Promise<void> {
     // A spent lease row is kept as long as a late reply could still refer to
     // it; deleted sooner, an older echo of the live lease would insert it again.
-    this.#engine.transactionSync(() => {
-      this.#store.removeSpentLeases(now - this.#attemptTimeoutMs);
-    });
+    this.#store.removeSpentLeases(now - this.#attemptTimeoutMs);
     const keys = this.#store.listDueKeys(now);
     await Promise.all([
       this.#notify(),

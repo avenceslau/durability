@@ -639,7 +639,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:calls'],
           source: sourceFocus(
             runDue,
-            "WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?"
+            "WHERE +channel = ? AND status = 'pending' AND next_attempt_at <= ?"
           ),
           durable:
             'The interrupted attempt still counts toward the eight attempts.',

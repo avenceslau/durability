@@ -1408,6 +1408,7 @@ describe('log', () => {
     expect(
       DurabilityLog.migrate(context, 'durability_0019_log_channels').rolledBack
     ).toEqual([
+      'durability_0031_drop_unused_log_appended_idx',
       'durability_0026_create_log_pending_flushes',
       'durability_0025_log_parts',
     ]);
@@ -1959,6 +1960,7 @@ describe('log channels', () => {
       ).rolledBack
     ).toEqual(['durability_0024_log_lease_channels']);
     expect(DurabilityLog.migrate(context, beforeChannels).rolledBack).toEqual([
+      'durability_0031_drop_unused_log_appended_idx',
       'durability_0026_create_log_pending_flushes',
       'durability_0025_log_parts',
       'durability_0019_log_channels',

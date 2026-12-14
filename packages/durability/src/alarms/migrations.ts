@@ -132,4 +132,21 @@ export const durabilityNamedAlarmMigrations = [
       ON durability_alarms (created_at);
     `,
   },
+  {
+    name: 'durability_0028_alarms_partial_pending_index',
+    up: `
+      DROP INDEX IF EXISTS durability_alarms_pending_idx;
+      DROP INDEX IF EXISTS durability_alarms_channel_pending_idx;
+      CREATE INDEX durability_alarms_pending_idx
+      ON durability_alarms (next_attempt_at, channel, name)
+      WHERE status = 'pending';
+    `,
+    down: `
+      DROP INDEX IF EXISTS durability_alarms_pending_idx;
+      CREATE INDEX durability_alarms_pending_idx
+      ON durability_alarms (status, next_attempt_at);
+      CREATE INDEX durability_alarms_channel_pending_idx
+      ON durability_alarms (channel, status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;
