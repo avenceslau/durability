@@ -18,9 +18,12 @@ const expectedDiagnostic =
 
 const lintRequireHono = (source: string) => lintSingle(source, 'require-hono');
 
+type FixtureCase = [name: string, source: string];
+
 describe('durability/require-hono', () => {
-  it('flags raw default object fetch handlers', () => {
-    const sources = [
+  const rawDefaultObjectCases: FixtureCase[] = [
+    [
+      'async fetch method',
       `
         export default {
           async fetch(request: Request) {
@@ -28,15 +31,24 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'arrow fetch property with satisfies',
       `
         export default {
           fetch: (request: Request, env: Env) => new Response('ok'),
         } satisfies ExportedHandler<Env>;
       `,
+    ],
+    [
+      'local fetch function reference',
       `
         const handleFetch = async (request: Request) => new Response('ok');
         export default { fetch: handleFetch };
       `,
+    ],
+    [
+      'default-exported worker object variable',
       `
         const worker = {
           fetch(request: Request) {
@@ -45,6 +57,9 @@ describe('durability/require-hono', () => {
         };
         export default worker;
       `,
+    ],
+    [
+      'named default export of worker object',
       `
         const worker = {
           fetch(request: Request) {
@@ -53,6 +68,9 @@ describe('durability/require-hono', () => {
         };
         export { worker as default };
       `,
+    ],
+    [
+      'factory returning worker object',
       `
         const createWorker = () => ({
           fetch(request: Request) {
@@ -61,15 +79,21 @@ describe('durability/require-hono', () => {
         });
         export default createWorker();
       `,
-    ];
+    ],
+  ];
 
-    expect(sources.map(lintRequireHono)).toEqual(
-      sources.map(() => reportedOutcome(expectedDiagnostic))
-    );
-  });
+  it.each(rawDefaultObjectCases)(
+    'flags raw default object fetch handler: %s',
+    (_name, source) => {
+      expect(lintRequireHono(source)).toEqual(
+        reportedOutcome(expectedDiagnostic)
+      );
+    }
+  );
 
-  it('flags raw WorkerEntrypoint fetch implementations (default and named)', () => {
-    const sources = [
+  const rawWorkerEntrypointCases: FixtureCase[] = [
+    [
+      'default WorkerEntrypoint class',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         export default class ApiWorker extends WorkerEntrypoint {
@@ -78,6 +102,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'named aliased WorkerEntrypoint class',
       `
         import { WorkerEntrypoint as BaseWorker } from 'cloudflare:workers';
         export class AdminWorker extends BaseWorker {
@@ -86,6 +113,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'subclass with arrow fetch field via namespace import',
       `
         import * as cf from 'cloudflare:workers';
         class BaseEntrypoint extends cf.WorkerEntrypoint {}
@@ -93,6 +123,9 @@ describe('durability/require-hono', () => {
           fetch = (request: Request) => new Response('child');
         }
       `,
+    ],
+    [
+      'anonymous default WorkerEntrypoint class',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         export default class extends WorkerEntrypoint {
@@ -101,15 +134,21 @@ describe('durability/require-hono', () => {
           }
         }
       `,
-    ];
+    ],
+  ];
 
-    expect(sources.map(lintRequireHono)).toEqual(
-      sources.map(() => reportedOutcome(expectedDiagnostic))
-    );
-  });
+  it.each(rawWorkerEntrypointCases)(
+    'flags raw WorkerEntrypoint fetch implementation: %s',
+    (_name, source) => {
+      expect(lintRequireHono(source)).toEqual(
+        reportedOutcome(expectedDiagnostic)
+      );
+    }
+  );
 
-  it('flags stray Hono imports, non-Hono fetch objects, and non-genuine delegation', () => {
-    const sources = [
+  const nonHonoAndInvalidDelegationCases: FixtureCase[] = [
+    [
+      'unused Hono app with raw fetch handler',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -120,6 +159,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'plain object fetch reference',
       `
         const fakeApp = {
           fetch(request: Request) {
@@ -130,6 +172,9 @@ describe('durability/require-hono', () => {
           fetch: fakeApp.fetch,
         };
       `,
+    ],
+    [
+      'Hono imported from non-hono package',
       `
         import { Hono } from 'not-hono';
         const app = new Hono();
@@ -137,6 +182,9 @@ describe('durability/require-hono', () => {
           fetch: app.fetch,
         };
       `,
+    ],
+    [
+      'local Hono class',
       `
         class Hono {
           fetch(request: Request) {
@@ -148,6 +196,9 @@ describe('durability/require-hono', () => {
           fetch: app.fetch,
         };
       `,
+    ],
+    [
+      'shadowed app inside fetch handler',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -158,6 +209,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'outbound global fetch call',
       `
         export default {
           fetch(request: Request) {
@@ -165,6 +219,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'discarded app.fetch result followed by raw Response',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -175,6 +232,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'app.fetch called with fabricated Request',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -184,6 +244,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'manual pathname branch before app.fetch',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -196,6 +259,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'reassigned app variable',
       `
         import { Hono } from 'hono';
         let app: { fetch: (req: Request) => Response | Promise<Response> } = new Hono();
@@ -204,6 +270,9 @@ describe('durability/require-hono', () => {
           fetch: app.fetch,
         };
       `,
+    ],
+    [
+      'WorkerEntrypoint field overwritten with plain object',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         import { Hono } from 'hono';
@@ -218,42 +287,63 @@ describe('durability/require-hono', () => {
           }
         }
       `,
-    ];
+    ],
+  ];
 
-    expect(sources.map(lintRequireHono)).toEqual(
-      sources.map(() => reportedOutcome(expectedDiagnostic))
-    );
-  });
+  it.each(nonHonoAndInvalidDelegationCases)(
+    'flags non-Hono or non-genuine delegation: %s',
+    (_name, source) => {
+      expect(lintRequireHono(source)).toEqual(
+        reportedOutcome(expectedDiagnostic)
+      );
+    }
+  );
 
-  it('accepts direct Hono app exports and fluent chains', () => {
-    const sources = [
+  const directHonoExportCases: FixtureCase[] = [
+    [
+      'default export of Hono instance',
       `
         import { Hono } from 'hono';
         const app = new Hono();
         app.get('/', (c) => c.text('ok'));
         export default app;
       `,
+    ],
+    [
+      'fluent hono/tiny chain',
       `
         import { Hono } from 'hono/tiny';
         export default new Hono()
           .basePath('/api')
           .get('/health', (c) => c.json({ ok: true }));
       `,
+    ],
+    [
+      'aliased Hono import with satisfies',
       `
         import { Hono as App } from 'hono';
         const app = new App<{ Bindings: Env }>().get('/', (c) => c.text('ok'));
         export default app satisfies ExportedHandler<Env>;
       `,
+    ],
+    [
+      'namespace import with named default export',
       `
         import * as hono from 'hono';
         const app = new hono.Hono();
         export { app as default };
       `,
+    ],
+    [
+      'local Hono subclass',
       `
         import { Hono } from 'hono';
         class ApiApp extends Hono<{ Bindings: Env }> {}
         export default new ApiApp().get('/', (c) => c.text('ok'));
       `,
+    ],
+    [
+      'local Hono factory function',
       `
         import { Hono } from 'hono';
         function createApp() {
@@ -263,15 +353,19 @@ describe('durability/require-hono', () => {
         }
         export default createApp();
       `,
-    ];
+    ],
+  ];
 
-    expect(sources.map(lintRequireHono)).toEqual(
-      sources.map(() => cleanOutcome)
-    );
-  });
+  it.each(directHonoExportCases)(
+    'accepts direct Hono app export: %s',
+    (_name, source) => {
+      expect(lintRequireHono(source)).toEqual(cleanOutcome);
+    }
+  );
 
-  it('accepts bound app.fetch and genuine delegation in mixed Workers and WorkerEntrypoints', () => {
-    const sources = [
+  const delegationCases: FixtureCase[] = [
+    [
+      'mixed Worker binding app.fetch',
       `
         import { Hono } from 'hono';
         const app = new Hono<{ Bindings: Env }>();
@@ -282,6 +376,9 @@ describe('durability/require-hono', () => {
           async queue(batch: MessageBatch, env: Env) {},
         } satisfies ExportedHandler<Env>;
       `,
+    ],
+    [
+      'mixed Worker using app.fetch.bind(app)',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -290,12 +387,18 @@ describe('durability/require-hono', () => {
           async queue(batch: MessageBatch) {},
         };
       `,
+    ],
+    [
+      'destructured fetch from Hono app',
       `
         import { Hono } from 'hono';
         const app = new Hono();
         const { fetch } = app;
         export default { fetch };
       `,
+    ],
+    [
+      'mixed Worker delegating directly to app.fetch',
       `
         import { Hono } from 'hono';
         const app = new Hono<{ Bindings: Env }>();
@@ -307,6 +410,9 @@ describe('durability/require-hono', () => {
           async scheduled(controller: ScheduledController, env: Env) {},
         };
       `,
+    ],
+    [
+      'rest-parameter forwarding to app.fetch',
       `
         import { Hono } from 'hono';
         const app = new Hono();
@@ -314,6 +420,9 @@ describe('durability/require-hono', () => {
           fetch: (...args: [Request, Env, ExecutionContext]) => app.fetch(...args),
         };
       `,
+    ],
+    [
+      'derived Request and reconstructed Response around app.fetch',
       `
         import { Hono } from 'hono';
         const app = new Hono<{ Bindings: Env }>();
@@ -325,6 +434,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'try/catch guarding app.fetch delegation',
       `
         import { Hono } from 'hono';
         const app = new Hono<{ Bindings: Env }>();
@@ -338,6 +450,9 @@ describe('durability/require-hono', () => {
           },
         };
       `,
+    ],
+    [
+      'local helper delegating to app.fetch',
       `
         import { Hono } from 'hono';
         const app = new Hono<{ Bindings: Env }>();
@@ -347,6 +462,9 @@ describe('durability/require-hono', () => {
           fetch: routeRequest,
         };
       `,
+    ],
+    [
+      'WorkerEntrypoint delegating to module-level app',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         import { Hono } from 'hono';
@@ -361,6 +479,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'WorkerEntrypoint delegating to readonly app field',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         import { Hono } from 'hono';
@@ -371,6 +492,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'WorkerEntrypoint delegating to constructor-initialized app field',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         import { Hono } from 'hono';
@@ -385,6 +509,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'per-request Hono app constructed inside fetch',
       `
         import { Hono } from 'hono';
         export default {
@@ -395,15 +522,19 @@ describe('durability/require-hono', () => {
           },
         };
       `,
-    ];
+    ],
+  ];
 
-    expect(sources.map(lintRequireHono)).toEqual(
-      sources.map(() => cleanOutcome)
-    );
-  });
+  it.each(delegationCases)(
+    'accepts bound app.fetch or genuine delegation: %s',
+    (_name, source) => {
+      expect(lintRequireHono(source)).toEqual(cleanOutcome);
+    }
+  );
 
-  it('excludes Durable Objects, outbound fetch, RPC-only Workers, non-HTTP handlers, and helper exports', () => {
-    const sources = [
+  const excludedCases: FixtureCase[] = [
+    [
+      'named DurableObject fetch method',
       `
         import { DurableObject } from 'cloudflare:workers';
         export class Room extends DurableObject {
@@ -412,6 +543,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'default-exported DurableObject fetch method',
       `
         import { DurableObject } from 'cloudflare:workers';
         export default class Room extends DurableObject {
@@ -420,6 +554,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'RPC-only WorkerEntrypoint',
       `
         import { WorkerEntrypoint } from 'cloudflare:workers';
         export class EmailConsumer extends WorkerEntrypoint {
@@ -428,6 +565,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'non-HTTP Worker handlers',
       `
         export default {
           async queue(batch: MessageBatch) {
@@ -438,6 +578,9 @@ describe('durability/require-hono', () => {
           async email(message: ForwardableEmailMessage) {},
         };
       `,
+    ],
+    [
+      'WorkflowEntrypoint without HTTP handler',
       `
         import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
         export class OrderWorkflow extends WorkflowEntrypoint {
@@ -446,6 +589,9 @@ describe('durability/require-hono', () => {
           }
         }
       `,
+    ],
+    [
+      'helper fetch functions, objects, and plain classes',
       `
         export function fetch(url: string) {
           return new Response(url);
@@ -466,26 +612,26 @@ describe('durability/require-hono', () => {
           }
         }
       `,
-    ];
+    ],
+  ];
 
-    expect(sources.map(lintRequireHono)).toEqual(
-      sources.map(() => cleanOutcome)
-    );
-  });
+  it.each(excludedCases)(
+    'excludes non-HTTP or non-entrypoint: %s',
+    (_name, source) => {
+      expect(lintRequireHono(source)).toEqual(cleanOutcome);
+    }
+  );
 
-  it('excludes test files without wrangler config', () => {
-    const rawFixture = `export default { fetch() { return new Response('fixture'); } };`;
+  it.each(['worker.test.ts', '__tests__/mock-worker.ts', 'tests/worker.ts'])(
+    'excludes test file without wrangler config: %s',
+    (filename) => {
+      const rawFixture = `export default { fetch() { return new Response('fixture'); } };`;
 
-    for (const filename of [
-      'worker.test.ts',
-      '__tests__/mock-worker.ts',
-      'tests/worker.ts',
-    ]) {
       expect(lintSingle(rawFixture, 'require-hono', filename)).toEqual(
         cleanOutcome
       );
     }
-  });
+  );
 
   it('uses wrangler main to scope checks to the entrypoint and follows relative Hono imports', () => {
     const validWorkspace = lintWorkspace(
@@ -530,7 +676,9 @@ describe('durability/require-hono', () => {
     );
 
     expect(validWorkspace).toEqual(cleanOutcome);
+  });
 
+  it('flags non-Hono relative imports used at the wrangler main entrypoint', () => {
     const invalidImportedNonHono = lintWorkspace(
       {
         'wrangler.jsonc': JSON.stringify({
