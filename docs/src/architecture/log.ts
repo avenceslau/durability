@@ -26,8 +26,8 @@ const fetchHandler = sourceExcerpt(
   exampleFile,
   'fetch',
   'Producer and poller',
-  '  async fetch(request, env): Promise<Response> {',
-  '    return Response.json(pages);'
+  'const app = new Hono<{ Bindings: Env }>();',
+  '  return c.json(pages);'
 );
 
 const construct = sourceExcerpt(

@@ -41,8 +41,8 @@ const frontWorker = sourceExcerpt(
   workerFile,
   'worker',
   'Front Worker',
-  '  async fetch(request: Request, env: Env) {',
-  '    });'
+  'const app = new Hono<{ Bindings: Env }>();',
+  'export default app;'
 );
 
 const construct = sourceExcerpt(
@@ -491,8 +491,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:worker'],
           source: sourceFocus(
             frontWorker,
-            'return Response.json(outcome, {',
-            "status: outcome.status === 'pending' ? 202 : 200,"
+            "return c.json(outcome, outcome.status === 'pending' ? 202 : 200);"
           ),
           durable: 'The completed row stays until purgeBefore().',
           volatile: 'The timer, the listener, and the RPC call are gone.',

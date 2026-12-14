@@ -1,41 +1,34 @@
-/**
- * Front Worker for the `job-dashboard` example. Browsers upgrade to the
- * tenant's `Dashboard`. A plain HTTP import talks to the `Pipeline` directly:
- * register, then wait on the handle in the same pipelined round trip.
- */
+import { Hono } from 'hono';
 import type { Env } from './shared';
 
 export { Dashboard } from './dashboard';
 
 export { Pipeline } from './pipeline';
 
-export default {
-  async fetch(request: Request, env: Env) {
-    const url = new URL(request.url);
-    const match = /^\/tenants\/([^/]+)\/(ws|imports)$/.exec(url.pathname);
+const app = new Hono<{ Bindings: Env }>();
 
-    if (!match?.[1]) {
-      return new Response('Not found', { status: 404 });
-    }
+app.get('/tenants/:tenant/ws', (c) =>
+  c.env.DASHBOARD.getByName(c.req.param('tenant')).fetch(c.req.raw)
+);
 
-    const [, tenant, action] = match;
+app.post('/tenants/:tenant/imports', async (c) => {
+  const orderId = c.req.query('order');
 
-    if (action === 'ws') {
-      return env.DASHBOARD.getByName(tenant).fetch(request);
-    }
+  if (!orderId) {
+    return c.text('Expected POST ?order=<id>', 400);
+  }
 
-    const orderId = url.searchParams.get('order');
+  const pipeline = c.env.PIPELINE.getByName(c.req.param('tenant'));
+  await pipeline.importOrder(orderId);
+  const outcome = await pipeline.track(orderId).wait({ timeoutMs: 10_000 });
 
-    if (request.method !== 'POST' || !orderId) {
-      return new Response('Expected POST ?order=<id>', { status: 400 });
-    }
+  return c.json(outcome, outcome.status === 'pending' ? 202 : 200);
+});
 
-    const pipeline = env.PIPELINE.getByName(tenant);
-    await pipeline.importOrder(orderId);
-    const outcome = await pipeline.track(orderId).wait({ timeoutMs: 10_000 });
+app.all('/tenants/:tenant/imports', (c) =>
+  c.text('Expected POST ?order=<id>', 400)
+);
 
-    return Response.json(outcome, {
-      status: outcome.status === 'pending' ? 202 : 200,
-    });
-  },
-};
+app.notFound((c) => c.text('Not found', 404));
+
+export default app;

@@ -19,8 +19,8 @@ const fetchHandler = sourceExcerpt(
   file,
   'fetch',
   'Route by customer',
-  'export default {',
-  '} satisfies ExportedHandler<Env>;'
+  'const app = new Hono<{ Bindings: Env }>();',
+  'export default app;'
 );
 
 const scheduler = sourceExcerpt(
@@ -383,7 +383,7 @@ export const walkthrough = validateWalkthrough({
           ],
           source: sourceFocus(
             fetchHandler,
-            'const subscription = env.SUBSCRIPTIONS.getByName(customerId);',
+            "app.post('/:customerId/subscribe', async (c) => {",
             'await subscription.subscribe(customerId);'
           ),
           durable: 'Nothing is written yet.',

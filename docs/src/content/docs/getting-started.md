@@ -27,7 +27,7 @@ The source is in [`examples/getting-started/worker.ts`](https://github.com/avenc
 For an existing Worker project, install the library instead:
 
 ```sh
-pnpm add durability
+pnpm add durability hono
 pnpm add -D wrangler typescript
 ```
 
@@ -68,7 +68,7 @@ export class Jobs extends DurableObject<Env> {
 
 Do not wait for the handler result in `submit`: registration resolves with `void` once the work is persisted. New work may start eagerly, but pending work survives eviction through the object's physical alarm.
 
-The complete example also exports a Worker fetch handler that routes `POST /jobs/:id` to `submit()` and `GET /jobs/:id` to `result()`. Copy the [complete source](https://github.com/avenceslau/durability/blob/main/examples/getting-started/worker.ts), including that default export, when creating a standalone Worker.
+The complete example also exports a Hono app that routes `POST /jobs/:id` to `submit()` and `GET /jobs/:id` to `result()`. Copy the [complete source](https://github.com/avenceslau/durability/blob/main/examples/getting-started/worker.ts), including that default export, when creating a standalone Worker.
 
 ## Configure SQLite and the binding
 

@@ -14,6 +14,7 @@ import {
   DurabilityScheduler,
   type DurableCall,
 } from 'durability';
+import { Hono } from 'hono';
 
 type Env = {
   SUBSCRIPTIONS: DurableObjectNamespace<Subscription>;
@@ -98,31 +99,28 @@ export class Subscription extends DurableObject<Env> {
   }
 }
 
-export default {
-  async fetch(request, env): Promise<Response> {
-    const url = new URL(request.url);
-    const [, customerId, action] = url.pathname.split('/');
+const app = new Hono<{ Bindings: Env }>();
 
-    if (!customerId || request.method !== 'POST') {
-      return new Response('Expected POST /:customerId/(subscribe|cancel)', {
-        status: 404,
-      });
-    }
+app.post('/:customerId/subscribe', async (c) => {
+  const customerId = c.req.param('customerId');
+  const subscription = c.env.SUBSCRIPTIONS.getByName(customerId);
 
-    const subscription = env.SUBSCRIPTIONS.getByName(customerId);
+  await subscription.subscribe(customerId);
 
-    if (action === 'subscribe') {
-      await subscription.subscribe(customerId);
+  return c.text('subscribed', 201);
+});
 
-      return new Response('subscribed', { status: 201 });
-    }
+app.post('/:customerId/cancel', async (c) => {
+  const customerId = c.req.param('customerId');
+  const subscription = c.env.SUBSCRIPTIONS.getByName(customerId);
 
-    if (action === 'cancel') {
-      await subscription.cancel();
+  await subscription.cancel();
 
-      return new Response('cancelled');
-    }
+  return c.text('cancelled');
+});
 
-    return new Response('Not found', { status: 404 });
-  },
-} satisfies ExportedHandler<Env>;
+app.notFound((c) =>
+  c.text('Expected POST /:customerId/(subscribe|cancel)', 404)
+);
+
+export default app;

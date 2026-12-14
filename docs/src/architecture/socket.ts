@@ -26,8 +26,8 @@ const upgrade = sourceExcerpt(
   exampleFile,
   'upgrade',
   'Authenticate and forward the upgrade',
-  'export default {',
-  '};'
+  'const app = new Hono<{ Bindings: Env }>();',
+  'export default app;'
 );
 
 const schema = sourceExcerpt(
@@ -328,8 +328,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['browser', 'worker', 'flow:connect'],
           source: sourceFocus(
             upgrade,
-            'const userId = await authenticate(request);',
-            'return env.TODO_LISTS.getByName(match[1]).fetch(upgrade);'
+            'const userId = await authenticate(c.req.raw);',
+            "return c.env.TODO_LISTS.getByName(c.req.param('listId')).fetch(upgrade);"
           ),
           durable: 'Nothing.',
           volatile: 'The upgrade request.',

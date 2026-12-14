@@ -19,8 +19,8 @@ const workerFetch = sourceExcerpt(
   'examples/job-dashboard/worker.ts',
   'worker-fetch',
   'Route by tenant',
-  'export default {',
-  '  },\n};'
+  'const app = new Hono<{ Bindings: Env }>();',
+  'export default app;'
 );
 
 const operation = sourceExcerpt(
@@ -366,7 +366,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['worker', 'pipeline', 'pipeline-object', 'flow:import'],
           source: sourceFocus(
             workerFetch,
-            'const pipeline = env.PIPELINE.getByName(tenant);',
+            "const pipeline = c.env.PIPELINE.getByName(c.req.param('tenant'));",
             'await pipeline.importOrder(orderId);'
           ),
           durable: 'Nothing is written yet.',

@@ -50,8 +50,8 @@ const fetchHandler = sourceExcerpt(
   exampleFile,
   'fetch-handler',
   'Push from the Worker',
-  'export default {',
-  '} satisfies ExportedHandler<Env>;'
+  'const app = new Hono<{ Bindings: Env }>();',
+  'export default app;'
 );
 
 const stub = sourceExcerpt(
@@ -572,7 +572,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:worker'],
           source: sourceFocus(
             fetchHandler,
-            'const messages = (await request.json<Email[]>()).map((body) => ({ body }));'
+            'const messages = (await c.req.json<Email[]>()).map((body) => ({ body }));'
           ),
           durable: 'A second set of rows with new IDs.',
           volatile: 'The caller cannot tell whether the first push committed.',
