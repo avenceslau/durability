@@ -1,8 +1,3 @@
-/**
- * Front Worker for the `job-dashboard` example. Browsers upgrade to the
- * tenant's `Dashboard`. A plain HTTP import talks to the `Pipeline` directly:
- * register, then wait on the handle in the same pipelined round trip.
- */
 import { Hono } from 'hono';
 import type { Env } from './shared';
 

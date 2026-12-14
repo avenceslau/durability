@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "lint": "oxlint",
-    "test": "node --import ./scripts/cloudflare-shim.mjs --test scripts/*.test.mjs",
+    "test": "node --import ./scripts/cloudflare-shim.mjs --test */worker.test.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -243,8 +243,6 @@ app.post('*', async (c) => {
 
 app.get('*', async (c) => {
   const topic = c.req.query('topic') ?? 'events';
-
-  // Each partition is polled independently: a slow group never blocks others.
   const group = c.req.query('group') ?? 'default';
 
   const partitions = [...Array(partitionCount).keys()].map((index) =>

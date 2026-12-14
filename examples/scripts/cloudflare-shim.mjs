@@ -1,5 +1,3 @@
-// Minimal Workers runtime shim so Node can import example Workers and test
-// their Hono routes without deploying to workerd.
 import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
