@@ -14,7 +14,9 @@
     "**/.wrangler/**",
     ".astro/**",
     ".nimbus/**",
-    "test-results/**"
+    "test-results/**",
+    "public/blueprints/vendor/**",
+    "src/blueprints/upstream/**"
   ],
   "overrides": [
     {

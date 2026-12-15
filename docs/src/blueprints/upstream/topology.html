@@ -1,0 +1,1684 @@
+<svg width="0" height="0" style="position:absolute">
+    <defs>
+      <pattern id="cobalt-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-opacity="0.35" stroke-width="1"/>
+      </pattern>
+      <pattern id="cobalt-hatch-fine" width="4.5" height="4.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="4.5" height="4.5" fill="var(--tint-2)" fill-opacity="0.55"/>
+        <line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--ink)" stroke-opacity="0.48" stroke-width="0.85"/>
+      </pattern>
+      <marker id="arr-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-hd" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 7.5 4 L 0 6.8 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--warn)"/>
+      </marker>
+      <!-- Reusable FIG_007 Hex-Socket Cap Screw -->
+      <g id="hex-bolt">
+        <circle cx="0" cy="0" r="6.8" class="hd-cavity"/>
+        <polygon points="0,-3.8 3.3,-1.9 3.3,1.9 0,3.8 -3.3,1.9 -3.3,-1.9" class="hd-part-hi"/>
+      </g>
+      <g id="hex-bolt-sm">
+        <circle cx="0" cy="0" r="5.2" class="hd-cavity"/>
+        <polygon points="0,-2.8 2.4,-1.4 2.4,1.4 0,2.8 -2.4,1.4 -2.4,-1.4" class="hd-part-hi"/>
+      </g>
+      <g id="corner-boss">
+        <circle cx="0" cy="0" r="6.2" class="hd-part-deep"/>
+      </g>
+    </defs>
+  </svg>
+<section data-autoplay-seq="tp-push-state,tp-drain,tp-toggle-s2,tp-toggle-s2,tp-repair,tp-stale-cache" class="detail-diagram-wrap" aria-label="DurabilityTopology Interactive Diagram">
+      <div class="plate">
+        <span class="margin-tl">FIG_008</span>
+        <span class="margin-tr">[ DURABILITY_TOPOLOGY ]</span>
+        <span class="margin-br">SNAP // 0-HOP</span>
+        <div class="plate-head">
+          <div class="plate-head-top">
+            <div class="phase-strip">
+              <span class="phase-pill" id="tp-ph-1">1 TX update()</span>
+              <span class="phase-pill" id="tp-ph-2">2 Outbox Deliver</span>
+              <span class="phase-pill" id="tp-ph-3">3 Zero-Hop / Apply</span>
+            </div>
+          <div class="autoplay-bar"><span class="autoplay-step" data-autoplay-step>1 / 6</span><button class="btn ghost autoplay-btn is-active" type="button" data-autoplay-toggle aria-pressed="true">Autoplay: ON</button></div></div>
+          <span class="live-note" id="tp-status"><strong>READY (SNAP v7):</strong> Click any Brass Plug Jack on the Patchbay to cycle <code>ACTIVE &rarr; DRAINING &rarr; REMOVED</code>, throw <code>UPDATE()</code>, or sweep the <code>STATE DIAL</code>.</span>
+        </div>
+
+        <svg viewBox="0 0 980 476" xmlns="http://www.w3.org/2000/svg" id="tp-big-svg" data-grid="8">
+          <!-- ================= LAYER 1: PHYSICAL CONDUITS & OPTICAL SIGHT-LINES (BACKPLANE) ================= -->
+          <g id="tp-conduits">
+            <!-- Coordinator Outbox Rail (Links SQLite Outbox & LANDING DEADLINE on Coordinator Chassis up to PUT()) -->
+            <path d="M 352 288 L 360 288 L 360 136" class="hd-heavy" id="tp-outbox-rail"/>
+            <path d="M 352 240 L 360 240" class="hd-heavy" id="tp-outbox-tap"/>
+            <!-- One-Way Outbox Publish Conduit (Coordinator Outbox Rail -> Detached Jewel Lamp Board) -->
+            <path d="M 360 136 L 422 136" class="pn-ret-pipe" id="tp-pub-path" marker-end="url(#arr-hd)"/>
+            <!-- Left-to-Right Zero-Hop Optical Read Lines (Detached Lamp Board -> Reader Ratchet Gate & Binoculars; 0 Coord Hops!) -->
+            <path d="M 600 104 L 694 104" class="pn-ret-pipe" id="tp-fence-path" marker-end="url(#arr-hd)"/>
+            <path d="M 600 128 L 675 128" class="pn-ret-pipe" id="tp-scan-path" marker-end="url(#arr-hd)"/>
+            <path d="M 600 146 L 675 146" class="pn-ret-pipe" id="tp-scan-path-2" marker-end="url(#arr-hd)"/>
+            <!-- Planar Downward State-Channel Bus Conduits (Coordinator Outbox -> Member Shard DOs S0, S1, S2) -->
+            <path d="M 248 328 L 248 365" class="hd-heavy" id="tp-state-path-0" marker-end="url(#arr-hd)"/>
+            <path d="M 248 328 L 248 344 L 496 344 L 496 365" class="hd-heavy" id="tp-state-path-1" marker-end="url(#arr-hd)"/>
+            <path d="M 248 328 L 248 344 L 744 344 L 744 365" class="hd-heavy" id="tp-state-path-2" marker-end="url(#arr-hd)"/>
+          </g>
+
+          <!-- ================= LAYER 2: OPAQUE ASSEMBLIES, BRASS COLLARS, PLAQUES & LABELS ================= -->
+          <!-- ================= LEFT: COORDINATOR NAVAL BRASS PATCHBAY (`DurabilityTopology` Coordinator DO) ================= -->
+          <g id="tp-patchbay" transform="translate(4 6)">
+            <!-- Heavy Beveled Bolted Top & Bottom Cast-Brass Flanges -->
+            <rect x="132" y="18"  width="224" height="8" rx="2" class="hd-part-hi"/>
+            <use href="#hex-bolt-sm" x="148" y="22"/>
+            <use href="#hex-bolt-sm" x="340" y="22"/>
+            <rect x="132" y="314" width="224" height="8" rx="2" class="hd-part-hi"/>
+            <use href="#hex-bolt-sm" x="148" y="318"/>
+            <use href="#hex-bolt-sm" x="340" y="318"/>
+
+            <!-- 45-deg Hatched Cutaway Cast-Brass Side Flange Walls -->
+            <rect x="140" y="26" width="16" height="288" class="hd-hatch"/>
+            <rect x="332" y="26" width="16" height="288" class="hd-hatch"/>
+            <!-- Interior Brass Console Cavity -->
+            <rect x="156" y="26" width="176" height="288" class="hd-cavity"/>
+
+            <!-- Console Engraved Header Plaque + 1 TX Commit LED -->
+            <rect x="156" y="26" width="176" height="18" class="hd-part-hi"/>
+            <text x="162" y="38" class="hd-micro" style="font-size:8.2px">COORDINATOR DO</text>
+            <text x="314" y="38" text-anchor="end" class="hd-num" style="font-size:7.6px">1 TX</text>
+            <circle cx="324" cy="35" r="3.6" class="hd-cavity" id="tp-tx-led"/>
+
+            <!-- 3 CLICKABLE NAVAL BRASS PLUG JACKS (Cycle ACTIVE -> DRAINING -> REMOVED) -->
+            <!-- Jack 0: SHARD 0 -->
+            <g id="tp-plug-0" class="pn-clickable" role="button" tabindex="0" aria-label="Cycle SHARD 0 status">
+              <title>Click to cycle SHARD 0: ACTIVE -&gt; DRAINING -&gt; REMOVED</title>
+              <rect x="162" y="48" width="164" height="25" rx="3" class="hd-part pn-bell-shell" id="tp-plug-bg-0"/>
+              <circle cx="178" cy="60.5" r="8" class="hd-part-deep"/>
+              <circle cx="178" cy="60.5" r="5" class="hd-cavity"/>
+              <circle cx="178" cy="60.5" r="3" fill="var(--ok)" id="tp-plug-pin-0"/>
+              <text x="192" y="58.5" class="hd-micro" style="font-size:8px">SHARD 0</text>
+              <text x="192" y="68" class="hd-lbl-sub" style="font-size:6.1px" id="tp-plug-sub-0">WRITES + READS</text>
+              <g class="bp-click-pill is-ok" id="tp-plug-pill-wrap-0">
+                <rect x="259" y="52" width="62" height="17" rx="3" class="bp-pill-box" id="tp-plug-pill-bg-0"/>
+                <text x="290" y="60.5" class="bp-pill-txt" id="tp-plug-pill-0">ACTIVE &#8635;</text>
+              </g>
+            </g>
+
+            <!-- Jack 1: SHARD 1 -->
+            <g id="tp-plug-1" class="pn-clickable" role="button" tabindex="0" aria-label="Cycle SHARD 1 status">
+              <title>Click to cycle SHARD 1: ACTIVE -&gt; DRAINING -&gt; REMOVED</title>
+              <rect x="162" y="76" width="164" height="25" rx="3" class="hd-part pn-bell-shell" id="tp-plug-bg-1"/>
+              <circle cx="178" cy="88.5" r="8" class="hd-part-deep"/>
+              <circle cx="178" cy="88.5" r="5" class="hd-cavity"/>
+              <circle cx="178" cy="88.5" r="3" fill="var(--ok)" id="tp-plug-pin-1"/>
+              <text x="192" y="86.5" class="hd-micro" style="font-size:8px">SHARD 1</text>
+              <text x="192" y="96" class="hd-lbl-sub" style="font-size:6.1px" id="tp-plug-sub-1">WRITES + READS</text>
+              <g class="bp-click-pill is-ok" id="tp-plug-pill-wrap-1">
+                <rect x="259" y="80" width="62" height="17" rx="3" class="bp-pill-box" id="tp-plug-pill-bg-1"/>
+                <text x="290" y="88.5" class="bp-pill-txt" id="tp-plug-pill-1">ACTIVE &#8635;</text>
+              </g>
+            </g>
+
+            <!-- Jack 2: SHARD 2 -->
+            <g id="tp-plug-2" class="pn-clickable" role="button" tabindex="0" aria-label="Cycle SHARD 2 status">
+              <title>Click to cycle SHARD 2: ACTIVE -&gt; DRAINING -&gt; REMOVED</title>
+              <rect x="162" y="104" width="164" height="25" rx="3" class="hd-part pn-bell-shell" id="tp-plug-bg-2"/>
+              <circle cx="178" cy="116.5" r="8" class="hd-part-deep"/>
+              <circle cx="178" cy="116.5" r="5" class="hd-cavity"/>
+              <circle cx="178" cy="116.5" r="3" fill="var(--ok)" id="tp-plug-pin-2"/>
+              <text x="192" y="114.5" class="hd-micro" style="font-size:8px">SHARD 2</text>
+              <text x="192" y="124" class="hd-lbl-sub" style="font-size:6.1px" id="tp-plug-sub-2">WRITES + READS</text>
+              <g class="bp-click-pill is-ok" id="tp-plug-pill-wrap-2">
+                <rect x="259" y="108" width="62" height="17" rx="3" class="bp-pill-box" id="tp-plug-pill-bg-2"/>
+                <text x="290" y="116.5" class="bp-pill-txt" id="tp-plug-pill-2">ACTIVE &#8635;</text>
+              </g>
+            </g>
+
+            <!-- MID BAY LEFT: CLICKABLE MASTER SNAPSHOT PUBLISH LEVER (`update()`) -->
+            <g id="tp-update-btn" class="pn-clickable" role="button" tabindex="0" aria-label="Throw UPDATE() lever with an unchanged draft">
+              <title>Click to throw UPDATE() with an unchanged draft: no version bump</title>
+              <rect x="162" y="134" width="79" height="56" rx="3" class="hd-part pn-bell-shell" id="tp-update-bg"/>
+              <text x="201.5" y="143.5" text-anchor="middle" class="hd-micro" style="font-size:7.2px">UPDATE()</text>
+              <!-- Vertical Brass Lever Track + Active Throw Fill -->
+              <rect x="169" y="148" width="9" height="36" rx="4.5" class="hd-cavity"/>
+              <rect x="170.5" y="149.5" width="6" height="0" rx="3" fill="var(--ink)" id="tp-lever-fill" style="transition: height 0.24s cubic-bezier(.22,.9,.3,1);"/>
+              <line x1="173.5" y1="151" x2="173.5" y2="181" class="hd-fine" stroke-dasharray="2 2"/>
+              <!-- Sliding Brass T-Handle Lever -->
+              <g id="tp-lever" style="transition: transform 0.24s cubic-bezier(.22,.9,.3,1); transform: translateY(0px);">
+                <rect x="164" y="151" width="19" height="7" rx="2.5" class="hd-part-deep" id="tp-lever-bar"/>
+                <circle cx="173.5" cy="154.5" r="2" fill="var(--paper)"/>
+              </g>
+              <text x="211.5" y="153.5" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.2px">SNAP</text>
+              <text x="211.5" y="164.5" text-anchor="middle" class="hd-num" style="font-size:9.2px" id="tp-coord-ver">v7</text>
+              <g class="bp-click-pill" id="tp-lever-pill-wrap">
+                <rect x="187" y="170" width="49" height="16" rx="3" class="bp-pill-box"/>
+                <text x="211.5" y="178" class="bp-pill-txt" id="tp-lever-st">SEAL &#9662;</text>
+              </g>
+            </g>
+
+            <!-- MID BAY RIGHT: CLICKABLE SHARED STATE CHANNEL DIAL (`limits: v3`) -->
+            <g id="tp-dial-btn" class="pn-clickable" role="button" tabindex="0" aria-label="Sweep STATE DIAL to push state channel v+1">
+              <title>Click to sweep STATE DIAL and push version-fenced limits v+1</title>
+              <rect x="247" y="134" width="79" height="56" rx="3" class="hd-part pn-bell-shell" id="tp-dial-bg"/>
+              <text x="286.5" y="143.5" text-anchor="middle" class="hd-micro" style="font-size:7.2px">STATE DIAL</text>
+              <!-- Rotary Detent Bezel + 8 Radial Ticks -->
+              <circle cx="264" cy="167" r="12.5" class="hd-cavity" id="tp-dial-ring"/>
+              <g stroke="var(--ink)" stroke-opacity="0.45" stroke-width="0.8" stroke-linecap="round">
+                <line x1="264" y1="155.5" x2="264" y2="157.7"/>
+                <line x1="264" y1="176.3" x2="264" y2="178.5"/>
+                <line x1="252.5" y1="167" x2="254.7" y2="167"/>
+                <line x1="273.3" y1="167" x2="275.5" y2="167"/>
+                <line x1="255.9" y1="158.9" x2="257.4" y2="160.4"/>
+                <line x1="270.6" y1="173.6" x2="272.1" y2="175.1"/>
+                <line x1="272.1" y1="158.9" x2="270.6" y2="160.4"/>
+                <line x1="257.4" y1="173.6" x2="255.9" y2="175.1"/>
+              </g>
+              <g id="tp-dial-hand" style="transform-origin: 264px 167px; transition: transform 0.42s cubic-bezier(.22,1.25,.36,1);">
+                <line x1="264" y1="170.5" x2="264" y2="157" stroke="var(--ink)" stroke-width="1.9" stroke-linecap="round"/>
+                <polygon points="264,155.5 262.1,159.2 265.9,159.2" fill="var(--ink)"/>
+              </g>
+              <circle cx="264" cy="167" r="2.4" class="hd-part-deep"/>
+              <text x="302" y="153.5" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.4px; text-transform:none; stroke:none">limits</text>
+              <text x="302" y="164.5" text-anchor="middle" class="hd-num" style="font-size:9.2px" id="tp-state-ver">v3</text>
+              <g class="bp-click-pill" id="tp-dial-pill-wrap">
+                <rect x="282" y="170" width="40" height="16" rx="3" class="bp-pill-box"/>
+                <text x="302" y="178" class="bp-pill-txt" id="tp-dial-pill">v+1 &#9656;</text>
+              </g>
+            </g>
+
+            <!-- LOWER BAY 1: INTERNAL SQLITE TX (`groups` + `outbox: durability.topology`) -->
+            <rect x="162" y="195" width="164" height="53" rx="3" class="hd-part"/>
+            <text x="244" y="204.5" text-anchor="middle" class="hd-micro" style="font-size:6.8px">SQLITE TX // INTERNAL</text>
+
+            <rect x="166" y="209" width="156" height="16" rx="2" class="hd-cavity" id="tp-tbl-grp-bg"/>
+            <text x="170" y="219.5" class="hd-lbl-sub" style="font-size:6.3px; letter-spacing:0.01em; text-transform:none; stroke:none">durability_topology_groups</text>
+            <text x="318" y="219.5" text-anchor="end" class="hd-num" style="font-size:6.8px" id="tp-tbl-grp">v7</text>
+
+            <rect x="166" y="228" width="156" height="16" rx="2" class="hd-cavity" id="tp-tbl-obx-bg"/>
+            <text x="170" y="238.5" class="hd-lbl-sub" style="font-size:6.3px; letter-spacing:0.01em; text-transform:none; stroke:none">outbox: durability.topology</text>
+            <text x="318" y="238.5" text-anchor="end" class="hd-num" style="font-size:6.6px" id="tp-tbl-obx">IDLE</text>
+
+            <!-- Internal Mechanical Tie Linking SQLite Outbox to Landing Deadline Meter -->
+            <line x1="244" y1="248" x2="244" y2="253" class="hd-heavy"/>
+
+            <!-- LOWER BAY 2: `LANDING DEADLINE` TIMER/METER (`durability_topology_writes` OWNED BY COORDINATOR DO!) -->
+            <rect x="162" y="253" width="164" height="58" rx="3" class="hd-part" id="tp-repair-box"/>
+            <text x="168" y="265" class="hd-micro" style="font-size:6.8px">LANDING DEADLINE</text>
+            <text x="320" y="265" text-anchor="end" class="hd-num" style="font-size:6.8px; fill:var(--ok)" id="tp-repair-st">CLEAN &#10003;</text>
+            <rect x="168" y="271" width="152" height="7" rx="2" class="hd-cavity"/>
+            <rect x="168" y="271" width="0"   height="7" rx="2" fill="var(--warn)" id="tp-repair-bar" style="transition: width 0.25s ease;"/>
+            <rect x="166" y="282" width="156" height="15" rx="2" class="hd-cavity" id="tp-tbl-wr-bg"/>
+            <text x="170" y="292" class="hd-lbl-sub" style="font-size:6.2px; letter-spacing:0.01em; text-transform:none; stroke:none">durability_topology_writes</text>
+            <text x="318" y="292" text-anchor="end" class="hd-num" style="font-size:6.5px" id="tp-tbl-wr">CLEAN</text>
+            <text x="168" y="306" class="hd-lbl-sub" style="font-size:5.9px; stroke:none" id="tp-repair-sub">REPAIR TIMER &#8226; 0 IN-FLIGHT</text>
+          </g>
+
+          <!-- ================= COORDINATOR OUTBOX RAIL HARDWARE & ONE-WAY PUBLISH LABELS ================= -->
+          <g id="tp-publish-link">
+            <!-- Brass Rail Taps & Junction Bosses Connecting Coordinator Outbox + Landing Deadline to PUT() -->
+            <rect x="350" y="235" width="5" height="10" rx="1" class="hd-part-deep"/>
+            <rect x="350" y="283" width="5" height="10" rx="1" class="hd-part-deep"/>
+            <circle cx="360" cy="240" r="2.8" class="hd-part-deep"/>
+            <circle cx="360" cy="288" r="2.8" class="hd-part-deep"/>
+            <rect x="357" y="127" width="6" height="18" rx="1.5" class="hd-part-deep"/>
+            <text x="392" y="122" text-anchor="middle" class="hd-micro" style="font-size:6.8px">OUTBOX</text>
+            <text x="392" y="155" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.8px">PUT()</text>
+          </g>
+
+          <!-- ================= TOP-CENTER: DETACHED ILLUMINATED JEWEL LAMP BOARD (`PUBLISHED SNAPSHOT`) ================= -->
+          <g id="tp-lamp-board">
+            <!-- Floating Detached Cast-Brass Bulkhead Frame (Pure Read Store — Zero Coordinator Tables!) -->
+            <rect x="424" y="24" width="176" height="200" rx="6" class="hd-part"/>
+            <rect x="432" y="32" width="160" height="184" rx="3.5" class="hd-cavity"/>
+            <use href="#hex-bolt-sm" x="436" y="36"/>
+            <use href="#hex-bolt-sm" x="588" y="36"/>
+            <use href="#hex-bolt-sm" x="436" y="212"/>
+            <use href="#hex-bolt-sm" x="588" y="212"/>
+
+            <!-- Engraved Brass Header Plaque -->
+            <rect x="440" y="32" width="144" height="24" class="hd-part-hi"/>
+            <text x="512" y="43" text-anchor="middle" class="hd-micro" style="font-size:8.2px">PUBLISHED SNAPSHOT</text>
+            <text x="512" y="52.5"   text-anchor="middle" class="hd-lbl-sub" style="font-size:6.6px; stroke:none">DETACHED READ STORE</text>
+
+            <!-- Sealed Snapshot Version + Coordinator ID Strip -->
+            <rect x="440" y="64" width="144" height="24" rx="2.5" class="hd-part" id="tp-snap-box"/>
+            <text x="446" y="79.5" class="hd-num" style="font-size:8.2px" id="tp-snap-ver">v7 &#8226; ENCODED</text>
+            <text x="578" y="79.5" text-anchor="end" class="hd-lbl-sub" style="font-size:7px" id="tp-snap-cid">COORD: #A1</text>
+
+            <!-- 3 ICONIC CUT-GLASS FACETED NAVAL SIGNAL JEWEL LAMPS (cx = 458, 511, 564; cy = 134) -->
+            <!-- LAMP 0 (SHARD 0) -->
+            <g id="tp-lamp-0" transform="translate(-2 2)">
+              <circle cx="458" cy="134" r="22.5" fill="none" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="3 2" opacity="0" id="tp-lamp-alert-0"/>
+              <g id="tp-lamp-rays-0" stroke="var(--ok)" stroke-linecap="round" style="transition: opacity 0.25s;">
+                <line x1="458" y1="108.5" x2="458" y2="112.5" stroke-width="1.4"/>
+                <line x1="458" y1="155.5" x2="458" y2="159.5" stroke-width="1.4"/>
+                <line x1="432.5" y1="134" x2="436.5" y2="134" stroke-width="1.4"/>
+                <line x1="479.5" y1="134" x2="483.5" y2="134" stroke-width="1.4"/>
+                <line x1="440" y1="116" x2="443" y2="119" stroke-width="1.05"/>
+                <line x1="476" y1="116" x2="473" y2="119" stroke-width="1.05"/>
+                <line x1="440" y1="152" x2="443" y2="149" stroke-width="1.05"/>
+                <line x1="476" y1="152" x2="473" y2="149" stroke-width="1.05"/>
+              </g>
+              <circle cx="458" cy="134" r="19" class="hd-part-hi"/>
+              <circle cx="458" cy="117.5" r="1.1" class="hd-part-deep"/>
+              <circle cx="458" cy="150.5" r="1.1" class="hd-part-deep"/>
+              <circle cx="441.5" cy="134" r="1.1" class="hd-part-deep"/>
+              <circle cx="474.5" cy="134" r="1.1" class="hd-part-deep"/>
+              <circle cx="458" cy="134" r="15.2" class="hd-cavity"/>
+              <circle cx="458" cy="134" r="13" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="1.4" id="tp-lamp-glass-0"/>
+              <path d="M 448.8 143.2 A 13 13 0 0 1 467.2 124.8 Z" fill="var(--warn)" fill-opacity="0.32" opacity="0" id="tp-lamp-half-0"/>
+              <g id="tp-lamp-facets-0" stroke="var(--ok)" stroke-width="0.8" stroke-opacity="0.78">
+                <polygon points="458,127.8 462.4,129.6 464.2,134 462.4,138.4 458,140.2 453.6,138.4 451.8,134 453.6,129.6"
+                         fill="var(--ok)" fill-opacity="0.38" id="tp-lamp-core-0"/>
+                <line x1="458"   y1="127.8" x2="458"   y2="121"/>
+                <line x1="462.4" y1="129.6" x2="467.2" y2="124.8"/>
+                <line x1="464.2" y1="134"   x2="471"   y2="134"/>
+                <line x1="462.4" y1="138.4" x2="467.2" y2="143.2"/>
+                <line x1="458"   y1="140.2" x2="458"   y2="147"/>
+                <line x1="453.6" y1="138.4" x2="448.8" y2="143.2"/>
+                <line x1="451.8" y1="134"   x2="445"   y2="134"/>
+                <line x1="453.6" y1="129.6" x2="448.8" y2="124.8"/>
+              </g>
+              <circle cx="455" cy="131" r="1.7" fill="var(--paper)" id="tp-lamp-glint-0"/>
+              <text x="458" y="171" text-anchor="middle" class="hd-micro" style="font-size:8px">S0</text>
+              <rect x="436" y="176" width="44" height="14" rx="2" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="0.9" id="tp-lamp-tag-bg-0"/>
+              <text x="458" y="185.5" text-anchor="middle" class="hd-micro" style="font-size:6.6px; fill:var(--ok)" id="tp-lamp-tag-0">W+R</text>
+            </g>
+
+            <!-- LAMP 1 (SHARD 1) -->
+            <g id="tp-lamp-1" transform="translate(1 2)">
+              <circle cx="511" cy="134" r="22.5" fill="none" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="3 2" opacity="0" id="tp-lamp-alert-1"/>
+              <g id="tp-lamp-rays-1" stroke="var(--ok)" stroke-linecap="round" style="transition: opacity 0.25s;">
+                <line x1="511" y1="108.5" x2="511" y2="112.5" stroke-width="1.4"/>
+                <line x1="511" y1="155.5" x2="511" y2="159.5" stroke-width="1.4"/>
+                <line x1="485.5" y1="134" x2="489.5" y2="134" stroke-width="1.4"/>
+                <line x1="532.5" y1="134" x2="536.5" y2="134" stroke-width="1.4"/>
+                <line x1="493" y1="116" x2="496" y2="119" stroke-width="1.05"/>
+                <line x1="529" y1="116" x2="526" y2="119" stroke-width="1.05"/>
+                <line x1="493" y1="152" x2="496" y2="149" stroke-width="1.05"/>
+                <line x1="529" y1="152" x2="526" y2="149" stroke-width="1.05"/>
+              </g>
+              <circle cx="511" cy="134" r="19" class="hd-part-hi"/>
+              <circle cx="511" cy="117.5" r="1.1" class="hd-part-deep"/>
+              <circle cx="511" cy="150.5" r="1.1" class="hd-part-deep"/>
+              <circle cx="494.5" cy="134" r="1.1" class="hd-part-deep"/>
+              <circle cx="527.5" cy="134" r="1.1" class="hd-part-deep"/>
+              <circle cx="511" cy="134" r="15.2" class="hd-cavity"/>
+              <circle cx="511" cy="134" r="13" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="1.4" id="tp-lamp-glass-1"/>
+              <path d="M 501.8 143.2 A 13 13 0 0 1 520.2 124.8 Z" fill="var(--warn)" fill-opacity="0.32" opacity="0" id="tp-lamp-half-1"/>
+              <g id="tp-lamp-facets-1" stroke="var(--ok)" stroke-width="0.8" stroke-opacity="0.78">
+                <polygon points="511,127.8 515.4,129.6 517.2,134 515.4,138.4 511,140.2 506.6,138.4 504.8,134 506.6,129.6"
+                         fill="var(--ok)" fill-opacity="0.38" id="tp-lamp-core-1"/>
+                <line x1="511"   y1="127.8" x2="511"   y2="121"/>
+                <line x1="515.4" y1="129.6" x2="520.2" y2="124.8"/>
+                <line x1="517.2" y1="134"   x2="524"   y2="134"/>
+                <line x1="515.4" y1="138.4" x2="520.2" y2="143.2"/>
+                <line x1="511"   y1="140.2" x2="511"   y2="147"/>
+                <line x1="506.6" y1="138.4" x2="501.8" y2="143.2"/>
+                <line x1="504.8" y1="134"   x2="498"   y2="134"/>
+                <line x1="506.6" y1="129.6" x2="501.8" y2="124.8"/>
+              </g>
+              <circle cx="508" cy="131" r="1.7" fill="var(--paper)" id="tp-lamp-glint-1"/>
+              <text x="511" y="171" text-anchor="middle" class="hd-micro" style="font-size:8px">S1</text>
+              <rect x="489" y="176" width="44" height="14" rx="2" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="0.9" id="tp-lamp-tag-bg-1"/>
+              <text x="511" y="185.5" text-anchor="middle" class="hd-micro" style="font-size:6.6px; fill:var(--ok)" id="tp-lamp-tag-1">W+R</text>
+            </g>
+
+            <!-- LAMP 2 (SHARD 2) -->
+            <g id="tp-lamp-2" transform="translate(4 2)">
+              <circle cx="564" cy="134" r="22.5" fill="none" stroke="var(--warn)" stroke-width="1.8" stroke-dasharray="3 2" opacity="0" id="tp-lamp-alert-2"/>
+              <g id="tp-lamp-rays-2" stroke="var(--ok)" stroke-linecap="round" style="transition: opacity 0.25s;">
+                <line x1="564" y1="108.5" x2="564" y2="112.5" stroke-width="1.4"/>
+                <line x1="564" y1="155.5" x2="564" y2="159.5" stroke-width="1.4"/>
+                <line x1="538.5" y1="134" x2="542.5" y2="134" stroke-width="1.4"/>
+                <line x1="585.5" y1="134" x2="589.5" y2="134" stroke-width="1.4"/>
+                <line x1="546" y1="116" x2="549" y2="119" stroke-width="1.05"/>
+                <line x1="582" y1="116" x2="579" y2="119" stroke-width="1.05"/>
+                <line x1="546" y1="152" x2="549" y2="149" stroke-width="1.05"/>
+                <line x1="582" y1="152" x2="579" y2="149" stroke-width="1.05"/>
+              </g>
+              <circle cx="564" cy="134" r="19" class="hd-part-hi"/>
+              <circle cx="564" cy="117.5" r="1.1" class="hd-part-deep"/>
+              <circle cx="564" cy="150.5" r="1.1" class="hd-part-deep"/>
+              <circle cx="547.5" cy="134" r="1.1" class="hd-part-deep"/>
+              <circle cx="580.5" cy="134" r="1.1" class="hd-part-deep"/>
+              <circle cx="564" cy="134" r="15.2" class="hd-cavity"/>
+              <circle cx="564" cy="134" r="13" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="1.4" id="tp-lamp-glass-2"/>
+              <path d="M 554.8 143.2 A 13 13 0 0 1 573.2 124.8 Z" fill="var(--warn)" fill-opacity="0.32" opacity="0" id="tp-lamp-half-2"/>
+              <g id="tp-lamp-facets-2" stroke="var(--ok)" stroke-width="0.8" stroke-opacity="0.78">
+                <polygon points="564,127.8 568.4,129.6 570.2,134 568.4,138.4 564,140.2 559.6,138.4 557.8,134 559.6,129.6"
+                         fill="var(--ok)" fill-opacity="0.38" id="tp-lamp-core-2"/>
+                <line x1="564"   y1="127.8" x2="564"   y2="121"/>
+                <line x1="568.4" y1="129.6" x2="573.2" y2="124.8"/>
+                <line x1="570.2" y1="134"   x2="577"   y2="134"/>
+                <line x1="568.4" y1="138.4" x2="573.2" y2="143.2"/>
+                <line x1="564"   y1="140.2" x2="564"   y2="147"/>
+                <line x1="559.6" y1="138.4" x2="554.8" y2="143.2"/>
+                <line x1="557.8" y1="134"   x2="551"   y2="134"/>
+                <line x1="559.6" y1="129.6" x2="554.8" y2="124.8"/>
+              </g>
+              <circle cx="561" cy="131" r="1.7" fill="var(--paper)" id="tp-lamp-glint-2"/>
+              <text x="564" y="171" text-anchor="middle" class="hd-micro" style="font-size:8px">S2</text>
+              <rect x="542" y="176" width="44" height="14" rx="2" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="0.9" id="tp-lamp-tag-bg-2"/>
+              <text x="564" y="185.5" text-anchor="middle" class="hd-micro" style="font-size:6.6px; fill:var(--ok)" id="tp-lamp-tag-2">W+R</text>
+            </g>
+
+            <!-- Pure External Read-Store Spec Strip -->
+            <rect x="440" y="200" width="144" height="16" rx="2" class="hd-part"/>
+            <text x="512" y="210.5" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.1px; stroke:none">UNCONDITIONAL KV / R2 STORE</text>
+          </g>
+
+          <!-- ================= OPTICAL CORRIDOR HARDWARE (LEFT-TO-RIGHT READ FLOW + 0 COORD HOPS TAG) ================= -->
+          <g id="tp-optical-corridor" transform="translate(2 2)">
+            <!-- Brass Optical Binocular Objective Barrels Mounted on Reader Left Face -->
+            <rect x="678" y="120" width="8" height="12" rx="2" class="hd-part-deep"/>
+            <rect x="675" y="121.5" width="3.5" height="9" rx="1" class="hd-cavity"/>
+            <rect x="678" y="138" width="8" height="12" rx="2" class="hd-part-deep"/>
+            <rect x="675" y="139.5" width="3.5" height="9" rx="1" class="hd-cavity"/>
+            <!-- 0 COORD HOPS Callout Tag (Above Ratchet Gate Intake Line y=99) -->
+            <rect x="614" y="54" width="58" height="24" rx="2.5" class="hd-cavity"/>
+            <text x="643" y="64.5" text-anchor="middle" class="hd-micro" style="font-size:6.8px">0 COORD</text>
+            <text x="643" y="74"   text-anchor="middle" class="hd-micro" style="font-size:6.8px">HOPS</text>
+            <!-- Left-to-Right Read Flow Readout -->
+            <text x="643" y="166" text-anchor="middle" class="hd-micro" style="font-size:7px" id="tp-optical-lbl">GET v7 &#8594;</text>
+            <!-- Edge KV replica cue: readers GET from eventually-consistent edge replicas of the published snapshot -->
+            <rect x="606" y="176" width="74" height="22" rx="2" class="hd-part" stroke-dasharray="2.5 2" id="tp-edge-box"/>
+            <text x="643" y="185" text-anchor="middle" class="hd-micro" style="font-size:6px" id="tp-edge-lbl">EDGE KV REPLICA</text>
+            <text x="643" y="194" text-anchor="middle" class="hd-lbl-sub" style="font-size:5.6px" id="tp-edge-sub">EVENTUALLY CONSISTENT</text>
+          </g>
+
+          <!-- ================= TOP-RIGHT: READER WORKERS (`DurabilityTopology.client`) ================= -->
+          <g id="tp-reader-panel" transform="translate(2 2)">
+            <rect x="686" y="46" width="136" height="176" rx="5" class="hd-part"/>
+            <rect x="692" y="52" width="124" height="164" rx="3" class="hd-cavity"/>
+            <!-- Reader Header -->
+            <rect x="692" y="52" width="124" height="22" class="hd-part-hi"/>
+            <text x="754" y="62"   text-anchor="middle" class="hd-micro" style="font-size:8px">READER WORKERS</text>
+            <text x="754" y="71.5" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.4px">TOPOLOGY.CLIENT</text>
+
+            <!-- Client Local Cache + Visible One-Way Mechanical Ratchet Gate / Check-Latch -->
+            <rect x="697" y="79" width="114" height="40" rx="2.5" class="hd-part" id="tp-cache-box"/>
+            <g id="tp-cache-fence">
+              <!-- Portal Stop-Wall Bar Where Stale `v6 x < v8` Rebounds -->
+              <rect x="694.5" y="85" width="3.8" height="28" rx="1" class="hd-part-deep" id="tp-fence-bar"/>
+              <!-- One-Way Mechanical Ratchet Gate Housing + 6-Tooth Sawtooth Wheel (cx=709, cy=99) -->
+              <circle cx="709" cy="99" r="10.5" class="hd-cavity" id="tp-cache-gate-ring"/>
+              <g id="tp-cache-ratchet" style="transform-origin: 709px 99px; transition: transform 0.36s cubic-bezier(.22,1.28,.36,1);">
+                <polygon points="709,93.4 710.2,90.7 713.8,96.2 716.8,95.9 713.8,101.8 715.6,104.2 709,104.6 707.8,107.3 704.2,101.8 701.2,102.1 704.2,96.2 702.4,93.8"
+                         class="hd-part-hi" id="tp-cache-ratchet-teeth"/>
+              </g>
+              <circle cx="709" cy="99" r="2.2" class="hd-part-deep"/>
+              <!-- Spring-Loaded Locking Latch / Pawl (Lifts on Forward v>cur, Slams Locked on Stale Rebound!) -->
+              <g id="tp-cache-latch" style="transform-origin: 700.5px 86.5px; transition: transform 0.16s ease;">
+                <polygon points="700,85 710.2,89.5 708.5,92.3 699,88" class="hd-part-deep" id="tp-cache-latch-arm"/>
+                <circle cx="700.5" cy="86.5" r="2" class="hd-cavity"/>
+              </g>
+            </g>
+            <text x="724" y="89.5" class="hd-micro" style="font-size:6.5px">LOCAL CACHE</text>
+            <text x="724" y="102.5" class="hd-num" style="font-size:8.8px" id="tp-cache-ver">CACHE v7</text>
+            <text x="807" y="102" text-anchor="end" class="hd-lbl-sub" style="font-size:5.8px">1-WAY</text>
+            <text x="724" y="114" class="hd-lbl-sub" style="font-size:5.8px" id="tp-cache-st">MONOTONIC FENCE &#10003;</text>
+
+            <!-- Derived Routing: WRITE TARGETS (Active Only) -->
+            <rect x="697" y="124" width="114" height="44" rx="2.5" class="hd-cavity" id="tp-wr-box"/>
+            <rect x="697" y="124" width="114" height="14" rx="2" class="hd-part-hi"/>
+            <text x="702" y="133.5" class="hd-micro" style="font-size:6.6px">WRITE TARGETS</text>
+            <text x="806" y="133.5" text-anchor="end" class="hd-lbl-sub" style="font-size:6px">ACTIVE</text>
+            <text x="754" y="151.5" text-anchor="middle" class="hd-num" style="font-size:9px" id="tp-wr-list">[S0, S1, S2]</text>
+            <text x="702" y="164" class="hd-lbl-sub" style="font-size:5.8px" id="tp-wr-sub">ACTIVE LAMPS ONLY</text>
+            <g id="tp-probe-wr" class="bp-click-pill pn-clickable" role="button" tabindex="0" aria-label="Send a test write through the reader's cached routes">
+              <rect x="760" y="155" width="47" height="11" rx="2" class="bp-pill-box"/>
+              <text x="783.5" y="160.8" class="bp-pill-txt" style="font-size:6.2px">&#9654; WRITE</text>
+            </g>
+
+            <!-- Derived Routing: READ TARGETS (Active + Draining) -->
+            <rect x="697" y="173" width="114" height="44" rx="2.5" class="hd-cavity" id="tp-rd-box"/>
+            <rect x="697" y="173" width="114" height="14" rx="2" class="hd-part-hi"/>
+            <text x="702" y="182.5" class="hd-micro" style="font-size:6.6px">READ TARGETS</text>
+            <text x="806" y="182.5" text-anchor="end" class="hd-lbl-sub" style="font-size:6px">ACT+DRN</text>
+            <text x="754" y="200.5" text-anchor="middle" class="hd-num" style="font-size:9px" id="tp-rd-list">[S0, S1, S2]</text>
+            <text x="702" y="213" class="hd-lbl-sub" style="font-size:5.8px" id="tp-rd-sub">ACTIVE + DRAINING</text>
+            <g id="tp-probe-rd" class="bp-click-pill pn-clickable" role="button" tabindex="0" aria-label="Send a test read through the reader's cached routes">
+              <rect x="760" y="204" width="47" height="11" rx="2" class="bp-pill-box"/>
+              <text x="783.5" y="209.8" class="bp-pill-txt" style="font-size:6.2px">&#9654; READ</text>
+            </g>
+          </g>
+
+          <!-- ================= OPEN-PAPER DETACHED READ PATH DIMENSION CALLOUT ================= -->
+          <g id="tp-detached-dim">
+            <line x1="424" y1="256" x2="824" y2="256" class="hd-fine" stroke-dasharray="3 3"/>
+            <line x1="424" y1="252" x2="424" y2="260" class="hd-fine"/>
+            <line x1="824" y1="252" x2="824" y2="260" class="hd-fine"/>
+            <text x="624" y="259" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.2px">DETACHED SNAPSHOT READ PATH &#8226; ZERO COORDINATOR CALLS</text>
+          </g>
+
+          <!-- ================= STATE CHANNEL BUS HARDWARE & OPAQUE PLAQUES ================= -->
+          <g id="tp-state-bus">
+            <!-- Outbox Exit Collar at Bottom of Coordinator Patchbay -->
+            <rect x="239" y="327" width="18" height="6" rx="1.5" class="hd-part-deep"/>
+            <!-- Junction Rivets -->
+            <circle cx="248" cy="344" r="3.2" class="hd-part-deep"/>
+            <circle cx="496" cy="344" r="3.2" class="hd-part-deep"/>
+            <!-- Inline Bus Spec Badges -->
+            <!-- Spec plaques lifted ABOVE the bus wire so gliding `limits vN` capsules never cross them -->
+            <line x1="368" y1="336" x2="368" y2="344" class="hd-fine"/>
+            <rect x="312" y="320" width="112" height="16" rx="2.5" class="hd-cavity"/>
+            <text x="368" y="330.5" text-anchor="middle" class="hd-micro" style="font-size:6.8px">OUTBOX STATE PUSH</text>
+            <line x1="624" y1="336" x2="624" y2="344" class="hd-fine"/>
+            <rect x="568" y="320" width="112" height="16" rx="2.5" class="hd-cavity" id="tp-bus-pill"/>
+            <text x="624" y="330.5" text-anchor="middle" class="hd-micro" style="font-size:6.8px" id="tp-bus-pill-txt">APPLY IF v &gt; CUR</text>
+          </g>
+
+          <!-- ================= BOTTOM: 3 MEMBER SHARD DOs WITH MINIATURE RATCHETED DIALS ================= -->
+          <!-- SHARD 0 -->
+          <g id="tp-shard-0" transform="translate(4 0)">
+            <rect x="164" y="368" width="160" height="88" rx="4" class="hd-cavity" id="tp-sh-box-0"/>
+            <rect x="164" y="368" width="160" height="24" rx="3" class="hd-part-hi" id="tp-sh-hdr-0"/>
+            <text x="172" y="383.5" class="hd-micro" style="font-size:8.4px">SHARD 0</text>
+            <rect x="252" y="372" width="64" height="16" rx="2" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="0.9" id="tp-sh-role-bg-0"/>
+            <text x="284" y="382.5" text-anchor="middle" class="hd-micro" style="font-size:6.6px; fill:var(--ok)" id="tp-sh-role-0">WRITE+READ</text>
+            <rect x="172" y="396" width="144" height="40" rx="2.5" class="hd-part" id="tp-sh-st-bg-0"/>
+            <!-- Miniature Ratcheted Version Dial (cx=189, cy=414) -->
+            <circle cx="189" cy="414" r="14" class="hd-cavity" id="tp-sh-dial-ring-0"/>
+            <g stroke="var(--ink)" stroke-opacity="0.4" stroke-width="0.75" stroke-linecap="round" id="tp-sh-ticks-0">
+              <line x1="189" y1="401.5" x2="189" y2="403.8"/>
+              <line x1="189" y1="424.2" x2="189" y2="426.5"/>
+              <line x1="176.5" y1="414" x2="178.8" y2="414"/>
+              <line x1="199.2" y1="414" x2="201.5" y2="414"/>
+              <line x1="180.2" y1="405.2" x2="181.8" y2="406.8"/>
+              <line x1="196.2" y1="421.2" x2="197.8" y2="422.8"/>
+              <line x1="197.8" y1="405.2" x2="196.2" y2="406.8"/>
+              <line x1="181.8" y1="421.2" x2="180.2" y2="422.8"/>
+            </g>
+            <polygon points="203.5,402.5 198.2,405.4 200.1,408.2 204.8,405.2" class="hd-part-deep" id="tp-sh-pawl-0" style="transform-origin: 204px 404px; transition: transform 0.16s ease;"/>
+            <g id="tp-sh-needle-0" style="transform-origin: 189px 414px; transition: transform 0.38s cubic-bezier(.22,1.32,.36,1);">
+              <line x1="189" y1="417.5" x2="189" y2="403.5" stroke="var(--ok)" stroke-width="1.9" stroke-linecap="round" id="tp-sh-needle-ln-0"/>
+              <polygon points="189,402 187.2,405.5 190.8,405.5" fill="var(--ok)" id="tp-sh-needle-tip-0"/>
+            </g>
+            <circle cx="189" cy="414" r="2.3" class="hd-part-deep"/>
+            <text x="210" y="408" class="hd-micro" style="font-size:7.4px">limits</text>
+            <text x="312" y="408" text-anchor="end" class="hd-num" style="font-size:8.2px; fill:var(--ok)" id="tp-sh-ver-0">v3 &#10003;</text>
+            <text x="210" y="423" class="hd-lbl-sub" style="font-size:6.2px" id="tp-sh-note-0">APPLIED &#8226; FENCE v3</text>
+            <circle cx="177" cy="446" r="3.2" fill="var(--ok)" id="tp-sh-dot-0"/>
+            <text x="186" y="449" class="hd-lbl-sub" style="font-size:6.5px" id="tp-sh-foot-0">MEMBER DO &#8226; RECEIVING</text>
+          </g>
+
+          <!-- SHARD 1 -->
+          <g id="tp-shard-1" transform="translate(0 0)">
+            <rect x="416" y="368" width="160" height="88" rx="4" class="hd-cavity" id="tp-sh-box-1"/>
+            <rect x="416" y="368" width="160" height="24" rx="3" class="hd-part-hi" id="tp-sh-hdr-1"/>
+            <text x="424" y="383.5" class="hd-micro" style="font-size:8.4px">SHARD 1</text>
+            <rect x="504" y="372" width="64" height="16" rx="2" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="0.9" id="tp-sh-role-bg-1"/>
+            <text x="536" y="382.5" text-anchor="middle" class="hd-micro" style="font-size:6.6px; fill:var(--ok)" id="tp-sh-role-1">WRITE+READ</text>
+            <rect x="424" y="396" width="144" height="40" rx="2.5" class="hd-part" id="tp-sh-st-bg-1"/>
+            <!-- Miniature Ratcheted Version Dial (cx=441, cy=414) -->
+            <circle cx="441" cy="414" r="14" class="hd-cavity" id="tp-sh-dial-ring-1"/>
+            <g stroke="var(--ink)" stroke-opacity="0.4" stroke-width="0.75" stroke-linecap="round" id="tp-sh-ticks-1">
+              <line x1="441" y1="401.5" x2="441" y2="403.8"/>
+              <line x1="441" y1="424.2" x2="441" y2="426.5"/>
+              <line x1="428.5" y1="414" x2="430.8" y2="414"/>
+              <line x1="451.2" y1="414" x2="453.5" y2="414"/>
+              <line x1="432.2" y1="405.2" x2="433.8" y2="406.8"/>
+              <line x1="448.2" y1="421.2" x2="449.8" y2="422.8"/>
+              <line x1="449.8" y1="405.2" x2="448.2" y2="406.8"/>
+              <line x1="433.8" y1="421.2" x2="432.2" y2="422.8"/>
+            </g>
+            <polygon points="455.5,402.5 450.2,405.4 452.1,408.2 456.8,405.2" class="hd-part-deep" id="tp-sh-pawl-1" style="transform-origin: 456px 404px; transition: transform 0.16s ease;"/>
+            <g id="tp-sh-needle-1" style="transform-origin: 441px 414px; transition: transform 0.38s cubic-bezier(.22,1.32,.36,1);">
+              <line x1="441" y1="417.5" x2="441" y2="403.5" stroke="var(--ok)" stroke-width="1.9" stroke-linecap="round" id="tp-sh-needle-ln-1"/>
+              <polygon points="441,402 439.2,405.5 442.8,405.5" fill="var(--ok)" id="tp-sh-needle-tip-1"/>
+            </g>
+            <circle cx="441" cy="414" r="2.3" class="hd-part-deep"/>
+            <text x="462" y="408" class="hd-micro" style="font-size:7.4px">limits</text>
+            <text x="564" y="408" text-anchor="end" class="hd-num" style="font-size:8.2px; fill:var(--ok)" id="tp-sh-ver-1">v3 &#10003;</text>
+            <text x="462" y="423" class="hd-lbl-sub" style="font-size:6.2px" id="tp-sh-note-1">APPLIED &#8226; FENCE v3</text>
+            <circle cx="429" cy="446" r="3.2" fill="var(--ok)" id="tp-sh-dot-1"/>
+            <text x="438" y="449" class="hd-lbl-sub" style="font-size:6.5px" id="tp-sh-foot-1">MEMBER DO &#8226; RECEIVING</text>
+          </g>
+
+          <!-- SHARD 2 -->
+          <g id="tp-shard-2" transform="translate(-4 0)">
+            <rect x="668" y="368" width="160" height="88" rx="4" class="hd-cavity" id="tp-sh-box-2"/>
+            <rect x="668" y="368" width="160" height="24" rx="3" class="hd-part-hi" id="tp-sh-hdr-2"/>
+            <text x="676" y="383.5" class="hd-micro" style="font-size:8.4px">SHARD 2</text>
+            <rect x="756" y="372" width="64" height="16" rx="2" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="0.9" id="tp-sh-role-bg-2"/>
+            <text x="788" y="382.5" text-anchor="middle" class="hd-micro" style="font-size:6.6px; fill:var(--ok)" id="tp-sh-role-2">WRITE+READ</text>
+            <rect x="676" y="396" width="144" height="40" rx="2.5" class="hd-part" id="tp-sh-st-bg-2"/>
+            <!-- Miniature Ratcheted Version Dial (cx=693, cy=414) -->
+            <circle cx="693" cy="414" r="14" class="hd-cavity" id="tp-sh-dial-ring-2"/>
+            <g stroke="var(--ink)" stroke-opacity="0.4" stroke-width="0.75" stroke-linecap="round" id="tp-sh-ticks-2">
+              <line x1="693" y1="401.5" x2="693" y2="403.8"/>
+              <line x1="693" y1="424.2" x2="693" y2="426.5"/>
+              <line x1="680.5" y1="414" x2="682.8" y2="414"/>
+              <line x1="703.2" y1="414" x2="705.5" y2="414"/>
+              <line x1="684.2" y1="405.2" x2="685.8" y2="406.8"/>
+              <line x1="700.2" y1="421.2" x2="701.8" y2="422.8"/>
+              <line x1="701.8" y1="405.2" x2="700.2" y2="406.8"/>
+              <line x1="685.8" y1="421.2" x2="684.2" y2="422.8"/>
+            </g>
+            <polygon points="707.5,402.5 702.2,405.4 704.1,408.2 708.8,405.2" class="hd-part-deep" id="tp-sh-pawl-2" style="transform-origin: 708px 404px; transition: transform 0.16s ease;"/>
+            <g id="tp-sh-needle-2" style="transform-origin: 693px 414px; transition: transform 0.38s cubic-bezier(.22,1.32,.36,1);">
+              <line x1="693" y1="417.5" x2="693" y2="403.5" stroke="var(--ok)" stroke-width="1.9" stroke-linecap="round" id="tp-sh-needle-ln-2"/>
+              <polygon points="693,402 691.2,405.5 694.8,405.5" fill="var(--ok)" id="tp-sh-needle-tip-2"/>
+            </g>
+            <circle cx="693" cy="414" r="2.3" class="hd-part-deep"/>
+            <text x="714" y="408" class="hd-micro" style="font-size:7.4px">limits</text>
+            <text x="816" y="408" text-anchor="end" class="hd-num" style="font-size:8.2px; fill:var(--ok)" id="tp-sh-ver-2">v3 &#10003;</text>
+            <text x="714" y="423" class="hd-lbl-sub" style="font-size:6.2px" id="tp-sh-note-2">APPLIED &#8226; FENCE v3</text>
+            <circle cx="681" cy="446" r="3.2" fill="var(--ok)" id="tp-sh-dot-2"/>
+            <text x="690" y="449" class="hd-lbl-sub" style="font-size:6.5px" id="tp-sh-foot-2">MEMBER DO &#8226; RECEIVING</text>
+          </g>
+
+          <!-- ================= 5 CRISP NON-REDUNDANT ZONE CALLOUTS (ZERO CROSS-CANVAS LEADERS!) ================= -->
+          <!-- Left Margin Zone Callouts -->
+          <text x="16" y="86"  class="hd-lbl">PATCHBAY DO</text>
+          <text x="16" y="100" class="hd-lbl-sub">CLICK JACKS &amp; DIAL</text>
+          <line x1="120" y1="88" x2="140" y2="88" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="16" y="254" class="hd-lbl">SQLITE 1-TX</text>
+          <text x="16" y="268" class="hd-lbl-sub">OUTBOX + DEADLINE</text>
+          <line x1="120" y1="256" x2="140" y2="256" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="16" y="406" class="hd-lbl">MEMBER SHARDS</text>
+          <text x="16" y="420" class="hd-lbl-sub">FENCED v &gt; CUR</text>
+          <line x1="136" y1="408" x2="164" y2="408" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <!-- Right Margin Zone Callouts -->
+          <text x="848" y="102"  class="hd-lbl">CLIENT CACHE</text>
+          <text x="848" y="116" class="hd-lbl-sub">MONOTONIC RATCHET</text>
+          <line x1="840" y1="104" x2="828" y2="104" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="848" y="166" class="hd-lbl">0-HOP ROUTES</text>
+          <text x="848" y="180" class="hd-lbl-sub">W=ACT &#8226; R=ACT+DRN</text>
+          <line x1="840" y1="168" x2="828" y2="168" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <!-- ================= LAYER 3: KINETIC CAPSULES & IMPACT BADGES OVERLAY ================= -->
+          <g id="tp-capsule-layer" pointer-events="none"></g>
+        </svg>
+
+        <div class="plate-controls">
+          <div class="ctrl-group">
+            <button class="btn" id="tp-drain">Drain Shard #2 (R-Only)</button>
+            <button class="btn" id="tp-toggle-s2">Add / Remove Shard</button>
+            <button class="btn" id="tp-push-state">Push State Channel (v+1)</button>
+            <button class="btn warn" id="tp-repair">Slow Write &rarr; Repair Deadline</button>
+            <button class="btn warn" id="tp-stale-cache">Stale Reader Cache (Fence)</button>
+          </div>
+          <span class="live-note" id="tp-meta">PUBLISHED READ PATH: <strong>NO COORDINATOR RPC</strong> &bull; COMPARE CACHED VERSIONS ONLY WITHIN ONE COORDINATOR</span>
+        </div>
+      </div>
+    </section>
+
+  <script>
+// ==================== 7. DURABILITY TOPOLOGY SIM ====================
+    window.initPlate = function initTopologyLampBoard() {
+      const INITIAL_STATE_VER = 3;
+      const LAMP_CX  = [456, 512, 568];
+      const SHARD_CX = [248, 496, 744];
+
+      let snapVer = 7;
+      let publishedVer = 7;
+      let readerCacheVer = 7;
+      let stateVer = INITIAL_STATE_VER;
+      let dialDeg = 0;
+      let cacheRatchetDeg = 0;
+      let tpSeq = 0;
+
+      // Membership status per shard: 'ACTIVE' | 'DRAINING' | 'REMOVED'
+      const shards = [
+        { id: 'S0', status: 'ACTIVE', stateVer: INITIAL_STATE_VER, dialDeg: 0, discarded: false },
+        { id: 'S1', status: 'ACTIVE', stateVer: INITIAL_STATE_VER, dialDeg: 0, discarded: false },
+        { id: 'S2', status: 'ACTIVE', stateVer: INITIAL_STATE_VER, dialDeg: 0, discarded: false },
+      ];
+      // Published lamp-board mirror & reader-cached mirror (decoupled so 3-phase propagation is visible!)
+      const lampStatuses   = ['ACTIVE', 'ACTIVE', 'ACTIVE'];
+      const readerStatuses = ['ACTIVE', 'ACTIVE', 'ACTIVE'];
+
+      const bigSvg       = document.getElementById('tp-big-svg');
+      const capsuleLayer = document.getElementById('tp-capsule-layer');
+
+      const ph1 = document.getElementById('tp-ph-1');
+      const ph2 = document.getElementById('tp-ph-2');
+      const ph3 = document.getElementById('tp-ph-3');
+
+      const statusEl     = document.getElementById('tp-status');
+      const txLed        = document.getElementById('tp-tx-led');
+      const leverEl      = document.getElementById('tp-lever');
+      const leverFill    = document.getElementById('tp-lever-fill');
+      const leverSt      = document.getElementById('tp-lever-st');
+      const leverWrap    = document.getElementById('tp-lever-pill-wrap');
+      const coordVerEl   = document.getElementById('tp-coord-ver');
+      const dialHand     = document.getElementById('tp-dial-hand');
+      const dialRing     = document.getElementById('tp-dial-ring');
+      const dialWrap     = document.getElementById('tp-dial-pill-wrap');
+      const stateVerEl   = document.getElementById('tp-state-ver');
+
+      const tblGrpEl     = document.getElementById('tp-tbl-grp');
+      const tblWrEl      = document.getElementById('tp-tbl-wr');
+      const tblWrBg      = document.getElementById('tp-tbl-wr-bg');
+      const tblObxEl     = document.getElementById('tp-tbl-obx');
+      const tblObxBg     = document.getElementById('tp-tbl-obx-bg');
+
+      const outboxRail   = document.getElementById('tp-outbox-rail');
+      const outboxTap    = document.getElementById('tp-outbox-tap');
+      const pubPath      = document.getElementById('tp-pub-path');
+      const snapBox      = document.getElementById('tp-snap-box');
+      const snapVerEl    = document.getElementById('tp-snap-ver');
+
+      const repairBox    = document.getElementById('tp-repair-box');
+      const repairSt     = document.getElementById('tp-repair-st');
+      const repairBar    = document.getElementById('tp-repair-bar');
+      const repairSub    = document.getElementById('tp-repair-sub');
+
+      const fencePath    = document.getElementById('tp-fence-path');
+      const scanPath     = document.getElementById('tp-scan-path');
+      const scanPath2    = document.getElementById('tp-scan-path-2');
+      const opticalLbl   = document.getElementById('tp-optical-lbl');
+
+      const statePaths   = [0, 1, 2].map((i) => document.getElementById('tp-state-path-' + i));
+      const busPill      = document.getElementById('tp-bus-pill');
+
+      const cacheBox        = document.getElementById('tp-cache-box');
+      const fenceBar        = document.getElementById('tp-fence-bar');
+      const cacheGateRing   = document.getElementById('tp-cache-gate-ring');
+      const cacheRatchet    = document.getElementById('tp-cache-ratchet');
+      const cacheRatchetTth = document.getElementById('tp-cache-ratchet-teeth');
+      const cacheLatch      = document.getElementById('tp-cache-latch');
+      const cacheLatchArm   = document.getElementById('tp-cache-latch-arm');
+      const cacheVerEl      = document.getElementById('tp-cache-ver');
+      const cacheStEl       = document.getElementById('tp-cache-st');
+      const edgeBox         = document.getElementById('tp-edge-box');
+      const edgeLbl         = document.getElementById('tp-edge-lbl');
+      const edgeSub         = document.getElementById('tp-edge-sub');
+      function setEdgeReplica(staleVer) {
+        const warn = staleVer != null;
+        setFill(edgeBox, warn ? 'var(--warn-tint)' : 'var(--tint-1)');
+        setStroke(edgeBox, warn ? 'var(--warn)' : 'var(--ink-faint)');
+        setFill(edgeLbl, warn ? 'var(--warn)' : 'var(--ink)');
+        setFill(edgeSub, warn ? 'var(--warn)' : 'var(--meta)');
+        edgeSub.textContent = warn ? `LAGGING \u2022 STALE v${staleVer}` : 'EVENTUALLY CONSISTENT';
+      }
+
+      const wrListEl     = document.getElementById('tp-wr-list');
+      const wrSubEl      = document.getElementById('tp-wr-sub');
+      const rdListEl     = document.getElementById('tp-rd-list');
+      const rdSubEl      = document.getElementById('tp-rd-sub');
+
+      const drainBtn     = document.getElementById('tp-drain');
+      const toggleS2Btn  = document.getElementById('tp-toggle-s2');
+
+      let activeTimers = [];
+
+      function bp() {
+        return window.__bp || null;
+      }
+
+      function clearAllCapsules() {
+        const engine = bp();
+        if (engine && engine.clearCapsules) engine.clearCapsules(bigSvg);
+      }
+
+      function fireCapsule(pathOrPoints, opts) {
+        const engine = bp();
+        if (engine && engine.glideCapsule) {
+          return engine.glideCapsule(bigSvg, pathOrPoints, Object.assign({ parent: capsuleLayer }, opts));
+        }
+        if (opts && opts.onDone) opts.onDone();
+        return () => {};
+      }
+
+      function popBadge(x, y, label, tone, durationMs) {
+        const engine = bp();
+        if (engine && engine.flashBadge) {
+          return engine.flashBadge(bigSvg, x, y, label, tone, durationMs, { parent: capsuleLayer });
+        }
+        return () => {};
+      }
+
+      function setFill(el, val) {
+        if (!el) return;
+        el.setAttribute('fill', val);
+        if (el.style) el.style.fill = val;
+      }
+
+      function setStroke(el, val) {
+        if (!el) return;
+        el.setAttribute('stroke', val);
+        if (el.style) el.style.stroke = val;
+      }
+
+      function schedule(ms, seqCheck, fn) {
+        const id = setTimeout(() => {
+          activeTimers = activeTimers.filter((t) => t !== id);
+          if (seqCheck !== tpSeq) return;
+          fn();
+        }, ms);
+        activeTimers.push(id);
+        return id;
+      }
+
+      function cancelPendingMotion() {
+        activeTimers.forEach((id) => clearTimeout(id));
+        activeTimers = [];
+        clearAllCapsules();
+      }
+
+      function setPhase(p, mode = 'ink') {
+        const cls = mode === 'ok' ? ' active-ok' : mode === 'warn' ? ' active-warn' : ' active';
+        ph1.className = 'phase-pill' + (p === 1 ? cls : '');
+        ph2.className = 'phase-pill' + (p === 2 ? cls : '');
+        ph3.className = 'phase-pill' + (p === 3 ? cls : '');
+      }
+
+      function setOpticalStroke(color, opacity) {
+        [fencePath, scanPath, scanPath2].forEach((p) => {
+          if (!p) return;
+          p.style.stroke = color || '';
+          p.style.strokeOpacity = opacity != null ? String(opacity) : '';
+        });
+      }
+
+      function setOutboxRailStroke(color) {
+        [outboxRail, outboxTap, pubPath].forEach((p) => {
+          if (!p) return;
+          p.style.stroke = color || '';
+          p.style.strokeOpacity = color ? '1' : '';
+        });
+      }
+
+      function setLampAlert(idx, show, color = 'var(--warn)') {
+        const ring = document.getElementById('tp-lamp-alert-' + idx);
+        if (!ring) return;
+        setStroke(ring, color);
+        ring.setAttribute('opacity', show ? '1' : '0');
+      }
+
+      function resetTransientDecorations() {
+        setEdgeReplica(null);
+        setFill(txLed, 'var(--paper)');
+        setStroke(txLed, 'var(--ink)');
+        leverEl.style.transform = 'translateY(0px)';
+        leverFill.setAttribute('height', '0');
+        setFill(leverFill, 'var(--ink)');
+        leverSt.textContent = 'SEAL \u25BE';
+        leverWrap.setAttribute('class', 'bp-click-pill');
+        setStroke(dialRing, 'var(--ink)');
+        dialWrap.setAttribute('class', 'bp-click-pill');
+
+        setOutboxRailStroke('');
+        setFill(snapBox, 'var(--tint-1)');
+        setStroke(snapBox, 'var(--ink)');
+        [0, 1, 2].forEach((i) => setLampAlert(i, false));
+
+        setFill(tblWrBg, 'var(--paper)');
+        setStroke(tblWrBg, 'var(--ink)');
+        tblWrEl.textContent = 'CLEAN';
+        setFill(tblWrEl, 'var(--ink-strong)');
+        setFill(tblObxBg, 'var(--paper)');
+        setStroke(tblObxBg, 'var(--ink)');
+        tblObxEl.textContent = 'IDLE';
+        setFill(tblObxEl, 'var(--ink-strong)');
+
+        setFill(repairBox, 'var(--tint-1)');
+        setStroke(repairBox, 'var(--ink)');
+        repairSt.textContent = 'CLEAN \u2713';
+        setFill(repairSt, 'var(--ok)');
+        repairBar.setAttribute('width', '0');
+        setFill(repairBar, 'var(--warn)');
+        repairSub.textContent = 'REPAIR TIMER \u2022 0 IN-FLIGHT';
+
+        setOpticalStroke('', null);
+        if (opticalLbl) {
+          opticalLbl.textContent = `GET v${publishedVer} \u2192`;
+          setFill(opticalLbl, 'var(--ink)');
+        }
+
+        setFill(busPill, 'var(--paper)');
+        setStroke(busPill, 'var(--ink)');
+        statePaths.forEach((p) => { if (p) p.style.stroke = ''; });
+
+        setFill(cacheBox, 'var(--tint-1)');
+        setStroke(cacheBox, 'var(--ink)');
+        setFill(fenceBar, 'var(--tint-3)');
+        setStroke(fenceBar, 'var(--ink)');
+        setStroke(cacheGateRing, 'var(--ink)');
+        setFill(cacheRatchetTth, 'var(--tint-2)');
+        setStroke(cacheRatchetTth, 'var(--ink)');
+        setFill(cacheLatchArm, 'var(--tint-3)');
+        setStroke(cacheLatchArm, 'var(--ink)');
+        if (cacheLatch) cacheLatch.style.transform = 'rotate(0deg)';
+        cacheStEl.textContent = 'MONOTONIC FENCE \u2713';
+        setFill(cacheStEl, 'var(--ink)');
+
+        [0, 1, 2].forEach((i) => {
+          const pawl = document.getElementById('tp-sh-pawl-' + i);
+          if (pawl) pawl.style.transform = 'rotate(0deg)';
+        });
+      }
+
+      function flashTxLed(seqCheck, color = 'var(--ok)') {
+        setFill(txLed, color);
+        setStroke(txLed, color);
+        schedule(420, seqCheck, () => {
+          setFill(txLed, 'var(--paper)');
+          setStroke(txLed, 'var(--ink)');
+        });
+      }
+
+      function pullPublishLever(seqCheck, mode = 'ink') {
+        const fillTok = mode === 'warn' ? 'var(--warn)' : mode === 'ok' ? 'var(--ok)' : 'var(--ink)';
+        leverEl.style.transform = 'translateY(19px)';
+        leverFill.setAttribute('height', '21');
+        setFill(leverFill, fillTok);
+        leverSt.textContent = 'COMMIT';
+        leverWrap.setAttribute('class', 'bp-click-pill' + (mode === 'warn' ? ' is-warn' : mode === 'ok' ? ' is-ok' : ''));
+        schedule(480, seqCheck, () => {
+          leverEl.style.transform = 'translateY(0px)';
+          leverFill.setAttribute('height', '0');
+          leverSt.textContent = 'SEAL \u25BE';
+          leverWrap.setAttribute('class', 'bp-click-pill');
+        });
+      }
+
+      function sweepStateDial(seqCheck) {
+        dialDeg += 45;
+        dialHand.style.transform = `rotate(${dialDeg}deg)`;
+        setStroke(dialRing, 'var(--ok)');
+        dialWrap.setAttribute('class', 'bp-click-pill is-ok');
+        schedule(520, seqCheck, () => {
+          setStroke(dialRing, 'var(--ink)');
+          dialWrap.setAttribute('class', 'bp-click-pill');
+        });
+      }
+
+      function advanceCacheRatchet(seqCheck) {
+        cacheRatchetDeg += 60;
+        if (cacheRatchet) cacheRatchet.style.transform = `rotate(${cacheRatchetDeg}deg)`;
+        if (cacheLatch) cacheLatch.style.transform = 'rotate(-18deg)';
+        setStroke(cacheGateRing, 'var(--ok)');
+        setFill(cacheRatchetTth, 'var(--ok-tint)');
+        setStroke(cacheRatchetTth, 'var(--ok)');
+        setFill(fenceBar, 'var(--ok)');
+        setStroke(fenceBar, 'var(--ok)');
+        schedule(240, seqCheck, () => {
+          if (cacheLatch) cacheLatch.style.transform = 'rotate(0deg)';
+        });
+        schedule(560, seqCheck, () => {
+          setStroke(cacheGateRing, 'var(--ink)');
+          setFill(cacheRatchetTth, 'var(--tint-2)');
+          setStroke(cacheRatchetTth, 'var(--ink)');
+          setFill(fenceBar, 'var(--tint-3)');
+          setStroke(fenceBar, 'var(--ink)');
+        });
+      }
+
+      function lockCacheRatchetWarn(seqCheck) {
+        if (cacheLatch) cacheLatch.style.transform = 'rotate(6deg)';
+        setStroke(cacheGateRing, 'var(--warn)');
+        setFill(cacheRatchetTth, 'var(--warn-tint)');
+        setStroke(cacheRatchetTth, 'var(--warn)');
+        setFill(cacheLatchArm, 'var(--warn)');
+        setStroke(cacheLatchArm, 'var(--warn)');
+        setFill(fenceBar, 'var(--warn)');
+        setStroke(fenceBar, 'var(--warn)');
+        schedule(1400, seqCheck, () => {
+          if (cacheLatch) cacheLatch.style.transform = 'rotate(0deg)';
+          setStroke(cacheGateRing, 'var(--ink)');
+          setFill(cacheRatchetTth, 'var(--tint-2)');
+          setStroke(cacheRatchetTth, 'var(--ink)');
+          setFill(cacheLatchArm, 'var(--tint-3)');
+          setStroke(cacheLatchArm, 'var(--ink)');
+          setFill(fenceBar, 'var(--tint-3)');
+          setStroke(fenceBar, 'var(--ink)');
+        });
+      }
+
+      function kickShardRatchet(idx, seqCheck, toneColor) {
+        const ring = document.getElementById('tp-sh-dial-ring-' + idx);
+        const pawl = document.getElementById('tp-sh-pawl-' + idx);
+        if (pawl) pawl.style.transform = 'rotate(-22deg)';
+        if (ring) setStroke(ring, toneColor);
+        schedule(220, seqCheck, () => {
+          if (pawl) pawl.style.transform = 'rotate(0deg)';
+        });
+        schedule(560, seqCheck, () => {
+          if (ring) {
+            const st = shards[idx].status;
+            setStroke(ring, st === 'DRAINING' ? 'var(--warn)' : st === 'REMOVED' ? 'var(--ink-faint)' : 'var(--ink)');
+          }
+        });
+      }
+
+      function renderPatchbay() {
+        coordVerEl.textContent = `v${snapVer}`;
+        tblGrpEl.textContent = `v${snapVer}`;
+        stateVerEl.textContent = `v${stateVer}`;
+
+        shards.forEach((sh, i) => {
+          const bg       = document.getElementById('tp-plug-bg-' + i);
+          const pin      = document.getElementById('tp-plug-pin-' + i);
+          const sub      = document.getElementById('tp-plug-sub-' + i);
+          const pillWrap = document.getElementById('tp-plug-pill-wrap-' + i);
+          const pill     = document.getElementById('tp-plug-pill-' + i);
+
+          if (sh.status === 'ACTIVE') {
+            setFill(bg, 'var(--tint-1)');
+            setStroke(bg, 'var(--ink)');
+            setFill(pin, 'var(--ok)');
+            setStroke(pin, 'none');
+            sub.textContent = 'WRITES + READS';
+            pillWrap.setAttribute('class', 'bp-click-pill is-ok');
+            pill.textContent = 'ACTIVE \u21BB';
+          } else if (sh.status === 'DRAINING') {
+            setFill(bg, 'var(--warn-tint)');
+            setStroke(bg, 'var(--warn)');
+            setFill(pin, 'var(--warn)');
+            setStroke(pin, 'none');
+            sub.textContent = 'READS ONLY';
+            pillWrap.setAttribute('class', 'bp-click-pill is-warn');
+            pill.textContent = 'DRAIN \u21BB';
+          } else {
+            setFill(bg, 'var(--paper)');
+            setStroke(bg, 'var(--ink-faint)');
+            setFill(pin, 'var(--paper)');
+            setStroke(pin, 'var(--ink-faint)');
+            sub.textContent = 'UNPLUGGED';
+            pillWrap.setAttribute('class', 'bp-click-pill');
+            pill.textContent = 'REMOVED \u21BB';
+          }
+        });
+
+        drainBtn.textContent = shards[2].status === 'DRAINING'
+          ? 'Restore Shard #2 (W+R)'
+          : 'Drain Shard #2 (R-Only)';
+        toggleS2Btn.textContent = shards[2].status === 'REMOVED'
+          ? 'Add Shard #2 (+State)'
+          : 'Remove Shard #2';
+      }
+
+      function renderLampBoard(staleOverrideVer = null) {
+        if (staleOverrideVer !== null) {
+          snapVerEl.textContent = `v${staleOverrideVer} \u2022 STALE!`;
+          setFill(snapVerEl, 'var(--warn)');
+        } else {
+          snapVerEl.textContent = `v${publishedVer} \u2022 ENCODED`;
+          setFill(snapVerEl, 'var(--ink-strong)');
+        }
+
+        lampStatuses.forEach((st, i) => {
+          const rays   = document.getElementById('tp-lamp-rays-' + i);
+          const glass  = document.getElementById('tp-lamp-glass-' + i);
+          const half   = document.getElementById('tp-lamp-half-' + i);
+          const facets = document.getElementById('tp-lamp-facets-' + i);
+          const core   = document.getElementById('tp-lamp-core-' + i);
+          const glint  = document.getElementById('tp-lamp-glint-' + i);
+          const tagBg  = document.getElementById('tp-lamp-tag-bg-' + i);
+          const tag    = document.getElementById('tp-lamp-tag-' + i);
+
+          if (st === 'ACTIVE') {
+            rays.setAttribute('opacity', '1');
+            setStroke(rays, 'var(--ok)');
+            setFill(glass, 'var(--ok-tint)');
+            setStroke(glass, 'var(--ok)');
+            glass.setAttribute('stroke-dasharray', 'none');
+            half.setAttribute('opacity', '0');
+            setStroke(facets, 'var(--ok)');
+            facets.setAttribute('opacity', '1');
+            setFill(core, 'var(--ok)');
+            core.setAttribute('fill-opacity', '0.42');
+            glint.setAttribute('opacity', '1');
+            setFill(tagBg, 'var(--ok-tint)');
+            setStroke(tagBg, 'var(--ok)');
+            tag.textContent = 'W+R';
+            setFill(tag, 'var(--ok)');
+          } else if (st === 'DRAINING') {
+            rays.setAttribute('opacity', '0.72');
+            setStroke(rays, 'var(--warn)');
+            setFill(glass, 'var(--warn-tint)');
+            setStroke(glass, 'var(--warn)');
+            glass.setAttribute('stroke-dasharray', 'none');
+            half.setAttribute('opacity', '1');
+            setStroke(facets, 'var(--warn)');
+            facets.setAttribute('opacity', '0.92');
+            setFill(core, 'var(--warn)');
+            core.setAttribute('fill-opacity', '0.36');
+            glint.setAttribute('opacity', '0.85');
+            setFill(tagBg, 'var(--warn-tint)');
+            setStroke(tagBg, 'var(--warn)');
+            tag.textContent = 'R ONLY';
+            setFill(tag, 'var(--warn)');
+          } else {
+            rays.setAttribute('opacity', '0');
+            setFill(glass, 'var(--paper)');
+            setStroke(glass, 'var(--ink-faint)');
+            glass.setAttribute('stroke-dasharray', '2.5 2');
+            half.setAttribute('opacity', '0');
+            setStroke(facets, 'var(--ink-faint)');
+            facets.setAttribute('opacity', '0.35');
+            setFill(core, 'var(--tint-1)');
+            core.setAttribute('fill-opacity', '0.3');
+            glint.setAttribute('opacity', '0');
+            setFill(tagBg, 'var(--paper)');
+            setStroke(tagBg, 'var(--ink-faint)');
+            tag.textContent = 'OFF';
+            setFill(tag, 'var(--meta)');
+          }
+        });
+      }
+
+      function renderReaders() {
+        const writeTargets = [];
+        const readTargets = [];
+        readerStatuses.forEach((st, i) => {
+          const id = 'S' + i;
+          if (st === 'ACTIVE') {
+            writeTargets.push(id);
+            readTargets.push(id);
+          } else if (st === 'DRAINING') {
+            readTargets.push(id);
+          }
+        });
+        cacheVerEl.textContent = `CACHE v${readerCacheVer}`;
+        wrListEl.textContent   = writeTargets.length ? `[${writeTargets.join(', ')}]` : '[NONE]';
+        rdListEl.textContent   = readTargets.length  ? `[${readTargets.join(', ')}]`  : '[NONE]';
+        wrSubEl.textContent    = `${writeTargets.length} ACTIVE`;
+        rdSubEl.textContent    = `${readTargets.length} ACT+DRN`;
+        if (opticalLbl) opticalLbl.textContent = `GET v${publishedVer} \u2192`;
+      }
+
+      function renderShards() {
+        shards.forEach((sh, i) => {
+          const box       = document.getElementById('tp-sh-box-' + i);
+          const roleBg    = document.getElementById('tp-sh-role-bg-' + i);
+          const role      = document.getElementById('tp-sh-role-' + i);
+          const stBg      = document.getElementById('tp-sh-st-bg-' + i);
+          const ver       = document.getElementById('tp-sh-ver-' + i);
+          const note      = document.getElementById('tp-sh-note-' + i);
+          const dot       = document.getElementById('tp-sh-dot-' + i);
+          const foot      = document.getElementById('tp-sh-foot-' + i);
+          const dialRingEl = document.getElementById('tp-sh-dial-ring-' + i);
+          const needleG   = document.getElementById('tp-sh-needle-' + i);
+          const needleLn  = document.getElementById('tp-sh-needle-ln-' + i);
+          const needleTip = document.getElementById('tp-sh-needle-tip-' + i);
+
+          if (needleG) needleG.style.transform = `rotate(${sh.dialDeg}deg)`;
+
+          if (sh.status === 'ACTIVE') {
+            setFill(box, 'var(--paper)');
+            setStroke(box, 'var(--ink)');
+            setFill(roleBg, 'var(--ok-tint)');
+            setStroke(roleBg, 'var(--ok)');
+            role.textContent = 'WRITE+READ';
+            setFill(role, 'var(--ok)');
+            setFill(stBg, 'var(--tint-1)');
+            setStroke(stBg, 'var(--ink)');
+            setStroke(dialRingEl, 'var(--ink)');
+            setStroke(needleLn, 'var(--ok)');
+            setFill(needleTip, 'var(--ok)');
+            ver.textContent = `v${sh.stateVer} \u2713`;
+            setFill(ver, 'var(--ok)');
+            note.textContent = `APPLIED \u2022 FENCE v${sh.stateVer}`;
+            setFill(dot, 'var(--ok)');
+            foot.textContent = 'MEMBER DO \u2022 RECEIVING';
+          } else if (sh.status === 'DRAINING') {
+            setFill(box, 'var(--paper)');
+            setStroke(box, 'var(--warn)');
+            setFill(roleBg, 'var(--warn-tint)');
+            setStroke(roleBg, 'var(--warn)');
+            role.textContent = 'DRAINING';
+            setFill(role, 'var(--warn)');
+            setFill(stBg, 'var(--warn-tint)');
+            setStroke(stBg, 'var(--warn)');
+            setStroke(dialRingEl, 'var(--warn)');
+            setStroke(needleLn, 'var(--warn)');
+            setFill(needleTip, 'var(--warn)');
+            ver.textContent = `KEEPS v${sh.stateVer}`;
+            setFill(ver, 'var(--warn)');
+            note.textContent = 'DRAINING \u2022 NOT IN ROLE';
+            setFill(dot, 'var(--warn)');
+            foot.textContent = 'MEMBER DO \u2022 R ONLY';
+          } else {
+            setFill(box, 'var(--paper)');
+            setStroke(box, 'var(--ink-faint)');
+            setFill(roleBg, 'var(--paper)');
+            setStroke(roleBg, 'var(--ink-faint)');
+            role.textContent = 'REMOVED';
+            setFill(role, 'var(--meta)');
+            setFill(stBg, 'var(--paper)');
+            setStroke(stBg, 'var(--ink-faint)');
+            setStroke(dialRingEl, 'var(--ink-faint)');
+            setStroke(needleLn, 'var(--meta)');
+            setFill(needleTip, 'var(--meta)');
+            ver.textContent = sh.discarded ? 'SKIPPED' : `STALE v${sh.stateVer}`;
+            setFill(ver, sh.discarded ? 'var(--warn)' : 'var(--meta)');
+            note.textContent = sh.discarded ? 'REMOVED \u2014 NOT TARGETED' : 'OUT OF GROUP';
+            setFill(dot, 'var(--ink-faint)');
+            foot.textContent = 'OUT OF GROUP';
+          }
+        });
+      }
+
+      function renderAll() {
+        renderPatchbay();
+        renderLampBoard();
+        renderReaders();
+        renderShards();
+      }
+
+      function syncMirrorsToCommitted() {
+        publishedVer = snapVer;
+        readerCacheVer = snapVer;
+        shards.forEach((s, i) => {
+          lampStatuses[i] = s.status;
+          readerStatuses[i] = s.status;
+          if (s.status === 'ACTIVE' && s.stateVer < stateVer) {
+            s.stateVer = stateVer;
+            s.dialDeg = (stateVer - INITIAL_STATE_VER) * 45;
+            s.discarded = false;
+          }
+        });
+      }
+
+      function glidePublishCapsule(label, tone, seqCheck, dur, onDone, fromDeadline = false) {
+        const strokeCol = tone === 'warn' ? 'var(--warn)' : tone === 'ok' ? 'var(--ok)' : 'var(--ink)';
+        setOutboxRailStroke(strokeCol);
+        const startY = fromDeadline ? 288 : 240;
+        fireCapsule([[360, startY], [360, 136], [424, 136]], {
+          label,
+          tone,
+          duration: dur,
+          onDone: () => {
+            if (seqCheck !== tpSeq) return;
+            setOutboxRailStroke('');
+            if (onDone) onDone();
+          },
+        });
+      }
+
+      function glideOpticalCapsule(label, tone, seqCheck, dur, onDone) {
+        const strokeCol = tone === 'warn' ? 'var(--warn)' : 'var(--ok)';
+        setOpticalStroke(strokeCol, 1);
+        if (opticalLbl) {
+          opticalLbl.textContent = label;
+          setFill(opticalLbl, strokeCol);
+        }
+        fireCapsule([[600, 104], [694, 104]], {
+          label,
+          tone,
+          duration: dur,
+          onDone: () => {
+            if (seqCheck !== tpSeq) return;
+            setOpticalStroke('', null);
+            if (opticalLbl) {
+              opticalLbl.textContent = `GET v${publishedVer} \u2192`;
+              setFill(opticalLbl, 'var(--ink)');
+            }
+            if (tone === 'ok') advanceCacheRatchet(seqCheck);
+            if (onDone) onDone();
+          },
+        });
+      }
+
+      function glideStateCapsules(targetIndices, verToPush, seqCheck, onArriveEach, onDone) {
+        const eligible = targetIndices.filter((idx) => shards[idx] && shards[idx].status !== 'REMOVED');
+        if (!eligible.length) {
+          if (onDone) onDone();
+          return;
+        }
+
+        setFill(busPill, 'var(--tint-2)');
+        setStroke(busPill, 'var(--ink)');
+        let remaining = eligible.length;
+
+        eligible.forEach((idx, order) => {
+          const isDraining = shards[idx].status === 'DRAINING';
+          const tone = isDraining ? 'warn' : 'ink';
+          const delay = order * 190;
+          const dur = idx === 0 ? 340 : idx === 1 ? 500 : 660;
+          const waypoints = idx === 0
+            ? [[248, 328], [248, 366]]
+            : [[248, 328], [248, 344], [SHARD_CX[idx], 344], [SHARD_CX[idx], 366]];
+
+          if (statePaths[idx]) {
+            statePaths[idx].style.stroke = isDraining ? 'var(--warn)' : 'var(--ink-strong)';
+          }
+
+          fireCapsule(waypoints, {
+            label: `limits v${verToPush}`,
+            tone,
+            delay,
+            duration: dur,
+            onDone: () => {
+              if (seqCheck !== tpSeq) return;
+              if (statePaths[idx]) statePaths[idx].style.stroke = '';
+              if (onArriveEach) onArriveEach(idx);
+              remaining--;
+              if (remaining <= 0) {
+                setFill(busPill, 'var(--paper)');
+                setStroke(busPill, 'var(--ink)');
+                if (onDone) onDone();
+              }
+            },
+          });
+        });
+      }
+
+      // Core 3-Phase Membership Transition Flow (Used by Clickable Patchbay Jacks + Buttons 1 & 2)
+      function transitionShard(idx, nextStatus, reasonText) {
+        const seq = ++tpSeq;
+        cancelPendingMotion();
+        resetTransientDecorations();
+        syncMirrorsToCommitted();
+        // Default `members: 'write'` role = ACTIVE members. Entering it delivers the current
+        // value in the same TX; leaving it discards that member's pending delivery.
+        const prevStatus = shards[idx].status;
+        const isReAdding = nextStatus === 'ACTIVE' && prevStatus !== 'ACTIVE';
+        const leavesRole = prevStatus === 'ACTIVE' && nextStatus !== 'ACTIVE';
+        const mode = nextStatus === 'DRAINING' ? 'warn' : 'ink';
+
+        shards[idx].status = nextStatus;
+        shards[idx].discarded = false;
+        snapVer++;
+        const targetVer = snapVer;
+
+        // PHASE 1: Coordinator 1 TX update()
+        setPhase(1, mode);
+        flashTxLed(seq, mode === 'warn' ? 'var(--warn)' : 'var(--ok)');
+        pullPublishLever(seq, mode);
+        setFill(tblObxBg, mode === 'warn' ? 'var(--warn-tint)' : 'var(--tint-2)');
+        setStroke(tblObxBg, mode === 'warn' ? 'var(--warn)' : 'var(--ink)');
+        tblObxEl.textContent = isReAdding ? 'SNAP+ST' : 'PUB SNAP';
+        renderAll();
+        statusEl.innerHTML = `<strong>1/3 TX update() (v${targetVer}):</strong> ${reasonText} &mdash; Coordinator committed <code>durability_topology_groups</code>${isReAdding ? ` + enqueued catch-up <code>limits v${stateVer}</code> in the SAME TX` : ''}${leavesRole ? ` + discarded ${shards[idx].id}'s pending <code>limits</code> delivery (left the <code>'write'</code> role)` : ''}...`;
+
+        // PHASE 2: Outbox Publishes Labeled `SNAP vN` Capsule Up Coordinator Rail & Over `OUTBOX PUT()`
+        schedule(260, seq, () => {
+          setPhase(2, mode);
+          statusEl.innerHTML = `<strong>2/3 OUTBOX PUBLISH (v${targetVer}):</strong> Firing <code>SNAP v${targetVer}</code> up the Outbox Rail over <code>PUT()</code> to the Detached Jewel Lamp Board...`;
+          glidePublishCapsule(`SNAP v${targetVer}`, mode, seq, 480, () => {
+            publishedVer = targetVer;
+            lampStatuses[idx] = nextStatus;
+            setFill(tblObxBg, 'var(--paper)');
+            setStroke(tblObxBg, 'var(--ink)');
+            tblObxEl.textContent = 'IDLE';
+            renderLampBoard();
+            const lampTag = nextStatus === 'ACTIVE' ? 'W+R' : nextStatus === 'DRAINING' ? 'R ONLY' : 'OFF';
+            popBadge(512, 100, `${shards[idx].id}: ${lampTag}`, nextStatus === 'ACTIVE' ? 'ok' : nextStatus === 'DRAINING' ? 'warn' : 'ink', 660);
+            statusEl.innerHTML = `<strong>2/3 LAMP BOARD SEALED (v${publishedVer}):</strong> Detached Read Store updated &mdash; Lamp <code>${shards[idx].id}</code> switched to <strong>${nextStatus}</strong>. Preparing zero-hop reader sync...`;
+
+            // PHASE 3: Zero-Hop Left-to-Right Read (`GET vN ->`) Through Reader One-Way Ratchet Gate (+ Catch-Up State Push!)
+            schedule(220, seq, () => {
+              setPhase(3, 'ok');
+              statusEl.innerHTML = `<strong>3/3 ZERO-HOP READ (v${publishedVer}):</strong> Reader Workers reading <code>GET v${publishedVer} &rarr;</code> through the 1-way ratchet gate (0 Coordinator hops)...`;
+              glideOpticalCapsule(`GET v${publishedVer} \u2192`, 'ok', seq, 420, () => {
+                readerCacheVer = publishedVer;
+                readerStatuses[idx] = nextStatus;
+                renderReaders();
+                const wList = wrListEl.textContent;
+                const rList = rdListEl.textContent;
+                statusEl.innerHTML = `<strong>3/3 ZERO-HOP ROUTES SYNCED (v${readerCacheVer}):</strong> Readers ratcheted <code>CACHE v${readerCacheVer}</code> &amp; derived <code>WRITES=${wList}</code>, <code>READS=${rList}</code> (<strong>0 Coordinator hops</strong>)${isReAdding ? ` &bull; ${shards[idx].id} caught up to <code>limits v${stateVer}</code>!` : '.'}`;
+              });
+
+              if (isReAdding) {
+                glideStateCapsules([idx], stateVer, seq, (landedIdx) => {
+                  const prev = shards[landedIdx].stateVer;
+                  if (stateVer > prev) {
+                    shards[landedIdx].stateVer = stateVer;
+                    shards[landedIdx].dialDeg = (stateVer - INITIAL_STATE_VER) * 45;
+                  }
+                  shards[landedIdx].discarded = false;
+                  renderShards();
+                  kickShardRatchet(landedIdx, seq, 'var(--ok)');
+                  popBadge(SHARD_CX[landedIdx], 358, prev < stateVer ? `v${stateVer} > v${prev} \u2713` : `SYNC v${stateVer} \u2713`, 'ok', 760);
+                });
+              }
+            });
+          });
+        });
+      }
+
+      // DIRECT MANIPULATION: Throw `UPDATE()` Lever Manually to Seal & Publish Fresh Snapshot
+      function sealManualSnapshot() {
+        const seq = ++tpSeq;
+        cancelPendingMotion();
+        resetTransientDecorations();
+        syncMirrorsToCommitted();
+        // update(group, next) with an UNCHANGED draft: membership changes bump `version`;
+        // unchanged drafts do not, so nothing new is staged or published.
+        setPhase(1, 'ink');
+        flashTxLed(seq, 'var(--ok)');
+        pullPublishLever(seq, 'ink');
+        setFill(tblObxBg, 'var(--tint-2)');
+        setStroke(tblObxBg, 'var(--ink)');
+        tblObxEl.textContent = 'NO CHANGE';
+        renderAll();
+        statusEl.innerHTML = `<strong>1/1 TX update() (no-op draft):</strong> Manual <code>UPDATE()</code> lever thrown with the same members &mdash; membership unchanged, so <code>version</code> stays <strong>v${snapVer}</strong> and no new snapshot is published. Move a patchbay jack to make a real change.`;
+        popBadge(512, 98, `NO CHANGE \u2022 STAYS v${snapVer}`, 'ink', 900);
+        schedule(900, seq, () => {
+          setFill(tblObxBg, 'var(--paper)');
+          setStroke(tblObxBg, 'var(--ink)');
+          tblObxEl.textContent = 'IDLE';
+          setPhase(0);
+        });
+      }
+
+      // BUTTON 3 / CLICK STATE DIAL: Push State Channel (v+1) — Strictly Synced 1 TX -> 2 OUTBOX -> 3 APPLY!
+      function pushStateChannel() {
+        const seq = ++tpSeq;
+        cancelPendingMotion();
+        resetTransientDecorations();
+        syncMirrorsToCommitted();
+        stateVer++;
+        const targetStateVer = stateVer;
+
+        const eligible = [0, 1, 2].filter((idx) => shards[idx].status === 'ACTIVE'); // members: 'write' (default)
+
+        // PHASE 1: Coordinator 1 TX Commit + Hardware Throw & Dial Sweep
+        setPhase(1, 'ink');
+        flashTxLed(seq, 'var(--ok)');
+        pullPublishLever(seq, 'ink');
+        sweepStateDial(seq);
+        setFill(tblObxBg, 'var(--tint-2)');
+        setStroke(tblObxBg, 'var(--ink)');
+        tblObxEl.textContent = eligible.length ? `ST v${targetStateVer}` : 'NO MEM';
+        renderAll();
+        statusEl.innerHTML = `<strong>1/3 STATE CHANNEL TX (<code>limits: v${targetStateVer}</code>):</strong> Coordinator swept <code>STATE DIAL</code> &amp; queued version-fenced outbox pushes for eligible members (${eligible.length ? eligible.map((i) => shards[i].id).join(', ') : 'none'})...`;
+
+        // PHASE 2: Outbox Dispatches Labeled `limits vN` Capsules Down the State Bus
+        schedule(280, seq, () => {
+          setPhase(2, 'ink');
+          statusEl.innerHTML = `<strong>2/3 OUTBOX STATE PUSH (<code>limits v${targetStateVer}</code>):</strong> Racing labeled <code>limits v${targetStateVer}</code> capsules down the state bus to Member Shards (${eligible.length ? eligible.map((i) => shards[i].id).join(', ') : 'none'})...`;
+
+          glideStateCapsules(
+            eligible,
+            targetStateVer,
+            seq,
+            (landedIdx) => {
+              const prev = shards[landedIdx].stateVer;
+              if (targetStateVer > prev) {
+                shards[landedIdx].stateVer = targetStateVer;
+                shards[landedIdx].dialDeg = (targetStateVer - INITIAL_STATE_VER) * 45;
+              }
+              shards[landedIdx].discarded = false;
+              renderShards();
+              const isDrn = shards[landedIdx].status === 'DRAINING';
+              kickShardRatchet(landedIdx, seq, isDrn ? 'var(--warn)' : 'var(--ok)');
+              popBadge(SHARD_CX[landedIdx], 358, `v${targetStateVer} > v${prev} \u2713`, isDrn ? 'warn' : 'ok', 660);
+            },
+            () => {
+              const applied = [];
+              const skipped = [];
+              shards.forEach((sh, i) => {
+                if (sh.status !== 'ACTIVE') {
+                  sh.discarded = true;
+                  skipped.push(sh.id);
+                  popBadge(SHARD_CX[i], 358, sh.status === 'DRAINING' ? 'NOT IN ROLE' : 'SKIPPED (OFF)', 'warn', 720);
+                } else {
+                  if (targetStateVer > sh.stateVer) {
+                    sh.stateVer = targetStateVer;
+                    sh.dialDeg = (targetStateVer - INITIAL_STATE_VER) * 45;
+                  }
+                  sh.discarded = false;
+                  applied.push(sh.id);
+                }
+              });
+              setFill(tblObxBg, 'var(--paper)');
+              setStroke(tblObxBg, 'var(--ink)');
+              tblObxEl.textContent = 'IDLE';
+
+              // PHASE 3: Member Shards Ratchet Forward (`v > cur`)
+              setPhase(3, 'ok');
+              renderShards();
+              statusEl.innerHTML = `<strong>3/3 STATE APPLIED (<code>limits: v${targetStateVer}</code>):</strong> Miniature shard dials ratcheted forward on <strong>${applied.length ? applied.join(', ') : 'none'}</strong> (<code>update.version &gt; cur</code>)${skipped.length ? `; skipped <strong>${skipped.join(', ')}</strong> (not in the default <code>'write'</code> role: active members only)` : ''}.`;
+            }
+          );
+        });
+      }
+
+      // Bind Keyboard Enter/Space Helper for Clickable SVG Controls
+      function bindInteractiveSvg(el, handler) {
+        if (!el) return;
+        el.onclick = handler;
+        el.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') {
+            ev.preventDefault();
+            handler();
+          }
+        });
+      }
+
+      // DIRECT MANIPULATION: Click Any Brass Plug Jack (SHARD 0 / 1 / 2) to Cycle ACTIVE -> DRAINING -> REMOVED
+      const CYCLE_NEXT = { ACTIVE: 'DRAINING', DRAINING: 'REMOVED', REMOVED: 'ACTIVE' };
+      [0, 1, 2].forEach((idx) => {
+        bindInteractiveSvg(document.getElementById('tp-plug-' + idx), () => {
+          const next = CYCLE_NEXT[shards[idx].status];
+          transitionShard(idx, next, `Patchbay jack <code>${shards[idx].id}</code> cycled to <strong>${next}</strong>`);
+        });
+      });
+
+      // DIRECT MANIPULATION: Click `UPDATE()` Lever Bay or `STATE DIAL` Bay
+      bindInteractiveSvg(document.getElementById('tp-update-btn'), sealManualSnapshot);
+      bindInteractiveSvg(document.getElementById('tp-dial-btn'), pushStateChannel);
+
+      // BUTTON 1: Drain Shard #2 (R-Only) <-> Restore Shard #2 (W+R)
+      drainBtn.onclick = () => {
+        if (shards[2].status === 'DRAINING') {
+          transitionShard(2, 'ACTIVE', 'Restored <code>S2</code> back to <strong>ACTIVE (W+R)</strong>');
+        } else {
+          transitionShard(2, 'DRAINING', 'Draining <code>S2</code> to <strong>R ONLY</strong> (drops writes, preserves reads)');
+        }
+      };
+
+      // BUTTON 2: Add / Remove Shard #2 (Re-adding pushes current state channel in the SAME TX!)
+      toggleS2Btn.onclick = () => {
+        if (shards[2].status === 'REMOVED') {
+          transitionShard(2, 'ACTIVE', 'Re-added <code>S2</code> as <strong>ACTIVE</strong>');
+        } else {
+          transitionShard(2, 'REMOVED', 'Removed <code>S2</code> from active &amp; draining sets');
+        }
+      };
+
+      // BUTTON 3: Push State Channel (v+1)
+      document.getElementById('tp-push-state').onclick = pushStateChannel;
+
+      // BUTTON 4: Slow Write -> Repair Deadline (Coordinator-Owned Timer Fires Repair Rail & Restores Flipped Jewel Lamp S2!)
+      document.getElementById('tp-repair').onclick = () => {
+        const seq = ++tpSeq;
+        cancelPendingMotion();
+        resetTransientDecorations();
+        syncMirrorsToCommitted();
+
+        // Readers & the read store hold the current version (e.g. v8); the Coordinator seals v9 while an
+        // OLDER slow write (v7) is still in flight and lands late — then REPAIR v9 re-publishes.
+        const heldVer = publishedVer;
+        const staleOldVer = Math.max(1, heldVer - 1);
+        snapVer++;
+        const repairedVer = snapVer;
+
+        // Guarantee a crisp, unmistakably visible Jewel Lamp flip on S2 between stale write & repaired state
+        const authStatus = shards[2].status;
+        const staleLampStatus = authStatus === 'ACTIVE' ? 'DRAINING' : 'ACTIVE';
+        const staleLabel = staleLampStatus === 'DRAINING' ? 'R ONLY' : 'W+R';
+        const authLabel = authStatus === 'ACTIVE' ? 'W+R' : authStatus === 'DRAINING' ? 'R ONLY' : 'OFF';
+
+        // PHASE 1: Coordinator commits newer snapshot & arms its own LANDING DEADLINE timer
+        setPhase(1, 'warn');
+        flashTxLed(seq, 'var(--warn)');
+        pullPublishLever(seq, 'warn');
+        setFill(tblWrBg, 'var(--warn-tint)');
+        setStroke(tblWrBg, 'var(--warn)');
+        tblWrEl.textContent = '1 DUE';
+        setFill(tblWrEl, 'var(--warn)');
+        setFill(tblObxBg, 'var(--warn-tint)');
+        setStroke(tblObxBg, 'var(--warn)');
+        tblObxEl.textContent = 'DEADLINE';
+        setFill(repairBox, 'var(--warn-tint)');
+        setStroke(repairBox, 'var(--warn)');
+        repairSt.textContent = 'IN-FLIGHT!';
+        setFill(repairSt, 'var(--warn)');
+        setFill(repairBar, 'var(--warn)');
+        repairBar.setAttribute('width', '76');
+        repairSub.textContent = `SLOW v${staleOldVer} IN-FLIGHT \u2022 ARMED`;
+        renderAll();
+        statusEl.innerHTML = `<strong>1/3 SLOW WRITE HAZARD (<code>v${staleOldVer}</code> vs <code>v${repairedVer}</code>):</strong> Coordinator sealed newer <strong>v${repairedVer}</strong> (<code>S2=${authLabel}</code>) &amp; armed its local <code>LANDING DEADLINE</code> meter (<code>durability_topology_writes</code>) while slow <code>v${staleOldVer}</code> crawls in-flight...`;
+
+        // PHASE 2A: Slow older write capsule crawls up Outbox Rail & visibly flips Jewel Lamp S2!
+        schedule(220, seq, () => {
+          setPhase(2, 'warn');
+          statusEl.innerHTML = `<strong>2/3 SLOW WRITE LANDING (<code>v${staleOldVer}</code>):</strong> Delayed <code>SLOW v${staleOldVer}</code> capsule creeping over <code>OUTBOX PUT()</code> toward the unconditional Read Store...`;
+          glidePublishCapsule(`SLOW v${staleOldVer}`, 'warn', seq, 760, () => {
+            lampStatuses[2] = staleLampStatus;
+            setLampAlert(2, true, 'var(--warn)');
+            setFill(snapBox, 'var(--warn-tint)');
+            setStroke(snapBox, 'var(--warn)');
+            repairBar.setAttribute('width', '152');
+            repairSt.textContent = 'REPAIRING';
+            repairSub.textContent = `DEADLINE FIRED \u2022 REPAIR v${repairedVer}`;
+            renderLampBoard(staleOldVer);
+            popBadge(512, 100, `STALE S2: ${staleLabel}!`, 'warn', 1100);
+            // Readers' 1-way ratchet refuses the older snapshot: they keep CACHE v(held)
+            cacheStEl.textContent = `HOLDS v${heldVer} • v${staleOldVer} < v${heldVer}`;
+            setFill(cacheStEl, 'var(--warn)');
+            statusEl.innerHTML = `<strong>2/3 STALE LAMP OVERWRITE (<code>v${staleOldVer}</code>):</strong> Late write flipped Jewel Lamp <code>S2</code> to stale <strong>${staleLampStatus} (${staleLabel})</strong>! Coordinator deadline fired &rarr; dispatching <code>REPAIR v${repairedVer}</code> up the Outbox Rail...`;
+
+            // PHASE 2B: Pause long enough to SEE the flipped lamp, then fire `REPAIR vN` directly from LANDING DEADLINE!
+            schedule(700, seq, () => {
+              pullPublishLever(seq, 'ok');
+              setPhase(2, 'ok');
+              // REPAIR races the full Outbox Rail: LANDING DEADLINE (y=282) -> PUT() -> read store
+              glidePublishCapsule(`REPAIR v${repairedVer}`, 'ok', seq, 1050, () => {
+                publishedVer = repairedVer;
+                lampStatuses[2] = authStatus;
+                setLampAlert(2, true, 'var(--ok)');
+                setFill(snapBox, 'var(--ok-tint)');
+                setStroke(snapBox, 'var(--ok)');
+                setFill(tblWrBg, 'var(--ok-tint)');
+                setStroke(tblWrBg, 'var(--ok)');
+                tblWrEl.textContent = 'CLEAN';
+                setFill(tblWrEl, 'var(--ok)');
+                setFill(tblObxBg, 'var(--paper)');
+                setStroke(tblObxBg, 'var(--ink)');
+                tblObxEl.textContent = 'IDLE';
+                setFill(repairBox, 'var(--ok-tint)');
+                setStroke(repairBox, 'var(--ok)');
+                repairSt.textContent = 'REPAIRED \u2713';
+                setFill(repairSt, 'var(--ok)');
+                setFill(repairBar, 'var(--ok)');
+                repairBar.setAttribute('width', '152');
+                repairSub.textContent = `RE-PUBLISHED v${repairedVer} \u2022 CLEARED`;
+                renderLampBoard();
+                popBadge(512, 100, `RESTORED v${repairedVer} \u2713`, 'ok', 720);
+
+                // PHASE 3: Zero-hop reader confirmation through 1-way ratchet gate
+                setPhase(3, 'ok');
+                statusEl.innerHTML = `<strong>3/3 DEADLINE REPAIRED (v${repairedVer}):</strong> <code>REPAIR v${repairedVer}</code> restored Jewel Lamp <code>S2</code> back to <strong>${authStatus} (${authLabel})</strong> &amp; cleared Coordinator <code>durability_topology_writes</code>!`;
+                glideOpticalCapsule(`GET v${repairedVer} \u2192`, 'ok', seq, 380, () => {
+                  readerCacheVer = repairedVer;
+                  renderReaders();
+                  cacheStEl.textContent = 'MONOTONIC FENCE \u2713';
+                  setFill(cacheStEl, 'var(--ink)');
+                  schedule(680, seq, () => {
+                    resetTransientDecorations();
+                    renderLampBoard();
+                  });
+                });
+              }, true);
+            });
+          });
+        });
+      };
+
+      // BUTTON 5: Stale Reader Cache (Fence) — Warn `v6 ✕ < v8` Capsule Slams & Physically Rebounds Off 1-Way Ratchet Gate!
+      document.getElementById('tp-stale-cache').onclick = () => {
+        const seq = ++tpSeq;
+        cancelPendingMotion();
+        resetTransientDecorations();
+        syncMirrorsToCommitted();
+        renderAll();
+
+        const curVer = readerCacheVer;
+        const staleVer = Math.max(1, curVer - 2);
+        const capLabel = `v${staleVer} \u2715 < v${curVer}`;
+
+        setPhase(3, 'warn');
+        setEdgeReplica(staleVer);
+        setOpticalStroke('var(--warn)', 0.95);
+        if (opticalLbl) {
+          opticalLbl.textContent = `STALE v${staleVer} \u2192`;
+          setFill(opticalLbl, 'var(--warn)');
+        }
+        statusEl.innerHTML = `<strong>ZERO-HOP STALE READ (<code>v${staleVer}</code> vs <code>CACHE v${curVer}</code>):</strong> Lagging <code>EDGE KV REPLICA</code> served snapshot <code>v${staleVer}</code> — racing toward Reader <code>LOCAL CACHE</code> 1-way ratchet gate...`;
+
+        // Step A: Stale capsule rises out of the lagging EDGE KV REPLICA and runs into the Reader's 1-way ratchet gate
+        // (kept inside the open corridor x≈603..683 so it never straddles the snapshot or reader bezels)
+        fireCapsule([[645, 189], [645, 104]], {
+          label: capLabel,
+          tone: 'warn',
+          duration: 420,
+          onDone: () => {
+            if (seq !== tpSeq) return;
+            // Impact! Lock the mechanical ratchet latch + flash gate & cache in warn + pop FENCED badge!
+            lockCacheRatchetWarn(seq);
+            setFill(cacheBox, 'var(--warn-tint)');
+            setStroke(cacheBox, 'var(--warn)');
+            cacheStEl.textContent = `REJECTED v${staleVer} < v${curVer}!`;
+            setFill(cacheStEl, 'var(--warn)');
+            popBadge(756, 38, 'RATCHET LOCKED \u2715', 'warn', 980);
+            statusEl.innerHTML = `<strong>1-WAY RATCHET REJECTED:</strong> Stale capsule <code>v${staleVer} &lt; v${curVer}</code> (same <code>COORD #A1</code>) slammed the locked ratchet latch &amp; rebounded &mdash; <code>WRITE/READ</code> routes stayed untouched!`;
+
+            // Step B: Physically rebound off the locked 1-way ratchet gate back across the optical corridor!
+            fireCapsule([[645, 104], [645, 94], [645, 134]], {
+              label: capLabel,
+              tone: 'warn',
+              duration: 460,
+              holdMs: 360,
+              onDone: () => {
+                if (seq !== tpSeq) return;
+                setOpticalStroke('', null);
+                if (opticalLbl) {
+                  opticalLbl.textContent = `GET v${publishedVer} \u2192`;
+                  setFill(opticalLbl, 'var(--ink)');
+                }
+              },
+            });
+
+            schedule(1400, seq, () => {
+              setFill(cacheBox, 'var(--tint-1)');
+              setStroke(cacheBox, 'var(--ink)');
+              cacheStEl.textContent = 'MONOTONIC FENCE \u2713';
+              setFill(cacheStEl, 'var(--ink)');
+            });
+          },
+        });
+      };
+
+      // LIVE ZERO-HOP PROBES inside Reader Workers: route a test WRITE / READ using only the reader's cached snapshot
+      let probeRR = 0;
+      function probeRoute(kind) {
+        const targets = [];
+        readerStatuses.forEach((st, i) => {
+          if (st === 'ACTIVE' || (kind === 'read' && st === 'DRAINING')) targets.push(i);
+        });
+        const verb = kind === 'write' ? 'WRITE' : 'READ';
+        if (!targets.length) {
+          popBadge(756, kind === 'write' ? 146 : 195, `NO ${verb} TARGET \u2715`, 'warn', 900);
+          statusEl.innerHTML = `<strong>${verb} PROBE \u2715:</strong> Reader <code>CACHE v${readerCacheVer}</code> lists no ${kind === 'write' ? 'ACTIVE' : 'ACTIVE/DRAINING'} shard &mdash; the call fails fast without asking the Coordinator.`;
+          return;
+        }
+        const idx = targets[probeRR++ % targets.length];
+        const isDrn = readerStatuses[idx] === 'DRAINING';
+        popBadge(SHARD_CX[idx], 358, `${verb} \u2192 S${idx} \u2713`, isDrn ? 'warn' : 'ok', 1000);
+        statusEl.innerHTML = `<strong>ZERO-HOP ${verb} PROBE:</strong> Reader picked <code>S${idx}</code> from its cached <code>${verb === 'WRITE' ? 'WRITE' : 'READ'} TARGETS [${targets.map((i) => 'S' + i).join(', ')}]</code> (<code>CACHE v${readerCacheVer}</code>, <strong>0 Coordinator calls</strong>)${isDrn ? ' &mdash; draining shards still serve reads.' : '.'}`;
+      }
+      [['tp-probe-wr', 'write'], ['tp-probe-rd', 'read']].forEach(([pid, kind]) => {
+        const el = document.getElementById(pid);
+        if (!el) return;
+        el.addEventListener('click', () => probeRoute(kind));
+        el.addEventListener('keydown', (ev) => {
+          if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); probeRoute(kind); }
+        });
+      });
+
+      setEdgeReplica(null);
+      renderAll();
+    };
+  </script>

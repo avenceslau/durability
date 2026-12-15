@@ -1,0 +1,1394 @@
+<style>
+    /* FIG_001: disabled (idle) REPLAY plunger — visible target, clearly not pressable */
+    .bp-click-pill.is-disabled { cursor: default; }
+    .bp-click-pill.is-disabled .bp-pill-box,
+    .pn-clickable:hover .bp-click-pill.is-disabled .bp-pill-box { fill: var(--paper); stroke: var(--ink-faint); stroke-dasharray: 3 2; }
+    .bp-click-pill.is-disabled .bp-pill-txt,
+    .pn-clickable:hover .bp-click-pill.is-disabled .bp-pill-txt { fill: var(--meta); }
+    .bp-click-pill.is-disabled line { stroke: var(--ink-faint); }
+  </style>
+<svg width="0" height="0" style="position:absolute">
+    <defs>
+      <pattern id="cobalt-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-opacity="0.35" stroke-width="1"/>
+      </pattern>
+      <pattern id="cobalt-hatch-fine" width="4.5" height="4.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="4.5" height="4.5" fill="var(--tint-2)" fill-opacity="0.55"/>
+        <line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--ink)" stroke-opacity="0.48" stroke-width="0.85"/>
+      </pattern>
+      <marker id="arr-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-hd" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 7.5 4 L 0 6.8 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--warn)"/>
+      </marker>
+      <!-- Reusable FIG_007 Hex-Socket Cap Screw -->
+      <g id="hex-bolt">
+        <circle cx="0" cy="0" r="6.8" class="hd-cavity"/>
+        <polygon points="0,-3.8 3.3,-1.9 3.3,1.9 0,3.8 -3.3,1.9 -3.3,-1.9" class="hd-part-hi"/>
+      </g>
+      <g id="hex-bolt-sm">
+        <circle cx="0" cy="0" r="5.2" class="hd-cavity"/>
+        <polygon points="0,-2.8 2.4,-1.4 2.4,1.4 0,2.8 -2.4,1.4 -2.4,-1.4" class="hd-part-hi"/>
+      </g>
+      <g id="corner-boss">
+        <circle cx="0" cy="0" r="6.2" class="hd-part-deep"/>
+      </g>
+    </defs>
+  </svg>
+<section data-autoplay-seq="op-run-happy,op-run-crash,op-diff-payload,op-late-fence,op-purge" class="detail-diagram-wrap" aria-label="Durability (Operations) Interactive Diagram">
+      <div class="plate">
+        <span class="margin-tl">FIG_001</span>
+        <span class="margin-tr">[ DURABILITY // OPS ]</span>
+        <span class="margin-br">MEMO // FENCE</span>
+        <div class="plate-head">
+          <div class="plate-head-top">
+            <div class="phase-strip">
+              <span class="phase-pill" id="op-ph-1">1 Register (Idempotent)</span>
+              <span class="phase-pill" id="op-ph-2">2 Run + memoize()</span>
+              <span class="phase-pill" id="op-ph-3">3 Fence + getResult()</span>
+            </div>
+          <div class="autoplay-bar"><span class="autoplay-step" data-autoplay-step>1 / 5</span><button class="btn ghost autoplay-btn is-active" type="button" data-autoplay-toggle aria-pressed="true">Autoplay: ON</button></div></div>
+          <span class="live-note" id="op-status"><strong>STANDBY:</strong> Run a durable operation, crash at Step 2 to watch physical tape rewind &amp; fast-forward past <code>MEMO 1</code>, or test payload &amp; stale-attempt fencing.</span>
+        </div>
+
+        <svg viewBox="0 0 980 476" xmlns="http://www.w3.org/2000/svg" id="op-big-svg" data-grid="8">
+          <defs>
+            <!-- Mechanical Port Clip Windows (Zero Overlap Over Labels or Solid Outer Housings) -->
+            <clipPath id="op-intake-clip">
+              <rect x="128" y="240" width="144" height="32"/>
+            </clipPath>
+            <clipPath id="op-trig-clip">
+              <rect x="272" y="246" width="32" height="20"/>
+            </clipPath>
+            <clipPath id="op-commit-clip">
+              <rect x="594" y="228" width="80" height="24"/>
+            </clipPath>
+            <clipPath id="op-stale-clip">
+              <rect x="576" y="252" width="108" height="128"/>
+            </clipPath>
+          </defs>
+
+          <!-- ================= BOTTOM PLANAR PURGE CONDUIT (`purgeBefore()` -> WIPES RECORD + DEDUPE) ================= -->
+          <path d="M 712 408 L 712 450 Q 712 456 706 456 L 230 456 Q 224 456 224 450 L 224 352" class="pn-ret-pipe" id="op-purge-path" marker-end="url(#arr-hd)"/>
+          <path d="M 712 401 L 712 450 Q 712 456 706 456 L 230 456 Q 224 456 224 450 L 224 343" fill="none" stroke="none" id="op-purge-track"/>
+          <g id="op-purge-pkt" transform="translate(712, 401)" opacity="0" pointer-events="none">
+            <circle cx="0" cy="0" r="4.8" fill="var(--warn)" stroke="var(--paper)" stroke-width="1.3"/>
+            <circle cx="0" cy="0" r="1.7" fill="var(--paper)"/>
+          </g>
+
+          <!-- ================= LEFT: KEYED IDEMPOTENCY PUNCH-CARD SLOT (`durability_calls`) ================= -->
+          <!-- Intake Conduit from Left Margin (`DATA IN`) -->
+          <line x1="128" y1="256" x2="156" y2="256" class="hd-line" marker-end="url(#arr-hd)"/>
+          <path d="M 112 256 L 224 256" fill="none" stroke="none" id="op-intake-path"/>
+
+          <!-- Clickable Keyway Housing (Click directly for Same-ID + Same-Payload Idempotent No-Op!) -->
+          <g id="op-keyway-station" role="button" tabindex="0" aria-label="Replay the same operation ID and payload" class="pn-clickable" title="Click to send Same ID + Same Payload (Idempotent No-Op)">
+            <!-- Tactile Pop-Up Replay Pill (Appears Mounted on Keyway Top Bezel When DEDUPE: ARMED!) -->
+            <g id="op-replay-pill" class="bp-click-pill is-ok" style="opacity:0; transform:translateY(5px); transition:opacity 0.22s ease, transform 0.22s ease; pointer-events:none;">
+              <line x1="208" y1="192" x2="208" y2="200" stroke="var(--ok)" stroke-width="1.4"/>
+              <line x1="240" y1="192" x2="240" y2="200" stroke="var(--ok)" stroke-width="1.4"/>
+              <rect x="184" y="176" width="80" height="16" rx="3" class="bp-pill-box"/>
+              <text x="224" y="184.2" class="bp-pill-txt">&#9654; REPLAY</text>
+            </g>
+            <!-- 100% Opaque Backing Behind 45-deg Hatched Cast Top & Bottom Walls (Cleanly Occludes Purge Sweep!) -->
+            <rect x="176" y="200" width="96" height="8" fill="var(--paper)" stroke="none"/>
+            <rect x="176" y="200" width="96" height="8" class="hd-hatch"/>
+            <rect x="176" y="336" width="96" height="8" fill="var(--paper)" stroke="none"/>
+            <rect x="176" y="336" width="96" height="8" class="hd-hatch"/>
+            <!-- Main Cutaway Keyway Chamber -->
+            <rect x="176" y="208" width="96" height="128" class="hd-cavity pn-bell-shell" id="op-key-cavity"/>
+            <!-- Header Strip -->
+            <rect x="184" y="216" width="80" height="16" rx="2" class="hd-part-hi"/>
+            <text x="224" y="226.9" text-anchor="middle" class="hd-micro" style="font-size:8.4px">CALLS KEYWAY</text>
+            <!-- Recessed Punched Card Payload Sight-Window Inside Keyway (Centerline y=252) -->
+            <rect x="184" y="248" width="80" height="16" rx="2" class="hd-part" id="op-key-card"/>
+            <text x="224" y="258.8" text-anchor="middle" class="hd-micro" style="font-size:7.6px" id="op-key-card-txt">op#42 &#x2022; h:A7F</text>
+            <!-- Live Keyway Verdict Box -->
+            <rect x="184" y="272" width="80" height="24" rx="2.5" class="hd-cavity" id="op-key-st-box"/>
+            <text x="224" y="286.9" text-anchor="middle" class="hd-micro" style="font-size:8.2px" id="op-key-st">READY</text>
+            <!-- Dedupe Lock Status Pill -->
+            <rect x="184" y="304" width="80" height="16" rx="2" class="hd-part" id="op-dedupe-box"/>
+            <text x="224" y="314.6" text-anchor="middle" class="hd-micro" style="font-size:7.4px" id="op-dedupe-lbl">DEDUPE: OPEN</text>
+            <!-- SQLite Table Caption -->
+            <text x="224" y="331" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.2px;text-transform:none">durability_calls</text>
+
+            <!-- Animated Incoming Punched Registration Card (Passes BEHIND Opaque Bezel & Inside Brass Wards on y=252!) -->
+            <g clip-path="url(#op-intake-clip)" pointer-events="none">
+              <g id="op-in-pkt" transform="translate(112, 256)" opacity="0">
+                <rect x="-20" y="-7" width="40" height="14" rx="2.5" fill="var(--ink)" stroke="var(--paper)" stroke-width="1.3" id="op-in-bg"/>
+                <text x="0" y="2.4" text-anchor="middle" fill="var(--on-ink)" font-family="var(--font-mono)" font-size="6.8" font-weight="700" id="op-in-txt">h:A7F</text>
+              </g>
+            </g>
+
+            <!-- Top & Bottom Interlocking Brass Keyway Wards Drawn Over Card Track (Centerline y=252) -->
+            <g id="op-keyway">
+              <path d="M 182 242 L 200 242 L 204 246 L 216 246 L 220 242 L 236 242 L 240 246 L 266 246" class="hd-heavy" id="op-ward-top"/>
+              <path d="M 182 270 L 200 270 L 204 266 L 216 266 L 220 270 L 236 270 L 240 266 L 266 266" class="hd-heavy" id="op-ward-bot"/>
+            </g>
+            <!-- Opaque Flared Left Mechanical Card Slot Bezel (Cleanly Occludes Sliding Card as It Enters Slot!) -->
+            <polygon points="162,240 176,246 176,266 162,272" class="hd-part-hi"/>
+            <rect x="158" y="237" width="5" height="38" rx="1.5" class="hd-part-deep"/>
+            <!-- Corner Mounting Hex Bolts -->
+            <use href="#hex-bolt-sm" x="184" y="204"/>
+            <use href="#hex-bolt-sm" x="264" y="204"/>
+            <use href="#hex-bolt-sm" x="184" y="340"/>
+            <use href="#hex-bolt-sm" x="264" y="340"/>
+          </g>
+
+          <!-- Coupling Drive Bridge: Keyed Slot -> Tape Transport Deck (Centerline y=252) -->
+          <rect x="272" y="248" width="32" height="16" class="hd-part"/>
+          <line x1="274" y1="256" x2="302" y2="256" class="hd-fine" stroke-dasharray="3 2.5"/>
+          <path d="M 270 256 L 304 256" fill="none" stroke="none" id="op-trig-path"/>
+          <g clip-path="url(#op-trig-clip)" pointer-events="none">
+            <g id="op-trig-pkt" transform="translate(270, 256)" opacity="0">
+              <circle cx="0" cy="0" r="4.4" fill="var(--ink)" stroke="var(--paper)" stroke-width="1.3"/>
+              <circle cx="0" cy="0" r="1.5" fill="var(--paper)"/>
+            </g>
+          </g>
+
+          <!-- ================= CENTER: OPEN-REEL TAPE DECK & LINEAR 3-HEAD MEMO BRIDGE ================= -->
+          <!-- Sculpted Aluminum Sub-Deck Frame Behind Reels & Rollers (True Open Silhouette — Reels Rise Free!) -->
+          <path d="M 304 202 Q 304 192 314 192 L 582 192 Q 592 192 592 202 L 592 318 Q 592 328 582 328 L 314 328 Q 304 328 304 318 Z" class="hd-part"/>
+          <path d="M 312 208 L 312 312 M 584 208 L 584 312" class="hd-fine"/>
+          <use href="#hex-bolt-sm" x="312" y="200"/>
+          <use href="#hex-bolt-sm" x="584" y="200"/>
+
+          <!-- Center Bridge Post Rising Slightly Between Twin Exposed Reels -->
+          <path d="M 440 192 L 440 168 Q 440 160 448 160 Q 456 160 456 168 L 456 192 Z" class="hd-part-hi"/>
+          <circle cx="448" cy="176" r="3.4" class="hd-cavity"/>
+          <circle cx="448" cy="176" r="1.4" class="hd-part-deep"/>
+
+          <!-- TAUT MAGNETIC / PERFORATED TAPE RIBBON PATH (Drawn Behind Twin Reels So Tape Emerges From Wound Packs!) -->
+          <path d="M 316 140 L 304 224 L 304 292 Q 304 304 316 304 L 580 304 Q 592 304 592 292 L 592 224 L 580 140"
+                fill="none" stroke="var(--ink)" stroke-width="5" stroke-linejoin="round" id="op-tape-base"/>
+          <path d="M 316 140 L 304 224 L 304 292 Q 304 304 316 304 L 580 304 Q 592 304 592 292 L 592 224 L 580 140"
+                fill="none" stroke="var(--paper)" stroke-width="1.8" stroke-dasharray="3.5 5.5" id="op-tape-sprockets"/>
+
+          <!-- LEFT SUPPLY REEL (cx=368, cy=116, R=68 — Unclipped Open Silhouette!) -->
+          <g id="op-supply-reel-assy">
+            <!-- Back Flange Plate + Outer Machined Rim -->
+            <circle cx="368" cy="112" r="70" class="hd-part"/>
+            <circle cx="368" cy="112" r="67" class="hd-cavity"/>
+            <!-- Concentric Wound Magnetic Tape Pack (Dynamically Transfers Forward on Run & Spools Back on Rewind!) -->
+            <circle cx="368" cy="112" r="56.2" fill="var(--tint-3)" stroke="var(--ink)" stroke-width="1.15" id="op-pack-l"/>
+            <circle cx="368" cy="112" r="49" class="hd-fine" id="op-pack-l-1"/>
+            <circle cx="368" cy="112" r="42" class="hd-fine" id="op-pack-l-2"/>
+            <circle cx="368" cy="112" r="35" class="hd-fine" id="op-pack-l-3"/>
+            <circle cx="368" cy="112" r="28" class="hd-fine" id="op-pack-l-4"/>
+            <!-- Rotating 3-Spoke NAB Open Flange (Populated Mathematically by JS with evenodd Cutouts!) -->
+            <g id="op-reel-l" style="transform-origin: 368px 112px;"></g>
+            <!-- Stationary Center Spindle Cap -->
+            <circle cx="368" cy="112" r="11" class="hd-cavity"/>
+            <use href="#hex-bolt-sm" x="368" y="112"/>
+          </g>
+
+          <!-- RIGHT TAKE-UP REEL (cx=528, cy=116, R=68 — Unclipped Open Silhouette!) -->
+          <g id="op-takeup-reel-assy">
+            <!-- Back Flange Plate + Outer Machined Rim -->
+            <circle cx="528" cy="112" r="70" class="hd-part"/>
+            <circle cx="528" cy="112" r="67" class="hd-cavity"/>
+            <!-- Concentric Wound Magnetic Tape Pack (Dynamically Grows on Run & Shrinks on Rewind!) -->
+            <circle cx="528" cy="112" r="29.6" fill="var(--tint-3)" stroke="var(--ink)" stroke-width="1.15" id="op-pack-r"/>
+            <circle cx="528" cy="112" r="24" class="hd-fine" id="op-pack-r-1"/>
+            <circle cx="528" cy="112" r="22" class="hd-fine" id="op-pack-r-2"/>
+            <circle cx="528" cy="112" r="22" class="hd-fine" id="op-pack-r-3"/>
+            <circle cx="528" cy="112" r="22" class="hd-fine" id="op-pack-r-4"/>
+            <!-- Rotating 3-Spoke NAB Open Flange (Populated Mathematically by JS with evenodd Cutouts!) -->
+            <g id="op-reel-r" style="transform-origin: 528px 112px;"></g>
+            <!-- Stationary Center Spindle Cap -->
+            <circle cx="528" cy="112" r="11" class="hd-cavity"/>
+            <use href="#hex-bolt-sm" x="528" y="112"/>
+          </g>
+
+          <!-- TRANSPORT DECK TELEMETRY BAR (ATTEMPT | TRANSPORT MODE | ACTIVE MEMO COUNT) -->
+          <g id="op-telemetry-bar">
+            <rect x="344" y="200" width="208" height="32" rx="3" class="hd-part-hi"/>
+            <!-- Cell 1: Attempt Counter -->
+            <rect x="352" y="204" width="48" height="24" rx="2" class="hd-cavity" id="op-att-box"/>
+            <text x="376" y="219" text-anchor="middle" class="hd-micro" style="font-size:8.4px" id="op-att-lbl">ATT 0</text>
+            <!-- Cell 2: Transport Motion Mode -->
+            <rect x="408" y="204" width="80" height="24" rx="2" class="hd-cavity" id="op-mode-box"/>
+            <text x="448" y="219" text-anchor="middle" class="hd-micro" style="font-size:8.4px" id="op-mode-lbl">STANDBY</text>
+            <!-- Cell 3: Live Memo Counter -->
+            <rect x="496" y="204" width="48" height="24" rx="2" class="hd-cavity" id="op-memocnt-box"/>
+            <text x="520" y="219" text-anchor="middle" class="hd-micro" style="font-size:8px" id="op-memocnt-lbl">0 MEMO</text>
+          </g>
+
+          <!-- 4 MACHINED GUIDE CAPSTANS & TENSION ROLLERS -->
+          <!-- Left Upper Tension Roller + Pivot Arm -->
+          <line x1="320" y1="224" x2="336" y2="240" class="hd-heavy"/>
+          <circle cx="336" cy="240" r="3" class="hd-part-deep"/>
+          <circle cx="320" cy="224" r="13" class="hd-part-hi"/>
+          <circle cx="320" cy="224" r="8.5"  class="hd-cavity"/>
+          <circle cx="320" cy="224" r="3" class="hd-part-deep"/>
+
+          <!-- Left Lower Guide Capstan -->
+          <circle cx="320" cy="288" r="13" class="hd-part-hi"/>
+          <circle cx="320" cy="288" r="8.5"  class="hd-cavity"/>
+          <circle cx="320" cy="288" r="3" class="hd-part-deep"/>
+
+          <!-- Right Lower Drive Capstan + Pinch Flywheel -->
+          <circle cx="576" cy="288" r="13" class="hd-part-hi"/>
+          <circle cx="576" cy="288" r="8.5"  class="hd-cavity"/>
+          <circle cx="576" cy="288" r="3" class="hd-part-deep"/>
+
+          <!-- Right Upper Tension Roller + Pivot Arm -->
+          <line x1="576" y1="224" x2="560" y2="240" class="hd-heavy"/>
+          <circle cx="560" cy="240" r="3" class="hd-part-deep"/>
+          <circle cx="576" cy="224" r="13" class="hd-part-hi"/>
+          <circle cx="576" cy="224" r="8.5"  class="hd-cavity"/>
+          <circle cx="576" cy="224" r="3" class="hd-part-deep"/>
+
+          <!-- 3 MECHANICAL CHECKPOINT DETENT STAMPS ABOVE TAPE (Drop Down onto Tape When Memoized!) -->
+          <!-- Detent 1 (`MEMO 1`) -->
+          <g id="op-detent-1" style="transform: translateY(-6px); transition: transform 0.25s cubic-bezier(.22,.9,.3,1); opacity: 0.45;">
+            <rect x="328" y="248" width="64" height="24" rx="2.5" class="hd-cavity" id="op-detbg-1"/>
+            <text x="360" y="262.6" text-anchor="middle" class="hd-micro" style="font-size:7.4px" id="op-dettxt-1">UNSTAMPED</text>
+            <line x1="360" y1="272" x2="360" y2="296" class="hd-heavy" id="op-detpin-1"/>
+            <polygon points="355,294 365,294 360,300" fill="var(--ink)" id="op-dettip-1"/>
+          </g>
+          <!-- Detent 2 (`MEMO 2`) -->
+          <g id="op-detent-2" style="transform: translateY(-6px); transition: transform 0.25s cubic-bezier(.22,.9,.3,1); opacity: 0.45;">
+            <rect x="416" y="248" width="64" height="24" rx="2.5" class="hd-cavity" id="op-detbg-2"/>
+            <text x="448" y="262.6" text-anchor="middle" class="hd-micro" style="font-size:7.4px" id="op-dettxt-2">UNSTAMPED</text>
+            <line x1="448" y1="272" x2="448" y2="296" class="hd-heavy" id="op-detpin-2"/>
+            <polygon points="443,294 453,294 448,300" fill="var(--ink)" id="op-dettip-2"/>
+          </g>
+          <!-- Detent 3 (`STEP 3` — Final Unmemoized Compute Step) -->
+          <g id="op-detent-3" style="transform: translateY(-6px); transition: transform 0.25s cubic-bezier(.22,.9,.3,1); opacity: 0.45;">
+            <rect x="504" y="248" width="64" height="24" rx="2.5" class="hd-cavity" id="op-detbg-3"/>
+            <text x="536" y="262.6" text-anchor="middle" class="hd-micro" style="font-size:7.4px" id="op-dettxt-3">FINAL STEP</text>
+            <line x1="536" y1="272" x2="536" y2="296" class="hd-heavy" id="op-detpin-3"/>
+            <polygon points="531,294 541,294 536,300" fill="var(--ink)" id="op-dettip-3"/>
+          </g>
+
+          <!-- Animated Execution Playhead Bead Gliding Strictly Along Tape Path (`op-tape-base`) -->
+          <g id="op-play-pkt" transform="translate(304, 256)" opacity="0" pointer-events="none">
+            <circle cx="0" cy="0" r="4.8" fill="var(--ink)" stroke="var(--paper)" stroke-width="1.3" id="op-play-body"/>
+            <circle cx="0" cy="0" r="1.7" fill="var(--paper)"/>
+          </g>
+
+          <!-- LINEAR 3-HEAD MEMO BRIDGE (`durability_memos`, x=320..576, y=312..434) -->
+          <g id="op-memo-bridge">
+            <!-- Station 1: MEMO 1 (`memoize("a")`) -->
+            <g id="op-head-1">
+              <!-- Tapered Magnetic Pole Shoe Reaching Tape -->
+              <polygon points="348,320 354,310 366,310 372,320" class="hd-part-hi"/>
+              <line x1="360" y1="309" x2="360" y2="318" stroke="var(--ink)" stroke-width="1.8" id="op-gap-1"/>
+              <!-- Station Cutaway Housing -->
+              <rect x="320" y="320" width="80" height="96" rx="3.5" class="hd-cavity" id="op-box-1"/>
+              <rect x="320" y="320" width="80" height="16" rx="3" class="hd-part-hi"/>
+              <text x="360" y="331" text-anchor="middle" class="hd-micro" style="font-size:8.4px">MEMO 1</text>
+              <text x="360" y="350"   text-anchor="middle" class="hd-lbl-sub" style="font-size:7.4px;text-transform:none">memoize("a")</text>
+              <!-- Per-State Read/Write Oscilloscope Trace Window -->
+              <rect x="336" y="360" width="48" height="16" rx="2" class="hd-part" id="op-scope-1"/>
+              <line x1="338" y1="368" x2="382" y2="368" class="hd-track-bg"/>
+              <path d="M 338 368 L 382 368" class="hd-line" id="op-coil-1"/>
+              <text x="360" y="404"   text-anchor="middle" class="hd-micro" style="font-size:8px" id="op-st-1">IDLE</text>
+            </g>
+
+            <!-- Station 2: MEMO 2 (`memoize("b")`) -->
+            <g id="op-head-2">
+              <polygon points="436,320 442,310 454,310 460,320" class="hd-part-hi"/>
+              <line x1="448" y1="309" x2="448" y2="318" stroke="var(--ink)" stroke-width="1.8" id="op-gap-2"/>
+              <rect x="408" y="320" width="80" height="96" rx="3.5" class="hd-cavity" id="op-box-2"/>
+              <rect x="408" y="320" width="80" height="16" rx="3" class="hd-part-hi"/>
+              <text x="448" y="331" text-anchor="middle" class="hd-micro" style="font-size:8.4px">MEMO 2</text>
+              <text x="448" y="350"   text-anchor="middle" class="hd-lbl-sub" style="font-size:7.4px;text-transform:none">memoize("b")</text>
+              <rect x="424" y="360" width="48" height="16" rx="2" class="hd-part" id="op-scope-2"/>
+              <line x1="426" y1="368" x2="470" y2="368" class="hd-track-bg"/>
+              <path d="M 426 368 L 470 368" class="hd-line" id="op-coil-2"/>
+              <text x="448" y="404"   text-anchor="middle" class="hd-micro" style="font-size:8px" id="op-st-2">IDLE</text>
+            </g>
+
+            <!-- Station 3: STEP 3 (`return json`) -->
+            <g id="op-head-3">
+              <polygon points="524,320 530,310 542,310 548,320" class="hd-part-hi"/>
+              <line x1="536" y1="309" x2="536" y2="318" stroke="var(--ink)" stroke-width="1.8" id="op-gap-3"/>
+              <rect x="496" y="320" width="80" height="96" rx="3.5" class="hd-cavity" id="op-box-3"/>
+              <rect x="496" y="320" width="80" height="16" rx="3" class="hd-part-hi"/>
+              <text x="536" y="331" text-anchor="middle" class="hd-micro" style="font-size:8.4px">STEP 3</text>
+              <text x="536" y="350"   text-anchor="middle" class="hd-lbl-sub" style="font-size:7.4px;text-transform:none">return json</text>
+              <rect x="512" y="360" width="48" height="16" rx="2" class="hd-part" id="op-scope-3"/>
+              <line x1="514" y1="368" x2="558" y2="368" class="hd-track-bg"/>
+              <path d="M 514 368 L 558 368" class="hd-line" id="op-coil-3"/>
+              <text x="536" y="404"   text-anchor="middle" class="hd-micro" style="font-size:8px" id="op-st-3">IDLE</text>
+            </g>
+
+            <!-- Bottom Hatched Head-Bridge Mounting Rail -->
+            <!-- durability_memos rail spans ONLY the two memoized heads (MEMO 1 + MEMO 2) -->
+            <rect x="320" y="424" width="168" height="8" class="hd-hatch"/>
+            <use href="#hex-bolt-sm" x="328" y="428"/>
+            <use href="#hex-bolt-sm" x="480" y="428"/>
+            <text x="404" y="446" text-anchor="middle" class="hd-lbl-sub" style="font-size:8px;text-transform:none">durability_memos (auto-deleted)</text>
+            <!-- STEP 3 sits on its own plain (non-memo) mount: its output goes straight to the Vault -->
+            <rect x="496" y="424" width="80" height="8" rx="1.5" class="hd-part"/>
+            <use href="#hex-bolt-sm" x="504" y="428"/>
+            <use href="#hex-bolt-sm" x="568" y="428"/>
+            <text x="536" y="446" text-anchor="middle" class="hd-lbl-sub" style="font-size:8px">NOT MEMOIZED</text>
+          </g>
+
+          <!-- ================= COUPLING CONDUITS & RIGHT RESULT VAULT (`getResult(id)`) ================= -->
+          <!-- Primary Active Claim Commit Pipe (Exact Tumbler Axis y=244, x=592..638) -->
+          <rect x="592" y="232" width="48" height="16" class="hd-part"/>
+          <line x1="595" y1="240" x2="637" y2="240" class="hd-line"/>
+          <path d="M 580 240 L 689 240" fill="none" stroke="none" id="op-commit-path"/>
+
+          <g id="op-result-vault">
+            <!-- 100% Opaque Backing Behind 45-deg Hatched Armored Top & Bottom Vault Plates -->
+            <rect x="640" y="152" width="144" height="8" fill="var(--paper)" stroke="none"/>
+            <rect x="640" y="152" width="144" height="8" class="hd-hatch"/>
+            <rect x="640" y="400" width="144" height="8" fill="var(--paper)" stroke="none"/>
+            <rect x="640" y="400" width="144" height="8" class="hd-hatch"/>
+            <!-- Main Cutaway Vault Body -->
+            <rect x="640" y="160" width="144" height="240" class="hd-cavity" id="op-vault-box"/>
+            <!-- Interior Commit Feed Track Inside Vault (Wall x=638 -> Tumbler Inlet x=672 on y=244) -->
+            <line x1="642" y1="240" x2="672" y2="240" class="hd-line" marker-end="url(#arr-hd)"/>
+            <!-- Planar Stale Late-Timeout Branch Pipe (STEP 3 x=576, y=370 -> Tumbler Outer Lock Face x=678, y=268) -->
+            <path d="M 576 368 L 610 368 Q 616 368 616 362 L 616 270 Q 616 264 622 264 L 682 264" class="pn-ret-pipe" id="op-stale-path" marker-end="url(#arr-hd)"/>
+            <path d="M 570 368 L 610 368 Q 616 368 616 362 L 616 270 Q 616 264 622 264 L 679 264" fill="none" stroke="none" id="op-stale-track"/>
+            <text x="604" y="384" text-anchor="middle" class="hd-lbl-sub" style="font-size:7px">LATE ATT</text>
+
+            <!-- Animated Result Commit Pulse (`op-res-pkt`) — Clipped to Conduit & Occluded Behind Port Collars + Tumbler! -->
+            <g clip-path="url(#op-commit-clip)" pointer-events="none">
+              <g id="op-res-pkt" transform="translate(580, 240)" opacity="0">
+                <rect x="-14" y="-5.5" width="28" height="11" rx="5.5" fill="var(--ok)" stroke="var(--paper)" stroke-width="1.3"/>
+                <text x="0" y="2.4" text-anchor="middle" fill="var(--on-ok)" font-family="var(--font-mono)" font-size="6.8" font-weight="700" id="op-res-pkt-txt">G1A1</text>
+              </g>
+            </g>
+
+            <!-- Animated Stale Timeout Attempt Dot (`op-stale-pkt`) — Follows Centerline & Bounces Off Tumbler Casing! -->
+            <g clip-path="url(#op-stale-clip)" pointer-events="none">
+              <g id="op-stale-pkt" transform="translate(570, 368)" opacity="0">
+                <circle cx="0" cy="0" r="4.8" fill="var(--warn)" stroke="var(--paper)" stroke-width="1.3"/>
+                <circle cx="0" cy="0" r="1.7" fill="var(--paper)"/>
+              </g>
+            </g>
+
+            <!-- Opaque Mechanical Port Flange Collars (Cleanly Occlude Packets Crossing Solid Walls!) -->
+            <rect x="590" y="231" width="4.5" height="18" rx="1" class="hd-part-deep"/>
+            <rect x="637.5" y="231" width="5" height="18" rx="1" class="hd-part-deep"/>
+            <rect x="638" y="259" width="4" height="10" rx="1" class="hd-part-hi"/>
+            <rect x="574" y="364" width="3.5" height="8" rx="1" class="hd-part-hi"/>
+
+            <!-- Vault Header Bar + Status Badge Pill -->
+            <rect x="648" y="168" width="128" height="24" rx="2" class="hd-part-hi"/>
+            <text x="656" y="183" class="hd-micro" style="font-size:8.2px">RESULT VAULT</text>
+            <rect x="720" y="172" width="48" height="16" rx="2" class="hd-cavity" id="op-vbadge-bg"/>
+            <text x="744" y="182.6" text-anchor="middle" class="hd-micro" style="font-size:7.2px" id="op-vbadge-txt">EMPTY</text>
+
+            <!-- TOP CHAMBER: ROTATING `GEN / ATT` LOCK TUMBLER CYLINDER (cx=710, cy=244, r=38 — Drawn Over Commit Packet!) -->
+            <circle cx="712" cy="240" r="38" class="hd-part"/>
+            <circle cx="712" cy="240" r="32" class="hd-cavity" id="op-tumb-ring"/>
+            <!-- 4 Engraved Radial Pin-Tumbler Notches on Outer Ring -->
+            <line x1="712" y1="202" x2="712" y2="208" class="hd-heavy"/>
+            <line x1="712" y1="272" x2="712" y2="278" class="hd-heavy"/>
+            <line x1="674" y1="240" x2="680" y2="240" class="hd-heavy"/>
+            <line x1="744" y1="240" x2="750" y2="240" class="hd-heavy"/>
+            <!-- Mechanical Top Spring Locking Pin -->
+            <rect x="708.5" y="194" width="7" height="14" rx="1.5" class="hd-part-deep" id="op-tumb-pin" style="transition: transform 0.25s;"/>
+            <!-- Rotating Brass Tumbler Core (`0deg` = Aligned/Open, `-42deg` = Fenced/Locked!) -->
+            <g id="op-tumbler" style="transform-origin: 712px 240px; transform: rotate(0deg); transition: transform 0.34s cubic-bezier(.22,.9,.3,1);">
+              <circle cx="712" cy="240" r="24" class="hd-part-hi" id="op-tumb-core"/>
+              <!-- Machined Horizontal Keyway Channel Across Tumbler -->
+              <rect x="686" y="235" width="52" height="10" rx="2" class="hd-cavity" id="op-tumb-slot"/>
+              <!-- Center Engraved GEN/ATT Badge -->
+              <circle cx="712" cy="240" r="16.5" class="hd-cavity" id="op-tumb-hub"/>
+              <text x="712" y="243" text-anchor="middle" class="hd-micro" style="font-size:7.8px" id="op-tumb-txt">G0&#x2022;A0</text>
+            </g>
+
+            <!-- Tumbler Fence Verdict Strip -->
+            <rect x="648" y="288" width="128" height="16" rx="2" class="hd-part" id="op-tumb-st-bg"/>
+            <text x="712" y="298.8" text-anchor="middle" class="hd-micro" style="font-size:7.6px" id="op-tumb-st">AWAITING CLAIM</text>
+
+            <!-- LOWER CHAMBER: DURABLE JSON RESULT BAY (`getResult(id)`) -->
+            <rect x="648" y="312" width="128" height="80" rx="3" class="hd-part" id="op-res-box"/>
+            <rect x="648" y="312" width="128" height="16" rx="2" class="hd-part-hi"/>
+            <text x="712" y="323" text-anchor="middle" class="hd-micro" style="font-size:8px">getResult(id)</text>
+            <!-- Live Status Pill -->
+            <rect x="656" y="336" width="112" height="16" rx="2" class="hd-cavity" id="op-res-st-bg"/>
+            <text x="712" y="346.6" text-anchor="middle" class="hd-micro" style="font-size:7.4px" id="op-res-st">STATUS: NOT_FOUND</text>
+            <!-- JSON Result Sight-Readout -->
+            <text x="712" y="365" text-anchor="middle" class="hd-num" style="font-size:7.8px" id="op-res-json1">{ status: "not_found" }</text>
+            <text x="712" y="376" text-anchor="middle" class="hd-num" style="font-size:7.8px" id="op-res-json2">&#x00A0;</text>
+            <!-- Vault Footer Caption -->
+            <text x="712" y="388" text-anchor="middle" class="hd-lbl-sub" style="font-size:7px;text-transform:none" id="op-res-foot">RECLAIM VIA purgeBefore()</text>
+
+            <!-- 4 Armored Corner Hex Bolts -->
+            <use href="#hex-bolt-sm" x="648" y="156"/>
+            <use href="#hex-bolt-sm" x="776" y="156"/>
+            <use href="#hex-bolt-sm" x="648" y="404"/>
+            <use href="#hex-bolt-sm" x="776" y="404"/>
+          </g>
+
+          <!-- ================= TRIMMED NON-REDUNDANT ARCHITECTURAL MARGIN LEADERS (ZERO CROSSINGS!) ================= -->
+          <!-- Left Margin Leaders -->
+          <text x="16" y="110" class="hd-lbl">SUPPLY REEL</text>
+          <text x="16" y="124" class="hd-lbl-sub">ATTEMPT TAPE SOURCE</text>
+          <line x1="136" y1="112" x2="296" y2="112" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="16" y="252" class="hd-lbl">DATA IN</text>
+          <text x="16" y="266" class="hd-lbl-sub" style="text-transform:none">op({ id, payload })</text>
+
+          <!-- Right Margin Leaders (100% Planar — ZERO Crossings, ZERO Duplicated Module Titles!) -->
+          <text x="800" y="110" class="hd-lbl">TAKE-UP REEL</text>
+          <text x="800" y="124" class="hd-lbl-sub">FWD &#x2022; REW &#x2022; FAST-FWD</text>
+          <line x1="792" y1="112" x2="600" y2="112" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="800" y="238" class="hd-lbl">GEN/ATT LOCK</text>
+          <text x="800" y="252" class="hd-lbl-sub">FENCES STALE ATTEMPT</text>
+          <text x="800" y="268" class="hd-lbl-sub" style="font-weight:700">GEN = EPOCH &#x2022; ATT = RETRY</text>
+          <line x1="792" y1="240" x2="786" y2="240" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="800" y="452" class="hd-lbl" style="text-transform:none">purgeBefore()</text>
+          <text x="800" y="466" class="hd-lbl-sub">WIPES RESULT + DEDUPE</text>
+          <line x1="792" y1="456" x2="718" y2="456" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <!-- Top-Level Labeled Kinetic Capsule & Impact Badge Layer -->
+          <g id="op-capsule-layer" pointer-events="none"></g>
+        </svg>
+
+        <div class="plate-controls">
+          <div class="ctrl-group">
+            <button class="btn" id="op-run-happy">Run Op (Happy Path)</button>
+            <button class="btn warn" id="op-run-crash">Crash Step 2 &rarr; Memo Retry</button>
+            <button class="btn warn" id="op-diff-payload">Same ID + Diff Payload</button>
+            <button class="btn warn" id="op-late-fence">Late Timeout Attempt (Fence)</button>
+            <button class="btn" id="op-purge">purgeBefore() (Reset)</button>
+          </div>
+          <span class="live-note" id="op-meta">GUARANTEE: <strong>EFFECTS CAN REPEAT + <code>memoize()</code> CHECKPOINTS + FENCED COMMIT</strong> (CLICK <strong>&#9654; REPLAY</strong> ON KEYWAY FOR IDEMPOTENT NO-OP)</span>
+        </div>
+      </div>
+    </section>
+
+  <script>
+// ==================== 6. DURABILITY OPERATIONS + MEMOS SIM (OPEN-REEL TAPE DECK) ====================
+    window.initPlate = function initOperationsTapeDeck() {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+
+      // Build crisp 1960s 3-Spoke NAB Open-Flange Tape Reels (evenodd Cutouts Showing Wound Tape Pack Underneath!)
+      function buildNabReel(groupEl, cx, cy, rOuter, rWinIn, rWinOut, rHub) {
+        const deg = (d) => (d * Math.PI) / 180;
+        const pt = (r, a) => `${(cx + Math.cos(deg(a)) * r).toFixed(1)} ${(cy + Math.sin(deg(a)) * r).toFixed(1)}`;
+
+        // Outer disc path + 3 curved trapezoidal cutouts (evenodd punches crisp windows!)
+        let d = `M ${(cx - rOuter).toFixed(1)} ${cy} A ${rOuter} ${rOuter} 0 1 0 ${(cx + rOuter).toFixed(1)} ${cy} A ${rOuter} ${rOuter} 0 1 0 ${(cx - rOuter).toFixed(1)} ${cy} Z`;
+        const winPaths = [];
+        for (let k = 0; k < 3; k++) {
+          const mid = k * 120 - 90;
+          const aIn1 = mid - 33, aIn2 = mid + 33;
+          const aOut1 = mid - 39, aOut2 = mid + 39;
+          const wd = `M ${pt(rWinIn, aIn1)} A ${rWinIn} ${rWinIn} 0 0 1 ${pt(rWinIn, aIn2)} L ${pt(rWinOut, aOut2)} A ${rWinOut} ${rWinOut} 0 0 0 ${pt(rWinOut, aOut1)} Z`;
+          d += ' ' + wd;
+          winPaths.push(wd);
+        }
+
+        const flange = document.createElementNS(SVG_NS, 'path');
+        flange.setAttribute('d', d);
+        flange.setAttribute('fill', 'var(--tint-1)');
+        flange.setAttribute('fill-rule', 'evenodd');
+        flange.setAttribute('stroke', 'var(--ink)');
+        flange.setAttribute('stroke-width', '1.15');
+        flange.setAttribute('stroke-linejoin', 'round');
+        groupEl.appendChild(flange);
+
+        // Crisp bevel outlines on each window + machined spoke rib & flange alignment screw
+        winPaths.forEach((wd, k) => {
+          const wOutline = document.createElementNS(SVG_NS, 'path');
+          wOutline.setAttribute('d', wd);
+          wOutline.setAttribute('fill', 'none');
+          wOutline.setAttribute('stroke', 'var(--ink)');
+          wOutline.setAttribute('stroke-width', '0.95');
+          groupEl.appendChild(wOutline);
+
+          const spokeAng = k * 120 - 30;
+          const rib = document.createElementNS(SVG_NS, 'line');
+          rib.setAttribute('x1', (cx + Math.cos(deg(spokeAng)) * (rHub + (4))).toFixed(1));
+          rib.setAttribute('y1', (cy + Math.sin(deg(spokeAng)) * (rHub + (4))).toFixed(1));
+          rib.setAttribute('x2', (cx + Math.cos(deg(spokeAng)) * (rOuter - (6))).toFixed(1));
+          rib.setAttribute('y2', (cy + Math.sin(deg(spokeAng)) * (rOuter - (6))).toFixed(1));
+          rib.setAttribute('class', 'hd-fine');
+          groupEl.appendChild(rib);
+
+          const screw = document.createElementNS(SVG_NS, 'circle');
+          screw.setAttribute('cx', (cx + Math.cos(deg(spokeAng)) * (rHub + 8)).toFixed(1));
+          screw.setAttribute('cy', (cy + Math.sin(deg(spokeAng)) * (rHub + 8)).toFixed(1));
+          screw.setAttribute('r', '2.1');
+          screw.setAttribute('class', 'hd-cavity');
+          groupEl.appendChild(screw);
+        });
+
+        // Iconic 3-Notch NAB Trident Hub Collar
+        const hub = document.createElementNS(SVG_NS, 'circle');
+        hub.setAttribute('cx', cx);
+        hub.setAttribute('cy', cy);
+        hub.setAttribute('r', rHub);
+        hub.setAttribute('class', 'hd-part-hi');
+        groupEl.appendChild(hub);
+        for (let k = 0; k < 3; k++) {
+          const ang = k * 120 + 30;
+          const notch = document.createElementNS(SVG_NS, 'line');
+          notch.setAttribute('x1', (cx + Math.cos(deg(ang)) * (rHub * 0.55)).toFixed(1));
+          notch.setAttribute('y1', (cy + Math.sin(deg(ang)) * (rHub * 0.55)).toFixed(1));
+          notch.setAttribute('x2', (cx + Math.cos(deg(ang)) * (rHub * 0.96)).toFixed(1));
+          notch.setAttribute('y2', (cy + Math.sin(deg(ang)) * (rHub * 0.96)).toFixed(1));
+          notch.setAttribute('stroke', 'var(--ink)');
+          notch.setAttribute('stroke-width', '2.2');
+          notch.setAttribute('stroke-linecap', 'round');
+          groupEl.appendChild(notch);
+        }
+      }
+
+      // Populate  3-Spoke NAB Reels
+      const reelL   = document.getElementById('op-reel-l');
+      const reelR   = document.getElementById('op-reel-r');
+      buildNabReel(reelL,   368, 112, 66, 26, 58, 20);
+      buildNabReel(reelR,   528, 112, 66, 26, 58, 20);
+
+      // DOM Handles
+      const bigSvg       = document.getElementById('op-big-svg');
+      const capLayer     = document.getElementById('op-capsule-layer');
+      const ph1          = document.getElementById('op-ph-1');
+      const ph2          = document.getElementById('op-ph-2');
+      const ph3          = document.getElementById('op-ph-3');
+      const opStatus     = document.getElementById('op-status');
+
+      const replayPill   = document.getElementById('op-replay-pill');
+      const keyCavity    = document.getElementById('op-key-cavity');
+      const wardTop      = document.getElementById('op-ward-top');
+      const wardBot      = document.getElementById('op-ward-bot');
+      const keyCard      = document.getElementById('op-key-card');
+      const keyCardTxt   = document.getElementById('op-key-card-txt');
+      const keyStBox     = document.getElementById('op-key-st-box');
+      const keySt        = document.getElementById('op-key-st');
+      const dedupeBox    = document.getElementById('op-dedupe-box');
+      const dedupeLbl    = document.getElementById('op-dedupe-lbl');
+
+      const inPkt        = document.getElementById('op-in-pkt');
+      const inBg         = document.getElementById('op-in-bg');
+      const inTxt        = document.getElementById('op-in-txt');
+      const intakePath   = document.getElementById('op-intake-path');
+      const trigPkt      = document.getElementById('op-trig-pkt');
+      const trigPath     = document.getElementById('op-trig-path');
+      const tapeBase     = document.getElementById('op-tape-base');
+
+      const packL        = document.getElementById('op-pack-l');
+      const packR        = document.getElementById('op-pack-r');
+      const packLRings   = [1, 2, 3, 4].map((i) => document.getElementById('op-pack-l-' + i));
+      const packRRings   = [1, 2, 3, 4].map((i) => document.getElementById('op-pack-r-' + i));
+      const sprockets    = document.getElementById('op-tape-sprockets');
+
+      const attBox       = document.getElementById('op-att-box');
+      const attLbl       = document.getElementById('op-att-lbl');
+      const modeBox      = document.getElementById('op-mode-box');
+      const modeLbl      = document.getElementById('op-mode-lbl');
+      const memoCntBox   = document.getElementById('op-memocnt-box');
+      const memoCntLbl   = document.getElementById('op-memocnt-lbl');
+
+      const playPkt      = document.getElementById('op-play-pkt');
+      const playBody     = document.getElementById('op-play-body');
+
+      const detents      = [1, 2, 3].map((i) => document.getElementById('op-detent-' + i));
+      const detBgs       = [1, 2, 3].map((i) => document.getElementById('op-detbg-' + i));
+      const detTxts      = [1, 2, 3].map((i) => document.getElementById('op-dettxt-' + i));
+      const detPins      = [1, 2, 3].map((i) => document.getElementById('op-detpin-' + i));
+      const detTips      = [1, 2, 3].map((i) => document.getElementById('op-dettip-' + i));
+
+      const headBoxes    = [1, 2, 3].map((i) => document.getElementById('op-box-' + i));
+      const headGaps     = [1, 2, 3].map((i) => document.getElementById('op-gap-' + i));
+      const headScopes   = [1, 2, 3].map((i) => document.getElementById('op-scope-' + i));
+      const headCoils    = [1, 2, 3].map((i) => document.getElementById('op-coil-' + i));
+      const headSts      = [1, 2, 3].map((i) => document.getElementById('op-st-' + i));
+
+      const vaultBox     = document.getElementById('op-vault-box');
+      const vBadgeBg     = document.getElementById('op-vbadge-bg');
+      const vBadgeTxt    = document.getElementById('op-vbadge-txt');
+      const tumbler      = document.getElementById('op-tumbler');
+      const tumbPin      = document.getElementById('op-tumb-pin');
+      const tumbSlot     = document.getElementById('op-tumb-slot');
+      const tumbTxt      = document.getElementById('op-tumb-txt');
+      const tumbStBg     = document.getElementById('op-tumb-st-bg');
+      const tumbSt       = document.getElementById('op-tumb-st');
+
+      const resBox       = document.getElementById('op-res-box');
+      const resStBg      = document.getElementById('op-res-st-bg');
+      const resSt        = document.getElementById('op-res-st');
+      const resJson1     = document.getElementById('op-res-json1');
+      const resJson2     = document.getElementById('op-res-json2');
+      const resFoot      = document.getElementById('op-res-foot');
+
+      const resPkt       = document.getElementById('op-res-pkt');
+      const resPktTxt    = document.getElementById('op-res-pkt-txt');
+      const commitPath   = document.getElementById('op-commit-path');
+      const stalePkt     = document.getElementById('op-stale-pkt');
+      const staleTrack   = document.getElementById('op-stale-track');
+      const purgeTrack   = document.getElementById('op-purge-track');
+      const purgePkt     = document.getElementById('op-purge-pkt');
+
+      // Exact Mathematical Arc-Length Resolver Along the Real Magnetic Tape Path (`op-tape-base`)
+      function findPathLen(pathEl, targetX, targetY) {
+        const total = pathEl.getTotalLength();
+        let bestS = 0;
+        let bestD = Infinity;
+        for (let s = 0; s <= total; s += 2) {
+          const pt = pathEl.getPointAtLength(s);
+          const d = Math.hypot(pt.x - targetX, pt.y - targetY);
+          if (d < bestD) { bestD = d; bestS = s; }
+        }
+        const lo = Math.max(0, bestS - 2);
+        const hi = Math.min(total, bestS + 2);
+        for (let s = lo; s <= hi; s += 0.25) {
+          const pt = pathEl.getPointAtLength(s);
+          const d = Math.hypot(pt.x - targetX, pt.y - targetY);
+          if (d < bestD) { bestD = d; bestS = s; }
+        }
+        return bestS;
+      }
+
+      const TAPE_LEFT_PORT    = findPathLen(tapeBase, 304, 256);
+      const TAPE_START_BRIDGE = findPathLen(tapeBase, 316, 304);
+      const TAPE_MEMO1        = findPathLen(tapeBase, 360, 304);
+      const TAPE_MEMO2        = findPathLen(tapeBase, 448, 304);
+      const TAPE_STEP3        = findPathLen(tapeBase, 536, 304);
+      const TAPE_RIGHT_PORT   = findPathLen(tapeBase, 592, 240);
+
+      const HEAD_CX = [360, 448, 536];
+
+      // Simulation State & Cancellation Registry
+      let opSeq = 0;
+      const activeTimers = new Set();
+      let opId = 42;
+      const CANONICAL_HASH = 'A7F';
+      let generation = 0;
+      let nextGen = 1; // epoch for the next claim of this id (bumped by purgeBefore())
+      let attempt = 0;
+      let state = 'not_found'; // 'not_found' | 'running' | 'completed'
+      let memos = [false, false];
+      let reelDeg = 0;
+      let reelVel = 0; // deg/sec (+ forward, - rewind)
+      let tapePos = 0.06; // 0..1 fraction wound onto right take-up reel
+      let tapeDash = 0;
+      const headWaveModes = ['flat', 'flat', 'flat'];
+      let oscPhase = 0;
+
+      // Apply inline CSS styles cleanly so dynamic token colors win over `.hd-*` class defaults
+      function setInk(el, props) {
+        if (!el || !el.style) return;
+        if (props.fill !== undefined) el.style.fill = props.fill;
+        if (props.stroke !== undefined) el.style.stroke = props.stroke;
+        if (props.strokeWidth !== undefined) el.style.strokeWidth = props.strokeWidth;
+        if (props.strokeDasharray !== undefined) el.style.strokeDasharray = props.strokeDasharray;
+        if (props.strokeOpacity !== undefined) el.style.strokeOpacity = props.strokeOpacity;
+      }
+
+      function samplePathSegment(pathEl, fromS, toS, steps = 18) {
+        const pts = [];
+        for (let i = 0; i <= steps; i++) {
+          const s = fromS + ((toS - fromS) * i) / steps;
+          const pt = pathEl.getPointAtLength(s);
+          pts.push([pt.x, pt.y]);
+        }
+        return pts;
+      }
+
+      function glideCap(pathOrPts, opts, seqCheck) {
+        if (!window.__bp || !bigSvg) return () => {};
+        const o = Object.assign({ parent: capLayer }, opts || {});
+        const origOnDone = o.onDone;
+        o.onDone = (g) => {
+          if (seqCheck != null && seqCheck !== opSeq) return;
+          if (origOnDone) origOnDone(g);
+        };
+        const origOnStep = o.onStep;
+        if (origOnStep) {
+          o.onStep = (t, pt, g) => {
+            if (seqCheck != null && seqCheck !== opSeq) return;
+            origOnStep(t, pt, g);
+          };
+        }
+        return window.__bp.glideCapsule(bigSvg, pathOrPts, o);
+      }
+
+      function flashCap(x, y, label, tone, durationMs) {
+        if (!window.__bp || !bigSvg) return () => {};
+        return window.__bp.flashBadge(bigSvg, x, y, label, tone, durationMs, { parent: capLayer });
+      }
+
+      function clearTimers() {
+        activeTimers.forEach((id) => clearTimeout(id));
+        activeTimers.clear();
+      }
+
+      function sched(seqCheck, ms, fn) {
+        const tid = setTimeout(() => {
+          activeTimers.delete(tid);
+          if (seqCheck !== opSeq) return;
+          fn();
+        }, ms);
+        activeTimers.add(tid);
+      }
+
+      function setPhase(p, mode = 'ink') {
+        const cls = mode === 'ok' ? ' active-ok' : mode === 'warn' ? ' active-warn' : ' active';
+        ph1.className = 'phase-pill' + (p === 1 ? cls : '');
+        ph2.className = 'phase-pill' + (p === 2 ? cls : '');
+        ph3.className = 'phase-pill' + (p === 3 ? cls : '');
+      }
+
+      // Per-state SVG oscilloscope trace generator for the 3 magnetic heads (`x0 = cx - 22` .. `x1 = cx + 22`)
+      function buildOscPath(cx, waveMode, phase = 0) {
+        const x0 = cx - 22;
+        const x1 = cx + 22;
+        if (waveMode === 'writing') {
+          const pts = [];
+          const steps = 11;
+          for (let s = 0; s <= steps; s++) {
+            const x = x0 + (44 * s) / steps;
+            let dy = 0;
+            if (s > 0 && s < steps) {
+              const raw = Math.sin(s * 2.15 + phase + cx * 0.07) * 4.9 + Math.cos(s * 3.7 - phase * 1.35) * 1.7;
+              dy = Math.max(-6.2, Math.min(6.2, raw));
+            }
+            pts.push(`${s === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${(368 + dy).toFixed(1)}`);
+          }
+          return pts.join(' ');
+        }
+        if (waveMode === 'cached') {
+          return `M ${x0} 372.5 L ${x0 + 6} 372.5 L ${x0 + 6} 363.5 L ${x0 + 16} 363.5 L ${x0 + 16} 372.5 L ${x0 + 24} 372.5 L ${x0 + 24} 363.5 L ${x0 + 36} 363.5 L ${x0 + 36} 372.5 L ${x1} 372.5`;
+        }
+        if (waveMode === 'fault') {
+          return `M ${x0} 368 L ${x0 + 8} 368 L ${x0 + 13} 361 L ${x0 + 18} 375 L ${x0 + 22} 362.5 M ${x0 + 27} 373 L ${x0 + 31} 364.5 M ${x0 + 35} 368 L ${x1} 368`;
+        }
+        if (waveMode === 'retry') {
+          return `M ${x0} 368 L ${x0 + 9} 368 L ${x0 + 15} 363.5 L ${x0 + 21} 372.5 L ${x0 + 27} 364.5 L ${x0 + 33} 370 L ${x0 + 38} 368 L ${x1} 368`;
+        }
+        return `M ${x0} 368 L ${x1} 368`;
+      }
+
+      // Area-conserving wound tape volume transfer between Supply Reel and Take-Up Reel
+      function updateTapePacks(pos) {
+        const clamped = Math.max(0.05, Math.min(0.95, pos));
+        const rMin = 27.0;
+        const rMax = 57.2;
+        const aMin = rMin * rMin;
+        const aMax = rMax * rMax;
+        const rL = Math.sqrt(aMax - clamped * (aMax - aMin));
+        const rR = Math.sqrt(aMin + clamped * (aMax - aMin));
+        packL.setAttribute('r', rL.toFixed(1));
+        packR.setAttribute('r', rR.toFixed(1));
+        packLRings.forEach((ring, idx) => {
+          const rk = rL - (idx + 1) * 7.2;
+          if (rk > 22.5) {
+            ring.setAttribute('r', rk.toFixed(1));
+            ring.style.strokeOpacity = '0.42';
+          } else {
+            ring.style.strokeOpacity = '0';
+          }
+        });
+        packRRings.forEach((ring, idx) => {
+          const rk = rR - (idx + 1) * 7.2;
+          if (rk > 22.5) {
+            ring.setAttribute('r', rk.toFixed(1));
+            ring.style.strokeOpacity = '0.42';
+          } else {
+            ring.style.strokeOpacity = '0';
+          }
+        });
+      }
+
+      // Smooth continuous physics loop for twin open reels, tape volume rings, sprockets, and live oscilloscopes!
+      let lastTs = performance.now();
+      function tickReels(now) {
+        const dt = Math.max(0, Math.min(0.05, (now - lastTs) / 1000));
+        lastTs = now;
+        if (Math.abs(reelVel) > 0.2) {
+          reelDeg = (reelDeg + reelVel * dt) % 360;
+          tapeDash = (tapeDash - reelVel * dt * 0.16) % 90;
+          tapePos = Math.max(0.06, Math.min(0.92, tapePos + reelVel * dt * 0.0052));
+
+          reelL.style.transform   = `rotate(${reelDeg.toFixed(2)}deg)`;
+          reelR.style.transform   = `rotate(${(reelDeg * 1.08).toFixed(2)}deg)`;
+          sprockets.setAttribute('stroke-dashoffset', tapeDash.toFixed(1));
+
+          updateTapePacks(tapePos);
+        }
+        let anyWriting = false;
+        for (let i = 0; i < 3; i++) {
+          if (headWaveModes[i] === 'writing') {
+            anyWriting = true;
+            break;
+          }
+        }
+        if (anyWriting) {
+          oscPhase += dt * 20;
+          for (let i = 0; i < 3; i++) {
+            if (headWaveModes[i] === 'writing') {
+              headCoils[i].setAttribute('d', buildOscPath(HEAD_CX[i], 'writing', oscPhase));
+            }
+          }
+        }
+        requestAnimationFrame(tickReels);
+      }
+      requestAnimationFrame(tickReels);
+
+
+      // Visual Helpers
+      function setKeywayStyle(mode, statusTxt, cardStr) {
+        if (cardStr) keyCardTxt.textContent = cardStr;
+        keySt.textContent = statusTxt;
+        const col = mode === 'ok' ? 'var(--ok)' : mode === 'warn' ? 'var(--warn)' : 'var(--ink)';
+        const tint = mode === 'ok' ? 'var(--ok-tint)' : mode === 'warn' ? 'var(--warn-tint)' : 'var(--paper)';
+        setInk(keyCavity, { stroke: col });
+        setInk(wardTop, { stroke: col });
+        setInk(wardBot, { stroke: col });
+        setInk(keyStBox, { fill: tint, stroke: col });
+        setInk(keySt, { fill: col });
+        setInk(keyCard, { fill: mode === 'warn' ? 'var(--warn-tint)' : mode === 'ok' ? 'var(--ok-tint)' : 'var(--tint-1)', stroke: col });
+      }
+
+      function setDedupeArmed(armed) {
+        dedupeLbl.textContent = armed ? 'DEDUPE: ARMED' : 'DEDUPE: OPEN';
+        setInk(dedupeBox, {
+          fill: armed ? 'var(--ok-tint)' : 'var(--tint-1)',
+          stroke: armed ? 'var(--ok)' : 'var(--ink-faint)'
+        });
+        setInk(dedupeLbl, { fill: armed ? 'var(--ok)' : 'var(--ink)' });
+        if (replayPill) {
+          // Idle = visible but disabled (dimmed, dashed, recessed) so the footer's ▶ REPLAY hint always has a target
+          replayPill.style.opacity = armed ? '1' : '0.4';
+          replayPill.style.transform = armed ? 'translateY(0px)' : 'translateY(3px)';
+          replayPill.style.pointerEvents = armed ? 'auto' : 'none';
+          replayPill.classList.toggle('is-ok', armed);
+          replayPill.classList.toggle('is-disabled', !armed);
+          replayPill.setAttribute('aria-disabled', String(!armed));
+        }
+      }
+
+      function setTransport(modeStr, modeType = 'ink') {
+        attLbl.textContent = `ATT ${attempt}`;
+        modeLbl.textContent = modeStr;
+        const mCnt = (memos[0] ? 1 : 0) + (memos[1] ? 1 : 0);
+        memoCntLbl.textContent = mCnt === 0 && state === 'completed' ? 'CLEAN' : `${mCnt} MEMO`;
+
+        const col = modeType === 'ok' ? 'var(--ok)' : modeType === 'warn' ? 'var(--warn)' : 'var(--ink)';
+        const tint = modeType === 'ok' ? 'var(--ok-tint)' : modeType === 'warn' ? 'var(--warn-tint)' : 'var(--paper)';
+        setInk(modeBox, { fill: tint, stroke: col });
+        setInk(modeLbl, { fill: col });
+        setInk(attBox, { stroke: attempt > 1 ? 'var(--warn)' : 'var(--ink)' });
+        setInk(attLbl, { fill: attempt > 1 ? 'var(--warn)' : 'var(--ink)' });
+        setInk(memoCntBox, {
+          fill: mCnt > 0 ? 'var(--ok-tint)' : 'var(--paper)',
+          stroke: mCnt > 0 ? 'var(--ok)' : 'var(--ink)'
+        });
+        setInk(memoCntLbl, { fill: mCnt > 0 ? 'var(--ok)' : 'var(--ink)' });
+      }
+
+      function setStation(idx, stMode, stText, detentMode, detentTxt) {
+        const i = idx;
+        const isWarn = stMode === 'warn' || stMode === 'retry';
+        const col = stMode === 'ok' ? 'var(--ok)' : isWarn ? 'var(--warn)' : 'var(--ink)';
+        const fill = stMode === 'ok' ? 'var(--ok-tint)' : isWarn ? 'var(--warn-tint)' : stMode === 'active' ? 'var(--tint-2)' : 'var(--paper)';
+        const boxStrokeW = stMode === 'active' ? '1.85' : stMode === 'warn' ? '1.65' : '1.05';
+
+        setInk(headBoxes[i], { fill, stroke: col, strokeWidth: boxStrokeW });
+        setInk(headGaps[i], { stroke: col });
+        headSts[i].textContent = stText;
+        setInk(headSts[i], { fill: col });
+
+        // Distinct Per-State Oscilloscope Waveform
+        const waveMode =
+          stMode === 'active' ? 'writing' :
+          stMode === 'ok' ? 'cached' :
+          stMode === 'warn' ? 'fault' :
+          stMode === 'retry' ? 'retry' :
+          stMode === 'deleted' ? 'deleted' : 'flat';
+        headWaveModes[i] = waveMode;
+        headCoils[i].setAttribute('d', buildOscPath(HEAD_CX[i], waveMode, oscPhase));
+
+        const scopeFill =
+          waveMode === 'writing' || waveMode === 'cached' ? 'var(--paper)' :
+          waveMode === 'fault' || waveMode === 'retry' ? 'var(--warn-tint)' : 'var(--tint-1)';
+        const scopeStroke =
+          waveMode === 'writing' ? 'var(--ink)' :
+          waveMode === 'cached' ? 'var(--ok)' :
+          waveMode === 'fault' || waveMode === 'retry' ? 'var(--warn)' : 'var(--ink-faint)';
+        setInk(headScopes[i], { fill: scopeFill, stroke: scopeStroke, strokeWidth: waveMode === 'writing' ? '1.25' : '0.95' });
+        setInk(headCoils[i], {
+          stroke: col,
+          strokeWidth: waveMode === 'writing' || waveMode === 'fault' ? '1.5' : waveMode === 'cached' ? '1.35' : '1.05',
+          strokeDasharray: waveMode === 'deleted' ? '2.5 2' : waveMode === 'retry' ? '3 2' : 'none',
+          strokeOpacity: waveMode === 'flat' || waveMode === 'deleted' ? '0.48' : '1'
+        });
+
+
+        // Mechanical Checkpoint Detent Stamp Above Tape — Active (`STAMPING` / `RUNNING`) Stands Out Above Finished!
+        const isActive = detentMode === 'active';
+        const isDetWarn = detentMode === 'warn';
+        const isDone = detentMode === 'stamped' || detentMode === 'skip';
+        detents[i].style.transform = isActive ? 'translateY(-1px)' : (isDone || isDetWarn) ? 'translateY(0px)' : 'translateY(-6px)';
+        detents[i].style.opacity = isActive || isDetWarn ? '1' : isDone ? '0.88' : '0.42';
+
+        const dBgFill = isActive ? 'var(--ink)' : isDetWarn ? 'var(--warn)' : isDone ? 'var(--ok-tint)' : 'var(--paper)';
+        const dStroke = isActive ? 'var(--ink)' : isDetWarn ? 'var(--warn)' : isDone ? 'var(--ok)' : 'var(--ink)';
+        const dTxtFill = isActive ? 'var(--on-ink)' : isDetWarn ? 'var(--on-warn)' : isDone ? 'var(--ok)' : 'var(--ink)';
+        const dStrokeW = isActive ? '1.85' : isDetWarn ? '1.7' : '1.05';
+        const dPinW = isActive ? '2.0' : isDetWarn ? '1.85' : '1.55';
+
+        setInk(detBgs[i], { fill: dBgFill, stroke: dStroke, strokeWidth: dStrokeW });
+        detTxts[i].textContent = detentTxt;
+        setInk(detTxts[i], { fill: dTxtFill });
+        setInk(detPins[i], { stroke: dStroke, strokeWidth: dPinW });
+        setInk(detTips[i], { fill: dStroke });
+
+      }
+
+      function setSettledStations(step3Detent = 'COMMITTED') {
+        setStation(0, 'deleted', 'DELETED', 'idle', 'CLEAN');
+        setStation(1, 'deleted', 'DELETED', 'idle', 'CLEAN');
+        setStation(2, 'ok', 'COMMITTED', 'stamped', step3Detent);
+      }
+
+      function setTumbler(rotDeg, mode, verdictStr) {
+        tumbler.style.transform   = `rotate(${rotDeg}deg)`;
+        tumbTxt.textContent = `G${generation}•A${attempt}`;
+        tumbSt.textContent  = verdictStr;
+
+        const col  = mode === 'ok' ? 'var(--ok)' : mode === 'warn' ? 'var(--warn)' : 'var(--ink)';
+        const tint = mode === 'ok' ? 'var(--ok-tint)' : mode === 'warn' ? 'var(--warn-tint)' : 'var(--tint-1)';
+        setInk(tumbSlot, { stroke: col });
+        setInk(tumbStBg, { fill: tint, stroke: col });
+        setInk(tumbSt, { fill: col });
+        tumbPin.style.transform = mode === 'warn' ? 'translateY(5px)' : 'translateY(0px)';
+        setInk(tumbPin, { stroke: col });
+      }
+
+      function setVault(vState, badgeTxt, line1, line2, footTxt) {
+        vBadgeTxt.textContent = badgeTxt;
+        resJson1.textContent  = line1;
+        resJson2.textContent  = line2;
+        resFoot.textContent   = footTxt;
+
+        if (vState === 'completed') {
+          setInk(vaultBox, { stroke: 'var(--ok)' });
+          setInk(vBadgeBg, { fill: 'var(--ok-tint)', stroke: 'var(--ok)' });
+          setInk(vBadgeTxt, { fill: 'var(--ok)' });
+          setInk(resBox, { fill: 'var(--ok-tint)', stroke: 'var(--ok)' });
+          setInk(resStBg, { stroke: 'var(--ok)' });
+          resSt.textContent = 'STATUS: COMPLETED';
+          setInk(resSt, { fill: 'var(--ok)' });
+        } else if (vState === 'running') {
+          setInk(vaultBox, { stroke: 'var(--ink)' });
+          setInk(vBadgeBg, { fill: 'var(--tint-2)', stroke: 'var(--ink)' });
+          setInk(vBadgeTxt, { fill: 'var(--ink)' });
+          setInk(resBox, { fill: 'var(--tint-1)', stroke: 'var(--ink)' });
+          setInk(resStBg, { stroke: 'var(--ink)' });
+          resSt.textContent = 'STATUS: PENDING';
+          setInk(resSt, { fill: 'var(--ink)' });
+        } else {
+          setInk(vaultBox, { stroke: 'var(--ink)' });
+          setInk(vBadgeBg, { fill: 'var(--paper)', stroke: 'var(--ink)' });
+          setInk(vBadgeTxt, { fill: 'var(--ink)' });
+          setInk(resBox, { fill: 'var(--tint-1)', stroke: 'var(--ink)' });
+          setInk(resStBg, { stroke: 'var(--ink-faint)' });
+          resSt.textContent = 'STATUS: NOT_FOUND';
+          setInk(resSt, { fill: 'var(--ink)' });
+        }
+      }
+
+      function hideTransients() {
+        inPkt.setAttribute('opacity', '0');
+        trigPkt.setAttribute('opacity', '0');
+        playPkt.setAttribute('opacity', '0');
+        resPkt.setAttribute('opacity', '0');
+        stalePkt.setAttribute('opacity', '0');
+        purgePkt.setAttribute('opacity', '0');
+      }
+
+      function startScenario() {
+        const seq = ++opSeq;
+        clearTimers();
+        if (window.__bp && bigSvg) window.__bp.clearCapsules(bigSvg);
+        hideTransients();
+        return seq;
+      }
+
+      function resetAllStations() {
+        setStation(0, 'idle', 'IDLE', 'idle', 'UNSTAMPED');
+        setStation(1, 'idle', 'IDLE', 'idle', 'UNSTAMPED');
+        setStation(2, 'idle', 'IDLE', 'idle', 'FINAL STEP');
+      }
+
+      // Glide labeled kinetic capsule strictly along the exact centerline of `op-tape-base`!
+      function movePlayhead(fromS, toS, dur, seqCheck, tone, label, onDone) {
+        const pts = samplePathSegment(tapeBase, fromS, toS, 20);
+        glideCap(pts, {
+          label,
+          tone,
+          duration: dur,
+          onDone: () => {
+            if (onDone) onDone();
+          }
+        }, seqCheck);
+      }
+
+      function commitResultToVault(seqCheck, dur, onDone) {
+        // Seamless port handoff at right vertical tape run (593, 244) -> commit conduit (y=244) -> tumbler
+        setPhase(3, 'ok');
+        const tokenLbl = `G${generation}•A${attempt}`;
+        glideCap([[592, 240], [688, 240]], {
+          label: tokenLbl,
+          tone: 'ok',
+          duration: dur,
+          onDone: () => {
+            state = 'completed';
+            memos = [false, false];
+            reelVel = 0;
+            setTumbler(0, 'ok', `MATCH ✓ ${tokenLbl}`);
+            glideCap([[712, 264], [712, 328]], { label: 'JSON ✓', tone: 'ok', duration: 180, holdMs: 120 }, seqCheck);
+            setVault('completed', 'DONE ✓', `{ status: "completed",`, `  result: 42 }`, 'MEMOS DELETED ✓');
+            // Auto-delete temporary durability_memos on terminal settle!
+            setSettledStations('COMMITTED');
+            setTransport('✓ SETTLED', 'ok');
+            if (onDone) onDone();
+          }
+        }, seqCheck);
+      }
+
+      // ==================== SCENARIO 1: RUN OP (HAPPY PATH — ~1950ms raw) ====================
+      document.getElementById('op-run-happy').onclick = () => {
+        const seq = startScenario();
+        if (state === 'completed') opId++;
+        generation = nextGen;
+        attempt = 1;
+        state = 'running';
+        memos = [false, false];
+        tapePos = 0.06;
+        reelVel = 0;
+        updateTapePacks(tapePos);
+        resetAllStations();
+        setPhase(1);
+        setKeywayStyle('idle', 'CHECKING', `op#${opId} • h:${CANONICAL_HASH}`);
+        setDedupeArmed(false);
+        setTumbler(0, 'ink', `CLAIM: GEN ${generation} • ATT 1`);
+        setVault('running', 'RUN', `{ status: "pending",`, `  attempt: 1, … }`, 'AWAITING COMMIT');
+        setTransport('REGISTER', 'ink');
+        opStatus.innerHTML = `<strong>1/3 REGISTER (IDEMPOTENT):</strong> Punching <code>op#${opId}</code> (<code>h:${CANONICAL_HASH}</code>) into <code>durability_calls</code> keyway...`;
+
+        // Phase 1: Glide labeled `op#42` token cleanly through intake conduit into keyway sight-window (y=252)
+        glideCap([[108, 256], [222, 256]], {
+          label: `op#${opId}`,
+          tone: 'ink',
+          duration: 280,
+          onDone: () => {
+            setKeywayStyle('ok', 'REGISTERED', `op#${opId} • h:${CANONICAL_HASH}`);
+            setDedupeArmed(true);
+
+            // Trigger labeled `op#42` across coupling drive bridge (x=266..303, y=252) onto tape ribbon
+            glideCap([[270, 256], [304, 256]], {
+              label: `op#${opId}`,
+              tone: 'ink',
+              duration: 150,
+              onDone: () => {
+                // Phase 2: Spin reels forward & transfer tape volume across MEMO 1 -> MEMO 2 -> STEP 3 -> Right Port
+                setPhase(2);
+                reelVel = 125;
+                setTransport('► RUN', 'ink');
+                opStatus.innerHTML = `<strong>2/3 RUN + <code>memoize()</code>:</strong> Claimed <strong>GEN ${generation} &bull; ATT 1</strong> — open reels spinning forward across <code>durability_memos</code> heads...`;
+
+                setStation(0, 'active', 'WRITING..', 'active', 'STAMPING');
+                movePlayhead(TAPE_LEFT_PORT, TAPE_MEMO1, 300, seq, 'ink', `op#${opId}`, () => {
+                  memos[0] = true;
+                  setStation(0, 'ok', 'CACHED ✓', 'stamped', 'CACHED ✓');
+                  setTransport('► RUN', 'ink');
+
+                  setStation(1, 'active', 'WRITING..', 'active', 'STAMPING');
+                  movePlayhead(TAPE_MEMO1, TAPE_MEMO2, 320, seq, 'ok', 'MEMO A', () => {
+                    memos[1] = true;
+                    setStation(1, 'ok', 'CACHED ✓', 'stamped', 'CACHED ✓');
+                    setTransport('► RUN', 'ink');
+
+                    setStation(2, 'active', 'COMPUTE..', 'active', 'RUNNING');
+                    movePlayhead(TAPE_MEMO2, TAPE_STEP3, 320, seq, 'ok', 'MEMO B', () => {
+                      setStation(2, 'ok', 'COMMITTED', 'stamped', 'COMMITTED');
+                      movePlayhead(TAPE_STEP3, TAPE_RIGHT_PORT, 260, seq, 'ok', `G${generation}•A${attempt}`, () => {
+                        // Phase 3: Unlock Tumbler, Commit JSON, Auto-Delete Memos!
+                        commitResultToVault(seq, 320, () => {
+                          opStatus.innerHTML = `<strong>3/3 SETTLED (<code>getResult(op#${opId})</code>):</strong> Result passed <strong>GEN ${generation} &bull; ATT 1</strong> tumbler, committed JSON, and auto-deleted temporary <code>durability_memos</code>!`;
+                        });
+                      });
+                    });
+                  });
+                });
+              }
+            }, seq);
+          }
+        }, seq);
+      };
+
+      // ==================== SCENARIO 2: CRASH STEP 2 -> PHYSICAL REWIND -> MEMO FAST-FORWARD (~2220ms raw) ====================
+      document.getElementById('op-run-crash').onclick = () => {
+        const seq = startScenario();
+        if (state === 'completed') opId++;
+        generation = nextGen;
+        attempt = 1;
+        state = 'running';
+        memos = [false, false];
+        tapePos = 0.06;
+        reelVel = 0;
+        updateTapePacks(tapePos);
+        resetAllStations();
+        setKeywayStyle('ok', 'REGISTERED', `op#${opId} • h:${CANONICAL_HASH}`);
+        setDedupeArmed(true);
+        setTumbler(0, 'ink', `CLAIM: GEN ${generation} • ATT 1`);
+        setVault('running', 'RUN', `{ status: "pending",`, `  attempt: 1, … }`, 'AWAITING COMMIT');
+        setTransport('► RUN', 'ink');
+        opStatus.innerHTML = `<strong>ATTEMPT 1 STARTED:</strong> Spinning tape forward to execute <code>MEMO 1</code> and <code>MEMO 2</code>...`;
+
+        setPhase(2);
+        reelVel = 130;
+        setStation(0, 'active', 'WRITING..', 'active', 'STAMPING');
+        movePlayhead(TAPE_LEFT_PORT, TAPE_MEMO1, 240, seq, 'ink', `op#${opId}`, () => {
+          // MEMO 1 durably checkpoints!
+          memos[0] = true;
+          setStation(0, 'ok', 'CACHED ✓', 'stamped', 'CACHED ✓');
+          setTransport('► RUN', 'ink');
+
+          // Advance to MEMO 2 -> CRASH / EVICT!
+          setStation(1, 'active', 'WRITING..', 'active', 'STAMPING');
+          movePlayhead(TAPE_MEMO1, TAPE_MEMO2, 260, seq, 'ok', 'MEMO A', () => {
+            reelVel = 0;
+            setPhase(2, 'warn');
+            setStation(1, 'warn', 'CRASHED ✕', 'warn', 'EVICTED ✕');
+            setTransport('✕ CRASH', 'warn');
+            flashCap(448, 288, 'CRASH ✕', 'warn', 320);
+            opStatus.innerHTML = `<strong>CRASH AT MEMO 2 (ATT 1):</strong> Isolate evicted mid-step — but <strong>MEMO 1</strong> checkpoint survived on tape (<code>durability_memos</code>)! The row is still due. With attempts left, the next alarm can start <strong>ATT 2</strong>...`;
+
+            // PHYSICAL TAPE REWIND (Counter-Clockwise — Tape Pack Spools Back onto Supply Reel!)
+            sched(seq, 280, () => {
+              attempt = 2;
+              reelVel = -280;
+              setTransport('◄◄ REWIND', 'warn');
+              setTumbler(0, 'ink', `CLAIM: GEN ${generation} • ATT 2`);
+              setVault('running', 'ATT 2', `{ status: "pending",`, `  attempt: 2, … }`, 'MEMO 1 PRESERVED');
+              setStation(1, 'retry', 'RETRYING', 'idle', 'UNSTAMPED');
+              movePlayhead(TAPE_MEMO2, TAPE_START_BRIDGE, 300, seq, 'warn', '◄◄ REW', () => {
+                // FAST-FORWARD SKIP PAST STAMPED MEMO 1!
+                reelVel = 300;
+                setPhase(2, 'ok');
+                setTransport('►► FAST-FWD', 'ok');
+                opStatus.innerHTML = `<strong>ATTEMPT 2 FAST-FORWARD:</strong> Read head detected <strong>MEMO 1</strong> checkpoint detent — <em>SKIPPED</em> without re-running! Resuming at <code>MEMO 2</code>...`;
+
+                movePlayhead(TAPE_START_BRIDGE, TAPE_MEMO1, 120, seq, 'ok', 'ATT 2', () => {
+                  setStation(0, 'ok', 'MEMO HIT!', 'skip', 'SKIPPED ✓');
+                  movePlayhead(TAPE_MEMO1, TAPE_MEMO2, 170, seq, 'ok', 'MEMO A ✓', () => {
+                    // Slow back to normal speed for MEMO 2 + STEP 3
+                    reelVel = 125;
+                    setPhase(2);
+                    setTransport('► RUN', 'ink');
+                    setStation(1, 'active', 'WRITING..', 'active', 'STAMPING');
+                    sched(seq, 170, () => {
+                      memos[1] = true;
+                      setStation(1, 'ok', 'CACHED ✓', 'stamped', 'CACHED ✓');
+                      setTransport('► RUN', 'ink');
+
+                      setStation(2, 'active', 'COMPUTE..', 'active', 'RUNNING');
+                      movePlayhead(TAPE_MEMO2, TAPE_STEP3, 220, seq, 'ok', 'MEMO B', () => {
+                        setStation(2, 'ok', 'COMMITTED', 'stamped', 'COMMITTED');
+                        movePlayhead(TAPE_STEP3, TAPE_RIGHT_PORT, 200, seq, 'ok', `G${generation}•A${attempt}`, () => {
+                          commitResultToVault(seq, 260, () => {
+                            opStatus.innerHTML = `<strong>RETRY SETTLED (GEN ${generation} &bull; ATT 2):</strong> <code>MEMO 1</code> was skipped cleanly on rewind, <code>MEMO 2</code> + <code>STEP 3</code> completed, result fenced &amp; memos auto-deleted!`;
+                          });
+                        });
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      };
+
+      // ==================== SCENARIO 3: SAME ID + DIFF PAYLOAD (KEYWAY JAM — ~1550ms raw) ====================
+      document.getElementById('op-diff-payload').onclick = () => {
+        const seq = startScenario();
+        reelVel = 0;
+        // Guarantee a clean settled baseline so zero memo state leaks on early interruption
+        if (generation < 1) generation = nextGen;
+        if (attempt < 1) attempt = 1;
+        state = 'completed';
+        memos = [false, false];
+        tapePos = 0.82;
+        updateTapePacks(tapePos);
+        setSettledStations('COMMITTED');
+        setVault('completed', 'DONE ✓', `{ status: "completed",`, `  result: 42 }`, 'MEMOS DELETED ✓');
+        setTumbler(0, 'ok', `LOCKED: G${generation}•A${attempt}`);
+        setTransport('✓ SETTLED', 'ok');
+        setDedupeArmed(true);
+        setPhase(1, 'warn');
+
+        opStatus.innerHTML = `<strong>PAYLOAD MISMATCH INCOMING:</strong> Sending same <code>op#${opId}</code> with different canonical payload (<code>h:9C2 &ne; h:${CANONICAL_HASH}</code>)...`;
+
+        glideCap([[106, 256], [196, 256]], {
+          label: `op#${opId} ≠`,
+          tone: 'warn',
+          duration: 280,
+          onDone: () => {
+            // Physical Keyway Jam!
+            setKeywayStyle('warn', 'DIFF PAYLOAD!', `op#${opId} • 9C2≠${CANONICAL_HASH}`);
+            flashCap(204, 232, 'h:9C2 ≠ A7F', 'warn', 680);
+            opStatus.innerHTML = `<strong>DuplicateDurablePayloadError:</strong> Same <code>id</code> (<code>op#${opId}</code>) with mismatched payload physically jammed the keyway — never overwrites or re-runs!`;
+
+            // Recoil jammed capsule cleanly back out through the bezel along y=252
+            glideCap([[196, 256], [112, 256]], {
+              label: `op#${opId} ≠`,
+              tone: 'warn',
+              duration: 320,
+              onStep: (p, _pt, g) => {
+                g.setAttribute('opacity', (1 - p * 0.85).toFixed(2));
+              },
+              onDone: () => {
+                sched(seq, 950, () => {
+                  setKeywayStyle('ok', 'PROTECTED', `op#${opId} • h:${CANONICAL_HASH}`);
+                });
+              }
+            }, seq);
+          }
+        }, seq);
+      };
+
+      // ==================== SCENARIO 4: LATE TIMEOUT ATTEMPT (GEN/ATT TUMBLER FENCE — ~1820ms raw) ====================
+      document.getElementById('op-late-fence').onclick = () => {
+        const seq = startScenario();
+        reelVel = 0;
+        // Guarantee Vault holds settled GEN 1 • ATT 2 AND all memo heads cleanly show DELETED / CLEAN (zero state leakage!)
+        generation = Math.max(generation, nextGen);
+        if (attempt < 2) attempt = 2;
+        state = 'completed';
+        memos = [false, false];
+        tapePos = 0.82;
+        updateTapePacks(tapePos);
+        setSettledStations('COMMITTED');
+        setKeywayStyle('ok', 'REGISTERED', `op#${opId} • h:${CANONICAL_HASH}`);
+        setDedupeArmed(true);
+        setVault('completed', 'DONE ✓', `{ status: "completed",`, `  result: 42 }`, 'PROTECTED BY FENCE');
+        setTransport('✓ SETTLED', 'ok');
+        setPhase(3, 'warn');
+        setTumbler(0, 'ink', `ACTIVE: GEN ${generation} • ATT ${attempt}`);
+        opStatus.innerHTML = `<strong>LATE TIMED-OUT ATTEMPT (<code>ATT 1</code>):</strong> With <code>retryTimeouts: true</code>, the timeout won the race. The handler ignored abort; its late <code>ATT 1</code> completion racing into <code>GEN ${generation} &bull; ATT ${attempt}</code> tumbler...`;
+
+        glideCap(staleTrack, {
+          label: 'ATT 1 ≠',
+          tone: 'warn',
+          duration: 480,
+          onDone: () => {
+            // SNAP TUMBLER ROTATED -42deg (LOCKED!) + REBOUND `ATT 1 ≠` CAPSULE OFF TILTED `G1•A2` TUMBLER!
+            setTumbler(-42, 'warn', `FENCED: ATT 1 ≠ ${attempt}`);
+            setInk(vBadgeBg, { fill: 'var(--warn-tint)', stroke: 'var(--warn)' });
+            vBadgeTxt.textContent = 'FENCED';
+            setInk(vBadgeTxt, { fill: 'var(--warn)' });
+            flashCap(600, 352, 'FENCED ✕', 'warn', 1400);
+            opStatus.innerHTML = `<strong>LATE RESULT IGNORED:</strong> Tumbler locked (<code>(${generation}, 1) &ne; (${generation}, ${attempt})</code>) — late <code>ATT 1</code> bounced off cleanly while <strong>ATT ${attempt}</strong>'s committed result stayed untouched!`;
+
+            const reboundPts = [[679, 264], [622, 264], [616, 270], [616, 314]];
+            glideCap(reboundPts, {
+              label: 'ATT 1 ↩',
+              tone: 'warn',
+              duration: 360,
+              onStep: (p, _pt, g) => {
+                // stay fully opaque (crisp contrast in both themes) — only fade over the final 20%
+                g.setAttribute('opacity', p < 0.8 ? '1' : Math.max(0, (1 - p) * 5).toFixed(2));
+              },
+              onDone: () => {
+                sched(seq, 980, () => {
+                  setTumbler(0, 'ok', `LOCKED: G${generation}•A${attempt}`);
+                  setVault('completed', 'DONE ✓', `{ status: "completed",`, `  result: 42 }`, 'MEMOS DELETED ✓');
+                });
+              }
+            }, seq);
+          }
+        }, seq);
+      };
+
+      // ==================== SCENARIO 5: purgeBefore() (RESET RECORD + MEMOS + DEDUPE — ~720ms raw) ====================
+      document.getElementById('op-purge').onclick = () => {
+        const seq = startScenario();
+        setPhase(3, 'warn');
+        reelVel = -225;
+        setTransport('◄◄ PURGE', 'warn');
+        opStatus.innerHTML = `<strong><code>purgeBefore()</code> SWEEP:</strong> Wiping terminal result in Vault, clearing residual memos, and releasing <code>durability_calls</code> dedupe lock for <code>op#${opId}</code>...`;
+
+        // Immediately clear Vault & stations as sweep leaves Vault bottom port
+        const purgedGen = generation;
+        if (purgedGen > 0) nextGen = purgedGen + 1;
+        generation = nextGen;
+        attempt = 0;
+        state = 'not_found';
+        memos = [false, false];
+        resetAllStations();
+        setTumbler(0, 'ink', purgedGen > 0 ? `NEXT CLAIM: GEN ${purgedGen} → ${nextGen}` : `NEXT CLAIM: GEN ${nextGen}`);
+        setVault('not_found', 'EMPTY', '{ status: "not_found" }', '\u00A0', 'RECLAIM VIA purgeBefore()');
+
+
+        glideCap(purgeTrack, {
+          label: 'PURGE',
+          tone: 'warn',
+          duration: 720,
+          onDone: () => {
+            reelVel = 0;
+            tapePos = 0.06;
+            updateTapePacks(tapePos);
+            setKeywayStyle('idle', 'PURGED', `op#${opId} • OPEN`);
+            setDedupeArmed(false);
+            setTransport('STANDBY', 'ink');
+            setPhase(0);
+            flashCap(224, 360, 'OPEN ✓', 'ink', 900);
+            opStatus.innerHTML = `<strong><code>purgeBefore()</code> COMPLETE:</strong> Record, memos &amp; dedupe wiped (<code>getResult(op#${opId}) &rarr; not_found</code>). <code>op#${opId}</code> reusable at epoch <strong>GEN ${nextGen}</strong>.`;
+          }
+        }, seq);
+      };
+
+      // ==================== DIRECT CLICK ON KEYWAY / `▶ REPLAY` PILL: SAME ID + SAME PAYLOAD (IDEMPOTENT NO-OP) ====================
+      document.getElementById('op-keyway-station').onclick = () => {
+        if (state === 'not_found') {
+          document.getElementById('op-run-happy').click();
+          return;
+        }
+        const seq = startScenario();
+        reelVel = 0;
+        if (state === 'completed') {
+          memos = [false, false];
+          setSettledStations('COMMITTED');
+          setTumbler(0, 'ok', `LOCKED: G${generation}•A${attempt}`);
+          setVault('completed', 'DONE ✓', `{ status: "completed",`, `  result: 42 }`, 'MEMOS DELETED ✓');
+          setTransport('✓ SETTLED', 'ok');
+        }
+        setPhase(1, 'ok');
+
+        glideCap([[108, 256], [222, 256]], {
+          label: `op#${opId}`,
+          tone: 'ok',
+          duration: 300,
+          onDone: () => {
+            setKeywayStyle('ok', 'NO-OP ✓', `op#${opId} • h:${CANONICAL_HASH}`);
+            flashCap(224, 232, 'NO-OP ✓', 'ok', 760);
+            opStatus.innerHTML = `<strong>IDEMPOTENT NO-OP &check;:</strong> Same <code>id</code> (<code>op#${opId}</code>) + identical canonical payload (<code>h:${CANONICAL_HASH}</code>) glided cleanly through the keyway — zero duplicate execution!`;
+          }
+        }, seq);
+      };
+
+      // Initialize clean resting state
+      updateTapePacks(tapePos);
+      resetAllStations();
+      setKeywayStyle('idle', 'READY', `op#${opId} • h:${CANONICAL_HASH}`);
+      setDedupeArmed(false);
+      generation = 0;
+      setTumbler(0, 'ink', 'AWAITING CLAIM');
+      setVault('not_found', 'EMPTY', '{ status: "not_found" }', '\u00A0', 'RECLAIM VIA purgeBefore()');
+      setTransport('STANDBY', 'ink');
+    };
+  </script>

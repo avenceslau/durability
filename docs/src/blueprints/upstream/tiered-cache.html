@@ -1,0 +1,1467 @@
+<style>
+    /* FIG_010 Hydraulic Linkage & CachePlan Token Classes (Paper + Cyanotype Pure) */
+    #tc-big-svg .tc-water { transition: fill 0.36s ease; }
+    #tc-big-svg .tc-water-fresh { fill: var(--ok-tint); }
+    #tc-big-svg .tc-water-swr   { fill: var(--tint-2); }
+    #tc-big-svg .tc-water-stale { fill: var(--warn-tint); }
+    #tc-big-svg .tc-wave { fill: none; stroke-width: 1.35; transition: stroke 0.36s ease; }
+    #tc-big-svg .tc-wave-l3 { stroke-width: 1.25; }
+    #tc-big-svg .tc-wave-fresh { stroke: var(--ok); }
+    #tc-big-svg .tc-wave-swr   { stroke: var(--ink); }
+    #tc-big-svg .tc-wave-stale { stroke: var(--warn); }
+    #tc-big-svg .tc-zone-seg { transition: opacity 0.26s ease; }
+    #tc-big-svg .tc-age-scrub { cursor: ew-resize; }
+    #tc-big-svg .tc-age-scrub:hover #tc-bar-frame { stroke: var(--ink-strong); stroke-width: 1.55; }
+    #tc-big-svg .tc-needle-shape { stroke: var(--paper); stroke-width: 1; transition: fill 0.26s ease; }
+    #tc-big-svg .tc-imp-cavity { fill: var(--paper); stroke: var(--ink); stroke-width: 1.05; transition: fill 0.24s ease, stroke 0.24s ease; }
+    #tc-big-svg .tc-imp-cavity.is-active { fill: var(--ok-tint); stroke: var(--ok); stroke-width: 1.4; }
+    #tc-big-svg .tc-imp-cavity.is-down { fill: var(--warn-tint); stroke: var(--warn); stroke-width: 1.4; }
+    #tc-big-svg .tc-imp-blades path { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linecap: round; transition: stroke 0.24s ease; }
+    #tc-big-svg .tc-imp-blades.is-active path { stroke: var(--ok); }
+    #tc-big-svg .tc-imp-blades.is-down path { stroke: var(--warn); }
+    #tc-big-svg .tc-imp-swirl { fill: none; stroke: var(--ok); stroke-width: 1.15; stroke-dasharray: 5 5; opacity: 0; transition: opacity 0.22s ease; }
+    #tc-big-svg .tc-imp-swirl.is-active { opacity: 0.9; }
+    #tc-big-svg .tc-cv { transition: fill 0.2s ease, stroke 0.2s ease; }
+    #tc-big-svg .tc-cv.is-ok { fill: var(--ok-tint); stroke: var(--ok); }
+    /* Singleflight manifold waiter droplets */
+    #tc-big-svg .tc-drop { fill: var(--paper); stroke: var(--ink); stroke-width: 1; opacity: 0.28; transition: fill 0.2s ease, stroke 0.2s ease, opacity 0.2s ease, transform 0.32s ease; }
+    #tc-big-svg .tc-drop.is-wait { fill: var(--warn-tint); stroke: var(--warn); opacity: 1; }
+    #tc-big-svg .tc-drop.is-done { fill: var(--ok); stroke: var(--ok); opacity: 1; }
+    #tc-big-svg #tc-manifold { transition: opacity 0.2s ease; }
+    #tc-big-svg .tc-sf-hot { fill: var(--warn) !important; }
+    /* Cyanotype: brighter SWR water + readable sluice bypass conduit */
+    html.cyanotype #tc-big-svg .tc-water-swr { fill: #3b7fe0; }
+    html.cyanotype #tc-big-svg .tc-wave-swr { stroke: #cfe3ff; }
+    html.cyanotype #tc-big-svg #tc-bypass-wire { stroke-width: 1.5; }
+    html.cyanotype #tc-big-svg #tc-bypass-wire:not(.is-on) { opacity: 0.72 !important; stroke-opacity: 0.85 !important; }
+  </style>
+<svg width="0" height="0" style="position:absolute">
+    <defs>
+      <pattern id="cobalt-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-opacity="0.35" stroke-width="1"/>
+      </pattern>
+      <pattern id="cobalt-hatch-fine" width="4.5" height="4.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="4.5" height="4.5" fill="var(--tint-2)" fill-opacity="0.55"/>
+        <line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--ink)" stroke-opacity="0.48" stroke-width="0.85"/>
+      </pattern>
+      <marker id="arr-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-hd" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 7.5 4 L 0 6.8 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--warn)"/>
+      </marker>
+      <!-- Reusable FIG_007 Hex-Socket Cap Screw -->
+      <g id="hex-bolt">
+        <circle cx="0" cy="0" r="6.8" class="hd-cavity"/>
+        <polygon points="0,-3.8 3.3,-1.9 3.3,1.9 0,3.8 -3.3,1.9 -3.3,-1.9" class="hd-part-hi"/>
+      </g>
+      <g id="hex-bolt-sm">
+        <circle cx="0" cy="0" r="5.2" class="hd-cavity"/>
+        <polygon points="0,-2.8 2.4,-1.4 2.4,1.4 0,2.8 -2.4,1.4 -2.4,-1.4" class="hd-part-hi"/>
+      </g>
+      <g id="corner-boss">
+        <circle cx="0" cy="0" r="6.2" class="hd-part-deep"/>
+      </g>
+    </defs>
+  </svg>
+<section data-autoplay-seq="tc-btn-fresh,tc-btn-stampede,tc-btn-swr,tc-btn-evict,tc-btn-503" class="detail-diagram-wrap" aria-label="Tiered Cache Interactive Diagram">
+      <div class="plate">
+        <span class="margin-tl">FIG_010</span>
+        <span class="margin-tr">[ TIERED_CACHE ]</span>
+        <span class="margin-br">LISBOA // 3-TIER</span>
+        <div class="plate-head">
+          <div class="plate-head-top">
+            <div class="phase-strip">
+              <span class="phase-pill active-ok" id="tc-ph-1">1 memoryTier (LRU)</span>
+              <span class="phase-pill" id="tc-ph-2">2 durable / PoP</span>
+              <span class="phase-pill" id="tc-ph-3">3 Singleflight / SWR</span>
+            </div>
+          <div class="autoplay-bar"><span class="autoplay-step" data-autoplay-step>1 / 5</span><button class="btn ghost autoplay-btn is-active" type="button" data-autoplay-toggle aria-pressed="true">Autoplay: ON</button></div></div>
+          <span class="live-note" id="tc-status"><strong>WARM (AGE 18s &bull; FRESH):</strong> All 3 tiers filled &mdash; click <strong>Fresh Hit</strong> for a memory hit, or scrub <strong>CachePlan Age</strong> and toggle <strong>Sluice</strong> or <strong>Origin DO</strong> right on the diagram.</span>
+        </div>
+
+        <svg viewBox="0 0 980 432" xmlns="http://www.w3.org/2000/svg" id="tc-big-svg" data-grid="8">
+          <defs>
+            <!-- Subtle Portuguese Cobalt Azulejo 4-Petal Geometric Tile Medallion -->
+            <g id="tc-azulejo">
+              <rect x="-7" y="-7" width="14" height="14" rx="1.5" class="hd-cavity"/>
+              <path d="M 0 -5.5 Q 2.2 -2.2 5.5 0 Q 2.2 2.2 0 5.5 Q -2.2 2.2 -5.5 0 Q -2.2 -2.2 0 -5.5 Z" fill="var(--tint-2)" stroke="var(--ink)" stroke-width="0.8"/>
+              <circle cx="0" cy="0" r="1.4" fill="var(--ink)"/>
+            </g>
+            <!-- Clean Interior Water Pool & Vernier Bar Clips -->
+            <clipPath id="tc-clip-w1"><rect x="208" y="176" width="88" height="136" rx="1.5"/></clipPath>
+            <clipPath id="tc-clip-w2"><rect x="368" y="184" width="104" height="128" rx="1.5"/></clipPath>
+            <clipPath id="tc-clip-w3"><rect x="512" y="152" width="160" height="32" rx="1"/></clipPath>
+            <clipPath id="tc-clip-bar"><rect x="216" y="40" width="544" height="24" rx="2.5"/></clipPath>
+          </defs>
+
+          <!-- ================= TOP ENGRAVED CACHEPLAN AGE VERNIER (CLICK / SCRUB + FLOATING ABOVE-BAR MARKER) ================= -->
+          <g id="tc-age-vernier">
+            <text x="216" y="15" class="hd-lbl-sub" style="font-size:7.8px">CACHEPLAN WINDOWS</text>
+            <!-- Tactile Direct-Canvas Age Window Toggle Pill -->
+            <g id="tc-age-pill-grp" class="bp-click-pill is-ok" role="button" tabindex="0" aria-label="Cycle CachePlan age window">
+              <title>Click to cycle Fresh / SWR / Stale-If-Error, or drag the bar below</title>
+              <rect x="616" y="4" width="144" height="16" rx="3" class="bp-pill-box" id="tc-age-pill"/>
+              <text x="688" y="12.2" class="bp-pill-txt" id="tc-age-lbl">AGE: 18s &#8226; FRESH &#8644;</text>
+            </g>
+            <!-- Left & Right Azulejo End Medallions -->
+            <use href="#tc-azulejo" x="200" y="52"/>
+            <use href="#tc-azulejo" x="776" y="52"/>
+            <!-- Clickable & Scrubbable Scale Bar + Floating Pointer Marker Strictly ABOVE Bar -->
+            <g id="tc-age-bar" class="pn-clickable tc-age-scrub">
+              <title>Click or drag anywhere on the bar to scrub CachePlan age (0&#8211;300s)</title>
+              <!-- Generous Transparent Hit Target -->
+              <rect x="212" y="22" width="552" height="44" fill="var(--paper)" fill-opacity="0" stroke="none"/>
+              <!-- Floating Vernier Caret Strictly Above Bar (y=23.5..37.5 — Never Slashes Zone Text!) -->
+              <g id="tc-age-needle" style="transition: transform 0.34s cubic-bezier(.22,.9,.3,1), opacity 0.24s ease; transform: translateX(109.2px);">
+                <path d="M 216 39.5 L 210 31.5 L 210 25.5 L 222 25.5 L 222 31.5 Z" fill="var(--ok)" class="tc-needle-shape" id="tc-needle-head"/>
+                <circle cx="216" cy="29.8" r="1.6" fill="var(--paper)"/>
+              </g>
+              <!-- Sleek 22px Engraved Scale Bar (y=38..60) -->
+              <rect x="216" y="40" width="544" height="24" rx="2.5" class="hd-cavity"/>
+              <g clip-path="url(#tc-clip-bar)">
+                <rect x="216" y="40" width="184" height="24" fill="var(--ok-tint)" opacity="0.95" class="tc-zone-seg" id="tc-z-fresh"/>
+                <rect x="400" y="40" width="184" height="24" fill="var(--tint-2)" opacity="0.45" class="tc-zone-seg" id="tc-z-swr"/>
+                <rect x="584" y="40" width="176" height="24" fill="var(--warn-tint)" opacity="0.45" class="tc-zone-seg" id="tc-z-err"/>
+              </g>
+              <rect x="216" y="40" width="544" height="24" rx="2.5" class="hd-line" id="tc-bar-frame"/>
+              <line x1="400" y1="40" x2="400" y2="64" class="hd-line"/>
+              <line x1="584" y1="40" x2="584" y2="64" class="hd-line"/>
+              <!-- Clean Unobstructed Zone Titles -->
+              <text x="308" y="55" text-anchor="middle" class="hd-micro" style="font-size:8.6px; fill:var(--ok)">0..30s FRESH</text>
+              <text x="492" y="55" text-anchor="middle" class="hd-micro" style="font-size:8.6px">30..120s SWR</text>
+              <text x="672" y="55" text-anchor="middle" class="hd-micro" style="font-size:8.6px; fill:var(--warn)">120..300s STALE-IF-ERR</text>
+            </g>
+          </g>
+
+          <!-- ================= LAYER 1: BACKGROUND ARCHITECTURE, CUTAWAY BASINS & PIPE BORES ================= -->
+
+          <!-- LEFT INTAKE / RETURN ARROWS (DATA IN y=204 / DATA OUT y=224; Flange Collar Layered in Layer 3) -->
+          <g id="tc-spout-in">
+            <path d="M 152 208 L 196 208" class="hd-heavy" marker-end="url(#arr-hd)"/>
+            <path d="M 196 224 L 154 224" class="hd-line" marker-end="url(#arr-hd)" id="tc-ret-arrow"/>
+          </g>
+
+          <!-- STAGE 1: CHAFARIZ SHALLOW BASIN (`memoryTier` — PER-ISOLATE LRU) BACKGROUND -->
+          <g id="tc-tier-1">
+            <!-- Classical Lisbon Fountain Pediment + Azulejo Medallion -->
+            <polygon points="196,144 252,114 308,144" class="hd-part"/>
+            <polygon points="208,141 252,120 296,141" class="hd-cavity"/>
+            <use href="#tc-azulejo" x="252" y="133"/>
+            <!-- Clean Flat Architrave Header -->
+            <rect x="200" y="144" width="104" height="32" class="hd-part-hi"/>
+            <text x="252" y="158" text-anchor="middle" class="hd-micro" style="font-size:9px">L1 &#8226; memoryTier</text>
+            <text x="252" y="170" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.6px">CHAFARIZ &#8226; LRU</text>
+            <!-- Cutaway Interior Water Trough Background -->
+            <rect x="208" y="176" width="88" height="136" fill="var(--paper)" stroke="none"/>
+            <g clip-path="url(#tc-clip-w1)">
+              <path d="M 208 214 Q 230 211 252 214 T 296 214 L 296 314 L 208 314 Z" class="tc-water tc-water-fresh" id="tc-water-1"/>
+              <path d="M 208 214 Q 230 211 252 214 T 296 214" class="tc-wave tc-wave-fresh" id="tc-wave-1"/>
+              <ellipse cx="252" cy="216" rx="6" ry="2" fill="none" stroke="var(--ok)" stroke-width="1.4" opacity="0" id="tc-ripple-1"/>
+            </g>
+            <!-- Calm Depth Gauge Ticks Along Right Wall -->
+            <line x1="288" y1="200" x2="296" y2="200" class="hd-fine"/>
+            <line x1="290" y1="232" x2="296" y2="232" class="hd-fine"/>
+            <line x1="288" y1="264" x2="296" y2="264" class="hd-fine"/>
+            <line x1="290" y1="296" x2="296" y2="296" class="hd-fine"/>
+          </g>
+
+          <!-- INTEGRATED INLINE VENTURI SINGLEFLIGHT CHOKE BORE (x=308..348; Flanges Layered in Layer 3) -->
+          <g id="tc-venturi-grp">
+            <!-- Machined Brass Hourglass Venturi Tube (`N -> 1`) -->
+            <polygon points="308,202 328,211 348,202 348,230 328,221 308,230" class="hd-part-hi" id="tc-venturi-body"/>
+            <polygon points="308,207 328,214 348,207 348,225 328,218 308,225" class="hd-cavity"/>
+            <circle cx="328" cy="216" r="2.8" fill="var(--ink)" id="tc-venturi-dot"/>
+            <text x="328" y="193" text-anchor="middle" class="hd-micro" style="font-size:7.5px">1-FLIGHT</text>
+            <text x="328" y="244" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.6px" id="tc-sf-lbl">N &#8594; 1</text>
+          </g>
+
+          <!-- SINGLEFLIGHT MANIFOLD: 5 queued caller droplets wait on the one in-flight upstream call -->
+          <g id="tc-manifold" opacity="0">
+            <rect x="304" y="256" width="48" height="32" rx="2.5" class="hd-cavity"/>
+            <g id="tc-drops">
+              <path class="tc-drop" d="M 0 -4.6 Q 3.5 -0.4 3.5 1.4 A 3.5 3.5 0 0 1 -3.5 1.4 Q -3.5 -0.4 0 -4.6 Z" transform="translate(312 268)"/>
+              <path class="tc-drop" d="M 0 -4.6 Q 3.5 -0.4 3.5 1.4 A 3.5 3.5 0 0 1 -3.5 1.4 Q -3.5 -0.4 0 -4.6 Z" transform="translate(320 268)"/>
+              <path class="tc-drop" d="M 0 -4.6 Q 3.5 -0.4 3.5 1.4 A 3.5 3.5 0 0 1 -3.5 1.4 Q -3.5 -0.4 0 -4.6 Z" transform="translate(328 268)"/>
+              <path class="tc-drop" d="M 0 -4.6 Q 3.5 -0.4 3.5 1.4 A 3.5 3.5 0 0 1 -3.5 1.4 Q -3.5 -0.4 0 -4.6 Z" transform="translate(336 268)"/>
+              <path class="tc-drop" d="M 0 -4.6 Q 3.5 -0.4 3.5 1.4 A 3.5 3.5 0 0 1 -3.5 1.4 Q -3.5 -0.4 0 -4.6 Z" transform="translate(344 268)"/>
+            </g>
+            <text x="328" y="283" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.4px" id="tc-drops-lbl">0 WAITING</text>
+          </g>
+
+          <!-- STAGE 2: MÃE D'ÁGUA SUBTERRANEAN CISTERN (`durableTier` — DO STORAGE) BACKGROUND -->
+          <g id="tc-tier-2">
+            <!-- Classical Stone Cornice Cap + Azulejo Medallion + Hex Bolts -->
+            <rect x="352" y="112" width="136" height="16" rx="1.5" class="hd-part-hi"/>
+            <use href="#hex-bolt-sm" x="360" y="120"/>
+            <use href="#hex-bolt-sm" x="480" y="120"/>
+            <use href="#tc-azulejo" x="420" y="120"/>
+            <!-- Flat Architrave Plaque COMPLETELY ABOVE the Vault Arch (Zero Text Collision) -->
+            <rect x="352" y="128" width="136" height="32" class="hd-cavity"/>
+            <text x="420" y="142" text-anchor="middle" class="hd-micro" style="font-size:9.2px">L2 &#8226; durableTier</text>
+            <text x="420" y="154" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.6px">M&#195;E D'&#193;GUA &#8226; DO STORAGE</text>
+            <!-- Cutaway Interior Subterranean Vault Background -->
+            <rect x="368" y="160" width="104" height="152" fill="var(--paper)" stroke="none"/>
+            <!-- Semicircular Groin Vault Arch Safely Below the Header (y=162..194) -->
+            <path d="M 368 196 A 52 32 0 0 1 472 196" class="hd-line"/>
+            <path d="M 374 196 A 46 26 0 0 1 466 196" class="hd-fine"/>
+            <!-- Deep Subterranean Water Pool -->
+            <g clip-path="url(#tc-clip-w2)">
+              <path d="M 364 214 Q 391 211 419 214 T 474 214 L 474 314 L 364 314 Z" class="tc-water tc-water-fresh" id="tc-water-2"/>
+              <path d="M 364 214 Q 391 211 419 214 T 474 214" class="tc-wave tc-wave-fresh" id="tc-wave-2"/>
+              <ellipse cx="420" cy="216" rx="6" ry="2" fill="none" stroke="var(--ok)" stroke-width="1.4" opacity="0" id="tc-ripple-2"/>
+            </g>
+            <!-- Twin Submerged Classical Doric Stone Piers of Mãe d'Água -->
+            <rect x="379" y="196" width="10" height="112" class="hd-part"/>
+            <rect x="376" y="192" width="16" height="5"   class="hd-part-hi"/>
+            <rect x="376" y="307" width="16" height="5"   class="hd-part-hi"/>
+            <rect x="451" y="196" width="10" height="112" class="hd-part"/>
+            <rect x="448" y="192" width="16" height="5"   class="hd-part-hi"/>
+            <rect x="448" y="307" width="16" height="5"   class="hd-part-hi"/>
+          </g>
+
+          <!-- STEPPED FLANGED HYDRAULIC RISER L2 (y=214) -> ELEVATED L3 GALLERY (y=170) -->
+          <g id="tc-pipe-l2-l3">
+            <!-- Double-walled stepped hydraulic riser -->
+            <path d="M 488 216 L 496 216 L 496 168 L 504 168" fill="none" stroke="var(--ink)" stroke-width="10" stroke-linejoin="round"/>
+            <path d="M 488 216 L 496 216 L 496 168 L 504 168" fill="none" stroke="var(--paper)" stroke-width="6.8" stroke-linejoin="round"/>
+          </g>
+
+          <!-- OVERHEAD `fallback: 'rpc'` BYPASS CONDUIT TRACK (y=86; Clickable Sluice Valve Layered in Layer 3) -->
+          <g id="tc-bypass-grp">
+            <path d="M 496 164 L 496 88 L 736 88 L 736 120" class="pn-ret-pipe" id="tc-bypass-wire" opacity="0.28" marker-end="url(#arr-hd)"/>
+            <circle cx="496" cy="168" r="3" class="hd-part-deep"/>
+          </g>
+
+          <!-- STAGE 3: AQUEDUTO DAS ÁGUAS LIVRES (`workerCacheTier` — PoP EDGE) BACKGROUND -->
+          <g id="tc-tier-3">
+            <!-- Iconic Lisbon Claraboia Stone Ventilation Turrets on Parapet (Unobstructed!) -->
+            <g class="hd-part">
+              <rect x="520" y="114" width="14" height="14"/>
+              <polygon points="518,114 527,105 536,114" class="hd-part-hi"/>
+              <rect x="650" y="114" width="14" height="14"/>
+              <polygon points="648,114 657,105 666,114" class="hd-part-hi"/>
+            </g>
+
+            <!-- Continuous Stone Cornice & Clean Title Band (`L3 • workerCacheTier`) -->
+            <rect x="504" y="128" width="176" height="16" class="hd-part-hi"/>
+            <use href="#tc-azulejo" x="516" y="136"/>
+            <use href="#tc-azulejo" x="668" y="136"/>
+            <text x="592" y="139.5" text-anchor="middle" class="hd-micro" style="font-size:9px">L3 &#8226; workerCacheTier</text>
+
+            <!-- Elevated PoP Water Gallery Channel (`serveCached`) -->
+            <rect x="504" y="144" width="176" height="48" fill="var(--paper)" stroke="none"/>
+            <rect x="504" y="144" width="176" height="48" class="hd-hatch"/>
+            <rect x="512" y="152" width="160" height="32" fill="var(--paper)" stroke="none"/>
+            <g clip-path="url(#tc-clip-w3)">
+              <path d="M 512 162 Q 552 159 592 162 T 672 162 L 672 188 L 512 188 Z" class="tc-water tc-water-fresh" id="tc-water-3"/>
+              <path d="M 512 162 Q 552 159 592 162 T 672 162" class="tc-wave tc-wave-l3 tc-wave-fresh" id="tc-wave-3"/>
+            </g>
+
+            <!-- 3 SOARING LISBON POINTED GOTHIC LANCET ARCHES (Unobstructed Open Dot-Grid Cutouts!) -->
+            <path fill-rule="evenodd" class="hd-part"
+                  d="M 504 192 L 680 192 L 680 320 L 504 320 Z M 524 320 L 524 244 Q 524 215 544 200 Q 564 215 564 244 L 564 320 Z M 572 320 L 572 244 Q 572 215 592 200 Q 612 215 612 244 L 612 320 Z M 620 320 L 620 244 Q 620 215 640 200 Q 660 215 660 244 L 660 320 Z"/>
+            <!-- Subtle Portuguese Limestone Ashlar Masonry Course Ticks on Piers -->
+            <g class="hd-fine" opacity="0.32">
+              <line x1="504" y1="256" x2="524" y2="256"/><line x1="504" y1="288" x2="524" y2="288"/>
+              <line x1="564" y1="256" x2="572" y2="256"/><line x1="564" y1="288" x2="572" y2="288"/>
+              <line x1="612" y1="256" x2="620" y2="256"/><line x1="612" y1="288" x2="620" y2="288"/>
+              <line x1="660" y1="256" x2="680" y2="256"/><line x1="660" y1="288" x2="680" y2="288"/>
+            </g>
+            <!-- Architectural Stone Voussoir Inner Arch Trim Lines -->
+            <path d="M 521 312 L 521 243 Q 521 212 544 196 Q 567 212 567 243 L 567 312" class="hd-fine"/>
+            <path d="M 569 312 L 569 243 Q 569 212 592 196 Q 615 212 615 243 L 615 312" class="hd-fine"/>
+            <path d="M 617 312 L 617 243 Q 617 212 640 196 Q 663 212 663 243 L 663 312" class="hd-fine"/>
+            <!-- Ground Masonry Plinth Band -->
+            <rect x="504" y="312" width="176" height="8" rx="1" class="hd-part-hi"/>
+            <text x="592" y="336" text-anchor="middle" class="hd-lbl-sub" style="font-size:8px">&#193;GUAS LIVRES &#8226; SHARED PoP (serveCached)</text>
+          </g>
+
+          <!-- STEPPED FLANGED PENSTOCK L3 GALLERY (y=170) -> CANEÇAS PUMP (y=244) -->
+          <g id="tc-pipe-l3-orig">
+            <path d="M 680 168 L 688 168 L 688 240 L 696 240" fill="none" stroke="var(--ink)" stroke-width="10" stroke-linejoin="round"/>
+            <path d="M 680 168 L 688 168 L 688 240 L 696 240" fill="none" stroke="var(--paper)" stroke-width="6.8" stroke-linejoin="round"/>
+          </g>
+
+          <!-- BOTTOM DOUBLE-WALLED WRITE-BACK MAIN (y=380; Plaque & Check-Valves Layered in Layer 3) -->
+          <g id="tc-siphon-grp">
+            <path d="M 736 320 L 736 368 Q 736 376 728 376 L 260 376 Q 252 376 252 368 L 252 320" fill="none" stroke="var(--ink)" stroke-width="9.6" stroke-linejoin="round"/>
+            <path d="M 736 320 L 736 368 Q 736 376 728 376 L 260 376 Q 252 376 252 368 L 252 320" fill="none" stroke="var(--tint-1)" stroke-width="6.6" stroke-linejoin="round"/>
+            <path d="M 736 320 L 736 368 Q 736 376 728 376 L 260 376 Q 252 376 252 368 L 252 320" class="pn-tube-axis" id="tc-siphon-path"/>
+            <!-- Check-Valve Riser 2 Pipe (Into Mãe d'Água L2 Floor, x=419) -->
+            <line x1="420" y1="372" x2="420" y2="320" class="hd-heavy"/>
+            <!-- Check-Valve Riser 3 Pipe (Straight Up Solid Pier 3 at x=615 Into PoP Gallery — ZERO Arch Crossing!) -->
+            <line x1="616" y1="372" x2="616" y2="192" class="hd-fine" stroke-dasharray="3 2.5"/>
+          </g>
+
+          <!-- ================= LAYER 2: EXACT HYDRAULIC FLOW CENTERLINES ================= -->
+          <g id="tc-flow-paths" fill="none" stroke="none" pointer-events="none">
+            <path id="tc-flow-spout-in"      d="M 158 208 L 252 208"/>
+            <path id="tc-flow-spout-out"     d="M 252 224 L 182 224 L 160 246"/>
+            <path id="tc-flow-fresh-ret"     d="M 252 208 Q 264 216 252 224 L 182 224 L 160 246"/>
+            <path id="tc-flow-l1-reply"      d="M 252 232 Q 252 224 244 224 L 182 224 L 160 246"/>
+            <path id="tc-flow-evict-in"      d="M 158 208 L 252 208 C 270 208 276 216 294 216 L 420 216"/>
+            <path id="tc-flow-evict-out"     d="M 420 216 L 294 216 C 276 216 270 224 252 224 L 182 224 L 160 246"/>
+            <path id="tc-flow-normal"        d="M 328 216 L 496 216 L 496 168 L 688 168 L 688 240 L 736 240"/>
+            <path id="tc-flow-bypass"        d="M 328 216 L 496 216 L 496 88 L 736 88 L 736 148"/>
+            <path id="tc-flow-l1-normal"     d="M 252 208 C 270 208 276 216 294 216 L 496 216 L 496 168 L 688 168 L 688 240 L 736 240"/>
+            <path id="tc-flow-l1-bypass"     d="M 252 208 C 270 208 276 216 294 216 L 496 216 L 496 88 L 736 88 L 736 148"/>
+            <path id="tc-flow-siphon"        d="M 736 314 L 736 368 Q 736 376 728 376 L 260 376 Q 252 376 252 368 L 252 296"/>
+          </g>
+
+          <!-- ================= LAYER 3: FOREGROUND OCCLUDERS (STONE WALLS, FLANGES, OPAQUE PLAQUES & VALVES) ================= -->
+          <g id="tc-fg-occluders" pointer-events="none">
+            <!-- Left Intake Flange Collar -->
+            <rect x="192" y="198" width="8" height="36" rx="1.5" class="hd-part-deep"/>
+
+            <!-- Stage 1 (Chafariz L1) Opaque Stone Basin Walls, Floor, Cavity Frame & State Plaque -->
+            <rect x="200" y="176" width="8"   height="136" fill="var(--paper)" stroke="none"/>
+            <rect x="200" y="176" width="8"   height="136" class="hd-hatch"/>
+            <rect x="296" y="176" width="8"   height="136" fill="var(--paper)" stroke="none"/>
+            <rect x="296" y="176" width="8"   height="136" class="hd-hatch"/>
+            <rect x="200" y="312" width="104" height="8"  fill="var(--paper)" stroke="none"/>
+            <rect x="200" y="312" width="104" height="8"  class="hd-hatch"/>
+            <rect x="208" y="176" width="88"  height="136" fill="none" stroke="var(--ink)" stroke-width="1.05" stroke-linejoin="round" id="tc-box-1"/>
+            <rect x="216" y="232" width="72"  height="32" rx="3" fill="var(--paper)" stroke="var(--ok)" stroke-width="1" id="tc-pill-1"/>
+            <text x="252" y="246.5" text-anchor="middle" class="hd-micro" style="font-size:8.6px; fill:var(--ok)" id="tc-st-1">FRESH HIT</text>
+            <text x="252" y="258.5" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.6px" id="tc-sub-1">1 / 10K LRU</text>
+
+            <!-- Venturi Singleflight Bolted Flanges -->
+            <rect x="302" y="200" width="6" height="32" rx="1" class="hd-part-deep"/>
+            <rect x="348" y="200" width="6" height="32" rx="1" class="hd-part-deep"/>
+
+            <!-- Stage 2 (Mãe d'Água L2) Opaque Stone Masonry Walls, Floor, Cavity Frame & State Plaque -->
+            <rect x="352" y="160" width="16"  height="152" fill="var(--paper)" stroke="none"/>
+            <rect x="352" y="160" width="16"  height="152" class="hd-hatch"/>
+            <rect x="472" y="160" width="16"  height="152" fill="var(--paper)" stroke="none"/>
+            <rect x="472" y="160" width="16"  height="152" class="hd-hatch"/>
+            <rect x="352" y="312" width="136" height="8"  fill="var(--paper)" stroke="none"/>
+            <rect x="352" y="312" width="136" height="8"  class="hd-hatch"/>
+            <rect x="368" y="160" width="104" height="152" fill="none" stroke="var(--ink)" stroke-width="1.05" stroke-linejoin="round" id="tc-box-2"/>
+            <rect x="396" y="232" width="48"  height="32" rx="2.5" fill="var(--paper)" stroke="var(--ok)" stroke-width="1" id="tc-pill-2"/>
+            <text x="420" y="246.5" text-anchor="middle" class="hd-micro" style="font-size:8px; fill:var(--ok)" id="tc-st-2">FULL</text>
+            <text x="420" y="258.5"   text-anchor="middle" class="hd-lbl-sub" style="font-size:6.8px" id="tc-sub-2">SURVIVES</text>
+
+            <!-- Stepped Riser Bolted Pipe Flanges -->
+            <rect x="488" y="205" width="5" height="22" rx="1" class="hd-part-deep"/>
+            <rect x="499" y="157" width="5" height="22" rx="1" class="hd-part-deep"/>
+
+            <!-- Stage 3 (Águas Livres L3) Gallery Masonry End-Walls, Cavity Frame & Opaque Plaque -->
+            <rect x="504" y="152" width="8" height="32" fill="var(--paper)" stroke="none"/>
+            <rect x="504" y="152" width="8" height="32" fill="url(#cobalt-hatch-fine)" stroke="none"/>
+            <line x1="504" y1="152" x2="504" y2="184" stroke="var(--ink)" stroke-width="0.95"/>
+            <rect x="672" y="152" width="8" height="32" fill="var(--paper)" stroke="none"/>
+            <rect x="672" y="152" width="8" height="32" fill="url(#cobalt-hatch-fine)" stroke="none"/>
+            <line x1="680" y1="152" x2="680" y2="184" stroke="var(--ink)" stroke-width="0.95"/>
+            <rect x="512" y="152" width="160" height="32" fill="none" stroke="var(--ink)" stroke-width="1.05" stroke-linejoin="round" id="tc-box-3"/>
+            <rect x="548" y="158" width="88"  height="20" rx="2.5" fill="var(--paper)" stroke="var(--ok)" stroke-width="1" id="tc-pill-3"/>
+            <text x="592" y="171" text-anchor="middle" class="hd-micro" style="font-size:8px; fill:var(--ok)" id="tc-st-3">cfCache: HIT</text>
+
+            <!-- Stepped Penstock Bolted Pipe Flanges -->
+            <rect x="680" y="157" width="5" height="22" rx="1" class="hd-part-deep"/>
+            <rect x="691" y="229" width="5" height="22" rx="1" class="hd-part-deep"/>
+
+            <!-- Bottom Write-Back Main Check-Valve Diamonds & Single Clean Pipe Plaque -->
+            <polygon points="252,339 258,348 252,357 246,348" class="hd-part-deep tc-cv" id="tc-cv-1"/>
+            <polygon points="420,339 426,348 420,357 414,348" class="hd-part-deep tc-cv" id="tc-cv-2"/>
+            <polygon points="616,339 622,348 616,357 610,348" class="hd-part-deep tc-cv" id="tc-cv-3"/>
+            <rect x="432" y="364" width="176" height="24" rx="3" class="hd-cavity" id="tc-siphon-bg"/>
+            <text x="520" y="379" text-anchor="middle" class="hd-micro" style="font-size:7.8px" id="tc-siphon-lbl">WRITE-BACK MAIN &#8226; L3&#8594;L2&#8594;L1</text>
+          </g>
+
+          <!-- CLICKABLE BRASS SLUICE GATE VALVE & TACTILE .bp-click-pill -->
+          <g id="tc-sluice-btn" class="pn-clickable" role="button" tabindex="0" aria-label="Simulate the Workers Cache request failing (fallback: rpc)">
+            <title>Click to make the Workers Cache request fail or time out, so fallback: 'rpc' calls the target directly</title>
+            <rect x="584" y="83" width="16" height="10" rx="1.5" class="hd-part-deep"/>
+            <line x1="592" y1="83" x2="592" y2="75" class="hd-heavy"/>
+            <ellipse cx="592" cy="75" rx="15" ry="3.8" class="hd-part-hi" id="tc-sluice-wheel"/>
+            <line x1="577" y1="75" x2="607" y2="75" class="hd-line"/>
+            <circle cx="592" cy="75" r="2.2" class="hd-cavity"/>
+            <g id="tc-sluice-pill-grp" class="bp-click-pill">
+              <rect x="608" y="80" width="112" height="16" rx="3" class="bp-pill-box" id="tc-sluice-bg"/>
+              <text x="664" y="88.2" class="bp-pill-txt" id="tc-sluice-lbl">PoP CACHE: OK &#9662;</text>
+            </g>
+          </g>
+
+          <!-- STAGE 4: CANEÇAS SPRING WELLHEAD (`ORIGIN DO`, CLICKABLE WITH .bp-click-pill) -->
+          <g id="tc-origin-btn" class="pn-clickable" role="button" tabindex="0" aria-label="Toggle Origin DO Live or 503 Error">
+            <title>Click to toggle Origin DO (LIVE / 503 Error)</title>
+            <path d="M 696 144 Q 696 124 736 124 Q 776 124 776 144 L 776 320 L 696 320 Z" class="hd-part pn-bell-shell" id="tc-orig-frame"/>
+            <use href="#tc-azulejo" x="736" y="136"/>
+            <rect x="700" y="152" width="72" height="160" rx="3" class="hd-cavity" id="tc-orig-box"/>
+            <text x="736" y="165" text-anchor="middle" class="hd-micro" style="font-size:8.8px">ORIGIN DO</text>
+            <!-- Tactile Clickable LIVE / 503 Valve Pill -->
+            <g id="tc-orig-pill-grp" class="bp-click-pill is-ok">
+              <rect x="708" y="172" width="56" height="16" rx="3" class="bp-pill-box" id="tc-orig-pill"/>
+              <text x="736" y="180.2" class="bp-pill-txt" id="tc-orig-lbl">&#9679; LIVE &#9662;</text>
+            </g>
+            <!-- Cutaway Centrifugal Brass Pump Impeller (cx=738, cy=244, r=28) -->
+            <circle cx="736" cy="240" r="28" class="hd-part"/>
+            <circle cx="736" cy="240" r="23" class="tc-imp-cavity" id="tc-imp-cavity"/>
+            <g id="tc-impeller" class="tc-imp-blades" transform="rotate(0 736 240)">
+              <circle cx="736" cy="240" r="18.5" class="tc-imp-swirl" id="tc-imp-swirl"/>
+              <path d="M 736 240 Q 742 228 736 218"/>
+              <path d="M 736 240 Q 749 238 755 229"/>
+              <path d="M 736 240 Q 749 251 755 251"/>
+              <path d="M 736 240 Q 730 252 736 262"/>
+              <path d="M 736 240 Q 723 242 717 251"/>
+              <path d="M 736 240 Q 723 229 717 229"/>
+            </g>
+            <use href="#hex-bolt-sm" x="736" y="240"/>
+            <text x="736" y="284" text-anchor="middle" class="hd-num" style="font-size:7.4px" id="tc-hops-lbl">FG HOPS: 0</text>
+            <text x="736" y="296" text-anchor="middle" class="hd-num" style="font-size:7.4px" id="tc-rpc-lbl">ORIGIN RPC: 0</text>
+            <text x="736" y="307" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.2px">CANE&#199;AS SPRING</text>
+            <use href="#hex-bolt-sm" x="704" y="316"/>
+            <use href="#hex-bolt-sm" x="768" y="316"/>
+          </g>
+
+          <!-- ================= TRIMMED, NON-REDUNDANT OUTER MARGIN CALLOUTS (2 LEFT, 2 RIGHT) ================= -->
+          <!-- Left Margin -->
+          <text x="16" y="49"  class="hd-lbl">CACHEPLAN AGE</text>
+          <text x="16" y="63"  class="hd-lbl-sub">CLICK OR SCRUB</text>
+          <line x1="152" y1="52" x2="192" y2="52" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="16" y="206" class="hd-lbl">DATA IN / OUT</text>
+          <text x="16" y="220" class="hd-lbl-sub">STUB.WITH(TIERS)</text>
+          <g id="tc-send-req" class="bp-click-pill" role="button" tabindex="0" aria-label="Send one request through the current cache state">
+            <title>Send 1 request using the current age, PoP-cache and Origin settings</title>
+            <rect x="136" y="176" width="56" height="16" rx="3" class="bp-pill-box"/>
+            <text x="164" y="184.2" class="bp-pill-txt">SEND REQ &#9656;</text>
+          </g>
+
+          <!-- Right Margin -->
+          <text x="800" y="86"  class="hd-lbl">SLUICE FALLBACK</text>
+          <text x="800" y="100"  class="hd-lbl-sub">ON PoP FAIL: 'RPC'</text>
+          <line x1="792" y1="88" x2="740" y2="88" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="800" y="238" class="hd-lbl">CANE&#199;AS PUMP</text>
+          <text x="800" y="252" class="hd-lbl-sub">MISS + SWR REFRESH</text>
+          <line x1="792" y1="240" x2="780" y2="240" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <!-- ================= LAYER 4: LABELED KINETIC CAPSULES & IMPACT BADGES (ALWAYS CRISP ON TOP) ================= -->
+          <g id="tc-capsules-layer" pointer-events="none"></g>
+        </svg>
+
+        <div class="plate-controls">
+          <div class="ctrl-group">
+            <button class="btn" id="tc-btn-fresh">Fresh Hit (memoryTier)</button>
+            <button class="btn" id="tc-btn-stampede">5x Stampede (Singleflight)</button>
+            <button class="btn" id="tc-btn-swr">Age &rarr; SWR Refresh</button>
+            <button class="btn warn" id="tc-btn-evict">Evict Isolate (Durable Hit)</button>
+            <button class="btn warn" id="tc-btn-503">Origin 503 &rarr; Stale-If-Error</button>
+          </div>
+          <span class="live-note" id="tc-meta">CHAIN: <code>stub.with(memory).with(durable).with(location)</code> &bull; <strong>SINGLEFLIGHT + SWR + STALE-IF-ERROR</strong></span>
+        </div>
+      </div>
+    </section>
+
+  <script>
+// ==================== 10. TIERED CACHE SIM (LISBON ÁGUAS LIVRES v3 — KINETIC CAPSULES & LINKAGES) ====================
+    window.initPlate = function initTieredCacheAqueduct() {
+      const bp = window.__bp;
+      const svgEl = document.getElementById('tc-big-svg');
+      const capsulesLayer = document.getElementById('tc-capsules-layer');
+
+      let tcSeq = 0;
+      let ageSec = 18;                // 0..30 = FRESH, 30..120 = SWR, 120..300 = STALE-IF-ERR
+      let lvl = [0.76, 0.80, 0.78];   // Current visual water levels [L1, L2, L3]
+      let targetLvl = [0.76, 0.80, 0.78];
+      let originDown = false;
+      let rpcFallback = false;
+      let originHops = 0;             // ORIGIN RPC: per-operation upstream calls (incl. background SWR / probe)
+      let fgHops = 0;                 // FG HOPS: upstream hops the caller actually waited on
+      let impDeg = 0;
+      let impBoost = 0;               // 0..1.8 spin boost during origin fetches
+      let impShake = 0;               // Brief shudder when a probe hits halted 503 Origin
+      let waveT = 0;
+      const waveAmpBoost = [0, 0, 0];
+      const rippleT = [1, 1];
+      let pendingTimers = [];
+
+      const ageNeedle    = document.getElementById('tc-age-needle');
+      const needleHead   = document.getElementById('tc-needle-head');
+      const agePillGrp   = document.getElementById('tc-age-pill-grp');
+      const ageLbl       = document.getElementById('tc-age-lbl');
+      const ageBar       = document.getElementById('tc-age-bar');
+      const zFresh       = document.getElementById('tc-z-fresh');
+      const zSwr         = document.getElementById('tc-z-swr');
+      const zErr         = document.getElementById('tc-z-err');
+
+      const box1         = document.getElementById('tc-box-1');
+      const box2         = document.getElementById('tc-box-2');
+      const box3         = document.getElementById('tc-box-3');
+      const water1       = document.getElementById('tc-water-1');
+      const wave1        = document.getElementById('tc-wave-1');
+      const ripple1      = document.getElementById('tc-ripple-1');
+      const water2       = document.getElementById('tc-water-2');
+      const wave2        = document.getElementById('tc-wave-2');
+      const ripple2      = document.getElementById('tc-ripple-2');
+      const water3       = document.getElementById('tc-water-3');
+      const wave3        = document.getElementById('tc-wave-3');
+
+      const pill1        = document.getElementById('tc-pill-1');
+      const st1          = document.getElementById('tc-st-1');
+      const sub1         = document.getElementById('tc-sub-1');
+      const pill2        = document.getElementById('tc-pill-2');
+      const st2          = document.getElementById('tc-st-2');
+      const sub2         = document.getElementById('tc-sub-2');
+      const pill3        = document.getElementById('tc-pill-3');
+      const st3          = document.getElementById('tc-st-3');
+
+      const sfLbl        = document.getElementById('tc-sf-lbl');
+      const ventBody     = document.getElementById('tc-venturi-body');
+      const ventDot      = document.getElementById('tc-venturi-dot');
+      const bypassWire   = document.getElementById('tc-bypass-wire');
+      const sluicePillG  = document.getElementById('tc-sluice-pill-grp');
+      const sluiceLbl    = document.getElementById('tc-sluice-lbl');
+      const origFrame    = document.getElementById('tc-orig-frame');
+      const origPillG    = document.getElementById('tc-orig-pill-grp');
+      const origLbl      = document.getElementById('tc-orig-lbl');
+      const hopsLbl      = document.getElementById('tc-hops-lbl');
+      const rpcLbl       = document.getElementById('tc-rpc-lbl');
+      const fgOccluders  = document.getElementById('tc-fg-occluders');
+      const manifold     = document.getElementById('tc-manifold');
+      const drops        = Array.from(document.querySelectorAll('#tc-drops .tc-drop'));
+      const dropsLbl     = document.getElementById('tc-drops-lbl');
+      const sendReqBtn   = document.getElementById('tc-send-req');
+      const impeller     = document.getElementById('tc-impeller');
+      const impCavity    = document.getElementById('tc-imp-cavity');
+      const impSwirl     = document.getElementById('tc-imp-swirl');
+      const siphonBg     = document.getElementById('tc-siphon-bg');
+      const siphonLbl    = document.getElementById('tc-siphon-lbl');
+      const cv1          = document.getElementById('tc-cv-1');
+      const cv2          = document.getElementById('tc-cv-2');
+      const cv3          = document.getElementById('tc-cv-3');
+
+      const flowSpoutIn  = document.getElementById('tc-flow-spout-in');
+      const flowFreshRet = document.getElementById('tc-flow-fresh-ret');
+      const flowL1Reply  = document.getElementById('tc-flow-l1-reply');
+      const flowEvictIn  = document.getElementById('tc-flow-evict-in');
+      const flowEvictOut = document.getElementById('tc-flow-evict-out');
+      const flowNormal   = document.getElementById('tc-flow-normal');
+      const flowBypass   = document.getElementById('tc-flow-bypass');
+      const flowL1Normal = document.getElementById('tc-flow-l1-normal');
+      const flowL1Bypass = document.getElementById('tc-flow-l1-bypass');
+      const flowSiphon   = document.getElementById('tc-flow-siphon');
+
+      const tcStatus     = document.getElementById('tc-status');
+      const ph1          = document.getElementById('tc-ph-1');
+      const ph2          = document.getElementById('tc-ph-2');
+      const ph3          = document.getElementById('tc-ph-3');
+
+      function setPhase(p, mode = 'ink') {
+        const cls = mode === 'ok' ? ' active-ok' : mode === 'warn' ? ' active-warn' : ' active';
+        ph1.className = 'phase-pill' + (p === 1 ? cls : '');
+        ph2.className = 'phase-pill' + (p === 2 ? cls : '');
+        ph3.className = 'phase-pill' + (p === 3 ? cls : '');
+      }
+
+      // Upstream travellers ride INSIDE the aqueduct: drawn beneath the stone occluders & Origin housing,
+      // so they slip behind plaques (cfCache, write-back main) instead of stamping over their labels.
+      function glideUpstream(path, opts) {
+        return bp.glideCapsule(svgEl, path, Object.assign({}, opts, { parent: svgEl, insertBefore: fgOccluders }));
+      }
+      // Origin result badges sit in the clear gap between the LIVE pill and the impeller housing
+      function originBadge(label, tone, ms) {
+        bp.flashBadge(svgEl, 736, 200, label, tone, ms, { parent: capsulesLayer });
+      }
+      function setDrops(waiting, done) {
+        manifold.setAttribute('opacity', waiting > 0 || done ? '1' : '0');
+        drops.forEach((d, i) => {
+          d.setAttribute('class', 'tc-drop' + (i < waiting ? (done ? ' is-done' : ' is-wait') : ''));
+        });
+        dropsLbl.textContent = done ? `${waiting} ANSWERED` : `${waiting} WAITING`;
+        dropsLbl.style.fill = done ? 'var(--ok)' : waiting ? 'var(--warn)' : '';
+      }
+
+      function highlightTier(tierIdx, color = 'var(--ok)') {
+        [box1, box2, box3].forEach((b, idx) => {
+          if (idx === tierIdx) {
+            b.style.stroke = color;
+            b.style.strokeWidth = '2';
+          } else {
+            b.style.stroke = '';
+            b.style.strokeWidth = '';
+          }
+        });
+      }
+
+      function scheduleStep(ms, seqCheck, fn) {
+        const tid = setTimeout(() => {
+          if (seqCheck !== tcSeq) return;
+          fn();
+        }, ms);
+        pendingTimers.push(tid);
+        return tid;
+      }
+
+      function triggerRipple(tierIdx, color = 'var(--ok)') {
+        waveAmpBoost[tierIdx] = 1.0;
+        if (tierIdx === 0) {
+          rippleT[0] = 0;
+          ripple1.setAttribute('stroke', color);
+        } else if (tierIdx === 1) {
+          rippleT[1] = 0;
+          ripple2.setAttribute('stroke', color);
+        }
+      }
+
+      function ageToX(sec) {
+        if (sec <= 30) return (sec / 30) * 182;
+        if (sec <= 120) return 184 + ((sec - 30) / 90) * 184;
+        return 368 + (Math.min(300, sec) - 120) / 180 * 176;
+      }
+
+      function xToAge(svgX) {
+        const dx = Math.max(0, Math.min(544, svgX - 216));
+        if (dx <= 184) return (dx / 184) * 30;
+        if (dx <= 368) return 30 + ((dx - 184) / 184) * 90;
+        return 120 + ((dx - 368) / 176) * 180;
+      }
+
+      function setWaterTone(zone) {
+        const wCls = zone === 'FRESH' ? 'tc-water tc-water-fresh'
+                   : zone === 'SWR'   ? 'tc-water tc-water-swr'
+                                      : 'tc-water tc-water-stale';
+        const vCls = zone === 'FRESH' ? 'tc-wave tc-wave-fresh'
+                   : zone === 'SWR'   ? 'tc-wave tc-wave-swr'
+                                      : 'tc-wave tc-wave-stale';
+        water1.setAttribute('class', wCls);
+        water2.setAttribute('class', wCls);
+        water3.setAttribute('class', wCls);
+        wave1.setAttribute('class', vCls);
+        wave2.setAttribute('class', vCls);
+        wave3.setAttribute('class', vCls + ' tc-wave-l3');
+      }
+
+      function renderAll() {
+        const allCold = targetLvl[0] < 0.05 && targetLvl[1] < 0.05 && targetLvl[2] < 0.05;
+        const zone = ageSec < 30 ? 'FRESH' : ageSec < 120 ? 'SWR' : ageSec < 300 ? 'STALE-IF-ERR' : 'EXPIRED';
+        const zColor = zone === 'FRESH' ? 'var(--ok)' : zone === 'SWR' ? 'var(--ink)' : 'var(--warn)';
+
+        // Floating Above-Bar Vernier Pointer + Tactile Age Pill
+        const dx = ageToX(ageSec);
+        ageNeedle.style.transform = `translateX(${dx.toFixed(1)}px)`;
+        if (allCold) {
+          ageNeedle.style.opacity = '0';
+          needleHead.setAttribute('fill', 'var(--warn)');
+          agePillGrp.setAttribute('class', 'bp-click-pill is-warn');
+          ageLbl.textContent = 'COLD • EMPTY';
+          zFresh.setAttribute('opacity', '0.32');
+          zSwr.setAttribute('opacity', '0.32');
+          zErr.setAttribute('opacity', '0.32');
+        } else {
+          ageNeedle.style.opacity = '1';
+          needleHead.setAttribute('fill', zColor);
+          agePillGrp.setAttribute(
+            'class',
+            zone === 'FRESH' ? 'bp-click-pill is-ok' : zone === 'SWR' ? 'bp-click-pill' : 'bp-click-pill is-warn'
+          );
+          const shortZone = zone === 'STALE-IF-ERR' ? 'STALE' : zone;
+          ageLbl.textContent = `AGE: ${Math.round(ageSec)}s • ${shortZone} ⇄`;
+          zFresh.setAttribute('opacity', zone === 'FRESH' ? '0.95' : '0.38');
+          zSwr.setAttribute('opacity',   zone === 'SWR'   ? '0.95' : '0.38');
+          zErr.setAttribute('opacity',   zone === 'STALE-IF-ERR' ? '0.95' : '0.38');
+        }
+
+        // Visually Tint Basin Water Across CachePlan Windows
+        setWaterTone(zone);
+
+        // Origin DO LIVE / 503 Tactile Pill & Pump Housing State
+        if (originDown) {
+          origPillG.setAttribute('class', 'bp-click-pill is-warn');
+          origLbl.textContent = '✕ 503 ▾';
+          origFrame.style.stroke = 'var(--warn)';
+          impCavity.setAttribute('class', 'tc-imp-cavity is-down');
+          impeller.setAttribute('class', 'tc-imp-blades is-down');
+          impSwirl.setAttribute('class', 'tc-imp-swirl');
+        } else {
+          origPillG.setAttribute('class', 'bp-click-pill is-ok');
+          origLbl.textContent = '● LIVE ▾';
+          origFrame.style.stroke = '';
+          const spinning = impBoost > 0.12;
+          impCavity.setAttribute('class', spinning ? 'tc-imp-cavity is-active' : 'tc-imp-cavity');
+          impeller.setAttribute('class', spinning ? 'tc-imp-blades is-active' : 'tc-imp-blades');
+          impSwirl.setAttribute('class', spinning ? 'tc-imp-swirl is-active' : 'tc-imp-swirl');
+        }
+
+        // Accurate Per-Operation Origin Hops Readout
+        hopsLbl.textContent = `FG HOPS: ${fgHops}`;
+        hopsLbl.style.fill = fgHops === 0 ? 'var(--ok)' : (originDown ? 'var(--warn)' : 'var(--ink-strong)');
+        rpcLbl.textContent = `ORIGIN RPC: ${originHops}`;
+        rpcLbl.style.fill = originDown && originHops > 0
+          ? 'var(--warn)'
+          : originHops === 0
+            ? 'var(--meta)'
+            : 'var(--ink-strong)';
+
+        // Sluice Gate (`fallback: 'rpc'`) Tactile Pill & Bypass Conduit
+        if (rpcFallback) {
+          bypassWire.style.stroke = 'var(--warn)';
+          bypassWire.style.strokeOpacity = '0.95';
+          bypassWire.style.opacity = '1';
+          bypassWire.setAttribute('marker-end', 'url(#arr-warn)');
+          bypassWire.classList.add('is-on');
+          sluicePillG.setAttribute('class', 'bp-click-pill is-warn');
+          sluiceLbl.textContent = "PoP FAIL → 'RPC' ▾";
+        } else {
+          bypassWire.style.stroke = 'var(--ink)';
+          bypassWire.style.strokeOpacity = '0.45';
+          bypassWire.style.opacity = '0.35';
+          bypassWire.setAttribute('marker-end', 'url(#arr-hd)');
+          bypassWire.classList.remove('is-on');
+          sluicePillG.setAttribute('class', 'bp-click-pill');
+          sluiceLbl.textContent = 'PoP CACHE: OK ▾';
+        }
+
+        // Tier 1 Plaque
+        if (targetLvl[0] < 0.05) {
+          pill1.style.stroke = 'var(--warn)';
+          st1.textContent = allCold ? 'COLD MISS' : 'EVICTED';
+          st1.style.fill = 'var(--warn)';
+          sub1.textContent = '0 / 10K LRU';
+        } else if (zone === 'FRESH') {
+          pill1.style.stroke = 'var(--ok)';
+          st1.textContent = 'FRESH HIT';
+          st1.style.fill = 'var(--ok)';
+          sub1.textContent = '1 / 10K LRU';
+        } else {
+          pill1.style.stroke = zColor;
+          st1.textContent = zone === 'SWR' ? 'SWR SERVE' : 'STALE OK';
+          st1.style.fill = zColor;
+          sub1.textContent = '1 / 10K LRU';
+        }
+
+        // Tier 2 Plaque
+        if (targetLvl[1] < 0.05) {
+          pill2.style.stroke = 'var(--warn)';
+          st2.textContent = 'MISS';
+          st2.style.fill = 'var(--warn)';
+          sub2.textContent = 'EMPTY';
+        } else {
+          pill2.style.stroke = zColor;
+          st2.textContent = zone === 'FRESH' ? 'FULL' : 'STALE';
+          st2.style.fill = zColor;
+          sub2.textContent = 'SURVIVES';
+        }
+
+        // Tier 3 Plaque
+        if (rpcFallback) {
+          pill3.style.stroke = 'var(--warn)';
+          st3.textContent = 'FAILED → RPC';
+          st3.style.fill = 'var(--warn)';
+        } else if (targetLvl[2] < 0.05) {
+          pill3.style.stroke = 'var(--warn)';
+          st3.textContent = 'cfCache: MISS';
+          st3.style.fill = 'var(--warn)';
+        } else {
+          pill3.style.stroke = zColor;
+          st3.textContent = zone === 'FRESH' ? 'cfCache: HIT' : 'cfCache: STALE';
+          st3.style.fill = zColor;
+        }
+      }
+
+      // Smooth continuous rAF water waves, surface ripples & Caneças pump impeller linkage
+      let lastT = performance.now();
+      let prevSpinning = false;
+      function frameLoop(now) {
+        const dt = Math.min(0.05, (now - lastT) / 1000);
+        lastT = now;
+        waveT += dt * 3.4;
+
+        for (let i = 0; i < 3; i++) {
+          lvl[i] += (targetLvl[i] - lvl[i]) * Math.min(1, dt * 6.5);
+          waveAmpBoost[i] = Math.max(0, waveAmpBoost[i] - dt * 2.2);
+        }
+
+        // Water 1 (y: 308 empty .. 192 full) + Ripple Ring
+        const y1 = 308 - lvl[0] * 116;
+        const a1 = lvl[0] > 0.05 ? Math.sin(waveT) * (2.2 + waveAmpBoost[0] * 4.2) : 0;
+        water1.setAttribute('d', `M 208 ${y1.toFixed(1)} Q 230 ${(y1 - a1).toFixed(1)} 252 ${y1.toFixed(1)} T 296 ${y1.toFixed(1)} L 296 314 L 208 314 Z`);
+        wave1.setAttribute('d',  `M 208 ${y1.toFixed(1)} Q 230 ${(y1 - a1).toFixed(1)} 252 ${y1.toFixed(1)} T 296 ${y1.toFixed(1)}`);
+        wave1.setAttribute('opacity', lvl[0] > 0.03 ? '1' : '0');
+        if (rippleT[0] < 1 && lvl[0] > 0.05) {
+          rippleT[0] = Math.min(1, rippleT[0] + dt * 2.2);
+          const p = rippleT[0];
+          ripple1.setAttribute('cy', (y1 + 2.5).toFixed(1));
+          ripple1.setAttribute('rx', (6 + p * 34).toFixed(1));
+          ripple1.setAttribute('ry', (1.8 + p * 5.2).toFixed(1));
+          ripple1.setAttribute('opacity', ((1 - p) * 0.92).toFixed(2));
+        } else {
+          ripple1.setAttribute('opacity', '0');
+        }
+
+        // Water 2 (y: 308 empty .. 198 full) + Ripple Ring
+        const y2 = 308 - lvl[1] * 110;
+        const a2 = lvl[1] > 0.05 ? Math.cos(waveT * 0.9) * (2.0 + waveAmpBoost[1] * 4.0) : 0;
+        water2.setAttribute('d', `M 364 ${y2.toFixed(1)} Q 391 ${(y2 - a2).toFixed(1)} 419 ${y2.toFixed(1)} T 474 ${y2.toFixed(1)} L 474 314 L 364 314 Z`);
+        wave2.setAttribute('d',  `M 364 ${y2.toFixed(1)} Q 391 ${(y2 - a2).toFixed(1)} 419 ${y2.toFixed(1)} T 474 ${y2.toFixed(1)}`);
+        wave2.setAttribute('opacity', lvl[1] > 0.03 ? '1' : '0');
+        if (rippleT[1] < 1 && lvl[1] > 0.05) {
+          rippleT[1] = Math.min(1, rippleT[1] + dt * 2.2);
+          const p = rippleT[1];
+          ripple2.setAttribute('cy', (y2 + 2.5).toFixed(1));
+          ripple2.setAttribute('rx', (8 + p * 40).toFixed(1));
+          ripple2.setAttribute('ry', (1.8 + p * 5.6).toFixed(1));
+          ripple2.setAttribute('opacity', ((1 - p) * 0.92).toFixed(2));
+        } else {
+          ripple2.setAttribute('opacity', '0');
+        }
+
+        // Water 3 (y: 186 empty .. 160 full)
+        const y3 = 184 - lvl[2] * 26;
+        const a3 = lvl[2] > 0.05 ? Math.sin(waveT * 1.15) * (1.3 + waveAmpBoost[2] * 2.2) : 0;
+        water3.setAttribute('d', `M 512 ${y3.toFixed(1)} Q 552 ${(y3 - a3).toFixed(1)} 592 ${y3.toFixed(1)} T 672 ${y3.toFixed(1)} L 672 188 L 512 188 Z`);
+        wave3.setAttribute('d',  `M 512 ${y3.toFixed(1)} Q 552 ${(y3 - a3).toFixed(1)} 592 ${y3.toFixed(1)} T 672 ${y3.toFixed(1)}`);
+        wave3.setAttribute('opacity', lvl[2] > 0.03 ? '1' : '0');
+
+        // Caneças Pump Impeller: gentle standby idle, high-speed spin on Origin fetch, dead halt + shudder on 503
+        if (originDown) {
+          impBoost = 0;
+          impShake = Math.max(0, impShake - dt * 3.6);
+          const jitter = impShake > 0 ? Math.sin(waveT * 16) * 7 * impShake : 0;
+          impeller.setAttribute('transform', `rotate(${(impDeg + jitter).toFixed(1)} 736 240)`);
+        } else {
+          const speed = 22 + impBoost * 460;
+          impBoost = Math.max(0, impBoost - dt * 1.05);
+          impDeg = (impDeg + speed * dt) % 360;
+          impeller.setAttribute('transform', `rotate(${impDeg.toFixed(1)} 736 240)`);
+        }
+
+        const nowSpinning = !originDown && impBoost > 0.12;
+        if (nowSpinning !== prevSpinning) {
+          prevSpinning = nowSpinning;
+          if (!originDown) {
+            impCavity.setAttribute('class', nowSpinning ? 'tc-imp-cavity is-active' : 'tc-imp-cavity');
+            impeller.setAttribute('class', nowSpinning ? 'tc-imp-blades is-active' : 'tc-imp-blades');
+            impSwirl.setAttribute('class', nowSpinning ? 'tc-imp-swirl is-active' : 'tc-imp-swirl');
+          }
+        }
+
+        requestAnimationFrame(frameLoop);
+      }
+      requestAnimationFrame(frameLoop);
+
+      // Synchronously clear all kinetic capsules, timers & transient linkage highlights
+      function resetAnimVisuals() {
+        while (pendingTimers.length) clearTimeout(pendingTimers.pop());
+        if (bp) bp.clearCapsules(svgEl);
+        sfLbl.textContent = 'N → 1';
+        sfLbl.classList.remove('tc-sf-hot');
+        setDrops(0, false);
+        fgHops = 0;
+        ventBody.style.fill = '';
+        ventBody.style.stroke = '';
+        ventDot.setAttribute('r', '2.8');
+        ventDot.setAttribute('fill', 'var(--ink)');
+        siphonBg.style.stroke = '';
+        siphonLbl.style.fill = '';
+        cv1.setAttribute('class', 'hd-part-deep tc-cv');
+        cv2.setAttribute('class', 'hd-part-deep tc-cv');
+        cv3.setAttribute('class', 'hd-part-deep tc-cv');
+      }
+
+      // Bottom Write-Back Main (`REFILL` racing L3 -> L2 -> L1 with sequential basin fill & check-valve pulses)
+      function launchSiphonRefill(seqCheck, onDone) {
+        if (seqCheck !== tcSeq) return;
+        siphonBg.style.stroke = 'var(--ok)';
+        siphonLbl.style.fill = 'var(--ok)';
+        let f3 = false, f2 = false;
+
+        glideUpstream(flowSiphon, {
+          label: 'REFILL',
+          tone: 'ok',
+          duration: 720,
+          onStep(rawT) {
+            if (seqCheck !== tcSeq) return;
+            if (!f3 && rawT > 0.28) {
+              f3 = true;
+              if (!rpcFallback) {
+                targetLvl[2] = 0.78;
+                waveAmpBoost[2] = 0.9;
+                cv3.setAttribute('class', 'hd-part-deep tc-cv is-ok');
+              }
+              renderAll();
+            }
+            if (!f2 && rawT > 0.60) {
+              f2 = true;
+              targetLvl[1] = 0.80;
+              triggerRipple(1, 'var(--ok)');
+              cv2.setAttribute('class', 'hd-part-deep tc-cv is-ok');
+              renderAll();
+            }
+          },
+          onDone() {
+            if (seqCheck !== tcSeq) return;
+            siphonBg.style.stroke = '';
+            siphonLbl.style.fill = '';
+            cv1.setAttribute('class', 'hd-part-deep tc-cv is-ok');
+            targetLvl[0] = 0.78;
+            ageSec = 0;
+            triggerRipple(0, 'var(--ok)');
+            highlightTier(0, 'var(--ok)');
+            renderAll();
+            scheduleStep(420, seqCheck, () => {
+              cv1.setAttribute('class', 'hd-part-deep tc-cv');
+              cv2.setAttribute('class', 'hd-part-deep tc-cv');
+              cv3.setAttribute('class', 'hd-part-deep tc-cv');
+            });
+            if (onDone) onDone();
+          },
+        });
+      }
+
+      // SCENARIO 1: Fresh Hit right at Chafariz (`memoryTier`) — `REQ` in -> L1 ripple -> `L1 HIT` out (`HOPS: 0`)!
+      document.getElementById('tc-btn-fresh').onclick = () => {
+        const seq = ++tcSeq;
+        resetAnimVisuals();
+        originDown = false;
+        originHops = 0;
+        ageSec = 14;
+        targetLvl = [0.78, 0.80, 0.78];
+        setPhase(1, 'ok');
+        highlightTier(0, 'var(--ok)');
+        renderAll();
+        tcStatus.innerHTML = `<strong>FRESH HIT (<code>memoryTier</code>):</strong> Entry is 14s old (&lt; <code>freshMs</code>) &mdash; <code>REQ</code> enters <code>DATA IN</code>, ripples the Chafariz basin, and returns <strong>L1 HIT</strong> out <code>DATA OUT</code> (<strong>FG HOPS: 0 &bull; ORIGIN RPC: 0</strong>)!`;
+
+        bp.glideCapsule(svgEl, flowSpoutIn, {
+          label: 'REQ',
+          tone: 'ink',
+          duration: 320,
+          parent: capsulesLayer,
+          onDone() {
+            if (seq !== tcSeq) return;
+            triggerRipple(0, 'var(--ok)');
+            bp.glideCapsule(svgEl, flowFreshRet, {
+              label: 'L1 HIT',
+              tone: 'ok',
+              duration: 380,
+              holdMs: 380,
+              parent: capsulesLayer,
+            });
+          },
+        });
+      };
+
+      // SCENARIO 2: 5× Stampede -> 5 staggered `#1`..`#5` converge at Venturi -> 1 bold `1-FLIGHT` -> `REFILL` write-back!
+      document.getElementById('tc-btn-stampede').onclick = () => {
+        const seq = ++tcSeq;
+        resetAnimVisuals();
+        originDown = false;
+        originHops = 0;
+        targetLvl = [0.0, 0.0, 0.0];
+        setPhase(3, 'ink');
+        highlightTier(-1);
+        sfLbl.textContent = '5 → 1!';
+        sfLbl.classList.add('tc-sf-hot');
+        setDrops(0, false);
+        manifold.setAttribute('opacity', '1');
+        ventBody.style.fill = 'var(--warn-tint)';
+        ventBody.style.stroke = 'var(--warn)';
+        renderAll();
+        tcStatus.innerHTML = `<strong>5&times; CACHE STAMPEDE (SINGLEFLIGHT):</strong> All 3 tiers cold (<strong>COLD &bull; EMPTY</strong>) &mdash; 5 staggered callers (<code>#1..#5</code>) enter the left intake (<code>DATA IN</code>) and park as waiters in the <strong>singleflight manifold</strong> while <strong>1</strong> upstream <code>1-FLIGHT</code> call runs!`;
+
+        // 5 staggered caller streamlines from left intake (DATA IN) fanning above L1 plaque and converging into Venturi throat (328, 214)
+        const callers = [
+          { label: '#1', pts: [[156, 204], [206, 204], [252, 204], [306, 214], [328, 214]] },
+          { label: '#2', pts: [[156, 204], [206, 204], [252, 190], [306, 211], [328, 214]] },
+          { label: '#3', pts: [[156, 204], [206, 204], [252, 218], [306, 217], [328, 214]] },
+          { label: '#4', pts: [[156, 204], [206, 204], [252, 179], [306, 208], [328, 214]] },
+          { label: '#5', pts: [[156, 204], [206, 204], [252, 228], [306, 220], [328, 214]] },
+        ];
+
+        callers.forEach((c, idx) => {
+          bp.glideCapsule(svgEl, c.pts, {
+            label: c.label,
+            tone: 'ink',
+            duration: 360,
+            delay: idx * 55,
+            parent: capsulesLayer,
+            onDone() {
+              if (seq !== tcSeq) return;
+              ventDot.setAttribute('r', '4.2');
+              ventDot.setAttribute('fill', 'var(--warn)');
+              setDrops(idx + 1, false);
+              if (idx === callers.length - 1) {
+                // All 5 parked as waiters in the manifold -> launch 1 bold 1-FLIGHT jet to Origin DO
+                const useBypass = rpcFallback;
+                fgHops = 1;
+                renderAll();
+                glideUpstream(useBypass ? flowBypass : flowNormal, {
+                  label: '1-FLIGHT',
+                  tone: 'ink',
+                  duration: 620,
+                  onStep(rawT) {
+                    if (seq !== tcSeq) return;
+                    if (rawT > 0.72 && impBoost < 0.8) {
+                      impBoost = 1.6;
+                      renderAll();
+                    }
+                  },
+                  onDone() {
+                    if (seq !== tcSeq) return;
+                    impBoost = 1.7;
+                    originHops = 1;
+                    ageSec = 0;
+                    setPhase(3, 'ok');
+                    renderAll();
+                    originBadge('200 OK', 'ok', 520);
+                    tcStatus.innerHTML = useBypass
+                      ? `<strong>SINGLEFLIGHT REFILL (PoP FAILED → RPC):</strong> <strong>1</strong> direct RPC origin hop (<strong>ORIGIN RPC: 1</strong>) answered all 5 waiting callers &amp; raced <code>REFILL</code> back through the write-back main (<code>L2&rarr;L1</code>)!`
+                      : `<strong>SINGLEFLIGHT REFILL:</strong> <strong>1</strong> Origin DO call (<strong>ORIGIN RPC: 1</strong>) spun the Cane&ccedil;as pump, answered all 5 waiting callers &amp; raced <code>REFILL</code> back through the write-back main (<code>L3&rarr;L2&rarr;L1</code>)!`;
+
+                    launchSiphonRefill(seq, () => {
+                      setDrops(5, true);
+                      scheduleStep(900, seq, () => setDrops(0, false));
+                      sfLbl.textContent = 'N → 1';
+                      sfLbl.classList.remove('tc-sf-hot');
+                      ventBody.style.fill = '';
+                      ventBody.style.stroke = '';
+                      ventDot.setAttribute('r', '2.8');
+                      ventDot.setAttribute('fill', 'var(--ink)');
+                      bp.glideCapsule(svgEl, flowL1Reply, {
+                        label: '5× OK',
+                        tone: 'ok',
+                        duration: 300,
+                        holdMs: 360,
+                        parent: capsulesLayer,
+                      });
+                    });
+                  },
+                });
+              }
+            },
+          });
+        });
+      };
+
+      // SCENARIO 3: Age -> SWR (Simultaneous `SWR` out DATA OUT + 1 background probe to Origin!)
+      document.getElementById('tc-btn-swr').onclick = () => {
+        const seq = ++tcSeq;
+        resetAnimVisuals();
+        originDown = false;
+        originHops = 0;
+        ageSec = 72;
+        targetLvl = [0.68, 0.74, 0.72];
+        setPhase(3, 'ink');
+        highlightTier(0, 'var(--ink)');
+        renderAll();
+        tcStatus.innerHTML = `<strong>STALE-WHILE-REVALIDATE (AGE 72s):</strong> Caller receives an instant <strong>SWR</strong> reply out <code>DATA OUT</code> (<strong>FG HOPS: 0</strong>) <em>simultaneously</em> while <strong>1 background probe</strong> climbs to Origin DO (<strong>ORIGIN RPC: 1</strong>)!`;
+
+        bp.glideCapsule(svgEl, flowSpoutIn, {
+          label: 'REQ',
+          tone: 'ink',
+          duration: 260,
+          parent: capsulesLayer,
+          onDone() {
+            if (seq !== tcSeq) return;
+            triggerRipple(0, 'var(--ink)');
+            // Left path: immediate SWR return out DATA OUT
+            bp.glideCapsule(svgEl, flowFreshRet, {
+              label: 'SWR',
+              tone: 'ok',
+              duration: 380,
+              holdMs: 440,
+              parent: capsulesLayer,
+            });
+            // Simultaneous right path: 1 background probe climbs to Origin DO
+            const useBypass = rpcFallback;
+            originHops = 1;
+            renderAll();
+            glideUpstream(useBypass ? flowL1Bypass : flowL1Normal, {
+              label: 'BG SYNC',
+              tone: 'ink',
+              duration: 760,
+              onStep(rawT) {
+                if (seq !== tcSeq) return;
+                if (rawT > 0.74 && impBoost < 0.8) {
+                  impBoost = 1.6;
+                  renderAll();
+                }
+              },
+              onDone() {
+                if (seq !== tcSeq) return;
+                impBoost = 1.7;
+                originHops = 1;
+                ageSec = 0;
+                setPhase(3, 'ok');
+                renderAll();
+                originBadge('200 OK', 'ok', 520);
+                launchSiphonRefill(seq, () => {
+                  tcStatus.innerHTML = `<strong>SWR REVALIDATED:</strong> Background refresh refilled all tiers via the write-back main and slid the CachePlan Age needle cleanly back to <strong>0s (FRESH)</strong>!`;
+                });
+              },
+            });
+          },
+        });
+      };
+
+      // SCENARIO 4: Evict Isolate -> L1 Drains Empty, Mãe d'Água (`durableTier`) Catches Hit (`HOPS: 0`)!
+      document.getElementById('tc-btn-evict').onclick = () => {
+        const seq = ++tcSeq;
+        resetAnimVisuals();
+        originDown = false;
+        originHops = 0;
+        ageSec = 22;
+        targetLvl = [0.0, 0.80, 0.78];
+        setPhase(2, 'ok');
+        highlightTier(1, 'var(--ok)');
+        renderAll();
+        tcStatus.innerHTML = `<strong>ISOLATE EVICTED (L2 DURABLE HIT):</strong> Chafariz (<code>memoryTier</code>) drained empty &mdash; <code>REQ</code> crosses into subterranean <strong>M&atilde;e d'&Aacute;gua</strong> (<code>durableTier</code>) for a <strong>durable hit (FG HOPS: 0)</strong>.`;
+
+        let flashedMiss = false;
+        bp.glideCapsule(svgEl, flowEvictIn, {
+          label: 'REQ',
+          tone: 'ink',
+          duration: 500,
+          parent: capsulesLayer,
+          onStep(rawT) {
+            if (seq !== tcSeq) return;
+            if (!flashedMiss && rawT > 0.34) {
+              flashedMiss = true;
+              bp.flashBadge(svgEl, 252, 192, 'L1 MISS', 'warn', 420, { parent: capsulesLayer });
+            }
+          },
+          onDone() {
+            if (seq !== tcSeq) return;
+            triggerRipple(1, 'var(--ok)');
+            targetLvl[0] = 0.76;
+            renderAll();
+            bp.glideCapsule(svgEl, flowEvictOut, {
+              label: 'L2 HIT',
+              tone: 'ok',
+              duration: 500,
+              holdMs: 420,
+              parent: capsulesLayer,
+              onDone() {
+                if (seq !== tcSeq) return;
+                triggerRipple(0, 'var(--ok)');
+                tcStatus.innerHTML = `<strong>DURABLE TIER HIT (FG HOPS: 0):</strong> M&atilde;e d'&Aacute;gua (DO storage) survived isolate eviction, returned <strong>L2 HIT</strong> out <code>DATA OUT</code>, and re-warmed Chafariz!`;
+              },
+            });
+          },
+        });
+      };
+
+      // SCENARIO 5: Origin 503 past staleMs -> caller waits on a FOREGROUND load (storage-tier `return await load(...)`),
+      // the load fails 503 ✕, and only then is the entry (age < staleIfErrorMs) returned instead.
+      document.getElementById('tc-btn-503').onclick = () => {
+        const seq = ++tcSeq;
+        resetAnimVisuals();
+        originDown = true;
+        originHops = 0;
+        fgHops = 0;
+        ageSec = 198;
+        targetLvl = [0.58, 0.68, 0.66];
+        setPhase(3, 'warn');
+        highlightTier(0, 'var(--warn)');
+        renderAll();
+        tcStatus.innerHTML = `<strong>ORIGIN 503 AT AGE 198s:</strong> past <code>staleMs</code> (120s) there is no instant reply &mdash; the caller waits on a <strong>foreground load</strong> to Origin DO first.`;
+
+        bp.glideCapsule(svgEl, flowSpoutIn, {
+          label: 'REQ',
+          tone: 'ink',
+          duration: 260,
+          parent: capsulesLayer,
+          onDone() {
+            if (seq !== tcSeq) return;
+            triggerRipple(0, 'var(--warn)');
+            const upPath = rpcFallback ? flowL1Bypass : flowL1Normal;
+            fgHops = 1;
+            originHops = 1;
+            renderAll();
+            glideUpstream(upPath, {
+              label: 'LOAD',
+              tone: 'ink',
+              duration: 740,
+              onDone() {
+                if (seq !== tcSeq) return;
+                impShake = 1.0;
+                renderAll();
+                originBadge('503 ✕', 'warn', 1100);
+                tcStatus.innerHTML = `<strong>FOREGROUND LOAD FAILED (503 &#10005;):</strong> the caller has been waiting on this hop (<strong>FG HOPS: 1</strong>). The cache now checks <code>staleIfErrorMs</code>&hellip;`;
+                glideUpstream(upPath, { label: '503 ✕', tone: 'warn', duration: 700, reverse: true,
+                  onDone() {
+                    if (seq !== tcSeq) return;
+                    triggerRipple(0, 'var(--warn)');
+                    bp.glideCapsule(svgEl, flowL1Reply, { label: 'STALE ✓', tone: 'warn', duration: 320, holdMs: 700, parent: capsulesLayer });
+                    tcStatus.innerHTML = `<strong>STALE-IF-ERROR FALLBACK:</strong> the load threw, and the entry is younger than <code>staleIfErrorMs</code> (198s &lt; 300s), so the caller gets the <strong>stale entry</strong> instead of the 503. No background refresh &mdash; only the SWR window serves instantly.`;
+                  } });
+              },
+            });
+          },
+        });
+      };
+
+      // Direct Click: SEND REQ at DATA IN — one request through whatever state the reader has dialled in
+      // (scrubbed CachePlan age, sluice bypass, Origin LIVE / 503, cold / evicted tiers).
+      const ZONE_WORD = { FRESH: 'HIT', SWR: 'SWR', STALE: 'STALE' };
+      function sendReq() {
+        const seq = ++tcSeq;
+        resetAnimVisuals();
+        originHops = 0;
+        fgHops = 0;
+        const zone = ageSec < 30 ? 'FRESH' : ageSec < 120 ? 'SWR' : 'STALE';
+        const has1 = targetLvl[0] >= 0.05;
+        const has2 = targetLvl[1] >= 0.05;
+        const has3 = targetLvl[2] >= 0.05 && !rpcFallback;
+        const anyData = has1 || has2 || has3;
+        // Past staleMs the caller always waits on a foreground load first (storage-tier: `return await load(...)`);
+        // the stored entry is only a fallback if that load throws.
+        const servable = anyData && zone !== 'STALE';
+        const useBypass = rpcFallback;
+        const upPath = useBypass ? flowL1Bypass : flowL1Normal;
+        renderAll();
+
+        const probe = (bgLabel) => {
+          originHops = 1;
+          renderAll();
+          glideUpstream(upPath, {
+            label: bgLabel,
+            tone: 'ink',
+            duration: 740,
+            onStep(rawT) {
+              if (seq !== tcSeq || originDown) return;
+              if (rawT > 0.74 && impBoost < 0.8) { impBoost = 1.6; renderAll(); }
+            },
+            onDone() {
+              if (seq !== tcSeq) return;
+              if (originDown) {
+                impShake = 1.0;
+                renderAll();
+                originBadge('503 ✕', 'warn', 1100);
+                tcStatus.innerHTML = `<strong>SEND REQ &bull; ${zone} (AGE ${Math.round(ageSec)}s):</strong> Caller already served from cache (<strong>FG HOPS: 0</strong>); background ${bgLabel} hit Origin <strong>503 &#10005;</strong> &mdash; entry kept.`;
+              } else {
+                impBoost = 1.7;
+                ageSec = 0;
+                renderAll();
+                originBadge('200 OK', 'ok', 520);
+                launchSiphonRefill(seq, () => {
+                  tcStatus.innerHTML = `<strong>SEND REQ &bull; REVALIDATED:</strong> Caller served instantly (<strong>FG HOPS: 0</strong>); 1 background refresh (<strong>ORIGIN RPC: 1</strong>) refilled the tiers and reset age to <strong>0s</strong>.`;
+                });
+              }
+            },
+          });
+        };
+
+        if (servable) {
+          const tier = has1 ? 1 : has2 ? 2 : 3;
+          const word = ZONE_WORD[zone];
+          const needsProbe = zone !== 'FRESH';
+          setPhase(tier === 1 ? (needsProbe ? 3 : 1) : (needsProbe ? 3 : 2), zone === 'STALE' ? 'warn' : zone === 'SWR' ? 'ink' : 'ok');
+          highlightTier(tier - 1, zone === 'STALE' ? 'var(--warn)' : zone === 'SWR' ? 'var(--ink)' : 'var(--ok)');
+          const tierName = tier === 1 ? 'Chafariz (<code>memoryTier</code>)' : tier === 2 ? "M&atilde;e d'&Aacute;gua (<code>durableTier</code>)" : '&Aacute;guas Livres (<code>workerCacheTier</code>)';
+          tcStatus.innerHTML = `<strong>SEND REQ &bull; ${zone} (AGE ${Math.round(ageSec)}s):</strong> Served from ${tierName} &mdash; <strong>FG HOPS: 0</strong>${needsProbe ? ' + 1 background refresh to Origin' : ''}.`;
+          const afterServe = () => { if (needsProbe) probe(zone === 'STALE' ? 'PROBE' : 'BG SYNC'); };
+          if (tier === 1) {
+            bp.glideCapsule(svgEl, flowSpoutIn, {
+              label: 'REQ', tone: 'ink', duration: 300, parent: capsulesLayer,
+              onDone() {
+                if (seq !== tcSeq) return;
+                triggerRipple(0, zone === 'STALE' ? 'var(--warn)' : zone === 'SWR' ? 'var(--ink)' : 'var(--ok)');
+                bp.glideCapsule(svgEl, flowFreshRet, { label: `${word}`, tone: 'ok', duration: 380, holdMs: 520, parent: capsulesLayer });
+                afterServe();
+              },
+            });
+          } else if (tier === 2) {
+            bp.glideCapsule(svgEl, flowEvictIn, {
+              label: 'REQ', tone: 'ink', duration: 480, parent: capsulesLayer,
+              onDone() {
+                if (seq !== tcSeq) return;
+                triggerRipple(1, 'var(--ok)');
+                targetLvl[0] = 0.76;
+                renderAll();
+                bp.glideCapsule(svgEl, flowEvictOut, { label: `L2 ${word}`, tone: 'ok', duration: 480, holdMs: 460, parent: capsulesLayer,
+                  onDone() { if (seq === tcSeq) triggerRipple(0, 'var(--ok)'); } });
+                afterServe();
+              },
+            });
+          } else {
+            const inPts = [[158, 208], [252, 208], [294, 216], [496, 216], [496, 168], [592, 168]];
+            const outPts = [[592, 168], [496, 168], [496, 216], [294, 216], [252, 224], [182, 224], [160, 246]];
+            glideUpstream(inPts, {
+              label: 'REQ', tone: 'ink', duration: 620,
+              onDone() {
+                if (seq !== tcSeq) return;
+                waveAmpBoost[2] = 0.9;
+                targetLvl[0] = 0.76; targetLvl[1] = 0.80;
+                renderAll();
+                glideUpstream(outPts, { label: `L3 ${word}`, tone: 'ok', duration: 620, holdMs: 460 });
+                afterServe();
+              },
+            });
+          }
+          return;
+        }
+
+        // Blocking path: cold tiers, or entry past staleMs with Origin LIVE -> caller waits on 1 Origin hop
+        fgHops = 1;
+        originHops = 1;
+        setPhase(3, originDown ? 'warn' : 'ink');
+        highlightTier(-1);
+        renderAll();
+        tcStatus.innerHTML = anyData
+          ? `<strong>SEND REQ &bull; PAST staleMs (AGE ${Math.round(ageSec)}s):</strong> no instant reply &mdash; the caller waits on <strong>1 foreground load</strong> to Origin DO${originDown ? '; the stored entry is only a fallback if it fails' : ''}.`
+          : `<strong>SEND REQ &bull; COLD MISS:</strong> Every tier empty &mdash; caller waits on <strong>1 foreground hop</strong> to Origin DO.`;
+        glideUpstream(upPath, {
+          label: 'REQ',
+          tone: 'ink',
+          duration: 820,
+          onStep(rawT) {
+            if (seq !== tcSeq || originDown) return;
+            if (rawT > 0.74 && impBoost < 0.8) { impBoost = 1.6; renderAll(); }
+          },
+          onDone() {
+            if (seq !== tcSeq) return;
+            if (originDown) {
+              impShake = 1.0;
+              renderAll();
+              originBadge('503 ✕', 'warn', 1100);
+              const shield = (has1 || has2) && ageSec < 300; // staleIfErrorMs = 300s in this CachePlan
+              glideUpstream(upPath, { label: '503 ✕', tone: 'warn', duration: 700, reverse: true,
+                onDone() {
+                  if (seq !== tcSeq) return;
+                  if (shield) {
+                    triggerRipple(0, 'var(--warn)');
+                    bp.glideCapsule(svgEl, flowL1Reply, { label: 'STALE ✓', tone: 'warn', duration: 300, holdMs: 600, parent: capsulesLayer });
+                    tcStatus.innerHTML = `<strong>SEND REQ &bull; STALE-IF-ERROR (AGE ${Math.round(ageSec)}s):</strong> the caller waited on <strong>1 foreground load</strong>; it failed with <strong>503 &#10005;</strong>, so the entry (younger than <code>staleIfErrorMs</code>) was returned instead.`;
+                    return;
+                  }
+                  bp.glideCapsule(svgEl, flowL1Reply, { label: '503 ✕', tone: 'warn', duration: 300, holdMs: 600, parent: capsulesLayer });
+                  tcStatus.innerHTML = anyData
+                    ? `<strong>SEND REQ &bull; 503 PAST STALE-IF-ERROR:</strong> Entry older than <code>staleIfErrorMs</code> can't shield &mdash; the caller sees Origin's <strong>503 &#10005;</strong>.`
+                    : `<strong>SEND REQ &bull; 503 ON COLD MISS:</strong> Nothing cached to shield with &mdash; the caller sees Origin's <strong>503 &#10005;</strong>.`;
+                } });
+              return;
+            }
+            impBoost = 1.7;
+            ageSec = 0;
+            renderAll();
+            originBadge('200 OK', 'ok', 520);
+            launchSiphonRefill(seq, () => {
+              bp.glideCapsule(svgEl, flowL1Reply, { label: '1 HOP OK', tone: 'ok', duration: 300, holdMs: 520, parent: capsulesLayer });
+              tcStatus.innerHTML = `<strong>SEND REQ &bull; FILLED:</strong> <strong>FG HOPS: 1 &bull; ORIGIN RPC: 1</strong> &mdash; Origin answered, write-back main refilled L3&rarr;L2&rarr;L1.`;
+            });
+          },
+        });
+      }
+      sendReqBtn.onclick = sendReq;
+      sendReqBtn.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); sendReq(); }
+      });
+
+      // Direct Click: Toggle Origin LIVE / 503
+      function toggleOrigin() {
+        tcSeq++;
+        resetAnimVisuals();
+        originDown = !originDown;
+        originHops = 0;
+        if (originDown) impShake = 0.7;
+        setPhase(3, originDown ? 'warn' : 'ok');
+        renderAll();
+        tcStatus.innerHTML = originDown
+          ? `<strong>ORIGIN DO SET TO 503:</strong> Cane&ccedil;as pump halted &mdash; cached reads stay shielded within <code>staleIfErrorMs</code> (300s)!`
+          : `<strong>ORIGIN DO RESTORED (LIVE):</strong> Cane&ccedil;as spring pump ready &mdash; upstream misses and SWR refreshes will succeed cleanly.`;
+      }
+      const originBtn = document.getElementById('tc-origin-btn');
+      originBtn.onclick = toggleOrigin;
+      originBtn.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); toggleOrigin(); }
+      });
+
+      // Direct Click: Toggle Aqueduct Parapet Sluice Gate (`fallback: 'rpc'`)
+      function toggleSluice() {
+        tcSeq++;
+        resetAnimVisuals();
+        rpcFallback = !rpcFallback;
+        originHops = 0;
+        setPhase(2, rpcFallback ? 'warn' : 'ok');
+        highlightTier(2, rpcFallback ? 'var(--warn)' : 'var(--ok)');
+        renderAll();
+        tcStatus.innerHTML = rpcFallback
+          ? `<strong>PoP CACHE FAILING (<code>fallback: 'rpc'</code>):</strong> the Workers Cache request errors or exceeds <code>timeoutMs</code> (5s default), so the sluice opens and the target is called directly. A healthy PoP cache is never bypassed.`
+          : `<strong>PoP CACHE HEALTHY:</strong> <code>workerCacheTier</code> (&Aacute;guas Livres PoP gallery) answers in the 3-tier chain; <code>fallback</code> only applies when its request fails.`;
+      }
+      const sluiceBtn = document.getElementById('tc-sluice-btn');
+      sluiceBtn.onclick = toggleSluice;
+      sluiceBtn.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); toggleSluice(); }
+      });
+
+      // Direct Click & Pointer Scrub: CachePlan Age Bar + Cycle Pill
+      function applyScrubbedAge(nextSec) {
+        tcSeq++;
+        resetAnimVisuals();
+        ageSec = Math.max(0, Math.min(300, nextSec));
+        originHops = 0;
+        // If all 3 tiers were cold, re-fill them so window tinting is immediately inspectable
+        if (targetLvl[0] < 0.05 && targetLvl[1] < 0.05 && targetLvl[2] < 0.05) {
+          targetLvl = [0.76, 0.80, 0.78];
+        }
+        if (ageSec < 30) {
+          setPhase(1, 'ok');
+          highlightTier(0, 'var(--ok)');
+          tcStatus.innerHTML = `<strong>CACHEPLAN AGE ${Math.round(ageSec)}s (FRESH WINDOW):</strong> Within <code>freshMs</code> (30s) &mdash; Chafariz answers in <strong>cache hit</strong> with <strong>FG HOPS: 0</strong>.`;
+        } else if (ageSec < 120) {
+          setPhase(3, 'ink');
+          highlightTier(0, 'var(--ink)');
+          tcStatus.innerHTML = `<strong>CACHEPLAN AGE ${Math.round(ageSec)}s (SWR WINDOW):</strong> Within <code>staleMs</code> (30&ndash;120s) &mdash; instant cached reply + 1 async background refresh.`;
+        } else {
+          setPhase(3, 'warn');
+          highlightTier(0, 'var(--warn)');
+          tcStatus.innerHTML = ageSec >= 300 ? 'EXPIRED: at 300s even a failed load cannot use this entry.' : `<strong>CACHEPLAN AGE ${Math.round(ageSec)}s (STALE-IF-ERROR WINDOW):</strong> Within <code>staleIfErrorMs</code> (120&ndash;300s) &mdash; shields callers if Origin returns <strong>503</strong>.`;
+        }
+        renderAll();
+      }
+
+      function cycleAgeWindow() {
+        const next = ageSec < 30 ? 72 : ageSec < 120 ? 198 : 14;
+        applyScrubbedAge(next);
+      }
+      agePillGrp.onclick = cycleAgeWindow;
+      agePillGrp.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter') { ev.preventDefault(); cycleAgeWindow(); }
+      });
+
+      function clientToSvgX(clientX) {
+        const rect = svgEl.getBoundingClientRect();
+        if (!rect.width) return 218;
+        return ((clientX - rect.left) / rect.width) * 980;
+      }
+
+      let scrubbing = false;
+      ageBar.addEventListener('pointerdown', (ev) => {
+        // Pause autoplay immediately on scrub start so a drag is never interrupted
+        const autoBtn = document.querySelector('[data-autoplay-toggle]');
+        if (autoBtn && autoBtn.getAttribute('aria-pressed') === 'true') {
+          autoBtn.click();
+        }
+        scrubbing = true;
+        ageNeedle.style.transition = 'none';
+        if (ageBar.setPointerCapture) {
+          try { ageBar.setPointerCapture(ev.pointerId); } catch (_) {}
+        }
+        applyScrubbedAge(xToAge(clientToSvgX(ev.clientX)));
+      });
+      ageBar.addEventListener('pointermove', (ev) => {
+        if (!scrubbing) return;
+        applyScrubbedAge(xToAge(clientToSvgX(ev.clientX)));
+      });
+      function endScrub(ev) {
+        if (!scrubbing) return;
+        scrubbing = false;
+        ageNeedle.style.transition = 'transform 0.34s cubic-bezier(.22,.9,.3,1), opacity 0.24s ease';
+        if (ageBar.releasePointerCapture) {
+          try { ageBar.releasePointerCapture(ev.pointerId); } catch (_) {}
+        }
+      }
+      ageBar.addEventListener('pointerup', endScrub);
+      ageBar.addEventListener('pointercancel', endScrub);
+
+      setPhase(1, 'ok');
+      renderAll();
+    };
+  </script>

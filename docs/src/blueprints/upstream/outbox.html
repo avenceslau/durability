@@ -1,0 +1,1572 @@
+<style>
+    @keyframes obRetDash {
+      to { stroke-dashoffset: -16; }
+    }
+    .ob-ret-ok {
+      stroke: var(--ok);
+      stroke-width: 1.75;
+      stroke-opacity: 1;
+      stroke-dasharray: 4.5 3.5;
+      animation: obRetDash 0.42s linear infinite;
+    }
+    .ob-ret-warn {
+      stroke: var(--warn);
+      stroke-width: 1.75;
+      stroke-opacity: 1;
+      stroke-dasharray: 4.5 3.5;
+      animation: obRetDash 0.36s linear infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .ob-ret-ok, .ob-ret-warn { animation: none; }
+    }
+    /* Cyanotype: brighter narration prose + in-plate secondary labels */
+    html.cyanotype #ob-status { color: var(--body-text); }
+    html.cyanotype #ob-big-svg .hd-lbl-sub { fill-opacity: 0.95; }
+    /* Flush / Retry only actionable while the Outbox slot holds unsynced state */
+    #ob-flush { min-width: 158px; justify-content: center; }
+    #ob-outage { min-width: 164px; }
+    #ob-flush:disabled { opacity: 0.38; cursor: default; pointer-events: none; }
+    #ob-key { transition: transform 0.22s cubic-bezier(.22,.9,.3,1), opacity 0.16s ease; }
+    #ob-key-blade, #ob-key-bow { transition: fill 0.16s, stroke 0.16s; }
+  </style>
+<svg width="0" height="0" style="position:absolute">
+    <defs>
+      <pattern id="cobalt-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-opacity="0.35" stroke-width="1"/>
+      </pattern>
+      <pattern id="cobalt-hatch-fine" width="4.5" height="4.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="4.5" height="4.5" fill="var(--tint-2)" fill-opacity="0.55"/>
+        <line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--ink)" stroke-opacity="0.48" stroke-width="0.85"/>
+      </pattern>
+      <marker id="arr-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-hd" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 7.5 4 L 0 6.8 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-ok" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--ok)"/>
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--warn)"/>
+      </marker>
+      <clipPath id="ob-gate-clip">
+        <rect x="492" y="346" width="40" height="42"/>
+      </clipPath>
+      <!-- Reusable FIG_007 Hex-Socket Cap Screw -->
+      <g id="hex-bolt">
+        <circle cx="0" cy="0" r="6.8" class="hd-cavity"/>
+        <polygon points="0,-3.8 3.3,-1.9 3.3,1.9 0,3.8 -3.3,1.9 -3.3,-1.9" class="hd-part-hi"/>
+      </g>
+      <g id="hex-bolt-sm">
+        <circle cx="0" cy="0" r="5.2" class="hd-cavity"/>
+        <polygon points="0,-2.8 2.4,-1.4 2.4,1.4 0,2.8 -2.4,1.4 -2.4,-1.4" class="hd-part-hi"/>
+      </g>
+      <g id="corner-boss">
+        <circle cx="0" cy="0" r="6.2" class="hd-part-deep"/>
+      </g>
+    </defs>
+  </svg>
+<section data-autoplay-seq="ob-rapid,ob-race,ob-stale,ob-rollback,ob-outage,ob-outage" class="detail-diagram-wrap" aria-label="DurabilityOutbox Interactive Diagram">
+      <div class="plate">
+        <span class="margin-tl">FIG_007</span>
+        <span class="margin-tr">[ DURABILITY_OUTBOX ]</span>
+        <span class="margin-br">SEQ // CHECK-VALVE</span>
+        <div class="plate-head">
+          <div class="plate-head-top">
+            <div class="phase-strip">
+              <span class="phase-pill" id="ob-ph-1">1 TX Stage (Coalesce)</span>
+              <span class="phase-pill" id="ob-ph-2">2 Swing Check-Valve</span>
+              <span class="phase-pill" id="ob-ph-3">3 Ratchet + Gen Ack</span>
+            </div>
+          <div class="autoplay-bar"><span class="autoplay-step" data-autoplay-step>1 / 6</span><button class="btn ghost autoplay-btn is-active" type="button" data-autoplay-toggle aria-pressed="true">Autoplay: ON</button></div></div>
+          <span class="live-note" id="ob-status"><strong>STEADY:</strong> Stage rapid updates to watch 1-slot-per-key coalescing, fire a concurrent stage to test generation fencing, or slam a stale <code>v40</code> into the sink&rsquo;s keep-max check-valve.</span>
+        </div>
+
+        <svg viewBox="0 0 980 450" xmlns="http://www.w3.org/2000/svg" id="ob-big-svg" data-grid="8">
+          <!-- ================= LAYER 1: LOWER HAIRLINE RETURN CONDUIT (`ACK + GEN FENCE / RETRY FOREVER`) ================= -->
+          <!-- Split cleanly across the Pin-Tumbler Gate so a blocked stale ACK NEVER energizes the Outbox-side conduit! -->
+          <path d="M 656 344 L 656 376 L 580 376" class="pn-ret-pipe" id="ob-ret-in" marker-end="url(#arr-hd)"/>
+          <path d="M 448 376 L 400 376 L 400 296 L 388 296" class="pn-ret-pipe" id="ob-ret-out" marker-end="url(#arr-hd)"/>
+
+          <!-- ================= LAYER 2: LEFT DATA-IN CONDUIT INTO RIGID TX TIE-BAR ================= -->
+          <line x1="128" y1="188" x2="176" y2="188" class="hd-line" marker-end="url(#arr-hd)"/>
+
+          <!-- ================= LAYER 3: CONTINUOUS DISCHARGE PIPE BORE & VALVE BODY CAVITY (y=246..282, CENTERLINE y=264) ================= -->
+          <!-- Left Nozzle Cavity Bore -->
+          <rect x="384" y="246" width="40" height="36" fill="var(--paper)" stroke="none"/>
+          <line x1="388" y1="264" x2="420" y2="264" class="pn-tube-axis"/>
+
+          <!-- Center Cutaway Swing Check-Valve Housing, Bonnet & Interior Chamber -->
+          <g id="ob-check-valve-bg">
+            <!-- Top Threaded Gland Nut & Domed Bonnet Cover -->
+            <rect x="492" y="72" width="24" height="16" rx="2" class="hd-part-hi"/>
+            <line x1="496" y1="77" x2="512" y2="77" class="hd-fine"/>
+            <line x1="496" y1="82" x2="512" y2="82" class="hd-fine"/>
+            <path d="M 456 122 Q 456 88 504 88 Q 552 88 552 122 Z" class="hd-part"/>
+            <path d="M 466 118 Q 466 96 504 96 Q 542 96 542 118" class="hd-fine"/>
+            <text x="504" y="113" text-anchor="middle" class="hd-micro" style="font-size:8.8px">BONNET CAP</text>
+            <!-- Heavy Bolted Bonnet Flange Rim -->
+            <rect x="440" y="120" width="128" height="16" rx="2" class="hd-part-hi"/>
+            <circle cx="453" cy="127" r="2.3" class="hd-cavity"/><circle cx="470" cy="127" r="2.3" class="hd-cavity"/>
+            <circle cx="538" cy="127" r="2.3" class="hd-cavity"/><circle cx="555" cy="127" r="2.3" class="hd-cavity"/>
+
+            <!-- 45-deg Hatched Cast-Iron Cutaway Valve Body -->
+            <path d="M 432 232 L 456 232 Q 458 190 458 134 L 550 134 Q 550 190 552 232 L 576 232 L 576 296 L 552 296 Q 538 330 504 330 Q 470 330 456 296 L 432 296 Z" class="hd-hatch"/>
+            <!-- Hollow Cutaway Interior Valve Chamber & Fluid Bore -->
+            <path d="M 432 246 L 466 246 Q 470 198 470 148 L 538 148 Q 538 198 542 246 L 576 246 L 576 282 L 542 282 Q 530.65 314 504 314 Q 477.35 314 466 282 L 432 282 Z" class="hd-cavity"/>
+            <!-- Subtle Clapper Swing Arc & Flow Direction Arrow Engraved in Chamber -->
+            <path d="M 478.27 259 A 48 48 0 0 0 522.8 230.5" class="hd-track-lock"/>
+            <path d="M 490.22 298 L 514.11 298 M 509.51 294 L 515.03 298 L 509.51 302" class="hd-fine"/>
+
+            <!-- Downstream Sink Back-Pressure Head Pressing LEFT Against Closed Clapper Disc -->
+            <g id="ob-backpress" style="transition: opacity 0.2s ease;">
+              <line x1="514.11" y1="264" x2="489.3" y2="264" stroke="var(--ok)" stroke-width="1.35" stroke-dasharray="3 2" id="ob-bp-line"/>
+              <path d="M 494.81 259.5 L 488.38 264 L 494.81 268.5" fill="none" stroke="var(--ok)" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" id="ob-bp-chev"/>
+              <path d="M 502.16 260.5 L 496.65 264 L 502.16 267.5" fill="none" stroke="var(--ok)" stroke-width="1.15" stroke-opacity="0.72" stroke-linecap="round" stroke-linejoin="round" id="ob-bp-chev2"/>
+              <text x="542" y="267" text-anchor="middle" class="hd-micro" style="font-size:8px; fill:var(--ok);" id="ob-backpress-txt">◄ v42</text>
+            </g>
+
+            <!-- Live Valve State Plaque Inside Top Bonnet Cavity -->
+            <rect x="472" y="152" width="64" height="16" rx="2" class="hd-part" id="ob-valve-bg"/>
+            <text x="504" y="163" text-anchor="middle" class="hd-micro" style="font-size:7.2px" id="ob-valve-lbl">SEATED</text>
+
+            <!-- Back-Half of Annular Bronze Valve Seat Ring (Behind Gliding Fluid Stream!) -->
+            <path d="M 471.84 246 L 476.89 246 L 473.22 282 L 468 282 Z" class="hd-part" id="ob-valve-seat-back"/>
+          </g>
+
+          <!-- Right Nozzle Cavity Bore -->
+          <rect x="584" y="246" width="40" height="36" fill="var(--paper)" stroke="none"/>
+          <line x1="588" y1="264" x2="620" y2="264" class="pn-tube-axis"/>
+
+          <!-- ================= LAYER 4: KINETIC CAPSULE LANE ALONG PIPE BORE & DATA-IN ================= -->
+          <!-- Cleanly behind Outbox wall (x<=386), Flanges (420..433 & 581..594), Clapper, Tie-Bar, and Sink wall (x>=628) -->
+          <g id="ob-pipe-capsules"></g>
+
+          <!-- ================= LAYER 5: FOREGROUND PIPE WALLS, VALVE SEAT/CLAPPER, GAUGE, FLANGES, CYLINDERS, GATE & SINK ================= -->
+          <!-- Left & Right Heavy Pipe Nozzle Walls -->
+          <line x1="384" y1="246" x2="424" y2="246" class="hd-heavy"/>
+          <line x1="384" y1="282" x2="424" y2="282" class="hd-heavy"/>
+          <line x1="584" y1="246" x2="624" y2="246" class="hd-heavy"/>
+          <line x1="584" y1="282" x2="624" y2="282" class="hd-heavy"/>
+
+          <!-- Downstream Sink Pressure Head Gauge Tapped Into Right Discharge Nozzle (Shows Back-Pressure Holding Clapper!) -->
+          <g id="ob-press-gauge">
+            <!-- Siphon Tap Tube Linking Gauge to Downstream Pipe Bore -->
+            <path d="M 600 198 L 600 208 L 608 208 L 608 246" fill="none" stroke="var(--ink)" stroke-width="2.6" stroke-linejoin="round"/>
+            <path d="M 600 198 L 600 208 L 608 208 L 608 246" fill="none" stroke="var(--tint-2)" stroke-width="1.1" stroke-linejoin="round"/>
+            <rect x="603" y="241" width="10" height="5" rx="1" class="hd-part-hi"/>
+            <!-- Micro Header Cleanly Above Dial (Zero Overlap With Bonnet Flange or Sink!) -->
+            <text x="600" y="148" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.8px; letter-spacing:0.04em;">◄ SINK HEAD</text>
+            <!-- Bourdon Pressure Dial Bezel & Face -->
+            <circle cx="600" cy="176" r="22" class="hd-part-hi" id="ob-press-bezel" style="transition: fill 0.18s, stroke 0.18s;"/>
+            <circle cx="600" cy="176" r="18.2" class="hd-cavity"/>
+            <!-- Pressure Scale Arc & Ticks (-145deg to -35deg) -->
+            <path d="M 587.5 168 A 15 15 0 0 1 612.5 168" fill="none" stroke="var(--ink)" stroke-opacity="0.35" stroke-width="1.2" stroke-dasharray="2 2"/>
+            <line x1="585.5" y1="170" x2="588.5" y2="171.5" class="hd-fine"/>
+            <line x1="600" y1="160" x2="600" y2="163.5" class="hd-fine"/>
+            <line x1="614.5" y1="170" x2="611.5" y2="171.5" class="hd-fine"/>
+            <!-- Pivoting Pressure Needle (Rotates Higher Clockwise as Sink Version Climbs!) -->
+            <g id="ob-press-needle" style="transform-origin: 600px 176px; transition: transform 0.36s cubic-bezier(.2,.9,.3,1);">
+              <line x1="600" y1="176" x2="600" y2="162" stroke="var(--ok)" stroke-width="1.7" stroke-linecap="round" id="ob-press-needle-ln"/>
+            </g>
+            <circle cx="600" cy="176" r="2.4" class="hd-part-deep"/>
+            <!-- Live Downstream Head Version Readout Inside Lower Dial Face -->
+            <text x="600" y="189.5" text-anchor="middle" class="hd-micro" style="font-size:8px; fill:var(--ok);" id="ob-press-val">v42</text>
+          </g>
+
+          <!-- Foreground Cutaway Swing Check-Valve Seat Shoulders, Swinging Clapper & Bolted Flanges -->
+          <g id="ob-check-valve">
+            <!-- Machined Bronze Valve Seat Cutaway Shoulders (Top & Bottom Ring Sections) -->
+            <path d="M 472.76 238 L 477.81 238 L 476.89 247 L 471.84 247 Z" class="hd-part-deep" id="ob-valve-seat-top"/>
+            <path d="M 468 281 L 473.22 281 L 472.3 290 L 467 290 Z" class="hd-part-deep" id="ob-valve-seat-bot"/>
+
+            <!-- HINGED SWINGING CLAPPER ARM & WEIGHTED CHECK DISC (Pivots at 479, 211!) -->
+            <g id="ob-clapper" transform="rotate(0 479 211)">
+              <!-- Swinging Brass Hinge Arm -->
+              <path d="M 475.97 211 L 481.49 211 L 483.32 264 L 477.81 264 Z" class="hd-part-hi"/>
+              <!-- Machined Beveled Check Disc Seating Flush Against Valve Seat -->
+              <polygon points="477.35,242 483.78,243 479.19,285 472.76,284" class="hd-part-deep" id="ob-clapper-disc"/>
+              <line x1="480.11" y1="246" x2="475.97" y2="281" class="hd-fine"/>
+            </g>
+            <!-- Hinge Pin Hex Bolt + Return Spring Coil Hint -->
+            <path d="M 484.7 208 Q 493.89 204 492.05 215" class="hd-fine"/>
+            <use href="#hex-bolt-sm" x="478.27" y="211"/>
+
+            <!-- Left & Right Heavy Bolted Pipe Flange Collars (Occlude Capsule Cleanly Through Unions!) -->
+            <rect x="424" y="216" width="8" height="96" rx="2" class="hd-part-hi"/>
+            <use href="#hex-bolt-sm" x="428" y="226"/>
+            <use href="#hex-bolt-sm" x="428" y="302"/>
+            <rect x="576" y="216" width="8" height="96" rx="2" class="hd-part-hi"/>
+            <use href="#hex-bolt-sm" x="580" y="226"/>
+            <use href="#hex-bolt-sm" x="580" y="302"/>
+          </g>
+
+          <!-- ================= UPPER CYLINDER: AUTHORITATIVE APP STATE TABLE ================= -->
+          <g id="ob-app-cyl">
+            <!-- 45-deg Hatched Top & Bottom Cylinder Cross-Section Walls -->
+            <rect x="224" y="72"  width="160" height="16" class="hd-hatch"/>
+            <rect x="224" y="144" width="160" height="16" class="hd-hatch"/>
+            <!-- Bolted Right End-Cap Flange -->
+            <rect x="384" y="72" width="8" height="88" rx="2" class="hd-part-hi"/>
+            <circle cx="388" cy="80"  r="2" class="hd-cavity"/>
+            <circle cx="388" cy="152" r="2" class="hd-cavity"/>
+            <!-- Cutaway Chamber Interior -->
+            <rect x="224" y="88" width="160" height="56" class="hd-cavity" id="ob-app-box" style="transition: fill 0.18s, stroke 0.18s;"/>
+            <text x="256" y="105" class="hd-micro" style="font-size:8.6px">APP STATE TABLE</text>
+            <text x="376" y="105" text-anchor="end" class="hd-lbl-sub" style="font-size:7.2px">SAME TX</text>
+            <text x="256" y="131" class="hd-micro" style="font-size:14px" id="ob-app-ver">v42</text>
+            <text x="376" y="130" text-anchor="end" class="hd-lbl-sub" style="font-size:7.8px" id="ob-app-st">COMMITTED ✓</text>
+          </g>
+
+          <!-- COUPLED COALESCE WINDOW TIMER (`batchDelayMs`) BETWEEN CYLINDERS -->
+          <g id="ob-window-gauge">
+            <rect x="256" y="168" width="120" height="32" rx="3" class="hd-part"/>
+            <text x="316" y="180" text-anchor="middle" class="hd-micro" style="font-size:8.2px" id="ob-win-lbl">BATCH_DELAY WINDOW</text>
+            <rect x="264" y="186" width="104" height="8" rx="2" class="hd-cavity"/>
+            <rect x="264" y="186" width="0" height="8" rx="2" fill="var(--ink)" id="ob-win-bar"/>
+            <line x1="316" y1="200" x2="316" y2="208" class="hd-heavy"/>
+          </g>
+
+          <!-- ================= LOWER CYLINDER: COALESCING OUTBOX (`durability_outbox` — 1 SLOT) ================= -->
+          <g id="ob-outbox-cyl">
+            <!-- 45-deg Hatched Top & Bottom Cylinder Cross-Section Walls -->
+            <rect x="224" y="208" width="160" height="16" class="hd-hatch"/>
+            <rect x="224" y="304" width="160" height="16" class="hd-hatch"/>
+            <!-- Cutaway Chamber Interior (Occludes Capsule Before Port x=386 & Return Entry at x=386) -->
+            <rect x="224" y="224" width="160" height="80" class="hd-cavity"/>
+            <!-- Single Replaceable Staged Slot Cartridge -->
+            <rect x="256" y="232" width="120" height="64" rx="3" fill="var(--tint-1)" stroke="var(--ink)" stroke-width="1.15" id="ob-slot-box" style="transition: fill 0.2s, stroke 0.2s;"/>
+            <text x="264" y="247" class="hd-micro" style="font-size:8.2px">OUTBOX SLOT</text>
+            <rect x="328" y="236" width="44" height="14" rx="2" class="hd-cavity" id="ob-gen-bg"/>
+            <text x="350" y="246" text-anchor="middle" class="hd-micro" style="font-size:7.6px" id="ob-gen-pill">GEN 1</text>
+            <text x="264" y="272" class="hd-micro" style="font-size:12.5px" id="ob-staged-ver">EMPTY</text>
+            <text x="370" y="272" text-anchor="end" class="hd-num" style="font-size:8.2px" id="ob-coalesced">0 SKIPPED</text>
+            <text x="264" y="288" class="hd-lbl-sub" style="font-size:7.5px">durability_outbox</text>
+            <text x="370" y="259" text-anchor="end" class="hd-lbl-sub" style="font-size:6.4px">1 ROW/KEY</text>
+            <!-- Mechanical Release Latch at Return Port (386, 296) — Unlocks ONLY When Keyed ACK Passes Gate! -->
+            <g id="ob-release-latch" style="transform-origin: 386px 296px; transition: transform 0.2s ease;">
+              <path d="M 386 296 L 386 285 L 392 285 L 392 290 L 389 296 Z" class="hd-part-deep" id="ob-latch-arm"/>
+            </g>
+            <circle cx="386" cy="296" r="2.6" class="hd-cavity"/>
+          </g>
+
+          <!-- RIGID VERTICAL STEEL TX TIE-BAR + TWIN PISTON HEADS (Drawn ABOVE Cavity Bores & Data-In Packet!) -->
+          <g id="ob-tie-group" style="transition: transform 0.2s cubic-bezier(.22,.9,.3,1);">
+            <!-- Vertical Bolted Yoke Coupling App Table + Outbox Stage -->
+            <rect x="196" y="96" width="16" height="184" rx="2.5" class="hd-part-deep" id="ob-tie-bar" style="transition: fill 0.16s, stroke 0.16s;"/>
+            <text x="204.5" y="150" text-anchor="middle" class="hd-micro" style="font-size:7.8px; writing-mode:vertical-rl; letter-spacing:0.12em;">1 TX</text>
+            <!-- Upper Piston Rod + Machined Piston Head (APP TABLE) -->
+            <rect x="211" y="111" width="19" height="10" class="hd-part-hi"/>
+            <rect x="227" y="92"  width="13" height="48" rx="2" class="hd-part-deep" id="ob-piston-top" style="transition: fill 0.16s, stroke 0.16s;"/>
+            <line x1="233.5" y1="96" x2="233.5" y2="136" class="hd-fine"/>
+            <use href="#hex-bolt-sm" x="204.5" y="116"/>
+            <!-- Lower Piston Rod + Machined Piston Head (OUTBOX SLOT) -->
+            <rect x="211" y="259" width="19" height="10" class="hd-part-hi"/>
+            <rect x="227" y="232" width="13" height="64" rx="2" class="hd-part-deep" id="ob-piston-bot" style="transition: fill 0.16s, stroke 0.16s;"/>
+            <line x1="233.5" y1="236" x2="233.5" y2="292" class="hd-fine"/>
+            <use href="#hex-bolt-sm" x="204.5" y="264"/>
+            <!-- Tactile Direct-Manipulation Click Pill to Stage +1 TX Atomically -->
+            <g id="ob-tx-pill" class="bp-click-pill" role="button" tabindex="0" aria-label="Stage a single transaction write">
+              <title>Click to stage +1 TX write atomically</title>
+              <rect x="180" y="180" width="48" height="16" rx="3" class="bp-pill-box"/>
+              <text x="204.5" y="188" class="bp-pill-txt">+1 TX</text>
+            </g>
+          </g>
+
+          <!-- MECHANICAL DRUM ODOMETER (`durability_outbox_seq` — MONOTONIC FOREVER!) -->
+          <g id="ob-odometer">
+            <!-- Notched Vertical Rack Shaft Linking Outbox Cylinder to Odometer -->
+            <rect x="300" y="320" width="8" height="24" class="hd-part-hi"/>
+            <line x1="300" y1="326" x2="308" y2="326" class="hd-fine"/>
+            <line x1="300" y1="332" x2="308" y2="332" class="hd-fine"/>
+            <line x1="300" y1="338" x2="308" y2="338" class="hd-fine"/>
+            <!-- Bolted Odometer Counter Housing -->
+            <rect x="240" y="344" width="128" height="64" rx="5" class="hd-part"/>
+            <use href="#hex-bolt-sm" x="250" y="354"/>
+            <use href="#hex-bolt-sm" x="358" y="354"/>
+            <!-- 3 Individual Mechanical Counter Drums (`0` | `4` | `2`) -->
+            <rect x="260" y="352" width="24" height="32" rx="2.5" class="hd-cavity"/>
+            <rect x="292" y="352" width="24" height="32" rx="2.5" class="hd-cavity"/>
+            <rect x="324" y="352" width="24" height="32" rx="2.5" class="hd-cavity"/>
+            <line x1="260" y1="368" x2="284" y2="368" class="hd-fine" stroke-opacity="0.25"/>
+            <line x1="292" y1="368" x2="316" y2="368" class="hd-fine" stroke-opacity="0.25"/>
+            <line x1="324" y1="368" x2="348" y2="368" class="hd-fine" stroke-opacity="0.25"/>
+            <text x="272" y="374" text-anchor="middle" class="hd-micro" style="font-size:16px" id="ob-od-0">0</text>
+            <text x="304" y="374" text-anchor="middle" class="hd-micro" style="font-size:16px" id="ob-od-1">4</text>
+            <text x="336" y="374" text-anchor="middle" class="hd-micro" style="font-size:16px" id="ob-od-2">2</text>
+            <text x="304" y="399" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.4px">durability_outbox_seq</text>
+          </g>
+
+          <!-- ================= KEYED PIN-TUMBLER / SLIDING-GATE INTERLOCK ON RETURN CONDUIT (cx=514, cy=376) ================= -->
+          <g id="ob-fence-gate">
+            <!-- 45-deg Hatched Cutaway Lock Cylinder Housing -->
+            <rect x="448" y="344" width="128" height="72" rx="4" class="hd-hatch"/>
+            <circle cx="456" cy="352" r="2.2" class="hd-cavity"/>
+            <circle cx="568" cy="352" r="2.2" class="hd-cavity"/>
+            <!-- Side Flange Labels Inside Upper Housing -->
+            <text x="471" y="359" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.8px">PIN</text>
+            <text x="553" y="359" text-anchor="middle" class="hd-lbl-sub" style="font-size:6.8px">GATE</text>
+            <!-- Pin-Tumbler Spring Pocket (Re-Keys Notch Depths Live With Active `GEN`!) -->
+            <rect x="490" y="347" width="44" height="19" rx="1.5" class="hd-cavity"/>
+            <g id="ob-tumbler-pins">
+              <line x1="500" y1="348" x2="500" y2="354" class="hd-fine"/>
+              <rect x="497.5" y="354" width="5" height="9" rx="1" class="hd-part-deep" id="ob-pin-0" style="transition: transform 0.2s ease, fill 0.16s;"/>
+              <line x1="512" y1="348" x2="512" y2="353" class="hd-fine"/>
+              <rect x="509.5" y="353" width="5" height="10" rx="1" class="hd-part-deep" id="ob-pin-1" style="transition: transform 0.2s ease, fill 0.16s;"/>
+              <line x1="524" y1="348" x2="524" y2="355" class="hd-fine"/>
+              <rect x="521.5" y="355" width="5" height="8" rx="1" class="hd-part-deep" id="ob-pin-2" style="transition: transform 0.2s ease, fill 0.16s;"/>
+            </g>
+            <!-- Horizontal Return Through-Bore (Coaxial with #ob-ret-path at y=376) -->
+            <rect x="448" y="366" width="128" height="20" fill="var(--paper)" stroke="none"/>
+            <line x1="448" y1="366" x2="576" y2="366" class="hd-heavy"/>
+            <line x1="448" y1="386" x2="576" y2="386" class="hd-heavy"/>
+            <line x1="452" y1="376" x2="572" y2="376" class="pn-tube-axis"/>
+            <!-- Keyed Sliding Gate Bolt (Clipped Cleanly Inside Housing; Lifts UP on Match, Blocks Shut on Mismatch!) -->
+            <g clip-path="url(#ob-gate-clip)">
+              <g id="ob-gate-bolt" style="transition: transform 0.22s cubic-bezier(.22,.9,.3,1);">
+                <path d="M 497 366 L 527 366 L 527 372 L 523 376 L 527 380 L 527 386 L 497 386 L 497 380 L 501 376 L 497 372 Z" class="hd-part-hi" id="ob-gate-body" style="transition: fill 0.16s, stroke 0.16s;"/>
+                <text x="512" y="379" text-anchor="middle" class="hd-micro" style="font-size:8.4px" id="ob-gate-gen">g1</text>
+              </g>
+            </g>
+            <!-- Physical gN KEY: slides in from the return conduit; its bitting lifts the pins to the shear line (match) or jams them (fence) -->
+            <g id="ob-key" style="transform: translateX(46px); opacity: 0;">
+              <path d="M 531 372 L 536 372 L 536 369.5 L 540 369.5 L 540 372 L 548 372 L 548 368.5 L 552 368.5 L 552 372 L 560 372 L 560 370 L 564 370 L 564 372 L 582 372 L 582 380 L 531 380 Z" class="hd-part-hi" id="ob-key-blade"/>
+              <circle cx="591" cy="376" r="9.5" class="hd-part-hi" id="ob-key-bow"/>
+              <text x="591" y="379" text-anchor="middle" class="hd-micro" style="font-size:7.6px" id="ob-key-gen">g1</text>
+            </g>
+            <!-- Engraved Status Plaque Inside Bottom of Lock Housing -->
+            <rect x="456" y="392" width="112" height="16" rx="2.5" class="hd-cavity" id="ob-ret-tag-bg" style="transition: fill 0.16s, stroke 0.16s;"/>
+            <text x="512" y="402.6" text-anchor="middle" class="hd-micro" style="font-size:7.6px" id="ob-ret-tag">GEN GATE • NO DLQ</text>
+          </g>
+
+          <!-- ================= RIGHT: ONE-WAY RATCHETED ODOMETER SINK (`VERSION SINK`) ================= -->
+          <g id="ob-sink-station" class="pn-clickable" aria-label="Toggle Version Sink Outage (LIVE / DOWN)">
+            <title>Click to toggle Sink Outage (LIVE / 503)</title>
+            <rect x="624" y="120" width="144" height="224" rx="6" class="hd-part pn-bell-shell" id="ob-sink-frame"/>
+            <rect x="632" y="128" width="128" height="208" rx="4" class="hd-cavity" id="ob-sink-box"/>
+            <!-- Sink Header Bar + Unmistakable Tactile Outage Toggle Pill -->
+            <rect x="632" y="128" width="128" height="36" rx="3" class="hd-part-hi"/>
+            <text x="696" y="139.5" text-anchor="middle" class="hd-micro" style="font-size:8.4px; letter-spacing:0.08em;">VERSION SINK</text>
+            <g id="ob-sink-pill" class="bp-click-pill is-ok" role="button" tabindex="0" aria-label="Toggle Sink LIVE or DOWN">
+              <rect x="640" y="144" width="112" height="16" rx="3" class="bp-pill-box"/>
+              <text x="696" y="152.2" class="bp-pill-txt" id="ob-sink-mode-lbl">● SINK: LIVE</text>
+            </g>
+
+            <!-- Published Version Sight-Window -->
+            <rect x="640" y="168" width="112" height="48" rx="3" fill="var(--ok-tint)" stroke="var(--ok)" stroke-width="1.2" id="ob-sink-ver-box"/>
+            <text x="696" y="195" text-anchor="middle" class="hd-micro" style="font-size:21px" id="ob-sink-ver">v42</text>
+            <text x="696" y="209" text-anchor="middle" class="hd-lbl-sub" style="font-size:7.6px">KEEP MAX(VERSION)</text>
+
+            <!-- 12-TOOTH ONE-WAY MECHANICAL RATCHET WHEEL + SPRING LOCKING PAWL (cx=700, cy=266) -->
+            <circle cx="696" cy="264" r="42" class="hd-part"/>
+            <circle cx="696" cy="264" r="39" class="hd-cavity"/>
+            <!-- Stationary 12-Step Graduation Ticks Around Outer Ring (Populated by JS) -->
+            <g id="ob-ratchet-ticks"></g>
+            <!-- Rotating 12-Tooth Sawtooth Wheel + Radial Index Spoke & Dot (Populated by JS) -->
+            <g id="ob-ratchet-wheel" style="transform-origin: 696px 264px; transition: transform 0.36s cubic-bezier(.2,.9,.3,1);"></g>
+            <!-- Central Ratchet Hub -->
+            <circle cx="696" cy="264" r="14" class="hd-part-hi"/>
+            <use href="#hex-bolt-sm" x="696" y="264"/>
+            <!-- Spring-Loaded Locking Pawl Clicking Into Teeth (Blocks Reverse Rotation!) -->
+            <g id="ob-ratchet-pawl" style="transform-origin: 740px 234px; transition: transform 0.16s ease;">
+              <polygon points="740,230 723,240 728,248 743,238" class="hd-part-deep" id="ob-pawl-arm"/>
+              <circle cx="740" cy="234" r="3.4" class="hd-cavity"/>
+            </g>
+            <!-- Sink Status Readout -->
+            <text x="696" y="324" text-anchor="middle" class="hd-micro" style="font-size:7.6px" id="ob-sink-st">✓ SYNCED v42</text>
+          </g>
+
+          <!-- ================= LAYER 6: TOP OVERLAY FOR RETURN ACK/FENCE CAPSULES & IMPACT BADGES ================= -->
+          <g id="ob-overlay-capsules"></g>
+
+          <!-- ================= FIG_007 TRIMMED, NON-REDUNDANT MARGIN CALLOUTS ================= -->
+          <!-- Left Margin: Input Feed + SEQ = VERSION Clarification -->
+          <text x="16" y="186" class="hd-lbl">DATA IN</text>
+          <text x="16" y="200" class="hd-lbl-sub">TX.STAGE(K, VAL)</text>
+
+          <text x="16" y="374" class="hd-lbl">SEQ = VERSION</text>
+          <text x="16" y="388" class="hd-lbl-sub">MONOTONIC FOREVER</text>
+          <line x1="152" y1="376" x2="236" y2="376" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <!-- Right Margin: Valve Behavior + 1-Way Ratchet + GEN = FENCE Clarification (Zero Redundant Cabinet Titles!) -->
+          <text x="800" y="102" class="hd-lbl">SINK CHECK-VALVE</text>
+          <text x="800" y="116" class="hd-lbl-sub">SINK MUST KEEP MAX(VERSION)</text>
+          <line x1="792" y1="104" x2="556" y2="104" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="800" y="262" class="hd-lbl">1-WAY RATCHET</text>
+          <text x="800" y="276" class="hd-lbl-sub">YOUR SINK ENFORCES THIS</text>
+          <line x1="792" y1="264" x2="772" y2="264" class="hd-leader" marker-end="url(#arr-hd)"/>
+
+          <text x="800" y="374" class="hd-lbl">GEN = FENCE</text>
+          <text x="800" y="388" class="hd-lbl-sub">STALE ACKS: GEN = VERSION</text>
+          <line x1="792" y1="376" x2="660" y2="376" class="hd-leader" marker-end="url(#arr-hd)"/>
+        </svg>
+
+        <div class="plate-controls">
+          <div class="ctrl-group">
+            <button class="btn" id="ob-rapid">Rapid Stage &times;3 (Coalesce)</button>
+            <button class="btn" id="ob-race">Mid-Flight Stage (Gen Fence)</button>
+            <button class="btn warn" id="ob-stale">Inject Stale Retry (v40)</button>
+            <button class="btn warn" id="ob-rollback">TX Rollback</button>
+            <button class="btn" id="ob-outage">Simulate Sink 503</button>
+            <button class="btn" id="ob-flush" disabled title="Simulation only: the library has no public flush">&#9193; Skip Backoff (sim)</button>
+          </div>
+          <span class="live-note" id="ob-meta">SINK MUST CHECK VERSIONS: <strong>LATEST STATE, NOT EVERY UPDATE</strong> &bull; <strong>NO DLQ (BACKOFF RETRIES, NO LIMIT)</strong></span>
+        </div>
+      </div>
+    </section>
+
+  <script>
+// ==================== 3. DURABILITY OUTBOX SIM (SWING CHECK-VALVE & TX PISTONS) ====================
+    window.initPlate = function initOutboxCheckValve() {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const PIPE_Y = 264;        // Exact horizontal discharge pipe bore centerline (y=246..282)
+      const IN_Y   = 188;        // Exact left Data-In conduit centerline
+      const PUB_X0 = 362;        // Capsule center tucked cleanly behind Outbox port wall (x<=386)
+      const PUB_X1 = 648;        // Capsule center tucked cleanly behind Sink port wall (x>=628)
+      const STALE_HIT_X = 453;   // Capsule nose touches closed valve seat/clapper face flush!
+      const CLAPPER_PIVOT = '479 211';
+      const CLAPPER_OPEN_DEG = -66;
+      const CLAPPER_SLAM_DEG = 4;
+
+      let seqVer = 42;           // Monotonic durability_outbox_seq (NEVER resets!)
+      let appVer = 42;           // Committed app table version
+      let stagedVer = null;      // Single pending slot in durability_outbox (null when empty)
+      let stagedGen = 42;        // generation_id == String(version) (fences stale in-flight acks!)
+      let sinkVer = 42;          // Highest monotonic version accepted by sink
+      let skippedCount = 0;      // Strictly counts versions superseded BEFORE delivery to Sink
+      let sinkDown = false;      // Clickable 503 outage toggle (Outbox retries forever!)
+      let wheelDeg = 0;
+      let obSeq = 0;
+      let isPublishing = false;
+      let inFlightVer = null;    // Version currently in flight (NEVER counted as skipped when delivered!)
+      let inBatchWindow = false;
+      let batchTimerId = null;
+      let batchCancelAnim = null;
+      let batchChain = [];
+
+      const activeTimers = new Set();
+      const activeRAFs = new Set();
+
+      const svg           = document.getElementById('ob-big-svg');
+      const pipeCapLayer  = document.getElementById('ob-pipe-capsules');
+      const overlayLayer  = document.getElementById('ob-overlay-capsules');
+
+      const tieGroup      = document.getElementById('ob-tie-group');
+      const tieBar        = document.getElementById('ob-tie-bar');
+      const pistonTop     = document.getElementById('ob-piston-top');
+      const pistonBot     = document.getElementById('ob-piston-bot');
+      const txPill        = document.getElementById('ob-tx-pill');
+
+      const appBox        = document.getElementById('ob-app-box');
+      const appVerEl      = document.getElementById('ob-app-ver');
+      const appStEl       = document.getElementById('ob-app-st');
+      const winBar        = document.getElementById('ob-win-bar');
+      const winLbl        = document.getElementById('ob-win-lbl');
+      const slotBox       = document.getElementById('ob-slot-box');
+      const stagedEl      = document.getElementById('ob-staged-ver');
+      const coalEl        = document.getElementById('ob-coalesced');
+      const genBg         = document.getElementById('ob-gen-bg');
+      const genPill       = document.getElementById('ob-gen-pill');
+      const odEls         = [0, 1, 2].map((i) => document.getElementById('ob-od-' + i));
+
+      const clapper       = document.getElementById('ob-clapper');
+      const clapperDisc   = document.getElementById('ob-clapper-disc');
+      const valveSeatTop  = document.getElementById('ob-valve-seat-top');
+      const valveSeatBot  = document.getElementById('ob-valve-seat-bot');
+      const valveSeatBack = document.getElementById('ob-valve-seat-back');
+      const valveBg       = document.getElementById('ob-valve-bg');
+      const valveLbl      = document.getElementById('ob-valve-lbl');
+
+      const sinkStation   = document.getElementById('ob-sink-station');
+      const sinkPill      = document.getElementById('ob-sink-pill');
+      const sinkModeLbl   = document.getElementById('ob-sink-mode-lbl');
+      const sinkVerBox    = document.getElementById('ob-sink-ver-box');
+      const sinkVerEl     = document.getElementById('ob-sink-ver');
+      const sinkStEl      = document.getElementById('ob-sink-st');
+      const outageBtn     = document.getElementById('ob-outage');
+      const ratchetTicks  = document.getElementById('ob-ratchet-ticks');
+      const ratchetWheel  = document.getElementById('ob-ratchet-wheel');
+      const ratchetPawl   = document.getElementById('ob-ratchet-pawl');
+      const pawlArm       = document.getElementById('ob-pawl-arm');
+
+      const retInPath     = document.getElementById('ob-ret-in');
+      const retOutPath    = document.getElementById('ob-ret-out');
+      const retTagBg      = document.getElementById('ob-ret-tag-bg');
+      const retTag        = document.getElementById('ob-ret-tag');
+      const obStatus      = document.getElementById('ob-status');
+
+      const backpressGrp  = document.getElementById('ob-backpress');
+      const backpressTxt  = document.getElementById('ob-backpress-txt');
+      const bpLine        = document.getElementById('ob-bp-line');
+      const bpChev        = document.getElementById('ob-bp-chev');
+      const bpChev2       = document.getElementById('ob-bp-chev2');
+      const pressBezel    = document.getElementById('ob-press-bezel');
+      const pressNeedle   = document.getElementById('ob-press-needle');
+      const pressNeedleLn = document.getElementById('ob-press-needle-ln');
+      const pressValEl    = document.getElementById('ob-press-val');
+
+      const gateBolt      = document.getElementById('ob-gate-bolt');
+      const gateBody      = document.getElementById('ob-gate-body');
+      const gateGenEl     = document.getElementById('ob-gate-gen');
+      const pinEls        = [0, 1, 2].map((i) => document.getElementById('ob-pin-' + i));
+      const keyGrp        = document.getElementById('ob-key');
+      const keyBlade      = document.getElementById('ob-key-blade');
+      const keyBow        = document.getElementById('ob-key-bow');
+      const keyGenEl      = document.getElementById('ob-key-gen');
+      const flushBtn      = document.getElementById('ob-flush');
+      const releaseLatch  = document.getElementById('ob-release-latch');
+      const latchArm      = document.getElementById('ob-latch-arm');
+
+      const ph1 = document.getElementById('ob-ph-1');
+      const ph2 = document.getElementById('ob-ph-2');
+      const ph3 = document.getElementById('ob-ph-3');
+
+      const bp = () => window.__bp || {
+        glideCapsule: () => () => {},
+        flashBadge: () => () => {},
+        clearCapsules: () => {},
+      };
+
+      // Generate mathematically crisp 12-tooth sawtooth ratchet wheel + radial index spoke/dot + 12 dial ticks
+      function buildRatchetGear(groupEl, ticksEl, cx, cy, rOuter, rInner, teeth) {
+        for (let i = 0; i < teeth; i++) {
+          const ang = (i / teeth) * Math.PI * 2 - Math.PI / 2;
+          const major = i % 3 === 0;
+          const r0 = major ? 37.8 : 38.6;
+          const r1 = 41.6;
+          const tick = document.createElementNS(SVG_NS, 'line');
+          tick.setAttribute('x1', (cx + Math.cos(ang) * r0).toFixed(1));
+          tick.setAttribute('y1', (cy + Math.sin(ang) * r0).toFixed(1));
+          tick.setAttribute('x2', (cx + Math.cos(ang) * r1).toFixed(1));
+          tick.setAttribute('y2', (cy + Math.sin(ang) * r1).toFixed(1));
+          tick.setAttribute('class', major ? 'hd-line' : 'hd-fine');
+          ticksEl.appendChild(tick);
+        }
+
+        const pts = [];
+        for (let i = 0; i < teeth; i++) {
+          const a0 = (i / teeth) * Math.PI * 2;
+          const a1 = ((i + 0.72) / teeth) * Math.PI * 2;
+          const a2 = ((i + 0.80) / teeth) * Math.PI * 2;
+          pts.push(`${(cx + Math.cos(a0) * rInner).toFixed(1)},${(cy + Math.sin(a0) * rInner).toFixed(1)}`);
+          pts.push(`${(cx + Math.cos(a1) * rOuter).toFixed(1)},${(cy + Math.sin(a1) * rOuter).toFixed(1)}`);
+          pts.push(`${(cx + Math.cos(a2) * rInner).toFixed(1)},${(cy + Math.sin(a2) * rInner).toFixed(1)}`);
+        }
+        const poly = document.createElementNS(SVG_NS, 'polygon');
+        poly.setAttribute('points', pts.join(' '));
+        poly.setAttribute('class', 'hd-part-hi');
+        groupEl.appendChild(poly);
+
+        const innerC = document.createElementNS(SVG_NS, 'circle');
+        innerC.setAttribute('cx', cx);
+        innerC.setAttribute('cy', cy);
+        innerC.setAttribute('r', (rInner * 0.72).toFixed(1));
+        innerC.setAttribute('class', 'hd-fine');
+        groupEl.appendChild(innerC);
+
+        // Subtle secondary cross-spokes at 3, 6, 9 o'clock
+        [0, Math.PI / 2, Math.PI].forEach((ang) => {
+          const sp = document.createElementNS(SVG_NS, 'line');
+          sp.setAttribute('x1', (cx + Math.cos(ang) * 14).toFixed(1));
+          sp.setAttribute('y1', (cy + Math.sin(ang) * 14).toFixed(1));
+          sp.setAttribute('x2', (cx + Math.cos(ang) * 25.5).toFixed(1));
+          sp.setAttribute('y2', (cy + Math.sin(ang) * 25.5).toFixed(1));
+          sp.setAttribute('class', 'hd-fine');
+          groupEl.appendChild(sp);
+        });
+
+        // Bold 12-o'clock radial index spoke + high-contrast index dot so EVERY forward click is unmistakable!
+        const idxSpoke = document.createElementNS(SVG_NS, 'line');
+        idxSpoke.setAttribute('x1', String(cx));
+        idxSpoke.setAttribute('y1', String(cy - 14));
+        idxSpoke.setAttribute('x2', String(cx));
+        idxSpoke.setAttribute('y2', String(cy - 28));
+        idxSpoke.setAttribute('stroke', 'var(--ink-strong)');
+        idxSpoke.setAttribute('stroke-width', '2.4');
+        idxSpoke.setAttribute('stroke-linecap', 'round');
+        groupEl.appendChild(idxSpoke);
+
+        const idxDot = document.createElementNS(SVG_NS, 'circle');
+        idxDot.setAttribute('cx', String(cx));
+        idxDot.setAttribute('cy', String(cy - 24));
+        idxDot.setAttribute('r', '3.8');
+        idxDot.setAttribute('fill', 'var(--ok)');
+        idxDot.setAttribute('stroke', 'var(--paper)');
+        idxDot.setAttribute('stroke-width', '1.3');
+        idxDot.setAttribute('id', 'ob-ratchet-dot');
+        groupEl.appendChild(idxDot);
+      }
+      buildRatchetGear(ratchetWheel, ratchetTicks, 696, 264, 36, 27, 12);
+
+      function clearAllScheduled() {
+        activeTimers.forEach((id) => clearTimeout(id));
+        activeTimers.clear();
+        activeRAFs.forEach((id) => cancelAnimationFrame(id));
+        activeRAFs.clear();
+        if (batchTimerId != null) {
+          clearTimeout(batchTimerId);
+          batchTimerId = null;
+        }
+        if (batchCancelAnim) {
+          batchCancelAnim();
+          batchCancelAnim = null;
+        }
+        inBatchWindow = false;
+        batchChain = [];
+      }
+
+      function schedule(seqCheck, fn, ms) {
+        const id = setTimeout(() => {
+          activeTimers.delete(id);
+          if (seqCheck !== obSeq) return;
+          fn();
+        }, ms);
+        activeTimers.add(id);
+        return id;
+      }
+
+      function animLinear(seqCheck, dur, fn, done) {
+        const start = performance.now();
+        let rafId = 0;
+        function step(now) {
+          activeRAFs.delete(rafId);
+          if (seqCheck !== obSeq) return;
+          const p = Math.min(1, Math.max(0, (now - start) / dur));
+          fn(p);
+          if (p < 1) {
+            rafId = requestAnimationFrame(step);
+            activeRAFs.add(rafId);
+          } else if (done) {
+            done();
+          }
+        }
+        rafId = requestAnimationFrame(step);
+        activeRAFs.add(rafId);
+        return () => {
+          cancelAnimationFrame(rafId);
+          activeRAFs.delete(rafId);
+        };
+      }
+
+      function setPistonHighlight(mode) {
+        const fill = mode === 'warn' ? 'var(--warn-tint)' : mode === 'ink' ? 'var(--tint-2)' : '';
+        const stroke = mode === 'warn' ? 'var(--warn)' : mode === 'ink' ? 'var(--ink-strong)' : '';
+        [tieBar, pistonTop, pistonBot].forEach((el) => {
+          el.style.fill = fill;
+          el.style.stroke = stroke;
+        });
+      }
+
+      function setReturnLineState(mode, tagText, energizeOut = false) {
+        if (mode === 'ok') {
+          retInPath.setAttribute('class', 'pn-ret-pipe ob-ret-ok');
+          retInPath.setAttribute('marker-end', 'url(#arr-ok)');
+          if (energizeOut) {
+            retOutPath.setAttribute('class', 'pn-ret-pipe ob-ret-ok');
+            retOutPath.setAttribute('marker-end', 'url(#arr-ok)');
+          } else {
+            retOutPath.setAttribute('class', 'pn-ret-pipe');
+            retOutPath.setAttribute('marker-end', 'url(#arr-hd)');
+          }
+          retTag.textContent = tagText || 'KEY MATCH ✓';
+          retTag.style.fill = 'var(--ok)';
+          retTagBg.style.stroke = 'var(--ok)';
+          retTagBg.style.fill = 'var(--ok-tint)';
+        } else if (mode === 'warn') {
+          retInPath.setAttribute('class', 'pn-ret-pipe ob-ret-warn');
+          retInPath.setAttribute('marker-end', 'url(#arr-warn)');
+          // Blocked at closed Pin-Tumbler Gate -> Outbox-side conduit stays un-energized!
+          retOutPath.setAttribute('class', 'pn-ret-pipe');
+          retOutPath.setAttribute('marker-end', 'url(#arr-hd)');
+          retTag.textContent = tagText || 'FENCED';
+          retTag.style.fill = 'var(--warn)';
+          retTagBg.style.stroke = 'var(--warn)';
+          retTagBg.style.fill = 'var(--warn-tint)';
+        } else {
+          retInPath.setAttribute('class', 'pn-ret-pipe');
+          retInPath.setAttribute('marker-end', 'url(#arr-hd)');
+          retOutPath.setAttribute('class', 'pn-ret-pipe');
+          retOutPath.setAttribute('marker-end', 'url(#arr-hd)');
+          retTag.textContent = 'GEN GATE • NO DLQ';
+          retTag.style.fill = '';
+          retTagBg.style.stroke = '';
+          retTagBg.style.fill = '';
+        }
+      }
+
+      // Update Downstream Sink Pressure Head Gauge & Back-Pressure Force Chevrons
+      function renderDownstreamPressure(mode = 'idle') {
+        const deg = -50 + Math.min(100, Math.max(0, (sinkVer - 42) * 14));
+        pressNeedle.style.transform = `rotate(${deg}deg)`;
+        pressValEl.textContent = `v${sinkVer}`;
+        backpressTxt.textContent = `◄ v${sinkVer}`;
+
+        if (mode === 'open') {
+          backpressGrp.style.opacity = '0.14';
+          pressBezel.style.fill = '';
+          pressBezel.style.stroke = '';
+          pressValEl.style.fill = 'var(--ok)';
+          pressNeedleLn.setAttribute('stroke', 'var(--ok)');
+        } else if (mode === 'slam') {
+          backpressGrp.style.opacity = '1';
+          bpLine.setAttribute('stroke', 'var(--warn)');
+          bpChev.setAttribute('stroke', 'var(--warn)');
+          bpChev2.setAttribute('stroke', 'var(--warn)');
+          backpressTxt.style.fill = 'var(--warn)';
+          pressBezel.style.fill = 'var(--warn-tint)';
+          pressBezel.style.stroke = 'var(--warn)';
+          pressValEl.style.fill = 'var(--warn)';
+          pressNeedleLn.setAttribute('stroke', 'var(--warn)');
+        } else {
+          const accent = sinkDown ? 'var(--warn)' : 'var(--ok)';
+          backpressGrp.style.opacity = '0.92';
+          bpLine.setAttribute('stroke', accent);
+          bpChev.setAttribute('stroke', accent);
+          bpChev2.setAttribute('stroke', accent);
+          backpressTxt.style.fill = accent;
+          pressBezel.style.fill = '';
+          pressBezel.style.stroke = '';
+          pressValEl.style.fill = accent;
+          pressNeedleLn.setAttribute('stroke', accent);
+        }
+      }
+
+      // Re-key the Pin-Tumbler Gate Notch Depths & Active Key Stamp to Match `stagedGen`
+      function renderGateKey(warnHighlight = false) {
+        gateGenEl.textContent = `g${stagedGen}`;
+        const offsets = [
+          ((stagedGen * 2) % 3) - 1,
+          ((stagedGen + 1) % 3) - 1,
+          ((stagedGen * 2 + 1) % 3) - 1,
+        ];
+        pinEls.forEach((p, idx) => {
+          p.style.transform = `translateY(${(offsets[idx] * 2.4).toFixed(1)}px)`;
+          p.style.fill = warnHighlight ? 'var(--warn)' : '';
+        });
+      }
+
+      function setGateState(state) {
+        if (state === 'open') {
+          gateBolt.style.transform = 'translateY(-19px)';
+          gateBody.style.fill = 'var(--ok-tint)';
+          gateBody.style.stroke = 'var(--ok)';
+          gateGenEl.style.fill = 'var(--ok)';
+          pinEls.forEach((p) => {
+            p.style.transform = 'translateY(-5.5px)';
+            p.style.fill = 'var(--ok)';
+          });
+        } else if (state === 'block') {
+          gateBolt.style.transform = 'translateX(-2.5px)';
+          gateBody.style.fill = 'var(--warn-tint)';
+          gateBody.style.stroke = 'var(--warn)';
+          gateGenEl.style.fill = 'var(--warn)';
+          pinEls.forEach((p) => { p.style.fill = 'var(--warn)'; });
+        } else {
+          gateBolt.style.transform = 'translateY(0px)';
+          gateBody.style.fill = '';
+          gateBody.style.stroke = '';
+          gateGenEl.style.fill = '';
+          renderGateKey(false);
+        }
+      }
+
+      // Slide the physical gN key into / out of the gate keyway
+      function insertKey(gen, tone) {
+        keyGenEl.textContent = `g${gen}`;
+        const c = tone === 'warn' ? 'var(--warn)' : tone === 'ok' ? 'var(--ok)' : '';
+        const f = tone === 'warn' ? 'var(--warn-tint)' : tone === 'ok' ? 'var(--ok-tint)' : '';
+        keyBlade.style.stroke = c; keyBow.style.stroke = c;
+        keyBlade.style.fill = f;   keyBow.style.fill = f;
+        keyGenEl.style.fill = c;
+        keyGrp.style.opacity = '1';
+        keyGrp.style.transform = 'translateX(0px)';
+      }
+      function ejectKey() {
+        keyGrp.style.transform = 'translateX(46px)';
+        keyGrp.style.opacity = '0';
+      }
+
+      function unlockReleaseLatch(seqCheck) {
+        releaseLatch.style.transform = 'rotate(-42deg)';
+        latchArm.style.fill = 'var(--ok)';
+        latchArm.style.stroke = 'var(--ok)';
+        schedule(seqCheck, () => {
+          releaseLatch.style.transform = 'rotate(0deg)';
+          latchArm.style.fill = '';
+          latchArm.style.stroke = '';
+        }, 320);
+      }
+
+      function setClapperAngle(deg) {
+        clapper.setAttribute('transform', `rotate(${deg.toFixed(2)} ${CLAPPER_PIVOT})`);
+      }
+
+      function setValveStyle(state, label) {
+        if (state === 'open') {
+          clapperDisc.style.fill   = 'var(--ok-tint)';
+          clapperDisc.style.stroke = 'var(--ok)';
+          valveSeatTop.style.fill  = '';
+          valveSeatBot.style.fill  = '';
+          valveSeatBack.style.fill = '';
+          valveBg.style.fill       = 'var(--ok-tint)';
+          valveBg.style.stroke     = 'var(--ok)';
+          valveLbl.textContent     = label || 'OPEN ►';
+          valveLbl.style.fill      = 'var(--ok)';
+          renderDownstreamPressure('open');
+        } else if (state === 'slam') {
+          clapperDisc.style.fill   = 'var(--warn-tint)';
+          clapperDisc.style.stroke = 'var(--warn)';
+          valveSeatTop.style.fill  = 'var(--warn)';
+          valveSeatBot.style.fill  = 'var(--warn)';
+          valveSeatBack.style.fill = 'var(--warn-tint)';
+          valveBg.style.fill       = 'var(--warn-tint)';
+          valveBg.style.stroke     = 'var(--warn)';
+          valveLbl.textContent     = label || 'SLAMMED ✕';
+          valveLbl.style.fill      = 'var(--warn)';
+          renderDownstreamPressure('slam');
+        } else {
+          clapperDisc.style.fill   = '';
+          clapperDisc.style.stroke = '';
+          valveSeatTop.style.fill  = '';
+          valveSeatBot.style.fill  = '';
+          valveSeatBack.style.fill = '';
+          valveBg.style.fill       = '';
+          valveBg.style.stroke     = '';
+          valveLbl.textContent     = label || 'SEATED';
+          valveLbl.style.fill      = '';
+          renderDownstreamPressure('idle');
+        }
+      }
+
+      function setValve(state, label) {
+        if (state === 'open') {
+          setClapperAngle(CLAPPER_OPEN_DEG);
+        } else if (state === 'slam') {
+          setClapperAngle(CLAPPER_SLAM_DEG);
+        } else {
+          setClapperAngle(0);
+        }
+        setValveStyle(state, label);
+      }
+
+      function beginScenario() {
+        const seq = ++obSeq;
+        clearAllScheduled();
+        bp().clearCapsules(svg);
+        isPublishing = false;
+        if (flushBtn) flushBtn.disabled = isPublishing || stagedVer === null;
+        inFlightVer = null;
+        winBar.setAttribute('width', '0');
+        winLbl.textContent = 'BATCH_DELAY WINDOW';
+        tieGroup.style.transform = 'translateX(0px)';
+        setPistonHighlight('');
+        appBox.style.fill = '';
+        appBox.style.stroke = '';
+        appVerEl.style.fill = '';
+        appStEl.textContent = 'COMMITTED ✓';
+        appStEl.style.fill = '';
+        genBg.style.stroke = '';
+        genBg.style.fill = '';
+        ratchetPawl.style.transform = 'rotate(0deg)';
+        pawlArm.style.fill = '';
+        releaseLatch.style.transform = 'rotate(0deg)';
+        latchArm.style.fill = '';
+        latchArm.style.stroke = '';
+        setGateState('closed');
+        setValve('seated', 'SEATED');
+        setReturnLineState('idle');
+        renderState();
+        return seq;
+      }
+
+      function setPhase(p, mode = 'ink') {
+        const cls = mode === 'ok' ? ' active-ok' : mode === 'warn' ? ' active-warn' : ' active';
+        ph1.className = 'phase-pill' + (p === 1 ? cls : '');
+        ph2.className = 'phase-pill' + (p === 2 ? cls : '');
+        ph3.className = 'phase-pill' + (p === 3 ? cls : '');
+      }
+
+      function renderOdometer(val) {
+        const s = String(val % 1000).padStart(3, '0');
+        for (let i = 0; i < 3; i++) {
+          odEls[i].textContent = s[i];
+        }
+      }
+
+      function renderSinkStatusDefault() {
+        if (sinkDown) {
+          sinkVerBox.setAttribute('fill', 'var(--warn-tint)');
+          sinkVerBox.setAttribute('stroke', 'var(--warn)');
+          sinkVerEl.style.fill = 'var(--warn)';
+          sinkStEl.textContent = stagedVer !== null ? `✗ 503 — RETRYING v${stagedVer}` : '✗ 503 — SINK DOWN';
+          sinkStEl.style.fill = 'var(--warn)';
+        } else if (stagedVer !== null && stagedVer > sinkVer) {
+          // Sink value itself is healthy — only the footer flags that the Outbox is ahead of it
+          sinkVerBox.setAttribute('fill', 'var(--ok-tint)');
+          sinkVerBox.setAttribute('stroke', 'var(--ok)');
+          sinkVerEl.style.fill = 'var(--ok)';
+          sinkStEl.textContent = `BEHIND (v${sinkVer} < v${stagedVer})`;
+          sinkStEl.style.fill = 'var(--warn)';
+        } else {
+          sinkVerBox.setAttribute('fill', 'var(--ok-tint)');
+          sinkVerBox.setAttribute('stroke', 'var(--ok)');
+          sinkVerEl.style.fill = 'var(--ok)';
+          sinkStEl.textContent = `✓ SYNCED v${sinkVer}`;
+          sinkStEl.style.fill = 'var(--ok)';
+        }
+        if (flushBtn) flushBtn.disabled = !(stagedVer !== null && !isPublishing);
+      }
+
+      function renderState() {
+        appVerEl.textContent = `v${appVer}`;
+        genPill.textContent  = `GEN ${stagedGen}`;
+        coalEl.textContent   = `${skippedCount} SKIPPED`;
+        renderOdometer(seqVer);
+
+        if (stagedVer === null) {
+          stagedEl.textContent    = 'EMPTY';
+          stagedEl.style.fontSize = '12.5px';
+          stagedEl.style.fill     = 'var(--ok)';
+          slotBox.setAttribute('fill', 'var(--ok-tint)');
+          slotBox.setAttribute('stroke', 'var(--ok)');
+        } else {
+          stagedEl.textContent    = `v${stagedVer}`;
+          stagedEl.style.fontSize = '15px';
+          stagedEl.style.fill     = 'var(--ink)';
+          slotBox.setAttribute('fill', 'var(--tint-2)');
+          slotBox.setAttribute('stroke', 'var(--ink)');
+        }
+
+        sinkVerEl.textContent = `v${sinkVer}`;
+        if (sinkDown) {
+          sinkPill.setAttribute('class', 'bp-click-pill is-warn');
+          sinkModeLbl.textContent = '✕ SINK: DOWN';
+          outageBtn.textContent   = 'Restore Sink (LIVE)';
+          outageBtn.classList.add('warn');
+        } else {
+          sinkPill.setAttribute('class', 'bp-click-pill is-ok');
+          sinkModeLbl.textContent = '● SINK: LIVE';
+          outageBtn.textContent   = 'Simulate Sink 503';
+          outageBtn.classList.remove('warn');
+        }
+        renderSinkStatusDefault();
+        renderDownstreamPressure('idle');
+        renderGateKey(false);
+      }
+
+      function clickRatchetForward(seqCheck) {
+        wheelDeg += 30;
+        ratchetWheel.style.transform = `rotate(${wheelDeg}deg)`;
+        ratchetPawl.style.transform  = 'rotate(-16deg)';
+        pawlArm.style.fill           = 'var(--ok)';
+        schedule(seqCheck, () => {
+          ratchetPawl.style.transform = 'rotate(0deg)';
+          pawlArm.style.fill          = '';
+        }, 200);
+      }
+
+      function strokePistons(seqCheck, dx, warn = false, holdMs = 175) {
+        tieGroup.style.transform = `translateX(${dx}px)`;
+        setPistonHighlight(warn ? 'warn' : 'ink');
+        appBox.style.fill = warn ? 'var(--warn-tint)' : 'var(--tint-1)';
+        appBox.style.stroke = warn ? 'var(--warn)' : '';
+        schedule(seqCheck, () => {
+          tieGroup.style.transform = 'translateX(0px)';
+          setPistonHighlight('');
+          appBox.style.fill = '';
+          appBox.style.stroke = '';
+        }, holdMs);
+      }
+
+      function flashStrikeBadge(x, y, verStr, durationMs) {
+        const fullLabel = `${verStr} ✕`;
+        bp().flashBadge(svg, x, y, fullLabel, 'warn', durationMs, { parent: overlayLayer });
+        const g = overlayLayer.lastElementChild;
+        if (!g) return;
+        const charW = 5.3;
+        const totalW = fullLabel.length * charW;
+        const x1 = -totalW / 2 - 1;
+        const x2 = x1 + verStr.length * charW + 1.5;
+        const strike = document.createElementNS(SVG_NS, 'line');
+        strike.setAttribute('x1', x1.toFixed(1));
+        strike.setAttribute('y1', '0.3');
+        strike.setAttribute('x2', x2.toFixed(1));
+        strike.setAttribute('y2', '0.3');
+        strike.setAttribute('stroke', 'var(--on-warn)');
+        strike.setAttribute('stroke-width', '1.4');
+        strike.setAttribute('stroke-linecap', 'round');
+        g.appendChild(strike);
+      }
+
+      // Mechanized Keyed Pin-Tumbler Gate Return Conduit:
+      // - 'match':  ACK enters gate -> pin-tumbler gate lifts UP -> passes through -> unlocks Outbox release latch!
+      // - 'fence':  Stale ACK collides physically with re-keyed closed gate -> shudders & rebounds rightward as `FENCED X≠Y`!
+      // - 'retry':  503 error hits closed gate -> gate stays locked -> Outbox retries forever (no DLQ)!
+      function runKeyedGateReturn(seqCheck, mode, ackGen, curGen, dur, onDone, ackVer) {
+        if (seqCheck !== obSeq) return;
+        const ackLabel = ackVer != null ? `ACK v${ackVer}•g${ackGen}` : `ACK g${ackGen}`;
+        const leg1 = Math.round(dur * 0.40);
+        const leg2 = Math.round(dur * 0.60);
+
+        if (mode === 'match') {
+          setReturnLineState('ok', `KEY g${ackGen} MATCH ✓`);
+          bp().glideCapsule(svg, [[656, 344], [656, 376], [598, 376]], {
+            label: ackLabel,
+            tone: 'ok',
+            duration: leg1,
+            parent: overlayLayer,
+            onDone: () => {
+              if (seqCheck !== obSeq) return;
+              // Re-check live generation at gate arrival (catches manual +1 TX clicked during Leg 1!)
+              if (stagedGen !== ackGen) {
+                setReturnLineState('warn', `FENCED ${ackGen}≠${stagedGen}`);
+                setGateState('block');
+                insertKey(ackGen, 'warn');
+                schedule(seqCheck, () => { gateBolt.style.transform = 'translateX(0px)'; ejectKey(); }, 260);
+                bp().glideCapsule(svg, [[616, 376], [656, 376], [656, 352]], {
+                  label: `g${ackGen} ✕`,
+                  tone: 'warn',
+                  duration: leg2,
+                  delay: 200,
+                  parent: overlayLayer,
+                  onDone: () => {
+                    if (seqCheck !== obSeq) return;
+                    ejectKey();
+                    setGateState('closed');
+                    setReturnLineState('idle');
+                    if (onDone) onDone(false);
+                  },
+                });
+                return;
+              }
+              // Key matches -> LIFT sliding pin-tumbler gate UP & energize Outbox-side conduit to unlock release latch!
+              setReturnLineState('ok', `KEY g${ackGen} MATCH ✓`, true);
+              insertKey(ackGen, 'ok');
+              schedule(seqCheck, () => setGateState('open'), 170);
+              bp().glideCapsule(svg, [[490, 376], [400, 376], [400, 296], [388, 296]], {
+                label: `ACK g${ackGen} ✓`,
+                tone: 'ok',
+                duration: leg2,
+                delay: 240,
+                parent: overlayLayer,
+                onDone: () => {
+                  if (seqCheck !== obSeq) return;
+                  ejectKey();
+                  const stillMatches = (stagedGen === ackGen);
+                  if (stillMatches) unlockReleaseLatch(seqCheck);
+                  schedule(seqCheck, () => setGateState('closed'), 160);
+                  setReturnLineState('idle');
+                  if (onDone) onDone(stillMatches);
+                },
+              });
+            },
+          });
+        } else if (mode === 'fence') {
+          setReturnLineState('warn', `CHECK g${ackGen} vs g${curGen}`);
+          bp().glideCapsule(svg, [[656, 344], [656, 376], [598, 376]], {
+            label: ackLabel,
+            tone: 'warn',
+            duration: leg1,
+            parent: overlayLayer,
+            onDone: () => {
+              if (seqCheck !== obSeq) return;
+              // Physical collision at closed re-keyed gate -> gate shudders locked & stale ACK rebounds rightward!
+              setReturnLineState('warn', `FENCED ${ackGen}≠${curGen}`);
+              setGateState('block');
+              insertKey(ackGen, 'warn');
+              schedule(seqCheck, () => { gateBolt.style.transform = 'translateX(0px)'; ejectKey(); }, 260);
+              obStatus.innerHTML = `<strong>3/3 FENCED (${ackGen}&ne;${curGen}) — GATE BLOCKED STALE ACK:</strong> Stale <code>g${ackGen}</code> ACK collided with the <code>g${curGen}</code> pin-tumbler gate &amp; rebounded — Outbox release latch stays locked, preserving <strong>v${stagedVer}</strong>!`;
+              bp().glideCapsule(svg, [[616, 376], [656, 376], [656, 352]], {
+                label: `g${ackGen} ✕`,
+                tone: 'warn',
+                duration: leg2,
+                delay: 200,
+                parent: overlayLayer,
+                onDone: () => {
+                  if (seqCheck !== obSeq) return;
+                  ejectKey();
+                  setGateState('closed');
+                  setReturnLineState('idle');
+                  if (onDone) onDone(false);
+                },
+              });
+            },
+          });
+        } else {
+          // 503 Outage retry bounce at closed gate (never unlocks Outbox latch!)
+          setReturnLineState('warn', 'RETRY • NO DLQ');
+          bp().glideCapsule(svg, [[656, 344], [656, 376], [552, 376]], {
+            label: 'RETRY 503',
+            tone: 'warn',
+            duration: Math.round(dur * 0.55),
+            parent: overlayLayer,
+            onDone: () => {
+              if (seqCheck !== obSeq) return;
+              setGateState('block');
+              schedule(seqCheck, () => { setGateState('closed'); }, 140);
+              setReturnLineState('idle');
+              if (onDone) onDone(false);
+            },
+          });
+        }
+      }
+
+      function stageOne(seqCheck, silent = false) {
+        if (seqCheck !== obSeq) return;
+        const prevStaged = stagedVer;
+        seqVer++;
+        appVer = seqVer;
+        stagedVer = seqVer;
+        stagedGen = seqVer;   // generation_id = String(version)
+        // NEVER count a version as SKIPPED if it is currently in flight (about to be delivered) or already at Sink!
+        if (prevStaged !== null && prevStaged > sinkVer && prevStaged !== inFlightVer) {
+          skippedCount++;
+        }
+        appVerEl.style.fill = '';
+        appStEl.textContent = 'COMMITTED ✓';
+        appStEl.style.fill  = '';
+        bp().glideCapsule(svg, [[128, IN_Y], [180, IN_Y]], {
+          label: `v${seqVer}`,
+          tone: 'ink',
+          duration: 145,
+          parent: pipeCapLayer,
+        });
+        strokePistons(seqCheck, 14, false, 175);
+        renderState();
+        if (!silent) {
+          obStatus.innerHTML = `<strong>1/3 SAME-TX STAGE (v${seqVer} &bull; g${stagedGen}):</strong> Twin TX pistons committed App Table + replaced the key&rsquo;s outbox slot (<code>gen=${stagedGen}</code>, <code>${skippedCount}</code> skipped).`;
+        }
+      }
+
+      function publishPending(seqCheck, injectConcurrentStage = false, pubDur = 560, retDur = 400, isFollowUp = false) {
+        if (seqCheck !== obSeq || stagedVer === null) return;
+        const verToSend = stagedVer;
+        const genAtClaim = stagedGen;
+        isPublishing = true;
+        if (flushBtn) flushBtn.disabled = isPublishing || stagedVer === null;
+        inFlightVer = verToSend;
+        setPhase(2);
+
+        const prevSinkHead = sinkVer;
+        if (isFollowUp) {
+          obStatus.innerHTML = `<strong>2/3 FOLLOW-UP IN FLIGHT (v${verToSend} &bull; g${genAtClaim}):</strong> Upstream <code>v${verToSend}</code> overcoming Sink head <code>v${prevSinkHead}</code> through Swing Check-Valve...`;
+        } else {
+          obStatus.innerHTML = `<strong>2/3 IN FLIGHT (v${verToSend} &bull; g${genAtClaim}):</strong> Upstream <code>v${verToSend}</code> pushing Swing Check-Valve open against downstream Sink head <code>v${prevSinkHead}</code>...`;
+        }
+
+        let valveLabelOpen = false;
+        let valveLabelClosed = false;
+        let raceFired = false;
+
+        bp().glideCapsule(svg, [[PUB_X0, PIPE_Y], [PUB_X1, PIPE_Y]], {
+          label: `v${verToSend}•g${genAtClaim}`,
+          tone: 'ink',
+          duration: pubDur,
+          parent: pipeCapLayer,
+          onStep: (rawT, pt) => {
+            if (seqCheck !== obSeq) return;
+            const x = pt.x;
+
+            // Physically phase-locked clapper lift driven directly by capsule x-position!
+            let angle = 0;
+            if (x >= 412 && x < 462) {
+              const t = (x - 412) / 50;
+              const ease = 1 - Math.pow(1 - t, 3);
+              angle = CLAPPER_OPEN_DEG * ease;
+              if (!valveLabelOpen && t > 0.25) {
+                valveLabelOpen = true;
+                setValveStyle('open', `v${verToSend} > v${prevSinkHead} ►`);
+              }
+            } else if (x >= 462 && x <= 552) {
+              angle = CLAPPER_OPEN_DEG;
+            } else if (x > 552 && x <= 620) {
+              const t = (x - 552) / 68;
+              const ease = t * t * (3 - 2 * t);
+              angle = CLAPPER_OPEN_DEG * (1 - ease);
+              if (!valveLabelClosed && t > 0.72) {
+                valveLabelClosed = true;
+                setValveStyle('seated', 'SEATED');
+              }
+            }
+            setClapperAngle(angle);
+
+            if (injectConcurrentStage && !raceFired && rawT > 0.44) {
+              raceFired = true;
+              // Concurrent stage arrives mid-flight -> bumps generation & re-keys pin-tumbler gate without skipping in-flight v46!
+              stageOne(seqCheck, true);
+              genBg.style.stroke = 'var(--warn)';
+              genBg.style.fill   = 'var(--warn-tint)';
+              renderGateKey(true);
+              obStatus.innerHTML = `<strong>2/3 MID-FLIGHT STAGE (v${stagedVer} &bull; g${stagedGen}):</strong> New <code>v${stagedVer}</code> committed &amp; re-keyed pin-tumbler gate to <code>g${stagedGen}</code> while <code>v${verToSend}•g${genAtClaim}</code> is still in flight!`;
+            }
+          },
+          onDone: () => {
+            if (seqCheck !== obSeq) return;
+            setValve('seated', 'SEATED');
+
+            if (sinkDown) {
+              // Sink 503 Outage -> Outbox NEVER gives up (no DLQ)!
+              setPhase(3, 'warn');
+              if (stagedVer !== null && stagedVer !== verToSend) {
+                // Superseded mid-flight while Sink was down, so verToSend was never delivered
+                skippedCount++;
+              }
+              inFlightVer = null;
+              renderState();
+              const retryVer = stagedVer !== null ? stagedVer : verToSend;
+              sinkStEl.textContent = `✗ 503 — BACKOFF v${retryVer}`;
+              sinkStEl.style.fill  = 'var(--warn)';
+              obStatus.innerHTML = `<strong>SINK 503 (NO DLQ):</strong> Outbox refuses to drop latest state <code>v${retryVer}</code>. The row gets a new <code>next_attempt_at</code> (jittered exponential backoff, capped at 5 min) and retries with no attempt limit.`;
+              runKeyedGateReturn(seqCheck, 'retry', genAtClaim, stagedGen, retDur, () => {
+                isPublishing = false;
+                if (flushBtn) flushBtn.disabled = isPublishing || stagedVer === null;
+                schedule(seqCheck, () => {
+                  if (stagedVer !== null) publishPending(seqCheck, false, 540, 380);
+                }, 1050);
+              });
+              return;
+            }
+
+            // Sink accepts monotonic highest version -> click Ratchet Wheel forward & raise Downstream Sink Head!
+            if (verToSend > sinkVer) {
+              sinkVer = verToSend;
+              clickRatchetForward(seqCheck);
+            }
+            renderState();
+
+            // Return ACK through Keyed Pin-Tumbler Gate!
+            const genMatches = (stagedGen === genAtClaim);
+            if (genMatches) {
+              setPhase(3, 'ok');
+              obStatus.innerHTML = `<strong>3/3 SINK COMMITTED v${sinkVer} &rarr; ACK g${genAtClaim} ✓:</strong> Ratchet &amp; Sink head advanced to <code>v${sinkVer}</code>; green <code>g${genAtClaim}</code> ACK unlocking pin-tumbler gate &amp; Outbox latch.`;
+              runKeyedGateReturn(seqCheck, 'match', genAtClaim, stagedGen, retDur, (unlocked) => {
+                isPublishing = false;
+                if (flushBtn) flushBtn.disabled = isPublishing || stagedVer === null;
+                inFlightVer = null;
+                if (unlocked) {
+                  stagedVer = null;
+                  genBg.style.stroke = '';
+                  genBg.style.fill   = '';
+                  renderState();
+                  obStatus.innerHTML = `<strong>3/3 SYNCED v${sinkVer}:</strong> Key <code>g${genAtClaim}</code> lifted pin-tumbler gate &amp; unlocked Outbox latch &rarr; slot cleared (monotonic <code>seq</code> stays at <code>${seqVer}</code>).`;
+                } else {
+                  // A manual +1 TX arrived while the ACK was returning -> fence it and converge!
+                  obStatus.innerHTML = `<strong>GEN FENCE PROTECTED v${stagedVer}:</strong> Returning <code>g${genAtClaim}</code> ACK blocked by re-keyed <code>g${stagedGen}</code> gate — publishing <strong>v${stagedVer}</strong> next!`;
+                  schedule(seqCheck, () => {
+                    publishPending(seqCheck, false, 520, 420, true);
+                  }, 280);
+                }
+              }, verToSend);
+            } else {
+              // Generation mismatch -> Stale ACK physically collides with re-keyed pin-tumbler gate & rebounds!
+              setPhase(3, 'warn');
+              obStatus.innerHTML = `<strong>3/3 SINK ACCEPTED v${verToSend} &rarr; STALE g${genAtClaim} ACK RETURNING:</strong> Racing into pin-tumbler gate already re-keyed to <code>g${stagedGen}</code>...`;
+              runKeyedGateReturn(seqCheck, 'fence', genAtClaim, stagedGen, retDur, () => {
+                isPublishing = false;
+                if (flushBtn) flushBtn.disabled = isPublishing || stagedVer === null;
+                inFlightVer = null;
+                bp().flashBadge(svg, 420, 196, `KEPT v${stagedVer}`, 'ok', 520, { parent: overlayLayer });
+                obStatus.innerHTML = `<strong>GEN FENCE PROTECTED v${stagedVer}:</strong> Stale <code>g${genAtClaim}</code> ACK rebounded off <code>g${stagedGen}</code> gate (<code>${genAtClaim}&ne;${stagedGen}</code>) — following up with <strong>v${stagedVer}•g${stagedGen}</strong>!`;
+                schedule(seqCheck, () => {
+                  publishPending(seqCheck, false, 520, 420, true);
+                }, 300);
+              }, verToSend);
+            }
+          },
+        });
+      }
+
+      // SCENARIO 1: Rapid Stage x3 during batchDelayMs (Coalesce 3 writes into 1 publish!)
+      document.getElementById('ob-rapid').onclick = () => {
+        const seq = beginScenario();
+        setPhase(1);
+        winLbl.textContent = 'COALESCING (3×)';
+        winBar.setAttribute('width', '0');
+
+        stageOne(seq, true);
+        const v1 = seqVer;
+        obStatus.innerHTML = `<strong>1/3 COALESCING (v${v1}):</strong> Write #1 committed into the key&rsquo;s outbox slot while <code>batchDelayMs</code> window is open...`;
+        animLinear(seq, 760, (p) => {
+          winBar.setAttribute('width', (p * 104).toFixed(1));
+        });
+
+        schedule(seq, () => {
+          stageOne(seq, true);
+          const v2 = seqVer;
+          bp().flashBadge(svg, 318, 220, `v${v1}→v${v2}`, 'ink', 240, { parent: overlayLayer });
+          obStatus.innerHTML = `<strong>1/3 COALESCING (v${v1}&rarr;v${v2}):</strong> Write #2 overwrote the key&rsquo;s outbox slot (<code>${skippedCount}</code> skipped inside batch window)...`;
+        }, 250);
+
+        schedule(seq, () => {
+          stageOne(seq, true);
+          const v3 = seqVer;
+          bp().flashBadge(svg, 318, 220, `v${v1}→v${v1 + 1}→v${v3}`, 'ok', 440, { parent: overlayLayer });
+          obStatus.innerHTML = `<strong>1/3 COALESCED (v${v1}&rarr;v${v1 + 1}&rarr;v${v3}):</strong> 3 writes collapsed into 1 slot (<code>g${stagedGen}</code>, <code>${skippedCount}</code> skipped) — firing latest <strong>v${v3}</strong>!`;
+        }, 500);
+
+        schedule(seq, () => {
+          winBar.setAttribute('width', '0');
+          winLbl.textContent = 'BATCH_DELAY WINDOW';
+          publishPending(seq, false, 560, 400);
+        }, 800);
+      };
+
+      // SCENARIO 2: Publish + Concurrent Stage Mid-Flight (Generation Fence!)
+      document.getElementById('ob-race').onclick = () => {
+        const seq = beginScenario();
+        setPhase(1);
+        stageOne(seq);
+        schedule(seq, () => {
+          publishPending(seq, true, 560, 420);
+        }, 240);
+      };
+
+      // SCENARIO 3: Inject Slow Stale Retry (v40) -> Slams Swing Check-Valve Shut & Bounces Back!
+      document.getElementById('ob-stale').onclick = () => {
+        const seq = beginScenario();
+        const staleV = Math.min(40, Math.max(10, sinkVer - 2));
+        setPhase(2, 'warn');
+        obStatus.innerHTML = `<strong>STALE RETRY INCOMING (v${staleV} ✕):</strong> Slow old delivery racing toward Swing Check-Valve (Sink already at <strong>v${sinkVer}</strong>)...`;
+
+        bp().glideCapsule(svg, [[PUB_X0, PIPE_Y], [STALE_HIT_X, PIPE_Y]], {
+          label: `v${staleV} ✕`,
+          tone: 'warn',
+          duration: 360,
+          parent: pipeCapLayer,
+          onDone: () => {
+            if (seq !== obSeq) return;
+            // SLAM CLAPPER SHUT UNDER HIGHER DOWNSTREAM SINK HEAD + LOCK PAWL + BOUNCE STALE CAPSULE BACK!
+            setValve('slam', `v${staleV} ≤ v${sinkVer} ✕`);
+            ratchetPawl.style.transform = 'rotate(4deg)';
+            pawlArm.style.fill = 'var(--warn)';
+            sinkStEl.textContent = `✕ BLOCKED v${staleV} ≤ v${sinkVer}`;
+            sinkStEl.style.fill  = 'var(--warn)';
+            obStatus.innerHTML = `<strong>SINK REJECTED REGRESSION:</strong> the sink compares <code>v${staleV}</code> against its head <code>v${sinkVer}</code> and refuses it. The outbox only guarantees monotonic versions; <em>your sink</em> must keep max(version) (a plain <code>KV.put</code> won&rsquo;t).`;
+
+            bp().glideCapsule(svg, [[STALE_HIT_X, PIPE_Y], [PUB_X0, PIPE_Y]], {
+              label: `v${staleV} ✕`,
+              tone: 'warn',
+              duration: 380,
+              parent: pipeCapLayer,
+              onDone: () => {
+                if (seq !== obSeq) return;
+                schedule(seq, () => {
+                  setValve('seated', 'SEATED');
+                  ratchetPawl.style.transform = 'rotate(0deg)';
+                  pawlArm.style.fill = '';
+                  renderSinkStatusDefault();
+                }, 860);
+              },
+            });
+          },
+        });
+      };
+
+      // SCENARIO 4: TX Rollback (Pistons Push Right, Snap Back + Flash Struck-Through v48 ✕ in BOTH Chambers!)
+      document.getElementById('ob-rollback').onclick = () => {
+        const seq = beginScenario();
+        const abortVer = seqVer + 1;
+        setPhase(1, 'warn');
+
+        // Phase A: Attempt atomic write with both pistons thrusting rightward
+        appVerEl.textContent = `v${abortVer}?`;
+        appVerEl.style.fill  = 'var(--warn)';
+        appStEl.textContent  = 'TX WRITING...';
+        appStEl.style.fill   = 'var(--warn)';
+        appBox.style.fill    = 'var(--warn-tint)';
+        appBox.style.stroke  = 'var(--warn)';
+
+        stagedEl.textContent    = `v${abortVer}?`;
+        stagedEl.style.fontSize = '15px';
+        stagedEl.style.fill     = 'var(--warn)';
+        slotBox.setAttribute('fill', 'var(--warn-tint)');
+        slotBox.setAttribute('stroke', 'var(--warn)');
+
+        tieGroup.style.transform = 'translateX(13px)';
+        setPistonHighlight('warn');
+        obStatus.innerHTML = `<strong>1/3 TX ATTEMPTING (v${abortVer}):</strong> Twin TX pistons pushing App Table &amp; Outbox slot together inside one SQLite transaction...`;
+
+        bp().glideCapsule(svg, [[128, IN_Y], [178, IN_Y]], {
+          label: `TX v${abortVer}`,
+          tone: 'warn',
+          duration: 185,
+          parent: pipeCapLayer,
+          onDone: () => {
+            if (seq !== obSeq) return;
+            // Phase B: SQLite write throws -> SNAP BOTH PISTONS BACK WITH RECOIL + FLASH STRUCK-THROUGH BADGES!
+            tieGroup.style.transform = 'translateX(-5px)';
+            schedule(seq, () => {
+              tieGroup.style.transform = 'translateX(0px)';
+            }, 115);
+
+            // Restore authoritative App Table & Outbox Slot immediately (zero drift, odometer untouched!)
+            renderState();
+            appVerEl.style.fill = '';
+            appBox.style.fill   = 'var(--warn-tint)';
+            appBox.style.stroke = 'var(--warn)';
+            appStEl.textContent = 'ROLLED BACK ↩';
+            appStEl.style.fill  = 'var(--warn)';
+            slotBox.setAttribute('fill', 'var(--warn-tint)');
+            slotBox.setAttribute('stroke', 'var(--warn)');
+
+            // Flash struck-through `v48 ✕` badge simultaneously in BOTH APP TABLE and OUTBOX SLOT!
+            flashStrikeBadge(305, 63, `v${abortVer}`, 1020);
+            flashStrikeBadge(350, 327, `v${abortVer}`, 1020);
+
+            // Recoil amber capsule back out of Data-In conduit
+            bp().glideCapsule(svg, [[178, IN_Y], [124, IN_Y]], {
+              label: `v${abortVer} ✕`,
+              tone: 'warn',
+              duration: 240,
+              parent: pipeCapLayer,
+            });
+
+            obStatus.innerHTML = `<strong>ATOMIC TX ROLLBACK (v${abortVer} ✕):</strong> App SQLite write threw — rigid TX tie-bar snapped <em>both</em> App Table &amp; Outbox back together (zero phantom publish, odometer stays at <code>${seqVer}</code>!).`;
+
+            schedule(seq, () => {
+              setPistonHighlight('');
+              appBox.style.fill   = '';
+              appBox.style.stroke = '';
+              appStEl.textContent = 'COMMITTED ✓';
+              appStEl.style.fill  = '';
+              renderState();
+            }, 1060);
+          },
+        });
+      };
+
+      // DIRECT CLICK ON `+1 TX` PILL ON THE RIGID TIE-BAR: Stage a Single Write Directly!
+      function triggerSingleTx(ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        if (isPublishing) {
+          // Live mid-flight click -> manually triggers Generation Fencing & re-keys pin-tumbler gate!
+          stageOne(obSeq, true);
+          genBg.style.stroke = 'var(--warn)';
+          genBg.style.fill   = 'var(--warn-tint)';
+          renderGateKey(true);
+          obStatus.innerHTML = `<strong>MANUAL +1 TX MID-FLIGHT (v${stagedVer} &bull; g${stagedGen}):</strong> Staged &amp; re-keyed pin-tumbler gate to <code>g${stagedGen}</code> while <code>v${inFlightVer}</code> is in flight!`;
+          return;
+        }
+        if (inBatchWindow) {
+          // Rapid manual +1 TX clicks while batch window is open -> live coalescing!
+          if (batchTimerId != null) {
+            clearTimeout(batchTimerId);
+            batchTimerId = null;
+          }
+          if (batchCancelAnim) {
+            batchCancelAnim();
+            batchCancelAnim = null;
+          }
+          stageOne(obSeq, true);
+          batchChain.push(`v${seqVer}`);
+          const chainLabel = batchChain.slice(-3).join('→');
+          bp().flashBadge(svg, 318, 220, chainLabel, 'ok', 360, { parent: overlayLayer });
+          winLbl.textContent = `COALESCING (${batchChain.length}×)`;
+          obStatus.innerHTML = `<strong>MANUAL +1 TX COALESCED (${chainLabel}):</strong> Overwrote the key&rsquo;s outbox slot before window flushed (<code>g${stagedGen}</code>, <code>${skippedCount}</code> skipped).`;
+          const seq = obSeq;
+          batchCancelAnim = animLinear(seq, 420, (p) => {
+            winBar.setAttribute('width', (p * 104).toFixed(1));
+          });
+          batchTimerId = schedule(seq, () => {
+            batchTimerId = null;
+            batchCancelAnim = null;
+            inBatchWindow = false;
+            batchChain = [];
+            winBar.setAttribute('width', '0');
+            winLbl.textContent = 'BATCH_DELAY WINDOW';
+            publishPending(seq, false, 560, 400);
+          }, 440);
+          return;
+        }
+
+        // Fresh single write from idle!
+        const seq = beginScenario();
+        inBatchWindow = true;
+        setPhase(1);
+        stageOne(seq, false);
+        batchChain = [`v${seqVer}`];
+        winLbl.textContent = 'BATCH_DELAY (1 TX)';
+        batchCancelAnim = animLinear(seq, 420, (p) => {
+          winBar.setAttribute('width', (p * 104).toFixed(1));
+        });
+        batchTimerId = schedule(seq, () => {
+          batchTimerId = null;
+          batchCancelAnim = null;
+          inBatchWindow = false;
+          batchChain = [];
+          winBar.setAttribute('width', '0');
+          winLbl.textContent = 'BATCH_DELAY WINDOW';
+          publishPending(seq, false, 560, 400);
+        }, 440);
+      }
+
+      txPill.onclick = triggerSingleTx;
+      txPill.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          triggerSingleTx(ev);
+        }
+      });
+
+      // SCENARIO 5 / DIRECT CLICK: Toggle Sink Outage (Click button, Sink housing, or Sink header pill!)
+      function toggleSinkOutage() {
+        sinkDown = !sinkDown;
+        renderState();
+        if (sinkDown) {
+          if (isPublishing) {
+            obStatus.innerHTML = `<strong>SINK 503 ENABLED MID-FLIGHT:</strong> Active publish will hit 503, then retry after each backoff with no attempt limit and no DLQ.`;
+          } else {
+            const seq = beginScenario();
+            setPhase(1, 'warn');
+            if (stagedVer === null) {
+              stageOne(seq, true);
+            }
+            obStatus.innerHTML = `<strong>SINK 503 ENABLED:</strong> Attempting publish of <code>v${stagedVer}•g${stagedGen}</code> against downed Sink. Failures back off and retry with no attempt limit (no DLQ).`;
+            schedule(seq, () => {
+              publishPending(seq, false, 540, 380);
+            }, 220);
+          }
+        } else {
+          if (isPublishing) {
+            obStatus.innerHTML = `<strong>SINK RESTORED (LIVE):</strong> nothing is pushed early: the next retry still waits for its backoff, then commits to the Version Sink.`;
+          } else if (stagedVer !== null) {
+            const seq = beginScenario();
+            obStatus.innerHTML = `<strong>SINK RESTORED (LIVE):</strong> pending <code>v${stagedVer}•g${stagedGen}</code> waits for its <code>next_attempt_at</code> (backoff). The alarm then wakes the object and it publishes.`;
+            sinkStEl.textContent = `◷ WAITING BACKOFF`;
+            sinkStEl.style.fill  = 'var(--ink)';
+            schedule(seq, () => {
+              obStatus.innerHTML = `<strong>BACKOFF ELAPSED:</strong> the retry for <code>v${stagedVer}•g${stagedGen}</code> is due, so the pass publishes it to the restored Sink.`;
+              publishPending(seq, false, 540, 380);
+            }, 1100);
+          } else {
+            bp().clearCapsules(svg);
+            obStatus.innerHTML = `<strong>SINK RESTORED (LIVE):</strong> Sink healthy at <code>v${sinkVer}</code> — ready to converge upcoming Outbox writes.`;
+          }
+        }
+      }
+      outageBtn.onclick = toggleSinkOutage;
+      // SKIP BACKOFF (SIM ONLY): fast-forward to the pending row's next_attempt_at
+      flushBtn.onclick = () => {
+        if (stagedVer === null || isPublishing) return;
+        const seq = beginScenario();
+        obStatus.innerHTML = sinkDown
+          ? `<strong>SIM FAST-FORWARD (v${stagedVer}&bull;g${stagedGen}):</strong> skipping ahead to the next backoff attempt against the 503 Sink. Still no DLQ, the row is kept. (The library has no public flush.)`
+          : `<strong>SIM FAST-FORWARD (v${stagedVer}&bull;g${stagedGen}):</strong> skipping ahead to the row&rsquo;s <code>next_attempt_at</code>. (The library has no public flush; it publishes when the attempt is due.)`;
+        publishPending(seq, false, 540, 380);
+      };
+      sinkStation.onclick = toggleSinkOutage;
+      sinkPill.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          toggleSinkOutage();
+        }
+      });
+
+      renderState();
+      setValve('seated', 'SEATED');
+      setGateState('closed');
+      setReturnLineState('idle');
+    };
+  </script>

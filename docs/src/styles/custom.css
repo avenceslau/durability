@@ -1,8 +1,111 @@
 :root {
-  --nb-brand: #087f79;
-  --nb-ring: color-mix(in srgb, var(--nb-brand) 40%, transparent);
+  --nb-brand: #184cbd;
+  --nb-background: #f8faff;
+  --nb-border: #dde5f5;
+  --nb-border-strong: #b5c6e6;
+  --nb-ring: var(--nb-brand);
 }
 
 [data-mode='dark'] {
-  --nb-brand: #74dbcf;
+  --nb-brand: #b9e7ff;
+  --nb-background: #082f60;
+  --nb-foreground: #eff8ff;
+  --nb-muted: #092a53;
+  --nb-muted-foreground: #b4cfea;
+  --nb-card: #0a2a50;
+  --nb-card-foreground: var(--nb-foreground);
+  --nb-accent: #174979;
+  --nb-border: #285181;
+  --nb-border-strong: #5986b1;
+  --nb-ring: var(--nb-brand);
+}
+
+body,
+#desktop-sidebar {
+  --rule: rgb(40 94 180 / 3%);
+  --major: rgb(40 94 180 / 4%);
+  background-image:
+    linear-gradient(to right, var(--major) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--major) 1px, transparent 1px),
+    linear-gradient(to right, var(--rule) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--rule) 1px, transparent 1px);
+  background-size:
+    100px 100px,
+    100px 100px,
+    20px 20px,
+    20px 20px;
+}
+
+[data-mode='dark'] :is(body, #desktop-sidebar) {
+  --rule: rgb(167 222 255 / 5%);
+  --major: rgb(167 222 255 / 7%);
+}
+
+#main-content:not(:has(#blueprint-viewer)) {
+  background-color: color-mix(in srgb, var(--nb-background) 76%, transparent);
+}
+
+.docs-content :where(pre:not(.nb-code-figure pre), table:not([class])) {
+  background-color: var(--nb-card);
+}
+
+.docs-content h1,
+.docs-content h2 {
+  color: var(--nb-brand);
+}
+
+.docs-content ul:has(> li > a[href^='/blueprints/']) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  list-style: none;
+  padding: 0;
+  margin-top: 0.5rem;
+  gap: 1px;
+  border: 1px solid var(--nb-border);
+  background: var(--nb-border);
+  border-radius: var(--nb-radius);
+  overflow: hidden;
+}
+
+@media (min-width: 48rem) {
+  .docs-content ul:has(> li > a[href='/blueprints/operations/']) {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .docs-content ul:has(> li > a[href='/blueprints/outbox/']) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.docs-content li:has(> a[href^='/blueprints/']) {
+  margin: 0;
+  padding: 0;
+}
+
+.docs-content li > a[href^='/blueprints/'] {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0.5rem;
+  line-height: 1.25rem;
+  min-height: 2.75rem;
+  background: var(--nb-card);
+  text-decoration: none;
+  font-size: 0.875rem;
+  outline-offset: -2px;
+}
+
+.docs-content li > a[href^='/blueprints/']:is(:hover, :focus-visible) {
+  background: var(--nb-accent);
+  color: var(--nb-brand);
+}
+
+.docs-content a[href^='/blueprints/'] code {
+  color: var(--nb-brand);
+  padding: 0;
+  margin-right: 0.5rem;
+  white-space: nowrap;
+}
+
+.docs-content a[href^='/blueprints/'] code::before {
+  content: 'FIG.';
 }

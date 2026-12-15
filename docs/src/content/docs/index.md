@@ -19,6 +19,34 @@ Add durable capabilities to the Cloudflare Durable Objects you already own. Pers
 
 All durable capabilities store their records in your object's SQLite database. Compose them with one shared scheduler and keep ownership of your class, RPC methods, and application schema.
 
+## Interactive blueprints
+
+Choose a blueprint to play through a scenario or try a failure. These illustrations complement the [API reference](/reference/).
+
+**Stable primitives**
+
+- [`01` Operations](/blueprints/operations/)
+- [`11` Alarms](/blueprints/alarms/)
+- [`02` Scheduler](/blueprints/scheduler/)
+- [`03` Fanout](/blueprints/fanout/)
+- [`04` Log](/blueprints/log/)
+- [`05` Routing](/blueprints/routing/)
+- [`06` Socket](/blueprints/socket/)
+- [`12` Socket client](/blueprints/client/)
+
+**Experimental primitives**
+
+- [`07` Outbox](/blueprints/outbox/)
+- [`13` Schedule](/blueprints/schedule/)
+- [`14` Tracker](/blueprints/tracker/)
+- [`08` Topology](/blueprints/topology/)
+- [`09` Semaphore](/blueprints/semaphore/)
+- [`15` Semaphore queue](/blueprints/semaphore-queue/)
+
+**Transforms bonus** · [`10` Tiered cache](/blueprints/tiered-cache/)
+
+Adapted with permission from [Thomas Ankcorn’s community gallery](https://durability-blueprints.ankcorn.dev/) ([source](https://github.com/Ankcorn/durability-blueprints)). The Durability docs team added Alarms, Socket client, Schedule, Tracker and Semaphore queue.
+
 ## Build a complete system
 
 Explore [composition guides](/compositions/) for recurring billing, email delivery, live job dashboards, account-wide concurrency, and replayable streams. Each follows a complete application's data flow, with diagrams showing where a simpler design breaks and what recovers after failure.
