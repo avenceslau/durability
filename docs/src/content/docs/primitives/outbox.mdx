@@ -83,7 +83,7 @@ Keeping an external index or secondary store in sync with a Durable Object's SQL
 
 **What `DurabilityOutbox` guarantees:**
 
-- **Atomic staging:** calling `stage()` inside `ctx.storage.transaction()` binds publication intent to your application write.
+- **Atomic staging:** calling `stage()` inside `ctx.storage.transaction()`, or [`stageSync()`](#staging-synchronously) inside `ctx.storage.transactionSync()`, binds publication intent to your application write.
 - **Monotonic object-wide versions:** every `stage()` returns a strictly increasing version across the object, even after acknowledged entries are deleted.
 - **Safe coalescing:** acknowledging an older in-flight version never deletes a newer version staged while `publish` was running.
 - **Eventual convergence:** retries never give up; there is no attempt limit that silently drops the newest state.
@@ -105,6 +105,24 @@ Keeping an external index or secondary store in sync with a Durable Object's SQL
 - **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` (default 0) rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
 - **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. Attaching two outboxes with the same channel to one scheduler throws `An outbox for channel "<channel>" is already attached to this scheduler`. Due entries of a channel no outbox attaches, such as one a deploy removed, are kept and postponed 60 seconds at a time, with a `durability.channel_missing` report, until that channel's outbox attaches again.
 - **Reserved internal channels.** [Topology](/primitives/topology/) and the [semaphore queue](/primitives/semaphore-queue/) publish through internal outbox channels named `durability.topology…` and `durability.semaphore-queue` (or JSON arrays starting with those names); do not use those names for an application outbox.
+
+## Staging synchronously
+
+`stageSync(key, value)` stages in a synchronous commit that joins the caller's and returns the version, as `stage()` does. Inside `ctx.storage.transactionSync()`, the entry and its alarm commit with the caller's writes, and publication starts from memory without waiting for the alarm. If the caller's transaction throws, nothing is left: no row, the alarm as it was, and no `registered` lifecycle event, which is emitted only once the entry is known to be stored. Inside `ctx.storage.transaction()`, use `stage()`.
+
+```ts
+saveTopology(topology: Topology) {
+  return this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO topologies (id, body) VALUES (?, ?)',
+      topology.workflowId,
+      JSON.stringify(topology)
+    );
+
+    return this.topology.stageSync(topology.workflowId, topology);
+  });
+}
+```
 
 ## Removing the schema
 

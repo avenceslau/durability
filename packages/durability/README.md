@@ -1334,7 +1334,7 @@ export class Account extends DurableObject<Env> {
 }
 ```
 
-- **Atomic with application state.** `stage()` inside `ctx.storage.transaction()` commits or rolls back with the application's writes.
+- **Atomic with application state.** `stage()` inside `ctx.storage.transaction()` commits or rolls back with the application's writes, and [`stageSync()`](#staging-synchronously) does so inside `ctx.storage.transactionSync()`.
 - **Versions.** Every `stage()` returns a version that is monotonic across the whole object, including after acknowledged entries are deleted. Sinks must be idempotent on `(key, version)` and keep the highest version they have seen: a slow publication of an older version can land after a newer one. A plain `KV.put` cannot do this; compare versions in a Durable Object, a transactional store, or a conditional write.
 - **Acknowledgement.** `publish` returning acknowledges every entry not marked with `entry.retry(delayMs?)`; throwing or exceeding `attemptTimeoutMs` (default 60 seconds) retries the whole batch. Acknowledging a version deletes the entry only if it is still the newest, so an in-flight publication can never discard a later stage.
 - **Retries never give up.** Dropping the newest state would leave the sink stale forever, so there is no attempt limit or dead-letter queue; `retries.delay(attempt)` controls backoff (default: jittered exponential capped at 5 minutes).
@@ -1342,6 +1342,24 @@ export class Account extends DurableObject<Env> {
 - **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the outbox schema.
+
+### Staging synchronously
+
+`stageSync(key, value)` stages in a synchronous commit that joins the caller's and returns the version, as `stage()` does. Inside `ctx.storage.transactionSync()`, the entry and its alarm commit with the caller's writes, and publication starts from memory without waiting for the alarm. If the caller's transaction throws, nothing is left: no row, the alarm as it was, and no `registered` lifecycle event, which is emitted only once the entry is known to be stored. Inside `ctx.storage.transaction()`, use `stage()`.
+
+```ts
+saveTopology(topology: Topology) {
+  return this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO topologies (id, body) VALUES (?, ?)',
+      topology.workflowId,
+      JSON.stringify(topology)
+    );
+
+    return this.topology.stageSync(topology.workflowId, topology);
+  });
+}
+```
 
 ## Shard topology (experimental)
 

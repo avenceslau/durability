@@ -538,3 +538,83 @@ describe('outbox', () => {
     await expect(outbox.stage('', 'value')).rejects.toThrow(TypeError);
   });
 });
+
+describe('outbox stageSync', () => {
+  const fixture = () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: { storage } });
+    const events: DurabilityLifecycleEvent[] = [];
+    const publish = vi.fn((_entries: OutboxEntry<string>[]) => undefined);
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      publish,
+      onLifecycleEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    storage.sql.exec(
+      'CREATE TABLE subscriptions (id TEXT PRIMARY KEY) WITHOUT ROWID'
+    );
+
+    return { storage, events, publish, outbox };
+  };
+
+  const subscriptionRows = (storage: FakeStorage) =>
+    storage.sql.exec('SELECT id FROM subscriptions').toArray();
+
+  const outboxKeys = (storage: FakeStorage) =>
+    storage.sql.exec('SELECT entry_key FROM durability_outbox').toArray();
+
+  it('commits with the caller’s own write and starts publishing from memory', async () => {
+    const { storage, events, publish, outbox } = fixture();
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+
+    const version = storage.transactionSync(() => {
+      storage.sql.exec("INSERT INTO subscriptions (id) VALUES ('s1')");
+
+      return outbox.stageSync('s1', 'active');
+    });
+
+    expect(subscriptionRows(storage)).toEqual([{ id: 's1' }]);
+    expect(outboxKeys(storage)).toEqual([{ entry_key: 's1' }]);
+    expect(setAlarm).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(published(publish.mock.calls[0]![0])).toEqual([
+      { key: 's1', version, value: 'active' },
+    ]);
+    expect(
+      events.map((event) =>
+        event.type === 'attempt_settled' ? event.outcome : event.type
+      )
+    ).toEqual(['registered', 'attempt_started', 'completed']);
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('leaves no trace when the caller’s transaction rolls back', async () => {
+    const { storage, events, publish, outbox } = fixture();
+
+    expect(() =>
+      storage.transactionSync(() => {
+        storage.sql.exec("INSERT INTO subscriptions (id) VALUES ('s1')");
+        outbox.stageSync('s1', 'active');
+
+        throw new Error('renewal refused');
+      })
+    ).toThrow('renewal refused');
+
+    expect(subscriptionRows(storage)).toEqual([]);
+    expect(outboxKeys(storage)).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+
+    // The version counter rolled back too.
+    expect(outbox.stageSync('s1', 'active')).toBe(1);
+  });
+});

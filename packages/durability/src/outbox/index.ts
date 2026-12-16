@@ -292,6 +292,47 @@ export class DurabilityOutbox<Value = unknown> {
     return row.version;
   }
 
+  /**
+   * Stages the newest value for `key` in a synchronous commit and returns its
+   * version, as `stage` does. Inside `ctx.storage.transactionSync()`, or
+   * inside another helper's synchronous commit, the stage joins the caller's
+   * transaction: it commits with the caller's writes, or is rolled back with
+   * them and leaves no trace.
+   */
+  stageSync(key: string, value: Value): number {
+    const row = this.#engine.commit((sql) => this.#stageIn(sql, key, value));
+
+    // By the next microtask the caller's synchronous transaction has ended;
+    // the row is still stored only if it committed.
+    queueMicrotask(() => {
+      try {
+        if (this.#isStored(row)) {
+          this.#emitRegistered(row);
+        }
+      } catch (error) {
+        reportFailure(
+          'durability.outbox.stage_check_failed',
+          { channel: this.#channel },
+          error
+        );
+      }
+    });
+
+    return row.version;
+  }
+
+  #isStored(row: OutboxRow): boolean {
+    return (
+      this.#engine.sql
+        .exec(
+          'SELECT 1 FROM durability_outbox WHERE id = ? AND generation_id = ?',
+          row.id,
+          row.generation_id
+        )
+        .toArray().length > 0
+    );
+  }
+
   #stageIn(sql: SqlStorage, key: string, value: Value): OutboxRow {
     if (!isNonEmptyString(key)) {
       throw new TypeError('Outbox keys must be non-empty strings');
