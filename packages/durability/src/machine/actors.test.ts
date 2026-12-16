@@ -132,6 +132,34 @@ const importer = (
   return { storage, machine, runs, events };
 };
 
+it('starts committed actors even when inspection of an earlier event throws', async () => {
+  const runs: Run[] = [];
+
+  const reported = vi
+    .spyOn(console, 'error')
+    .mockImplementation(() => undefined);
+
+  const machine = new DurabilityMachine({
+    context: contextFor(new FakeStorage()),
+    machine: importMachine(runs, false),
+    inspect: () => {
+      throw new Error('inspector failed');
+    },
+  });
+
+  machine.start();
+  machine.send({ type: 'START' });
+  await flush();
+
+  expect(reported).toHaveBeenCalledWith(
+    expect.objectContaining({ event: 'durability.machine.inspector_failed' })
+  );
+  expect(runs).toHaveLength(1);
+  runs[0]!.pending.resolve(5);
+  await flush();
+  expect(machine.snapshot?.value).toBe('finished');
+});
+
 const copying = async (storage = new FakeStorage()) => {
   const started = importer(storage);
   started.machine.start();

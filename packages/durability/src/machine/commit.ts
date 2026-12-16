@@ -368,6 +368,9 @@ export class Committer {
     const returned: unknown = effect.exec();
 
     if (isThenable(returned)) {
+      // The caller receives the synchronous error below, not the action's promise.
+      void Promise.resolve(returned).catch(() => undefined);
+
       const action =
         effect.type === '' ? 'An inline action' : `The action "${effect.type}"`;
 

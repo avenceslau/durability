@@ -4,7 +4,8 @@ import {
   type InspectionEvent,
 } from 'xstate';
 import * as v from 'valibot';
-import { isFunction } from '../predicates.js';
+import { reportFailure } from '../errors.js';
+import { isFunction, isThenable } from '../predicates.js';
 import { assertChannel, defaultChannel } from '../scheduler/index.js';
 import type { DurabilityMachineConfig } from './types.js';
 
@@ -46,5 +47,26 @@ export const parseOptions = <TMachine extends AnyStateMachine>(
     config.inspect
   );
 
-  return { channel, machine, destroyOnDone, inspect };
+  const notifyInspector = async (event: InspectionEvent): Promise<void> => {
+    try {
+      const returned: unknown = inspect?.(event);
+
+      if (isThenable(returned)) {
+        await returned;
+      }
+    } catch (error) {
+      reportFailure(
+        'durability.machine.inspector_failed',
+        { machine: machine.id },
+        error
+      );
+    }
+  };
+
+  return {
+    channel,
+    machine,
+    destroyOnDone,
+    inspect: inspect === undefined ? undefined : notifyInspector,
+  };
 };

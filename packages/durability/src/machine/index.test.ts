@@ -834,6 +834,18 @@ describe('actions', () => {
     expect(machine.snapshot?.value).toBe('closed');
   });
 
+  it('observes a rejected action promise even when the caller handles MachineActionError', async () => {
+    const { machine } = withActions({
+      notify: async () => {
+        throw new Error('async failure');
+      },
+    });
+
+    expect(() => machine.send({ type: 'CLOSE' })).toThrow(MachineActionError);
+    await flush();
+    expect(machine.snapshot?.value).toBe('open');
+  });
+
   it('rejects an action that returns a promise and writes nothing', () => {
     const { storage, machine } = withActions({
       notify: async () => undefined,
