@@ -1,11 +1,22 @@
-import { vi } from 'vitest';
+import { afterEach, beforeEach, expect, vi } from 'vitest';
+import type { Json } from '../serialization';
 import type { FakeStorage } from '../test-fakes';
 
 export const start = new Date('2026-01-01T00:00:00Z').getTime();
 
-export const useFakeClock = (): void => {
-  vi.useFakeTimers();
-  vi.setSystemTime(start);
+export const minute = 60_000;
+
+/** Runs each test on fake timers from `start`, then restores real timers and mocks. */
+export const useFakeClockInEachTest = (): void => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(start);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
 };
 
 /** Lets pending microtasks and zero-delay timers run. */
@@ -55,6 +66,21 @@ export const storedMachine = (
   storage.sql
     .exec('SELECT * FROM durability_machines WHERE key = ?', key)
     .toArray()[0];
+
+export const storedSnapshot = (storage: FakeStorage, key?: string): Json =>
+  JSON.parse(String(storedMachine(storage, key)?.['snapshot']));
+
+export const inRolledBackTransaction = (
+  storage: FakeStorage,
+  body: () => void
+): void => {
+  expect(() =>
+    storage.transactionSync(() => {
+      body();
+      throw new Error('rolled back');
+    })
+  ).toThrow('rolled back');
+};
 
 /** XState's keys of the stored timers, earliest first. */
 export const storedTimers = (storage: FakeStorage): string[] =>

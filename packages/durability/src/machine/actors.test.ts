@@ -8,7 +8,7 @@ import {
   type AsyncLogicArgs,
 } from 'xstate';
 import * as v from 'valibot';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MachineUnsupportedError, serializeError } from '../errors';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { DurabilityMachine, type DurabilityMachineEvent } from './index';
@@ -18,20 +18,15 @@ import {
   deferred,
   evict,
   flush,
+  inRolledBackTransaction,
+  minute,
   start,
   storedMachine,
-  useFakeClock,
+  useFakeClockInEachTest,
   type Deferred,
 } from './test-support';
 
-beforeEach(useFakeClock);
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
-
-const minute = 60_000;
+useFakeClockInEachTest();
 
 type CopyInput = { from: number };
 
@@ -177,7 +172,6 @@ const persistedChildrenSchema = v.object({
   children: v.record(v.string(), storedChildSchema),
 });
 
-/** The status of each child actor of the stored snapshot, by id. */
 const storedChildren = (
   storage: FakeStorage
 ): Record<string, v.InferOutput<typeof storedChildSchema>> => {
@@ -415,7 +409,8 @@ describe('an async actor', () => {
             invoke: {
               id: 'card',
               src: createAsyncLogic({
-                run: (_, enq) => enq.step('authorize', () => 'authorized'),
+                run: (_, enqueue) =>
+                  enqueue.step('authorize', () => 'authorized'),
               }),
               onDone: { target: 'charged' },
               onError: ({ event }) => ({
@@ -481,8 +476,8 @@ describe('a callback actor', () => {
               tick: ({ context }) => ({
                 context: { ticks: context.ticks + 1 },
               }),
-              ping: ({ children }, enq) => {
-                enq.sendTo(children.watch, { type: 'ping' });
+              ping: ({ children }, enqueue) => {
+                enqueue.sendTo(children.watch, { type: 'ping' });
               },
               cancel: { target: 'cancelled' },
             },
@@ -556,11 +551,11 @@ describe('a spawned actor', () => {
         states: {
           editing: {
             on: {
-              upload: (_, enq) => {
-                enq.spawn('upload', { id: 'file' });
+              upload: (_, enqueue) => {
+                enqueue.spawn('upload', { id: 'file' });
               },
-              cancel: ({ children }, enq) => {
-                enq.stop(children.file);
+              cancel: ({ children }, enqueue) => {
+                enqueue.stop(children.file);
               },
             },
           },
@@ -617,12 +612,9 @@ describe('an actor and rollbacks', () => {
     machine.start();
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'START' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'START' });
+    });
 
     await advance(minute);
     expect(runs).toEqual([]);
@@ -638,8 +630,9 @@ describe('an actor and rollbacks', () => {
     await expect(
       storage.transaction(async () => {
         machine.send({ type: 'START' });
-        // The commit is confirmed while the transaction is still open.
         await flush();
+        expect(runs).toHaveLength(1);
+        expect(runs[0]?.signal.aborted).toBe(false);
         throw new Error('rolled back');
       })
     ).rejects.toThrow('rolled back');
@@ -647,7 +640,6 @@ describe('an actor and rollbacks', () => {
     expect(runs).toHaveLength(1);
     expect(runs[0]?.signal.aborted).toBe(false);
 
-    // Memory says `copying`; the stored state is `idle`, which has no STOP.
     expect(machine.send({ type: 'STOP' }).accepted).toBe(false);
     expect(machine.snapshot?.value).toBe('idle');
     expect(runs[0]?.signal.aborted).toBe(true);
@@ -668,8 +660,6 @@ describe('an actor and rollbacks', () => {
       })
     ).rejects.toThrow('rolled back');
 
-    // The stored state is `busy` again, which the next event leaves for
-    // `draining`; the actor that ran belonged to the rolled-back memory.
     expect(machine.send({ type: 'PAUSE' }).accepted).toBe(true);
     expect(runs[0]?.signal.aborted).toBe(true);
 
@@ -876,8 +866,8 @@ describe('an actor whose event cannot be applied at once', () => {
             }),
           },
           on: {
-            CHANGED: ({ context }, enq) => {
-              enq(() => {
+            CHANGED: ({ context }, enqueue) => {
+              enqueue(() => {
                 if (shouldFail()) {
                   throw new Error('index unavailable');
                 }
@@ -885,9 +875,8 @@ describe('an actor whose event cannot be applied at once', () => {
 
               return { context: { changes: context.changes + 1 } };
             },
-            // An action that makes the running actor send at once.
-            POKE: (_, enq) => {
-              enq(() => {
+            POKE: (_, enqueue) => {
+              enqueue(() => {
                 runs[runs.length - 1]?.({ type: 'CHANGED' });
               });
             },
@@ -988,7 +977,6 @@ describe('an actor and the alarm', () => {
     machine.send({ type: 'START' });
     expect(storage.alarmAt).toBe(start + 15_000);
 
-    // Later commits leave that alarm where it is.
     await advance(5_000);
     machine.send({ type: 'PAUSE' });
     expect(storage.alarmAt).toBe(start + 15_000);

@@ -1,22 +1,22 @@
 import { setup } from 'xstate';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DurabilityDestroyedError } from '../errors';
 import { DurabilityOutbox } from '../outbox/index';
 import { DurabilityScheduler } from '../scheduler/index';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { DurabilityMachine, type DurabilityMachineConfig } from './index';
-import { advance, deferred, evict, flush, useFakeClock } from './test-support';
+import {
+  advance,
+  deferred,
+  evict,
+  flush,
+  useFakeClockInEachTest,
+} from './test-support';
 
-beforeEach(useFakeClock);
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useFakeClockInEachTest();
 
 const ticketMachine = setup({
   actions: {
-    // Replaced by the test with one that stages a message.
     notify: (_resolution: string): void => undefined,
   },
 }).createMachine({
@@ -25,16 +25,16 @@ const ticketMachine = setup({
   states: {
     open: {
       on: {
-        NOTE: ({ actions }, enq) => {
-          enq(actions.notify, 'noted');
+        NOTE: ({ actions }, enqueue) => {
+          enqueue(actions.notify, 'noted');
         },
         CLOSE: { target: 'closed' },
       },
     },
     closed: {
       type: 'final',
-      entry: ({ actions }, enq) => {
-        enq(actions.notify, 'fixed');
+      entry: ({ actions }, enqueue) => {
+        enqueue(actions.notify, 'fixed');
       },
     },
   },
@@ -49,7 +49,13 @@ const tables = (storage: FakeStorage): unknown[] =>
     .exec("SELECT name FROM sqlite_master WHERE type = 'table'")
     .toArray();
 
-/** A ticket whose closing stages a notification, delivered by `deliver`. */
+const ticketDestroyedWhenDone = (context: ReturnType<typeof contextFor>) =>
+  new DurabilityMachine({
+    context,
+    machine: ticketMachine,
+    destroyOnDone: 'afterDeliveries',
+  });
+
 const ticketWithNotifications = (
   storage: FakeStorage,
   destroyOnDone: DestroyOnDone,
@@ -109,11 +115,7 @@ describe('destroyOnDone', () => {
     const storage = new FakeStorage();
     const reported = vi.spyOn(console, 'error');
 
-    const machine = new DurabilityMachine({
-      context: contextFor(storage),
-      machine: ticketMachine,
-      destroyOnDone: 'afterDeliveries',
-    });
+    const machine = ticketDestroyedWhenDone(contextFor(storage));
 
     machine.start();
     machine.send({ type: 'CLOSE' });
@@ -128,7 +130,6 @@ describe('destroyOnDone', () => {
       DurabilityDestroyedError
     );
 
-    // Nothing of the helper touches the deleted tables afterwards.
     await advance(60_000);
     expect(reported).not.toHaveBeenCalled();
   });
@@ -184,11 +185,7 @@ describe('destroyOnDone', () => {
       outbox.stageSync('ticket-1', 'fixed');
       evict();
 
-      const machine = new DurabilityMachine({
-        context: contextFor(storage),
-        machine: ticketMachine,
-        destroyOnDone: 'afterDeliveries',
-      });
+      const machine = ticketDestroyedWhenDone(contextFor(storage));
 
       machine.start();
       machine.send({ type: 'CLOSE' });
@@ -200,11 +197,7 @@ describe('destroyOnDone', () => {
       evict();
       const restored = contextFor(storage);
 
-      const next = new DurabilityMachine({
-        context: restored,
-        machine: ticketMachine,
-        destroyOnDone: 'afterDeliveries',
-      });
+      const next = ticketDestroyedWhenDone(restored);
 
       const restoredOutbox = new DurabilityOutbox<string>({
         context: restored,
@@ -244,7 +237,6 @@ describe('destroyOnDone', () => {
     expect(deliveries).toBe(1);
     expect(tables(storage)).not.toEqual([]);
 
-    // The retry is due a second later, and the destruction right after it.
     await advance(1_001);
 
     expect(deliveries).toBe(2);
@@ -302,8 +294,8 @@ describe('destroyOnDone', () => {
     await flush();
     machine.send({ type: 'CLOSE' });
 
-    // The scheduler waits half a minute for work in flight before it gives up on it.
-    await advance(30_000);
+    const destroyWaitMs = 30_000;
+    await advance(destroyWaitMs);
 
     expect(signals).toHaveLength(1);
     expect(signals[0]?.reason).toBeInstanceOf(DurabilityDestroyedError);
@@ -314,22 +306,14 @@ describe('destroyOnDone', () => {
   it('still destroys the storage when the object was evicted after the final commit', async () => {
     const storage = new FakeStorage();
 
-    const first = new DurabilityMachine({
-      context: contextFor(storage),
-      machine: ticketMachine,
-      destroyOnDone: 'afterDeliveries',
-    });
+    const first = ticketDestroyedWhenDone(contextFor(storage));
 
     first.start();
     first.send({ type: 'CLOSE' });
     evict();
     expect(tables(storage)).not.toEqual([]);
 
-    const second = new DurabilityMachine({
-      context: contextFor(storage),
-      machine: ticketMachine,
-      destroyOnDone: 'afterDeliveries',
-    });
+    const second = ticketDestroyedWhenDone(contextFor(storage));
 
     await second.alarm();
     await flush();
@@ -340,11 +324,7 @@ describe('destroyOnDone', () => {
   it('leaves the storage alone when a keyed instance is done', async () => {
     const storage = new FakeStorage();
 
-    const machine = new DurabilityMachine({
-      context: contextFor(storage),
-      machine: ticketMachine,
-      destroyOnDone: 'afterDeliveries',
-    });
+    const machine = ticketDestroyedWhenDone(contextFor(storage));
 
     const keyed = machine.instance('item-1');
     keyed.start();

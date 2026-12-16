@@ -1,5 +1,5 @@
 import { createAsyncLogic, createMachine, types } from 'xstate';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { DurabilityMachine, type DurabilityMachineEvent } from './index';
 import {
@@ -8,21 +8,16 @@ import {
   deferred,
   evict,
   flush,
+  inRolledBackTransaction,
+  minute,
   rows,
   start,
   storedMachine,
   storedTimers,
-  useFakeClock,
+  useFakeClockInEachTest,
 } from './test-support';
 
-beforeEach(useFakeClock);
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
-
-const minute = 60_000;
+useFakeClockInEachTest();
 
 const remind = JSON.stringify({
   event: {
@@ -296,12 +291,9 @@ describe('timed transitions', () => {
   it("stores neither the state nor its timers when the caller's transaction rolls back", async () => {
     const { storage, machine } = invitation();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.start();
-        throw new Error('not created');
-      })
-    ).toThrow('not created');
+    inRolledBackTransaction(storage, () => {
+      machine.start();
+    });
 
     expect(rows(storage, 'durability_machines')).toEqual([]);
     expect(storedTimers(storage)).toEqual([]);
@@ -330,8 +322,8 @@ describe('timed transitions', () => {
         states: {
           waiting: {
             after: {
-              1000: (_, enq) => {
-                enq(record);
+              1000: (_, enqueue) => {
+                enqueue(record);
 
                 return { target: 'sent' };
               },
@@ -549,17 +541,17 @@ describe('delayed events raised by the machine', () => {
     states: {
       idle: {
         on: {
-          PLAN: (_, enq) => {
-            enq.raise(
+          PLAN: (_, enqueue) => {
+            enqueue.raise(
               { type: 'RUN', attempts: 3 },
               { delay: 5_000, id: 'planned' }
             );
           },
-          PLAN_UNNAMED: (_, enq) => {
-            enq.raise({ type: 'RUN', attempts: 4 }, { delay: 5_000 });
+          PLAN_UNNAMED: (_, enqueue) => {
+            enqueue.raise({ type: 'RUN', attempts: 4 }, { delay: 5_000 });
           },
-          UNPLAN: (_, enq) => {
-            enq.cancel('planned');
+          UNPLAN: (_, enqueue) => {
+            enqueue.cancel('planned');
           },
           HOLD: { target: 'held' },
         },
@@ -647,8 +639,11 @@ describe('two timers due on the same wake', () => {
         initial: 'held',
         states: {
           held: {
-            entry: (_, enq) => {
-              enq.raise({ type: 'renew' }, { delay: 20_000, id: 'renewal' });
+            entry: (_, enqueue) => {
+              enqueue.raise(
+                { type: 'renew' },
+                { delay: 20_000, id: 'renewal' }
+              );
             },
             after: { 30_000: { target: 'lapsed' } },
             // Renewing enters the state again, which sets both timers anew.

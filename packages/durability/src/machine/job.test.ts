@@ -1,5 +1,5 @@
 import { createAsyncLogic, setup, types } from 'xstate';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { NonRetryableError } from '../errors';
 import { DurabilityOutbox, type QueuedOutboxEntry } from '../outbox/index';
 import { DurabilityScheduler } from '../scheduler/index';
@@ -10,21 +10,16 @@ import {
   deferred,
   evict,
   flush,
+  inRolledBackTransaction,
+  minute,
   rows,
   start,
   storedTimers,
-  useFakeClock,
+  useFakeClockInEachTest,
   type Deferred,
 } from './test-support';
 
-beforeEach(useFakeClock);
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
-
-const minute = 60_000;
+useFakeClockInEachTest();
 
 type Registration = {
   state: 'ready' | 'paused' | 'finished';
@@ -33,7 +28,6 @@ type Registration = {
 
 type RunResult = { needsUndo: boolean };
 
-/** What the job tells its coordinator, in one channel in queue mode. */
 type CoordinatorMessage =
   | { kind: 'register' }
   | { kind: 'requestSlot' }
@@ -41,17 +35,8 @@ type CoordinatorMessage =
   | { kind: 'report'; status: string }
   | { kind: 'remove' };
 
-/** The coordinator answers a registration; every other message has no reply. */
 type CoordinatorReply = Registration | undefined;
 
-/**
- * A long-running job: registration with a coordinator, admission to a slot,
- * a run that spans many requests and alarm invocations, pausing, parking
- * while a step of the run sleeps, undoing, retention and removal. The
- * machine only decides: what it tells the coordinator its actions stage in
- * an outbox in queue mode, and the coordinator's replies come back as
- * events.
- */
 const jobMachine = setup({
   schemas: {
     context: types<{
@@ -76,15 +61,12 @@ const jobMachine = setup({
       'durability.interrupted': types<{ actorId: string }>(),
     },
   },
-  // Replaced by the fixture with ones that stage the message and write the
-  // job's own rows.
   actions: {
     tellCoordinator: (_message: CoordinatorMessage): void => undefined,
     recordPaused: (): void => undefined,
     recordResumed: (): void => undefined,
   },
   guards: { stepSleeping: (): boolean => false },
-  // Replaced by the fixture with ones the test settles.
   actors: {
     run: createAsyncLogic<RunResult>({
       run: () => new Promise<RunResult>(() => undefined),
@@ -113,8 +95,8 @@ const jobMachine = setup({
   },
   states: {
     registering: {
-      entry: ({ actions }, enq) => {
-        enq(actions.tellCoordinator, { kind: 'register' });
+      entry: ({ actions }, enqueue) => {
+        enqueue(actions.tellCoordinator, { kind: 'register' });
       },
       on: {
         REGISTERED: ({ context, event }) => {
@@ -149,8 +131,8 @@ const jobMachine = setup({
     },
     working: {
       initial: 'admission',
-      exit: ({ actions }, enq) => {
-        enq(actions.tellCoordinator, { kind: 'releaseSlots' });
+      exit: ({ actions }, enqueue) => {
+        enqueue(actions.tellCoordinator, { kind: 'releaseSlots' });
       },
       on: {
         CANCEL: ({ event }) => {
@@ -164,12 +146,15 @@ const jobMachine = setup({
       },
       states: {
         admission: {
-          entry: ({ context, actions }, enq) => {
+          entry: ({ context, actions }, enqueue) => {
             if (!context.slotRequested) {
-              enq(actions.tellCoordinator, { kind: 'requestSlot' });
+              enqueue(actions.tellCoordinator, { kind: 'requestSlot' });
             }
 
-            enq(actions.tellCoordinator, { kind: 'report', status: 'queued' });
+            enqueue(actions.tellCoordinator, {
+              kind: 'report',
+              status: 'queued',
+            });
           },
           on: {
             SLOT_GRANTED: ({ context }) => ({
@@ -185,8 +170,11 @@ const jobMachine = setup({
           },
         },
         running: {
-          entry: ({ actions }, enq) => {
-            enq(actions.tellCoordinator, { kind: 'report', status: 'running' });
+          entry: ({ actions }, enqueue) => {
+            enqueue(actions.tellCoordinator, {
+              kind: 'report',
+              status: 'running',
+            });
           },
           invoke: {
             id: 'run',
@@ -267,8 +255,11 @@ const jobMachine = setup({
           onTimeout: { target: 'running' },
         },
         parked: {
-          entry: ({ actions }, enq) => {
-            enq(actions.tellCoordinator, { kind: 'report', status: 'waiting' });
+          entry: ({ actions }, enqueue) => {
+            enqueue(actions.tellCoordinator, {
+              kind: 'report',
+              status: 'waiting',
+            });
           },
           on: {
             WAKE: { target: 'admission' },
@@ -276,12 +267,15 @@ const jobMachine = setup({
           },
         },
         paused: {
-          entry: ({ actions }, enq) => {
-            enq(actions.recordPaused);
-            enq(actions.tellCoordinator, { kind: 'report', status: 'paused' });
+          entry: ({ actions }, enqueue) => {
+            enqueue(actions.recordPaused);
+            enqueue(actions.tellCoordinator, {
+              kind: 'report',
+              status: 'paused',
+            });
           },
-          exit: ({ actions }, enq) => {
-            enq(actions.recordResumed);
+          exit: ({ actions }, enqueue) => {
+            enqueue(actions.recordResumed);
           },
           on: {
             RESUME: {
@@ -301,8 +295,8 @@ const jobMachine = setup({
       },
     },
     finished: {
-      entry: ({ context, actions }, enq) => {
-        enq(actions.tellCoordinator, {
+      entry: ({ context, actions }, enqueue) => {
+        enqueue(actions.tellCoordinator, {
           kind: 'report',
           status: context.outcome ?? 'complete',
         });
@@ -313,8 +307,8 @@ const jobMachine = setup({
     },
     removed: {
       type: 'final',
-      entry: ({ actions }, enq) => {
-        enq(actions.tellCoordinator, { kind: 'remove' });
+      entry: ({ actions }, enqueue) => {
+        enqueue(actions.tellCoordinator, { kind: 'remove' });
       },
     },
   },
@@ -326,11 +320,6 @@ const stateTimeout = (stateId: string): string =>
 const delayedTransition = (delay: string, stateId: string): string =>
   JSON.stringify({ event: { type: 'xstate.after', delay, stateId } });
 
-/**
- * The job's own rows, beside the machine's: whether it is paused, written by
- * the machine's actions, and whether a step of its run is sleeping, which a
- * transition of the machine reads.
- */
 const jobNotes = (storage: FakeStorage) => {
   storage.sql.exec(
     'CREATE TABLE IF NOT EXISTS job_notes (name TEXT PRIMARY KEY) WITHOUT ROWID'
@@ -354,7 +343,6 @@ type CoordinatorAnswer = (
   entry: QueuedOutboxEntry<CoordinatorMessage>
 ) => CoordinatorReply | Promise<CoordinatorReply>;
 
-/** How the coordinator answers a kind of message, where a test decides it. */
 type CoordinatorAnswers = Partial<
   Record<CoordinatorMessage['kind'], CoordinatorAnswer>
 >;
@@ -362,16 +350,8 @@ type CoordinatorAnswers = Partial<
 const answerAtOnce: CoordinatorAnswer = ({ value: message }) =>
   message.kind === 'register' ? { state: 'ready', startNow: false } : undefined;
 
-const describeMessage = (message: CoordinatorMessage): string =>
-  message.kind === 'report' ? `report ${message.status}` : message.kind;
-
 type Run = { signal: AbortSignal; pending: Deferred<RunResult> };
 
-/**
- * One object instance: the job machine and its stream to the coordinator on
- * one scheduler, the job's own rows, what the coordinator received and the
- * runs and undos the test settles.
- */
 const job = (storage = new FakeStorage(), answers: CoordinatorAnswers = {}) => {
   const scheduler = new DurabilityScheduler({
     context: contextFor(storage),
@@ -390,9 +370,13 @@ const job = (storage = new FakeStorage(), answers: CoordinatorAnswers = {}) => {
     scheduler,
     mode: 'queue',
     deliver: (entry) => {
-      received.push(describeMessage(entry.value));
+      const message = entry.value;
 
-      return (answers[entry.value.kind] ?? answerAtOnce)(entry);
+      received.push(
+        message.kind === 'report' ? `report ${message.status}` : message.kind
+      );
+
+      return (answers[message.kind] ?? answerAtOnce)(entry);
     },
     onDelivered: ({ value: message }, reply) => {
       if (message.kind === 'register' && reply !== undefined) {
@@ -442,7 +426,6 @@ const job = (storage = new FakeStorage(), answers: CoordinatorAnswers = {}) => {
   return { storage, machine, notes, received, runs, undos };
 };
 
-/** A job whose run has started. */
 const running = async (storage = new FakeStorage()) => {
   const started = job(storage, {
     register: () => ({ state: 'ready', startNow: true }),
@@ -636,7 +619,6 @@ describe('a long-running job from start to removal', () => {
     expect(state(machine)).toEqual({ working: 'parked' });
     expect(runs[0]?.signal.aborted).toBe(true);
 
-    // A parked job holds no alarm: whatever tracks the sleep wakes it.
     await advance(25 * minute);
     expect(state(machine)).toEqual({ working: 'parked' });
     expect(storage.alarmAt).toBeNull();
@@ -730,12 +712,9 @@ describe('a long-running job from start to removal', () => {
     machine.start();
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'SLOT_GRANTED' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'SLOT_GRANTED' });
+    });
 
     await advance(minute - 1);
 
@@ -794,12 +773,10 @@ describe('a long-running job across evictions', () => {
     expect(state(second.machine)).toEqual({ working: 'admission' });
     expect(keys).toEqual([expect.any(String), keys[0]]);
 
-    // The first instance's delivery answers after all; its entry is gone.
     late.resolve({ state: 'ready', startNow: true });
     await flush();
     expect(state(second.machine)).toEqual({ working: 'admission' });
 
-    // The same reply handed to the machine again is refused and stages nothing.
     const again = second.machine.send({
       type: 'REGISTERED',
       state: 'ready',

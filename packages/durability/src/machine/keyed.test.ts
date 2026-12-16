@@ -1,26 +1,22 @@
 import { createAsyncLogic, setup, types } from 'xstate';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { MachineNotStartedError } from '../errors';
-import type { Json } from '../serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { DurabilityMachine, type DurabilityMachineEvent } from './index';
 import {
   advance,
   evict,
   flush,
+  inRolledBackTransaction,
   rows,
   start,
   storedMachine,
+  storedSnapshot,
   storedTimers,
-  useFakeClock,
+  useFakeClockInEachTest,
 } from './test-support';
 
-beforeEach(useFakeClock);
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useFakeClockInEachTest();
 
 const itemMachine = setup({
   schemas: {
@@ -71,7 +67,7 @@ const itemMachine = setup({
   },
 });
 
-const items = (storage = new FakeStorage()) => {
+const keyedItems = (storage = new FakeStorage()) => {
   const synced: string[] = [];
   const packing: Array<{ name: string; signal: AbortSignal }> = [];
   const events: DurabilityMachineEvent[] = [];
@@ -121,13 +117,9 @@ const countRowReads = (storage: FakeStorage) => {
       .length;
 };
 
-/** The persisted snapshot XState stored for an instance. */
-const storedSnapshot = (storage: FakeStorage, key?: string): Json =>
-  JSON.parse(String(storedMachine(storage, key)?.['snapshot']));
-
 describe('keyed instances', () => {
   it('keeps each instance in its own snapshot row with its own timers and child actors', async () => {
-    const { storage, machine, synced } = items();
+    const { storage, machine, synced } = keyedItems();
     const pen = machine.instance('pen');
     const book = machine.instance('book');
 
@@ -162,7 +154,7 @@ describe('keyed instances', () => {
   });
 
   it('leaves the default instance and its row untouched', () => {
-    const { storage, machine } = items();
+    const { storage, machine } = keyedItems();
     machine.start({ name: 'catalogue' });
     const before = storedMachine(storage);
 
@@ -177,7 +169,7 @@ describe('keyed instances', () => {
   });
 
   it('refuses an event for an instance that was not started', () => {
-    const { machine } = items();
+    const { machine } = keyedItems();
 
     expect(() => machine.instance('ghost').send({ type: 'SYNC' })).toThrow(
       new MachineNotStartedError('ghost')
@@ -188,7 +180,7 @@ describe('keyed instances', () => {
   });
 
   it('restores the timers and child actors of every instance after an eviction', async () => {
-    const first = items();
+    const first = keyedItems();
     first.machine.instance('pen').start({ name: 'pen' });
     const lamp = first.machine.instance('lamp');
     lamp.start({ name: 'lamp' });
@@ -199,7 +191,7 @@ describe('keyed instances', () => {
     evict();
     vi.setSystemTime(start + 60_000);
 
-    const second = items(first.storage);
+    const second = keyedItems(first.storage);
     await flush();
 
     expect(second.machine.instance('pen').snapshot?.value).toBe('stale');
@@ -208,7 +200,7 @@ describe('keyed instances', () => {
   });
 
   it('deletes an instance with its row and timers and stops its child actor', async () => {
-    const { storage, machine, packing } = items();
+    const { storage, machine, packing } = keyedItems();
     const lamp = machine.instance('lamp');
     lamp.start({ name: 'lamp' });
     lamp.send({ type: 'PACK' });
@@ -237,7 +229,7 @@ describe('keyed instances', () => {
   });
 
   it('can delete a finished instance from a subscriber, leaving no row behind', async () => {
-    const { storage, machine } = items();
+    const { storage, machine } = keyedItems();
 
     machine.subscribe(({ key, snapshot }) => {
       if (key !== undefined && snapshot.status === 'done') {
@@ -259,19 +251,16 @@ describe('keyed instances', () => {
 
 describe('keyed instances and rollbacks', () => {
   it("keeps an instance when the caller's transaction rolls its deletion back, and starts its child actor again", async () => {
-    const { storage, machine, packing } = items();
+    const { storage, machine, packing } = keyedItems();
     const lamp = machine.instance('lamp');
     lamp.start({ name: 'lamp' });
     lamp.send({ type: 'PACK' });
     await flush();
     const before = storedMachine(storage, 'lamp');
 
-    expect(() =>
-      storage.transactionSync(() => {
-        lamp.delete();
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      lamp.delete();
+    });
 
     await flush();
 
@@ -288,16 +277,13 @@ describe('keyed instances and rollbacks', () => {
   });
 
   it('sends an event to the stored instance in the same turn as its rolled-back deletion', () => {
-    const { storage, machine } = items();
+    const { storage, machine } = keyedItems();
     const lamp = machine.instance('lamp');
     lamp.start({ name: 'lamp' });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        lamp.delete();
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      lamp.delete();
+    });
 
     // Memory still says the instance is gone.
     const sent = lamp.send({ type: 'PACK' });
@@ -307,32 +293,26 @@ describe('keyed instances and rollbacks', () => {
   });
 
   it('answers that nothing was deleted when the start before it in the same turn was rolled back', () => {
-    const { storage, machine } = items();
+    const { storage, machine } = keyedItems();
     const lamp = machine.instance('lamp');
 
-    expect(() =>
-      storage.transactionSync(() => {
-        lamp.start({ name: 'lamp' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      lamp.start({ name: 'lamp' });
+    });
 
     expect(lamp.delete()).toBe(false);
   });
 
   it("stops a running child actor when the caller's transaction rolls back the step that left its state", async () => {
-    const { storage, machine, packing } = items();
+    const { storage, machine, packing } = keyedItems();
     const lamp = machine.instance('lamp');
     lamp.start({ name: 'lamp' });
     lamp.send({ type: 'PACK' });
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        lamp.send({ type: 'SHIP' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      lamp.send({ type: 'SHIP' });
+    });
 
     await flush();
 
@@ -343,7 +323,7 @@ describe('keyed instances and rollbacks', () => {
   });
 
   it('tells observers nothing of an instance started and deleted in a rolled-back transaction, and all of those around it', async () => {
-    const { storage, machine, events } = items();
+    const { storage, machine, events } = keyedItems();
     const changes: string[] = [];
 
     machine.subscribe(({ key, snapshot }) => {
@@ -355,13 +335,10 @@ describe('keyed instances and rollbacks', () => {
       machine.instance('pen').delete();
     });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.instance('lamp').start({ name: 'lamp' });
-        machine.instance('lamp').delete();
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.instance('lamp').start({ name: 'lamp' });
+      machine.instance('lamp').delete();
+    });
 
     // A later deletion of another instance stores a higher sequence number.
     machine.instance('cup').start({ name: 'cup' });
@@ -380,7 +357,7 @@ describe('keyed instances and rollbacks', () => {
   });
 
   it('starts an instance again after its start and deletion were rolled back in the same turn', async () => {
-    const { storage, machine, events } = items();
+    const { storage, machine, events } = keyedItems();
     const lamp = machine.instance('lamp');
     const changes: string[] = [];
 
@@ -388,14 +365,11 @@ describe('keyed instances and rollbacks', () => {
       changes.push(`${key}:${String(snapshot.value)}`);
     });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        lamp.start({ name: 'lamp' });
-        lamp.send({ type: 'SYNC' });
-        lamp.delete();
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      lamp.start({ name: 'lamp' });
+      lamp.send({ type: 'SYNC' });
+      lamp.delete();
+    });
 
     lamp.start({ name: 'lamp' });
     await flush();
@@ -410,7 +384,7 @@ describe('keyed instances and rollbacks', () => {
   });
 
   it('keeps the stored instance when a rolled-back transaction deleted it and started it again', async () => {
-    const { storage, machine, synced } = items();
+    const { storage, machine, synced } = keyedItems();
     const lamp = machine.instance('lamp');
     lamp.start({ name: 'lamp' });
     lamp.send({ type: 'PACK' });
@@ -418,14 +392,11 @@ describe('keyed instances and rollbacks', () => {
     const before = storedMachine(storage, 'lamp');
 
     // The instance started again reaches the revision the stored one has.
-    expect(() =>
-      storage.transactionSync(() => {
-        lamp.delete();
-        lamp.start({ name: 'lamp' });
-        lamp.send({ type: 'SYNC' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      lamp.delete();
+      lamp.start({ name: 'lamp' });
+      lamp.send({ type: 'SYNC' });
+    });
 
     await flush();
 
@@ -439,7 +410,7 @@ describe('keyed instances and rollbacks', () => {
 
 describe('keyed instances in memory', () => {
   it('reads an instance without a row from storage each time instead of keeping it', () => {
-    const { storage, machine } = items();
+    const { storage, machine } = keyedItems();
     const rowReads = countRowReads(storage);
 
     for (let probe = 0; probe < 3; probe += 1) {
@@ -450,7 +421,7 @@ describe('keyed instances in memory', () => {
   });
 
   it('keeps a deleted instance until its deletion is confirmed, and then no longer', async () => {
-    const { storage, machine } = items();
+    const { storage, machine } = keyedItems();
     const lamp = machine.instance('lamp');
     lamp.start({ name: 'lamp' });
     await flush();
@@ -483,15 +454,15 @@ describe('a machine that keeps a machine per item', () => {
     states: {
       open: {
         on: {
-          ADD: ({ actions, context }, enq) => {
+          ADD: ({ actions, context }, enqueue) => {
             const count = context.items + 1;
-            enq(actions.listItem, count);
+            enqueue(actions.listItem, count);
 
             return { context: { items: count } };
           },
-          ADD_LOCKED: ({ actions, context }, enq) => {
-            enq(actions.listItem, context.items);
-            enq(actions.refuse);
+          ADD_LOCKED: ({ actions, context }, enqueue) => {
+            enqueue(actions.listItem, context.items);
+            enqueue(actions.refuse);
           },
         },
       },

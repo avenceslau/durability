@@ -7,9 +7,8 @@ import {
   type AnyActorLogic,
   type InspectionEvent,
 } from 'xstate';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DurabilityScheduler } from '../scheduler/index';
-import type { Json } from '../serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 import {
   DurabilityMachine,
@@ -24,18 +23,15 @@ import {
   countWrites,
   evict,
   flush,
+  inRolledBackTransaction,
   rows,
   start,
   storedMachine,
-  useFakeClock,
+  storedSnapshot,
+  useFakeClockInEachTest,
 } from './test-support';
 
-beforeEach(useFakeClock);
-
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useFakeClockInEachTest();
 
 const subscriptionMachine = createMachine({
   id: 'subscription',
@@ -87,10 +83,6 @@ const subscription = (storage = new FakeStorage()) => {
   return { storage, machine, events };
 };
 
-/** The persisted snapshot XState stored for an instance. */
-const storedSnapshot = (storage: FakeStorage, key?: string): Json =>
-  JSON.parse(String(storedMachine(storage, key)?.['snapshot']));
-
 describe('one event, one commit', () => {
   it('has no snapshot before start and refuses events until then', () => {
     const { storage, machine } = subscription();
@@ -134,13 +126,14 @@ describe('one event, one commit', () => {
 
   it('returns an event the state has no transition for as not accepted and writes nothing', () => {
     const { storage, machine, events } = subscription();
-    machine.start();
+    const before = machine.start();
     const writes = countWrites(storage);
 
     const sent = machine.send({ type: 'RENEW' });
 
     expect(sent.accepted).toBe(false);
     expect(sent.snapshot.value).toBe('trial');
+    expect(sent.snapshot).toBe(before);
     expect(writes.total()).toBe(0);
     expect(events[events.length - 1]).toMatchObject({
       type: 'event_refused',
@@ -180,7 +173,6 @@ describe('one event, one commit', () => {
       const { storage, machine } = subscription();
       machine.start();
 
-      // A caller without the machine's types can pass any event.
       const forged: { type: 'ACTIVATE' } = JSON.parse(JSON.stringify({ type }));
 
       expect(() => machine.send(forged)).toThrow(
@@ -228,13 +220,10 @@ describe('one event, one commit', () => {
     machine.subscribe(({ snapshot }) => changes.push(String(snapshot.value)));
     events.length = 0;
 
-    expect(() =>
-      storage.transactionSync(() => {
-        storage.sql.exec("INSERT INTO invoices VALUES ('first')");
-        machine.send({ type: 'ACTIVATE' });
-        throw new Error('invoice rejected');
-      })
-    ).toThrow('invoice rejected');
+    inRolledBackTransaction(storage, () => {
+      storage.sql.exec("INSERT INTO invoices VALUES ('first')");
+      machine.send({ type: 'ACTIVATE' });
+    });
 
     expect(rows(storage, 'invoices')).toEqual([]);
     expect(storedMachine(storage)).toEqual(before);
@@ -244,7 +233,6 @@ describe('one event, one commit', () => {
     expect(changes).toEqual([]);
     expect(events.map((event) => event.type)).toEqual(['rolled_back']);
 
-    // The next event starts from what is stored.
     expect(machine.send({ type: 'RENEW' }).accepted).toBe(false);
     expect(machine.send({ type: 'ACTIVATE' }).accepted).toBe(true);
     expect(storedMachine(storage)).toMatchObject({ revision: 2 });
@@ -270,14 +258,10 @@ describe('one event, one commit', () => {
     const { storage, machine } = subscription();
     machine.start();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'ACTIVATE' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'ACTIVATE' });
+    });
 
-    // Memory still says `active`, where CANCEL would carry a reason.
     const sent = machine.send({ type: 'CANCEL', reason: 'moved' });
 
     expect(sent.snapshot.value).toBe('cancelled');
@@ -289,14 +273,10 @@ describe('one event, one commit', () => {
     const { storage, machine } = subscription();
     machine.start();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'ACTIVATE' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'ACTIVATE' });
+    });
 
-    // Memory says `active`, which has no ACTIVATE; storage says `trial`.
     const sent = machine.send({ type: 'ACTIVATE' });
 
     expect(sent.accepted).toBe(true);
@@ -307,14 +287,10 @@ describe('one event, one commit', () => {
   it('starts the machine when the start before it in the same turn was rolled back', () => {
     const { storage, machine } = subscription();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.start();
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.start();
+    });
 
-    // Memory still holds the snapshot of the start that was undone.
     expect(machine.start().value).toBe('trial');
     expect(rows(storage, 'durability_machines')).toHaveLength(1);
     expect(machine.send({ type: 'ACTIVATE' }).accepted).toBe(true);
@@ -323,12 +299,9 @@ describe('one event, one commit', () => {
   it('refuses an event as not started when the start before it in the same turn was rolled back', async () => {
     const { storage, machine, events } = subscription();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.start();
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.start();
+    });
 
     expect(() => machine.send({ type: 'ACTIVATE' })).toThrow(
       MachineNotStartedError
@@ -347,12 +320,9 @@ describe('one event, one commit', () => {
 
     machine.send({ type: 'ACTIVATE' });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'CANCEL' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'CANCEL' });
+    });
 
     await flush();
 
@@ -432,8 +402,8 @@ describe('one event, one commit', () => {
         states: {
           new: {
             on: {
-              TRIAGE: (_, enq) => {
-                enq.raise({ type: 'ASSIGN' });
+              TRIAGE: (_, enqueue) => {
+                enqueue.raise({ type: 'ASSIGN' });
               },
               ASSIGN: { target: 'assigned' },
             },
@@ -551,9 +521,9 @@ describe('actions', () => {
     states: {
       open: {
         on: {
-          CLOSE: ({ actions }, enq) => {
-            enq(actions.record, 'closing');
-            enq(actions.notify, 'author');
+          CLOSE: ({ actions }, enqueue) => {
+            enqueue(actions.record, 'closing');
+            enqueue(actions.notify, 'author');
 
             return { target: 'closed' };
           },
@@ -604,12 +574,9 @@ describe('actions', () => {
     const record = auditTable(storage);
     const { machine } = withActions({ record }, storage);
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'CLOSE' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'CLOSE' });
+    });
 
     expect(rows(storage, 'audit')).toEqual([]);
     expect(storedMachine(storage)).toMatchObject({ revision: 1 });
@@ -649,9 +616,9 @@ describe('actions', () => {
         states: {
           open: {
             on: {
-              CLOSE: (_, enq) => {
+              CLOSE: (_, enqueue) => {
                 record('transition');
-                enq(() => {
+                enqueue(() => {
                   throw new Error('closing failed');
                 });
 
@@ -685,15 +652,15 @@ describe('actions', () => {
           open: {
             on: {
               CLOSE: { target: 'closed' },
-              PING: (_, enq) => {
-                enq(() => pinged.push('open'));
+              PING: (_, enqueue) => {
+                enqueue(() => pinged.push('open'));
               },
             },
           },
           closed: {
             on: {
-              PING: (_, enq) => {
-                enq(() => pinged.push('closed'));
+              PING: (_, enqueue) => {
+                enqueue(() => pinged.push('closed'));
               },
             },
           },
@@ -703,12 +670,9 @@ describe('actions', () => {
 
     machine.start();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'CLOSE' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'CLOSE' });
+    });
 
     machine.send({ type: 'PING' });
 
@@ -735,9 +699,9 @@ describe('actions', () => {
         states: {
           counting: {
             on: {
-              ADD: ({ actions, context }, enq) => {
+              ADD: ({ actions, context }, enqueue) => {
                 const count = context.count + 2;
-                enq(actions.note, count);
+                enqueue(actions.note, count);
 
                 return { context: { count } };
               },
@@ -834,6 +798,27 @@ describe('actions', () => {
     expect(machine.snapshot?.value).toBe('closed');
   });
 
+  it('refuses to start or delete an instance from an action', () => {
+    expect.assertions(4);
+
+    const { machine } = withActions({
+      record: () => {
+        expect(() => machine.instance('draft').start()).toThrow(
+          MachineTransitionInProgressError
+        );
+        expect(() => machine.instance('archived').delete()).toThrow(
+          MachineTransitionInProgressError
+        );
+      },
+    });
+
+    machine.instance('archived').start();
+    machine.send({ type: 'CLOSE' });
+
+    expect(machine.keys()).toEqual(['archived']);
+    expect(machine.snapshot?.value).toBe('closed');
+  });
+
   it('observes a rejected action promise even when the caller handles MachineActionError', async () => {
     const { machine } = withActions({
       notify: async () => {
@@ -888,11 +873,10 @@ describe('actions', () => {
 
 describe('idempotency keys', () => {
   let keys: Array<[action: string, key: string]> = [];
-  // Only the helper whose action is running can give its key: the latest one built.
-  let latest: { idempotencyKey: () => string } | undefined;
+  let lastBuiltMachine: { idempotencyKey: () => string } | undefined;
 
   const recordKey = (action: string) => () => {
-    keys.push([action, latest!.idempotencyKey()]);
+    keys.push([action, lastBuiltMachine!.idempotencyKey()]);
   };
 
   const letterMachine = createMachine({
@@ -901,9 +885,9 @@ describe('idempotency keys', () => {
     states: {
       draft: {
         on: {
-          SEND: (_, enq) => {
-            enq(recordKey('sent'));
-            enq(recordKey('logged'));
+          SEND: (_, enqueue) => {
+            enqueue(recordKey('sent'));
+            enqueue(recordKey('logged'));
 
             return { target: 'sent' };
           },
@@ -911,8 +895,8 @@ describe('idempotency keys', () => {
       },
       sent: {
         on: {
-          RECALL: (_, enq) => {
-            enq(recordKey('sent'));
+          RECALL: (_, enqueue) => {
+            enqueue(recordKey('sent'));
 
             return { target: 'draft' };
           },
@@ -927,14 +911,14 @@ describe('idempotency keys', () => {
       machine: letterMachine,
     });
 
-    latest = machine;
+    lastBuiltMachine = machine;
 
     return machine;
   };
 
   beforeEach(() => {
     keys = [];
-    latest = undefined;
+    lastBuiltMachine = undefined;
   });
 
   const nextTransitionIndex = (storage: FakeStorage, key?: string) =>
@@ -1002,14 +986,11 @@ describe('idempotency keys', () => {
 
     const restored = letters(storage).instance('to-the-editor');
 
-    expect(() =>
-      storage.transactionSync(() => {
-        restored.delete();
-        restored.start();
-        restored.send({ type: 'SEND' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      restored.delete();
+      restored.start();
+      restored.send({ type: 'SEND' });
+    });
 
     await flush();
     keys = [];
@@ -1063,8 +1044,8 @@ describe('named actions', () => {
     states: {
       packed: {
         on: {
-          SHIP: ({ actions }, enq) => {
-            enq(actions.deliver, 'front door');
+          SHIP: ({ actions }, enqueue) => {
+            enqueue(actions.deliver, 'front door');
 
             return { target: 'shipped' };
           },
@@ -1138,8 +1119,8 @@ describe('what a durable machine does not support', () => {
         states: {
           queued: {
             on: {
-              RUN: (_, enq) => {
-                enq.emit({ type: 'noticed' });
+              RUN: (_, enqueue) => {
+                enqueue.emit({ type: 'noticed' });
 
                 return { target: 'running' };
               },
@@ -1211,8 +1192,8 @@ describe('what a durable machine does not support', () => {
         states: {
           queued: {
             on: {
-              RUN: (_, enq) => {
-                enq.spawn(
+              RUN: (_, enqueue) => {
+                enqueue.spawn(
                   createMachine({
                     id: 'step',
                     initial: 'idle',
@@ -1277,7 +1258,6 @@ describe('construction', () => {
         new DurabilityMachine({
           ...base,
           context: context(),
-          // A JavaScript caller can pass anything.
           inspect: JSON.parse('"console"'),
         })
     ).toThrow('Expected a function');
@@ -1512,12 +1492,9 @@ describe('inspection', () => {
     await flush();
     events.length = 0;
 
-    expect(() =>
-      storage.transactionSync(() => {
-        machine.send({ type: 'ACTIVATE' });
-        throw new Error('rolled back');
-      })
-    ).toThrow('rolled back');
+    inRolledBackTransaction(storage, () => {
+      machine.send({ type: 'ACTIVATE' });
+    });
 
     await flush();
     expect(transitions()).toEqual([]);
