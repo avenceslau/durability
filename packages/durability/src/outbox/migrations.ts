@@ -109,7 +109,9 @@ export const durabilityOutboxMigrations = [
     // The entries of channels in queue mode, apart from replace mode's,
     // because the two are read differently: a replaceable value by its key,
     // a queued entry as the head of its channel. The primary key is the one
-    // index the table needs, so a stage writes one row.
+    // index the table needs, so a stage writes one row. Positions and keys
+    // are reused once a stage rolls back, so a random generation_id tells a
+    // committed stage from a rolled-back one at the same position.
     name: 'durability_0035_create_outbox_queue',
     up: `
       CREATE TABLE IF NOT EXISTS durability_outbox_queue (
@@ -122,6 +124,7 @@ export const durabilityOutboxMigrations = [
         last_error TEXT,
         last_error_name TEXT,
         created_at INTEGER NOT NULL,
+        generation_id TEXT NOT NULL,
         PRIMARY KEY (channel, position)
       ) WITHOUT ROWID;
     `,

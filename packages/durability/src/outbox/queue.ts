@@ -47,6 +47,7 @@ const positionRowSchema = v.object({ position: positionSchema });
 const queuedRowSchema = v.object({
   position: positionSchema,
   created_at: nonNegativeInteger,
+  generation_id: v.string(),
 });
 
 type QueuedRow = v.InferOutput<typeof queuedRowSchema>;
@@ -97,7 +98,7 @@ const readQueued = (
     v.optional(queuedRowSchema),
     sql
       .exec(
-        `SELECT position, created_at FROM durability_outbox_queue
+        `SELECT position, created_at, generation_id FROM durability_outbox_queue
          WHERE channel = ? AND entry_key = ?
          LIMIT 1`,
         channel,
@@ -210,12 +211,14 @@ export class QueueMode<Value, Reply> {
       return {
         key,
         generation: queued.position,
+        generationId: queued.generation_id,
         stagedAt: queued.created_at,
         isNew: false,
       };
     }
 
     const payload = serialize(value);
+    const generationId = crypto.randomUUID();
     const stagedAt = Date.now();
 
     // The position only orders the entries the channel holds: a channel that
@@ -225,8 +228,9 @@ export class QueueMode<Value, Reply> {
       sql
         .exec(
           `INSERT INTO durability_outbox_queue
-             (channel, position, entry_key, payload, next_attempt_at, created_at)
-           SELECT ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?, ?
+             (channel, position, entry_key, payload, next_attempt_at, created_at,
+              generation_id)
+           SELECT ?, COALESCE(MAX(position), 0) + 1, ?, ?, ?, ?, ?
            FROM durability_outbox_queue WHERE channel = ?
            RETURNING position`,
           channel,
@@ -234,12 +238,19 @@ export class QueueMode<Value, Reply> {
           payload,
           stagedAt,
           stagedAt,
+          generationId,
           channel
         )
         .one()
     );
 
-    return { key, generation: position, stagedAt, isNew: true };
+    return {
+      key,
+      generation: position,
+      generationId,
+      stagedAt,
+      isNew: true,
+    };
   }
 
   isStored(sql: SqlStorage, staged: Staging): boolean {
@@ -247,10 +258,10 @@ export class QueueMode<Value, Reply> {
       sql
         .exec(
           `SELECT 1 FROM durability_outbox_queue
-           WHERE channel = ? AND position = ? AND entry_key = ?`,
+           WHERE channel = ? AND position = ? AND generation_id = ?`,
           this.#settings.channel,
           staged.generation,
-          staged.key
+          staged.generationId
         )
         .toArray().length > 0
     );

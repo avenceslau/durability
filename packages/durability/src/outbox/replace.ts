@@ -134,7 +134,7 @@ export class ReplaceMode<Value> {
            WHERE channel = ? AND id = ? AND generation_id = ?`,
           this.#settings.channel,
           rowId(this.#settings.channel, staged.key),
-          String(staged.generation)
+          staged.generationId
         )
         .toArray().length > 0
     );
@@ -161,6 +161,7 @@ export class ReplaceMode<Value> {
     const { channel } = this.#settings;
     const payload = serialize(value);
     const version = nextVersion(sql);
+    const generationId = String(version);
     const stagedAt = Date.now();
 
     // Replacing the generation fences any in-flight publication of an older
@@ -177,10 +178,16 @@ export class ReplaceMode<Value> {
       payload,
       this.#firstAttemptAt(stagedAt),
       stagedAt,
-      String(version)
+      generationId
     );
 
-    return { key, generation: version, stagedAt, isNew: true };
+    return {
+      key,
+      generation: version,
+      generationId,
+      stagedAt,
+      isNew: true,
+    };
   }
 
   async #stop(): Promise<void> {

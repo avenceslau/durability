@@ -39,6 +39,12 @@ export type Staging = {
   key: string;
   /** The value's version in replace mode, the entry's position in queue mode. */
   generation: number;
+  /**
+   * The stored row's `generation_id`, random for each write. A rolled-back
+   * stage also rolls back what picks `generation`, so the next stage can
+   * reuse it; only this tells which of the two committed.
+   */
+  generationId: string;
   stagedAt: number;
   /** False when queue mode still held the key and the call wrote nothing. */
   isNew: boolean;

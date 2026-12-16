@@ -820,6 +820,35 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     expect(registeredKeys(events)).toEqual(['a']);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'a', position: 1 }]);
   });
+
+  it('announces only the committed stage when a rolled-back one had the same position, key, value and time', async () => {
+    const { storage, events, outbox } = setup();
+    let rolledBackPosition: number | undefined;
+
+    const orders = outbox({
+      deliver: () => new Promise<void>(() => undefined),
+    });
+
+    expect(() =>
+      storage.transactionSync(() => {
+        rolledBackPosition = orders.stageSync('a', { order: 'A' });
+
+        throw new Error('order refused');
+      })
+    ).toThrow('order refused');
+
+    expect(orders.stageSync('a', { order: 'A' })).toBe(rolledBackPosition);
+    await flush();
+
+    const registered = events.filter((event) => event.type === 'registered');
+    expect(registered).toHaveLength(1);
+    expect(registered[0]).toMatchObject({
+      id: 'a',
+      generation: '1',
+      timestamp: Date.now(),
+    });
+    expect(entryRows(storage)).toMatchObject([{ entry_key: 'a', position: 1 }]);
+  });
 });
 
 describe('DurabilityOutbox.stageSync in queue mode', () => {
