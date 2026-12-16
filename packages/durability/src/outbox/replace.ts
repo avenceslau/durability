@@ -161,7 +161,7 @@ export class ReplaceMode<Value> {
     const { channel } = this.#settings;
     const payload = serialize(value);
     const version = nextVersion(sql);
-    const generationId = String(version);
+    const generationId = crypto.randomUUID();
     const stagedAt = Date.now();
 
     // Replacing the generation fences any in-flight publication of an older
