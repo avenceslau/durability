@@ -1,0 +1,43 @@
+{
+  "name": "@durability/better-auth",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Email OTP authentication on per-user Durable Objects",
+  "type": "module",
+  "license": "ISC",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "lint": "oxlint",
+    "schema": "node --experimental-strip-types scripts/schema.ts && oxfmt --write src/user/schema.ts",
+    "test:vite": "vite build --config tests/vite.config.ts",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@better-auth/kysely-adapter": "1.7.30",
+    "kysely": "0.28.17",
+    "kysely-durable-objects": "0.3.0",
+    "valibot": "^1.5.0"
+  },
+  "peerDependencies": {
+    "better-auth": "1.7.30",
+    "durability": "workspace:^",
+    "hono": "^4.13.23"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "1.72.2",
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "@durability/typescript-config": "workspace:*",
+    "@types/node": "^24.13.3",
+    "better-auth": "1.7.30",
+    "durability": "workspace:^",
+    "hono": "4.13.23",
+    "typescript": "6.0.3",
+    "vite": "8.3.5",
+    "wrangler": "4.171.0"
+  }
+}
