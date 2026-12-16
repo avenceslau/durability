@@ -29,7 +29,6 @@ import {
 } from './store.js';
 import type { MachineEventDetail } from './types.js';
 
-/** The kinds of actor logic that run in memory for as long as their state is active. */
 const liveWorkKinds = ['async', 'callback'];
 
 /**
@@ -53,7 +52,6 @@ const assertRunsInMemory = (effect: SpawnExecutableEffect): void => {
   );
 };
 
-/** XState's key of a timer without the occurrence, as the timer's row holds it. */
 export const timerName = ({ occurrence: _, ...key }: TimerKey): string =>
   JSON.stringify(key);
 
@@ -62,7 +60,6 @@ const emitTask = (event: MachineEventDetail): AfterCommitTask => ({
   event,
 });
 
-/** The tasks that tell observers about a new snapshot; none when it did not change. */
 const announcement = (
   previous: AnyMachineSnapshot | undefined,
   { next, event }: Step
@@ -86,7 +83,7 @@ const announcement = (
       kind: 'notifySubscribers',
       previous,
       next,
-      event: event?.type,
+      eventType: event?.type,
     },
   ];
 
@@ -97,22 +94,15 @@ const announcement = (
   return tasks;
 };
 
-/** The commit in progress: where its rows go and what it leaves for afterwards. */
 type OpenCommit = {
   sql: SqlStorage;
   instance: LoadedInstance;
   afterCommit: AfterCommitTask[];
   /** The start id of the instance's row, which a start writes first. */
   startId: string;
-  /** XState's id of the action that is running, if one is. */
-  runningAction: string | undefined;
+  runningActionEffectId: string | undefined;
 };
 
-/**
- * Writes the commits that change an instance: one step, or its deletion.
- * While a step's effects are carried out it is also where XState's requests
- * to its host arrive: a timer to schedule or to cancel.
- */
 export class Committer {
   readonly #instances: Instances;
   readonly #options: MachineOptions;
@@ -123,12 +113,7 @@ export class Committer {
     this.#options = options;
   }
 
-  /**
-   * Writes one step in one synchronous commit: the row of the timer that
-   * fired is deleted, the step's effects are carried out, and the snapshot
-   * XState then persists, child actors included, is written as the row's
-   * next revision. A start passes the fresh `startId` of the row it creates.
-   */
+  /** A start passes the fresh `startId` of the row it creates. */
   commitStep(
     instance: LoadedInstance,
     execution: MachineExecution,
@@ -145,7 +130,7 @@ export class Committer {
         instance,
         afterCommit: [],
         startId,
-        runningAction: undefined,
+        runningActionEffectId: undefined,
       };
 
       if (firedTimer !== undefined) {
@@ -198,7 +183,6 @@ export class Committer {
     });
   }
 
-  /** Deletes an instance's snapshot and timers in one commit. True when it had been started. */
   commitDeletion(instance: LoadedInstance): boolean {
     const instances = this.#instances;
     const deleted = instance.snapshot;
@@ -227,7 +211,7 @@ export class Committer {
       instance.snapshot = undefined;
       instance.revision = 0;
       instance.startId = '';
-      instance.restart = [];
+      instance.pendingActorRestarts = [];
       instances.setLiveWork(instance, false);
 
       return sequence;
@@ -275,7 +259,6 @@ export class Committer {
     );
   }
 
-  /** Deletes the row of a timer XState cancels while a step's effects are carried out. */
   cancelTimer(source: string, timer: TimerKey): void {
     const commit = this.#open;
 
@@ -301,16 +284,10 @@ export class Committer {
     }
   }
 
-  /**
-   * The idempotency key of the action that is running: the instance's
-   * address, the start id of its row and XState's id of the action's
-   * effect. No two actions of an instance share one, also across a deletion
-   * and a new start under the same key, and an action never runs twice.
-   */
   idempotencyKey(): string {
     const commit = this.#open;
 
-    if (commit?.runningAction === undefined) {
+    if (commit?.runningActionEffectId === undefined) {
       throw new TypeError(
         'An idempotency key belongs to an action of the machine, and none is running'
       );
@@ -320,13 +297,9 @@ export class Committer {
     const { key } = commit.instance;
     const address = key === defaultKey ? machine.id : `${machine.id}/${key}`;
 
-    return `${address}:${commit.startId}:${commit.runningAction}`;
+    return `${address}:${commit.startId}:${commit.runningActionEffectId}`;
   }
 
-  /**
-   * Carries out one effect of a step inside its commit, or leaves it as a
-   * task for after the commit when it acts on a child actor in memory.
-   */
   #carryOutEffect(commit: OpenCommit, { effect, ...identity }: MachineEffect) {
     if (effect.kind === 'emit') {
       throw new MachineUnsupportedError(
@@ -335,12 +308,12 @@ export class Committer {
     }
 
     if (effect.kind === 'action') {
-      commit.runningAction = identity.id;
+      commit.runningActionEffectId = identity.id;
 
       try {
         this.#runAction(effect);
       } finally {
-        commit.runningAction = undefined;
+        commit.runningActionEffectId = undefined;
       }
 
       return;
@@ -378,19 +351,12 @@ export class Committer {
         return;
       }
 
-      // What is left schedules or cancels a timer, or tells XState's own
-      // runtime something.
       default: {
         effect.exec();
       }
     }
   }
 
-  /**
-   * Runs one of the machine's own actions. It runs inside the commit, so what
-   * it writes, such as a message it stages in an outbox, is committed with the
-   * transition or not at all. That is also why it cannot be asynchronous.
-   */
   #runAction(effect: CustomExecutableEffect): void {
     const returned: unknown = effect.exec();
 
@@ -407,7 +373,6 @@ export class Committer {
     }
   }
 
-  /** Writes a snapshot as the next revision of the instance's row. */
   #writeSnapshotRow(
     sql: SqlStorage,
     instance: LoadedInstance,

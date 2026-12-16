@@ -13,7 +13,6 @@ import type {
 } from './concepts.js';
 import { interruptedEvent } from './events.js';
 
-/** The child actors a snapshot holds, with their ids. */
 const childActors = (
   snapshot: AnyMachineSnapshot | undefined
 ): Array<[actorId: string, actor: AnyActor]> => {
@@ -37,18 +36,15 @@ const childActors = (
  */
 export class ActorRunner {
   readonly #modules: MachineModules;
-  /** The child actors started in this object instance. */
   readonly #started = new WeakSet<object>();
-  /** Resolves `settled()` once no child actor is running. */
-  #resolveSettled: (() => void) | undefined;
-  #settled: Promise<void> | undefined;
+  #resolveNoActorsRunning: (() => void) | undefined;
+  #noActorsRunning: Promise<void> | undefined;
 
   constructor(modules: MachineModules) {
     this.#modules = modules;
   }
 
-  /** Carries out an effect on a child actor, once the commit that asked for it stands. */
-  carryOut(
+  carryOutConfirmedEffect(
     instance: LoadedInstance,
     { effect, ...identity }: ActorEffect
   ): void {
@@ -79,12 +75,6 @@ export class ActorRunner {
     }
   }
 
-  /**
-   * Starts again the child actors of the instances whose stored snapshot
-   * holds some that no object instance runs. Each is first announced to its
-   * machine with a `durability.interrupted` event, which may leave the
-   * state; the actor is started only if its state is still active.
-   */
   restartInterrupted(now: number): void {
     const { instances } = this.#modules;
 
@@ -94,20 +84,19 @@ export class ActorRunner {
       }
 
       const instance = instances.load(key);
-      const restart = instance.restart;
+      const restarts = instance.pendingActorRestarts;
 
       // Cleared first: a rollback found while an actor is announced reads
       // the instance again, which marks it once more.
       instances.clearInterrupted(key);
-      instance.restart = [];
+      instance.pendingActorRestarts = [];
 
-      for (const effect of restart) {
+      for (const effect of restarts) {
         this.#restart(instance, effect);
       }
     }
   }
 
-  /** Stops the child actors a snapshot holds that run in this object instance. */
   stopActors(key: string, snapshot: AnyMachineSnapshot): void {
     for (const [actorId, actor] of childActors(snapshot)) {
       if (!this.#isRunning(actor)) {
@@ -119,7 +108,6 @@ export class ActorRunner {
     }
   }
 
-  /** Stops every running child actor, before the object's storage is deleted. */
   stopAll(): void {
     for (const instance of this.#modules.instances.loaded()) {
       if (instance.snapshot !== undefined) {
@@ -127,31 +115,29 @@ export class ActorRunner {
       }
     }
 
-    this.checkIdle();
+    this.resolveIfNoActorsAreRunning();
   }
 
-  /** Resolves once no child actor is running in this object instance. */
-  settled(): Promise<void> {
+  whenNoActorsAreRunning(): Promise<void> {
     if (!this.#running()) {
       return Promise.resolve();
     }
 
-    this.#settled ??= new Promise((resolve) => {
-      this.#resolveSettled = resolve;
+    this.#noActorsRunning ??= new Promise((resolve) => {
+      this.#resolveNoActorsRunning = resolve;
     });
 
-    return this.#settled;
+    return this.#noActorsRunning;
   }
 
-  /** Resolves `settled()` if the last running child actor has ended. */
-  checkIdle(): void {
+  resolveIfNoActorsAreRunning(): void {
     if (this.#running()) {
       return;
     }
 
-    this.#resolveSettled?.();
-    this.#resolveSettled = undefined;
-    this.#settled = undefined;
+    this.#resolveNoActorsRunning?.();
+    this.#resolveNoActorsRunning = undefined;
+    this.#noActorsRunning = undefined;
   }
 
   #running(): boolean {

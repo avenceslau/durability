@@ -27,8 +27,7 @@ export const defaultKey = '';
 export const publicKey = (key: string): string | undefined =>
   key === defaultKey ? undefined : key;
 
-/** A restart time that is due whenever it is looked at. */
-const atOnce = 0;
+export const alreadyDue = 0;
 
 /** Whether a task stops child actors that a commit left. */
 const stopsActors = (task: AfterCommitTask): boolean =>
@@ -36,23 +35,18 @@ const stopsActors = (task: AfterCommitTask): boolean =>
   (task.kind === 'actorEffect' && task.effect.effect.type === '@xstate.stop');
 
 type InstanceHooks = {
-  /** Carries out one task of a confirmed commit. */
   performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
-  /** Applies what a running child actor sends its machine. */
   deliverActorEvent: (instance: LoadedInstance, event: EventObject) => void;
-  /** `source` is the address of the actor that set the timer. */
-  scheduleTimer: (source: string, timer: TimerKey, delayMs: number) => void;
-  cancelTimer: (source: string, timer: TimerKey) => void;
-  /** Absent when the application inspects nothing. */
+  scheduleTimer: (
+    sourceActorAddress: string,
+    timer: TimerKey,
+    delayMs: number
+  ) => void;
+  cancelTimer: (sourceActorAddress: string, timer: TimerKey) => void;
   inspect: ((event: InspectionEvent) => void) | undefined;
-  /** Called once the commits of a turn are checked and their tasks done. */
-  afterCheck: () => void;
+  afterCommitsChecked: () => void;
 };
 
-/**
- * The machine's instances as this object instance holds them in memory, and
- * the check that keeps that memory in line with what is stored.
- */
 export class Instances {
   readonly #engine: Engine;
   readonly #options: MachineOptions;
@@ -95,11 +89,11 @@ export class Instances {
       revision: 0,
       startId: '',
       deletedRevision: 0,
-      restart: [],
+      pendingActorRestarts: [],
       unconfirmed: [],
     };
 
-    this.#read(instance, atOnce);
+    this.#read(instance, alreadyDue);
 
     // An instance without a row is kept from its first commit on: one that
     // is only read would otherwise stay in memory for good.
@@ -122,7 +116,7 @@ export class Instances {
     const hooks = this.#hooks;
 
     return createExecution(this.#options.machine, {
-      transitionIndex,
+      initialTransitionIndex: transitionIndex,
       deliverActorEvent: (event) => {
         hooks.deliverActorEvent(instance, event);
       },
@@ -146,7 +140,7 @@ export class Instances {
         this.#options.channel
       )) {
         this.#withLiveWork.add(key);
-        this.#interrupted.set(key, atOnce);
+        this.#interrupted.set(key, alreadyDue);
       }
     }
 
@@ -309,7 +303,7 @@ export class Instances {
       }
     }
 
-    this.reload(instance, atOnce);
+    this.reload(instance, alreadyDue);
 
     this.#hooks.performTask(instance, {
       kind: 'emit',
@@ -344,7 +338,7 @@ export class Instances {
 
     instance.revision = row?.revision ?? 0;
     instance.startId = row?.start_id ?? '';
-    instance.restart = [];
+    instance.pendingActorRestarts = [];
 
     if (row === undefined) {
       instance.execution = undefined;
@@ -365,7 +359,7 @@ export class Instances {
         const { effect } = restored;
 
         if (effect.kind === 'builtin' && effect.type === '@xstate.start') {
-          instance.restart.push({ ...restored, effect });
+          instance.pendingActorRestarts.push({ ...restored, effect });
         }
       }
 
@@ -461,6 +455,6 @@ export class Instances {
       }
     }
 
-    this.#hooks.afterCheck();
+    this.#hooks.afterCommitsChecked();
   }
 }

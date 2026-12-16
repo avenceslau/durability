@@ -53,23 +53,20 @@ const withErrorsAsJson = (value: unknown): unknown => {
 };
 
 /**
- * A child actor that failed holds its error in its snapshot, and an error is
- * not JSON. Its name and message are what is stored of it. An error anywhere
- * else, such as in the context, still fails the write.
- */
-const withStoredErrors = (persisted: Snapshot<unknown>): object =>
-  'children' in persisted
-    ? { ...persisted, children: withErrorsAsJson(persisted.children) }
-    : persisted;
-
-/**
  * The stored form of XState's persisted snapshot. Throws when context,
  * output or a child actor's input is not JSON.
  */
 export const encodeSnapshot = (
   persisted: Snapshot<unknown>
 ): StoredSnapshot => {
-  const json = toJson(withStoredErrors(persisted));
+  // A child actor that failed holds its error in its snapshot, and an error
+  // is not JSON. Its name and message are what is stored of it. An error
+  // anywhere else, such as in the context, still fails the write.
+  const json = toJson(
+    'children' in persisted
+      ? { ...persisted, children: withErrorsAsJson(persisted.children) }
+      : persisted
+  );
 
   return {
     json: JSON.stringify(json),

@@ -29,9 +29,6 @@ const sequenceRowSchema = v.object({ sequence: nonNegativeInteger });
 const keysOf = (cursor: SqlStorageCursor<Record<string, SqlStorageValue>>) =>
   v.parse(v.array(keyRowSchema), cursor.toArray()).map((row) => row.key);
 
-const changedRows = (sql: SqlStorage): boolean =>
-  sql.exec('SELECT changes() AS count').one()['count'] !== 0;
-
 export const readMachine = (
   sql: SqlStorage,
   channel: string,
@@ -216,18 +213,18 @@ export const writeTimer = (
 };
 
 /** Deletes a timer. False when it was not stored. */
-export const deleteTimer = (sql: SqlStorage, timer: TimerIdentity): boolean => {
-  sql.exec(
-    `DELETE FROM durability_machine_timers
-     WHERE channel = ? AND machine = ? AND source = ? AND timer = ?`,
-    timer.channel,
-    timer.machine,
-    timer.source,
-    timer.timer
-  );
-
-  return changedRows(sql);
-};
+export const deleteTimer = (sql: SqlStorage, timer: TimerIdentity): boolean =>
+  sql
+    .exec(
+      `DELETE FROM durability_machine_timers
+       WHERE channel = ? AND machine = ? AND source = ? AND timer = ?
+       RETURNING timer`,
+      timer.channel,
+      timer.machine,
+      timer.source,
+      timer.timer
+    )
+    .toArray().length > 0;
 
 /**
  * Deletes the scheduling of a timer that is being fired, and leaves a later

@@ -8,16 +8,15 @@ import { createDurable } from 'xstate/durable';
 import { MachineUnsupportedError } from '../errors.js';
 import type { MachineExecution } from './concepts.js';
 
-/** What the helper does for XState's execution of one instance. */
 export type ExecutionHost = {
-  /** The index XState gives the execution's first transition. */
-  transitionIndex: number;
-  /** Takes what a running child actor sends the machine: its result, its error, or an event of its own. */
+  initialTransitionIndex: number;
   deliverActorEvent(event: EventObject): void;
-  /** `source` is the address of the actor that set the timer. */
-  scheduleTimer(source: string, timer: TimerKey, delayMs: number): void;
-  cancelTimer(source: string, timer: TimerKey): void;
-  /** Absent when the application inspects nothing. */
+  scheduleTimer(
+    sourceActorAddress: string,
+    timer: TimerKey,
+    delayMs: number
+  ): void;
+  cancelTimer(sourceActorAddress: string, timer: TimerKey): void;
   inspect: ((event: InspectionEvent) => void) | undefined;
 };
 
@@ -41,7 +40,7 @@ export const createExecution = (
   createDurable(
     machine,
     {
-      transitionIndex: host.transitionIndex,
+      transitionIndex: host.initialTransitionIndex,
       scheduleTimer: (source, timer, delayMs) => {
         host.scheduleTimer(source.address, timer, delayMs);
       },

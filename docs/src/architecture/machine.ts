@@ -156,7 +156,7 @@ const idempotencyKey = sourceExcerpt(
   'idempotency-key',
   'The key of the running action',
   '  idempotencyKey(): string {',
-  '    return `${address}:${commit.startId}:${commit.runningAction}`;\n  }'
+  '    return `${address}:${commit.startId}:${commit.runningActionEffectId}`;\n  }'
 );
 
 const writeSnapshot = sourceExcerpt(
@@ -201,7 +201,7 @@ const checkCommits = sourceExcerpt(
   'check-commits',
   'Run the work of commits that stand',
   '  #checkCommits(): void {',
-  '    this.#hooks.afterCheck();\n  }'
+  '    this.#hooks.afterCommitsChecked();\n  }'
 );
 
 const readInstance = sourceExcerpt(
@@ -227,7 +227,7 @@ const carryOut = sourceExcerpt(
   actorsFile,
   'carry-out',
   'Start a child actor once the commit stands',
-  '  carryOut(\n    instance: LoadedInstance,',
+  '  carryOutConfirmedEffect(\n    instance: LoadedInstance,',
   '        error\n      );\n    }\n  }'
 );
 
@@ -255,7 +255,7 @@ const runDue = sourceExcerpt(
   'run-due',
   'Fire timers, then restart child actors',
   '  async #runDue(now: number): Promise<void> {',
-  '    await this.#actors.settled();\n  }'
+  '    await this.#actors.whenNoActorsAreRunning();\n  }'
 );
 
 const nextPending = sourceExcerpt(
@@ -282,7 +282,7 @@ const deliverActorEvent = sourceExcerpt(
   'deliver-actor-event',
   'Apply what a child actor sent',
   '  #deliverActorEvent(instance: LoadedInstance, event: EventObject): void {',
-  '    this.#actors.checkIdle();\n  }'
+  '    this.#actors.resolveIfNoActorsAreRunning();\n  }'
 );
 
 const deliverDue = sourceExcerpt(
@@ -757,7 +757,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             idempotencyKey,
             'const address = key === defaultKey ? machine.id : `${machine.id}/${key}`;',
-            'return `${address}:${commit.startId}:${commit.runningAction}`;'
+            'return `${address}:${commit.startId}:${commit.runningActionEffectId}`;'
           ),
           durable: 'The entry’s key, stored with the entry.',
           volatile: 'Nothing.',
@@ -1235,7 +1235,10 @@ export const walkthrough = validateWalkthrough({
           description:
             'When that alarm fires, the machine’s runDue returns only once no child actor runs, so the alarm invocation stays open while collect runs. Before the wall-time limit the scheduler hands off to a new alarm.',
           stage: ['flow:wake'],
-          source: sourceFocus(runDue, 'await this.#actors.settled();'),
+          source: sourceFocus(
+            runDue,
+            'await this.#actors.whenNoActorsAreRunning();'
+          ),
           durable:
             'The alarm being handled, which the platform delivers again if the object dies.',
           volatile: 'The open alarm invocation.',
@@ -1265,7 +1268,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             readInstance,
             "if (effect.kind === 'builtin' && effect.type === '@xstate.start') {",
-            'instance.restart.push({ ...restored, effect });'
+            'instance.pendingActorRestarts.push({ ...restored, effect });'
           ),
           durable: 'The snapshot row, unchanged.',
           volatile: 'The child actors to start again.',

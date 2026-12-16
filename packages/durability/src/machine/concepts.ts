@@ -1,7 +1,3 @@
-/**
- * The helper's own vocabulary: the things its modules pass to each other,
- * each defined once.
- */
 import type {
   AnyMachineSnapshot,
   AnyStateMachine,
@@ -22,10 +18,6 @@ import type { TimerRow } from './store.js';
 import type { Transitions } from './transitions.js';
 import type { MachineEventDetail } from './types.js';
 
-/**
- * XState's execution of one instance: it computes the instance's
- * transitions and owns its child actors. A restored instance gets a new one.
- */
 export type MachineExecution = DurableExecution<AnyStateMachine>;
 
 /**
@@ -34,18 +26,11 @@ export type MachineExecution = DurableExecution<AnyStateMachine>;
  */
 export type MachineEffect = DurableEffect<ExecutableEffect>;
 
-/**
- * A loaded instance: one instance of the machine as this object instance
- * holds it in memory, read from its stored row the first time it is used.
- */
 export type LoadedInstance = {
   /** The storage key: the empty string for the default instance. */
   key: string;
-  /** `undefined` until `start()`, and again after `delete()`. */
   execution: MachineExecution | undefined;
-  /** `undefined` until `start()`, and again after `delete()`. */
   snapshot: AnyMachineSnapshot | undefined;
-  /** The stored row's revision; 0 when there is no row. */
   revision: number;
   /**
    * The stored row's start id, fresh for each `start()` that created a row,
@@ -60,48 +45,28 @@ export type LoadedInstance = {
    * the new row may be mistaken for one of its.
    */
   deletedRevision: number;
-  /**
-   * The effects that start the child actors of a snapshot read from storage,
-   * which no object instance is running. They are run on the next wake.
-   */
-  restart: Array<DurableEffect<StartExecutableEffect>>;
+  pendingActorRestarts: Array<DurableEffect<StartExecutableEffect>>;
   unconfirmed: UnconfirmedCommit[];
 };
 
-/**
- * A step: what XState computed for one event, or for `start()`, with
- * nothing written yet.
- */
 export type Step = {
-  /** The same snapshot as before when the machine had no transition for the event. */
   next: AnyMachineSnapshot;
   effects: MachineEffect[];
-  /** `undefined` for `start()`. */
   event: EventObject | undefined;
-  /** The timer whose firing is the event, if it is one. Its row goes with the step. */
   firedTimer: TimerRow | undefined;
 };
 
-/**
- * An effect on a child actor. It is carried out in memory, so only once the
- * commit of its step is confirmed.
- */
 export type ActorEffect = DurableEffect<
   StartExecutableEffect | StopExecutableEffect | SendToExecutableEffect
 >;
 
-/**
- * An after-commit task: something a commit leaves to do in memory. It is
- * carried out only once the commit is confirmed.
- */
 export type AfterCommitTask =
   | { kind: 'emit'; event: MachineEventDetail }
   | {
       kind: 'notifySubscribers';
       previous: AnyMachineSnapshot | undefined;
       next: AnyMachineSnapshot;
-      /** The type of the event that caused the change; `undefined` for `start()`. */
-      event: string | undefined;
+      eventType: string | undefined;
     }
   | { kind: 'actorEffect'; effect: ActorEffect }
   /** Stops the child actors of a snapshot that was deleted. */
@@ -115,7 +80,6 @@ export type AfterCommitTask =
  * finds the revision it wrote still stored.
  */
 export type UnconfirmedCommit = {
-  /** The revision the instance's row had when the commit returned. */
   revision: number;
   tasks: AfterCommitTask[];
   /**
@@ -127,7 +91,6 @@ export type UnconfirmedCommit = {
   rolledBack?: boolean;
 };
 
-/** The modules of one helper, as handed to those that deliver events to it. */
 export type MachineModules = {
   engine: Engine;
   options: MachineOptions;

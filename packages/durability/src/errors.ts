@@ -5,6 +5,12 @@ import {
 } from './predicates.js';
 import type { Json } from './serialization.js';
 
+const defineCause = (error: Error, cause: unknown): void => {
+  if (cause !== undefined) {
+    Object.defineProperty(error, 'cause', { value: cause });
+  }
+};
+
 /**
  * Marks a handler failure as terminal so it is persisted without another retry.
  *
@@ -90,9 +96,7 @@ export class DurableRetryPolicyError extends Error {
     );
     this.name = 'DurableRetryPolicyError';
 
-    if (cause !== undefined) {
-      Object.defineProperty(this, 'cause', { value: cause });
-    }
+    defineCause(this, cause);
   }
 }
 
@@ -104,9 +108,7 @@ export class DurableResultSerializationError extends Error {
     );
     this.name = 'DurableResultSerializationError';
 
-    if (cause !== undefined) {
-      Object.defineProperty(this, 'cause', { value: cause });
-    }
+    defineCause(this, cause);
   }
 }
 
@@ -121,9 +123,7 @@ export class DurableMemoSerializationError extends NonRetryableError {
     );
     this.name = 'DurableMemoSerializationError';
 
-    if (cause !== undefined) {
-      Object.defineProperty(this, 'cause', { value: cause });
-    }
+    defineCause(this, cause);
   }
 }
 
@@ -215,9 +215,7 @@ export class MachineSnapshotError extends Error {
     super(message);
     this.name = 'MachineSnapshotError';
 
-    if (cause !== undefined) {
-      Object.defineProperty(this, 'cause', { value: cause });
-    }
+    defineCause(this, cause);
   }
 }
 
@@ -530,8 +528,6 @@ export class TopologyUnavailableError extends Error {
     super(`Topology for group "${group}" is unavailable: ${reason}`);
     this.name = 'TopologyUnavailableError';
 
-    if (options?.cause !== undefined) {
-      Object.defineProperty(this, 'cause', { value: options.cause });
-    }
+    defineCause(this, options?.cause);
   }
 }

@@ -23,7 +23,7 @@ import type {
   MachineModules,
 } from './concepts.js';
 import { eventSchema, reservedEventPrefixes } from './events.js';
-import { defaultKey, Instances, publicKey } from './instances.js';
+import { alreadyDue, defaultKey, Instances, publicKey } from './instances.js';
 import { lifecycleEmitter } from './lifecycle.js';
 import { durabilityMachineMigrations } from './migrations.js';
 import { parseOptions } from './options.js';
@@ -58,9 +58,6 @@ export {
 export { durabilityMachineMigrations } from './migrations.js';
 
 const machinesTable: DurableTable = { name: 'durability_machines', key: 'key' };
-
-/** A pending time that is due whenever it is looked at. */
-const alreadyDue = 0;
 
 const earliest = (...times: Array<number | undefined>): number | undefined => {
   const known = times.filter((time) => time !== undefined);
@@ -123,7 +120,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
         options.inspect === undefined
           ? undefined
           : (event) => transitions.inspect(event),
-      afterCheck: () => this.#actors.checkIdle(),
+      afterCommitsChecked: () => this.#actors.resolveIfNoActorsAreRunning(),
     });
 
     const committer = new Committer(instances, options);
@@ -158,7 +155,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     });
   }
 
-  /** Applies or reverts the machine schema; see {@link migrateCapability}. */
   static migrate(
     context: Pick<DurableObjectState, 'storage'>,
     target?: string | null
@@ -171,7 +167,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     );
   }
 
-  /** Runs due work for every helper on the object and re-arms the alarm. */
   alarm(alarmInfo?: AlarmInvocationInfo): Promise<void> {
     return this.#modules.engine.alarm(alarmInfo);
   }
@@ -229,7 +224,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       delete: () => transitions.delete(instances.load(key)),
     };
 
-    // Read on every access, so the handle never holds a stale snapshot.
     Object.defineProperty(instance, 'snapshot', {
       get: () => this.#snapshotOf(key),
       enumerable: true,
@@ -310,10 +304,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     return { accepted, snapshot: this.#started(instance) };
   }
 
-  /**
-   * Applies what a running child actor sent its machine: its result, its
-   * error, or an event of its own.
-   */
   #deliverActorEvent(instance: LoadedInstance, event: EventObject): void {
     const { engine, transitions, instances, options } = this.#modules;
 
@@ -340,10 +330,9 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       engine.refreshEarlyAlarm();
     }
 
-    this.#actors.checkIdle();
+    this.#actors.resolveIfNoActorsAreRunning();
   }
 
-  /** Carries out one task of a commit that is confirmed. */
   #performTask(instance: LoadedInstance, task: AfterCommitTask): void {
     switch (task.kind) {
       case 'emit': {
@@ -358,14 +347,14 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
           key: publicKey(instance.key),
           snapshot: task.next,
           previous: task.previous,
-          event: task.event,
+          event: task.eventType,
         } as MachineChange<TMachine>);
 
         return;
       }
 
       case 'actorEffect': {
-        this.#actors.carryOut(instance, task.effect);
+        this.#actors.carryOutConfirmedEffect(instance, task.effect);
 
         return;
       }
@@ -420,7 +409,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     // can be long after: until then the machine's next timer needs it set.
     this.#modules.engine.refreshEarlyAlarm();
 
-    await this.#actors.settled();
+    await this.#actors.whenNoActorsAreRunning();
   }
 
   /**
@@ -443,7 +432,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     return earliestTimer(sql, options.channel);
   }
 
-  /** When the machine next has work to start that is not already running. */
   #nextTimerAt(sql: SqlStorage): number | undefined {
     if (this.#destroyIsDue()) {
       return alreadyDue;
@@ -457,11 +445,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     );
   }
 
-  /**
-   * Whether the object's storage is to be destroyed now: the default
-   * instance is done, and nothing an outbox still has to deliver is in the
-   * way.
-   */
   #destroyIsDue(): boolean {
     const { engine, instances, options } = this.#modules;
 
@@ -478,7 +461,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     );
   }
 
-  /** Ends everything in memory before the scheduler deletes the storage. */
   #stop(): Promise<void> {
     this.#stopped = true;
     this.#modules.instances.stop();
