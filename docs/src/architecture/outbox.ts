@@ -616,7 +616,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runDue,
             'async #runDue(): Promise<void> {',
-            'return this.#running;'
+            'return this.#publishRun;'
           ),
           durable: 'Unchanged.',
           volatile: 'The running batch that later passes wait on.',

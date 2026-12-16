@@ -30,13 +30,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-/** Lets pending microtasks and due in-memory timers run. */
-const flush = async (ms = 0): Promise<void> => {
+const advanceTimers = async (ms = 0): Promise<void> => {
   await vi.advanceTimersByTimeAsync(ms);
 };
 
-/** Drops the in-memory timers of the object instance, as an eviction does. */
-const evict = (): void => {
+const clearInMemoryTimers = (): void => {
   const now = Date.now();
   vi.clearAllTimers();
   vi.setSystemTime(now);
@@ -122,18 +120,18 @@ describe('DurabilityOutbox in queue mode', () => {
 
     await orders.stage('first', { order: 'A' });
     await orders.stage('second', { order: 'B' });
-    await flush();
+    await advanceTimers();
 
     expect(deliveries).toEqual([
       { key: 'first', value: { order: 'A' }, attempt: 1 },
     ]);
 
     finish[0]?.resolve();
-    await flush();
+    await advanceTimers();
     expect(deliveries.map((entry) => entry.key)).toEqual(['first', 'second']);
 
     finish[1]?.resolve();
-    await flush();
+    await advanceTimers();
     expect(deliveries).toHaveLength(2);
   });
 
@@ -149,7 +147,7 @@ describe('DurabilityOutbox in queue mode', () => {
 
     expect(await orders.stage('order:7:0', { order: 'A' })).toBe(1);
     expect(orders.stageSync('order:8:0', { order: 'B' })).toBe(2);
-    await flush();
+    await advanceTimers();
 
     expect(deliveries.map((entry) => entry.key)).toEqual([
       'order:7:0',
@@ -177,13 +175,13 @@ describe('DurabilityOutbox in queue mode', () => {
 
     await orders.stage('first', { order: 'A' });
     await orders.stage('second', { order: 'B' });
-    await flush();
-    await flush(4_999);
+    await advanceTimers();
+    await advanceTimers(4_999);
     expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual([
       ['first', 1],
     ]);
 
-    await flush(1);
+    await advanceTimers(1);
     expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual([
       ['first', 1],
       ['first', 2],
@@ -206,7 +204,7 @@ describe('DurabilityOutbox in queue mode', () => {
 
     expect(entryRows(storage).map((row) => row.position)).toEqual([1, 2]);
 
-    await flush();
+    await advanceTimers();
     expect(deliveries).toEqual([
       { key: 'first', value: { order: 'A' }, attempt: 1 },
       { key: 'second', value: { order: 'A' }, attempt: 1 },
@@ -227,8 +225,8 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await first.stage('entry', { order: 'A' });
-    await flush();
-    evict();
+    await advanceTimers();
+    clearInMemoryTimers();
 
     const second = setup(storage).outbox({
       deliver: (entry) => {
@@ -263,8 +261,8 @@ describe('DurabilityOutbox in queue mode', () => {
 
     await orders.stage('first', { order: 'A' });
     await orders.stage('second', { order: 'B' });
-    await flush();
-    await flush(1_000);
+    await advanceTimers();
+    await advanceTimers(1_000);
 
     expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual([
       ['first', 1],
@@ -304,7 +302,7 @@ describe('DurabilityOutbox in queue mode', () => {
 
     await orders.stage('a', { order: 'A' });
     await orders.stage('b', { order: 'B' });
-    await flush();
+    await advanceTimers();
 
     expect(deliveries.map(({ value, attempt }) => [value, attempt])).toEqual([
       [{ order: 'A' }, 1],
@@ -336,7 +334,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await orders.stage('a', { order: 'A' });
-    await flush();
+    await advanceTimers();
 
     expect(
       events.find(
@@ -346,11 +344,11 @@ describe('DurabilityOutbox in queue mode', () => {
       )
     ).toMatchObject({ nextAttemptAt: Date.now() + 30_000 });
 
-    await flush(29_999);
+    await advanceTimers(29_999);
     await orders.alarm();
     expect(attempts).toEqual([1]);
 
-    await flush(1);
+    await advanceTimers(1);
     await orders.alarm();
     expect(attempts).toEqual([1, 2]);
     expect(entryRows(storage)).toEqual([]);
@@ -375,13 +373,13 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await orders.stage('a', { order: 'A' });
-    await flush(999);
+    await advanceTimers(999);
     expect(reasons).toEqual([]);
 
-    await flush(1);
+    await advanceTimers(1);
     expect(reasons).toEqual([expect.any(OutboxTimeoutError)]);
 
-    await flush();
+    await advanceTimers();
     expect(
       events.flatMap((event) =>
         event.type === 'attempt_settled' ? [event.outcome] : []
@@ -408,7 +406,7 @@ describe('DurabilityOutbox in queue mode', () => {
     await stuck.stage('s', { order: 'S' });
     await orders.stage('a', { order: 'A' });
     await orders.stage('b', { order: 'B' });
-    await flush();
+    await advanceTimers();
 
     expect(delivered).toEqual(['A', 'B']);
   });
@@ -424,7 +422,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await removed.stage('s', { order: 'S' });
-    evict();
+    clearInMemoryTimers();
 
     const remaining = setup(storage).outbox({
       channel: 'orders',
@@ -440,10 +438,9 @@ describe('DurabilityOutbox in queue mode', () => {
       { channel: 'shipments', attempt: 0 },
     ]);
     expect(reports(errors, 'durability.channel_missing')).toBe(1);
-    // Rows of a channel nothing attaches do not keep the alarm set.
     expect(storage.alarmAt).toBeNull();
 
-    evict();
+    clearInMemoryTimers();
 
     const returned = setup(storage).outbox({
       channel: 'shipments',
@@ -466,7 +463,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await queue.stage('a', { order: 'A' });
-    evict();
+    clearInMemoryTimers();
 
     const published: string[] = [];
 
@@ -479,7 +476,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await replace.stage('b', { order: 'B' });
-    await flush();
+    await advanceTimers();
 
     expect(published).toEqual(['b']);
     expect(entryRows(storage)).toMatchObject([
@@ -502,21 +499,20 @@ describe('DurabilityOutbox in queue mode', () => {
     vi.spyOn(storage, 'transactionSync').mockImplementationOnce(() => {
       throw new Error('storage unavailable');
     });
-    await flush();
+    await advanceTimers();
 
     expect(attempts).toEqual([1]);
     expect(reports(errors, 'durability.outbox.settle_failed')).toBe(1);
 
-    // The alarm stays set as the fallback that delivers the entry again.
     const failedAt = Date.now();
     await orders.alarm();
     expect(storage.alarmAt).toBe(failedAt + 15_000);
 
-    await flush(14_999);
+    await advanceTimers(14_999);
     await orders.alarm();
     expect(attempts).toEqual([1]);
 
-    await flush(1);
+    await advanceTimers(1);
     await orders.alarm();
     expect(attempts).toEqual([1, 1]);
     expect(entryRows(storage)).toEqual([]);
@@ -544,20 +540,19 @@ describe('DurabilityOutbox in queue mode', () => {
     expect(written.total()).toBe(1);
 
     written.reset();
-    await flush();
-    // Starting an attempt writes nothing.
+    await advanceTimers();
     expect(calls).toBe(1);
     expect(written.total()).toBe(0);
 
     finish[0]?.resolve();
-    await flush();
+    await advanceTimers();
     expect(written.total()).toBe(1);
 
     written.reset();
-    await flush(1_000);
+    await advanceTimers(1_000);
     expect(calls).toBe(2);
     finish[1]?.resolve();
-    await flush();
+    await advanceTimers();
     expect(written.total()).toBe(1);
     expect(entryRows(storage)).toEqual([]);
   });
@@ -571,7 +566,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await orders.stage('entry', { order: 'A' });
-    await flush();
+    await advanceTimers();
 
     expect(events).toMatchObject([
       {
@@ -691,16 +686,16 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
 
     await orders.stage('head', { order: 'H' });
     const position = await orders.stage('a', { order: 'A' });
-    await flush();
+    await advanceTimers();
     const written = countRowsWritten(storage);
 
     expect(await orders.stage('a', { order: 'changed' })).toBe(position);
     expect(orders.stageSync('a', { order: 'changed' })).toBe(position);
-    await flush();
+    await advanceTimers();
     expect(written.total()).toBe(0);
 
     head.resolve();
-    await flush();
+    await advanceTimers();
 
     expect(deliveries).toEqual([
       { key: 'head', value: { order: 'H' }, attempt: 1 },
@@ -728,21 +723,21 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     });
 
     await orders.stage('a', { order: 'A' });
-    await flush();
+    await advanceTimers();
     const written = countRowsWritten(storage);
 
     expect(await orders.stage('a', { order: 'A' })).toBe(1);
     expect(written.total()).toBe(0);
 
     firstAttempt.resolve();
-    await flush();
+    await advanceTimers();
     written.reset();
 
     expect(await orders.stage('a', { order: 'A' })).toBe(1);
     expect(written.total()).toBe(0);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'a', attempt: 1 }]);
 
-    await flush(5_000);
+    await advanceTimers(5_000);
     expect(attempts).toEqual([1, 2]);
     expect(registeredKeys(events)).toEqual(['a']);
   });
@@ -763,11 +758,11 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     });
 
     await orders.stage('a', { order: 'A' });
-    await flush();
+    await advanceTimers();
     await orders.stage('a', { order: 'refused' });
-    await flush();
+    await advanceTimers();
     await orders.stage('a', { order: 'A again' });
-    await flush();
+    await advanceTimers();
 
     expect(deliveries).toEqual([
       { key: 'a', value: { order: 'A' }, attempt: 1 },
@@ -810,12 +805,12 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
         throw new Error('order refused');
       })
     ).toThrow('order refused');
-    await flush();
+    await advanceTimers();
     expect(registeredKeys(events)).toEqual([]);
 
     orders.stageSync('a', { order: 'A' });
     orders.stageSync('a', { order: 'A' });
-    await flush();
+    await advanceTimers();
 
     expect(registeredKeys(events)).toEqual(['a']);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'a', position: 1 }]);
@@ -838,7 +833,7 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     ).toThrow('order refused');
 
     expect(orders.stageSync('a', { order: 'A' })).toBe(rolledBackPosition);
-    await flush();
+    await advanceTimers();
 
     const registered = events.filter((event) => event.type === 'registered');
     expect(registered).toHaveLength(1);
@@ -882,13 +877,12 @@ describe('DurabilityOutbox.stageSync in queue mode', () => {
       shipments.stageSync('s1', { order: 'S1' });
     });
 
-    // The caller's row and the entry's row.
     expect(written.total()).toBe(2);
     expect(shipmentRows(storage)).toEqual([{ id: 'S1' }]);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 's1' }]);
     expect(setAlarm).toHaveBeenCalledTimes(1);
 
-    await flush();
+    await advanceTimers();
     expect(delivered).toEqual(['S1']);
     expect(events).toMatchObject([
       { id: 's1', type: 'registered' },
@@ -915,7 +909,7 @@ describe('DurabilityOutbox.stageSync in queue mode', () => {
     expect(entryRows(storage)).toEqual([]);
     expect(storage.alarmAt).toBeNull();
 
-    await flush();
+    await advanceTimers();
     expect(delivered).toEqual([]);
     expect(events).toEqual([]);
     expect(storage.alarmAt).toBeNull();
@@ -934,7 +928,7 @@ describe('DurabilityOutbox.stageSync in queue mode', () => {
     ).toThrow('transition refused');
 
     engine.commit(() => shipments.stageSync('s2', { order: 'S2' }));
-    await flush();
+    await advanceTimers();
 
     expect(delivered).toEqual(['S2']);
     expect(
@@ -992,9 +986,8 @@ describe('DurabilityOutbox replies in queue mode', () => {
     const { storage, shipments } = fixture();
     await shipments.stage('entry', { order: 'A' });
     const written = countRowsWritten(storage);
-    await flush();
+    await advanceTimers();
 
-    // The entry's deletion and the reply's row.
     expect(written.total()).toBe(2);
     expect(replyRows(storage)).toEqual([{ id: 'entry', tracking: 'T-A' }]);
     expect(entryRows(storage)).toEqual([]);
@@ -1021,13 +1014,13 @@ describe('DurabilityOutbox replies in queue mode', () => {
     });
 
     await shipments.stage('entry', { order: 'A' });
-    await flush();
+    await advanceTimers();
 
     expect(replyRows(storage)).toEqual([]);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'entry' }]);
     expect(reports(errors, 'durability.outbox.settle_failed')).toBe(1);
 
-    await flush(15_000);
+    await advanceTimers(15_000);
     await shipments.alarm();
 
     expect(deliveries).toEqual([
@@ -1044,7 +1037,7 @@ describe('DurabilityOutbox replies in queue mode', () => {
     await shipments.stage('a', { order: 'A' });
     await shipments.stage('b', { order: 'B' });
     await shipments.stage('c', { order: 'C' });
-    await flush();
+    await advanceTimers();
 
     expect(replyRows(storage)).toEqual([
       { id: 'a', tracking: 'T-A' },
@@ -1062,8 +1055,8 @@ describe('DurabilityOutbox replies in queue mode', () => {
     );
 
     await first.shipments.stage('entry', { order: 'A' });
-    await flush();
-    evict();
+    await advanceTimers();
+    clearInMemoryTimers();
 
     const second = fixture({}, storage);
     await second.shipments.alarm();
@@ -1093,7 +1086,7 @@ describe('DurabilityOutbox replies in queue mode', () => {
 
     await shipments.stage('first', { order: 'A' });
     await shipments.stage('second', { order: 'B' });
-    await flush();
+    await advanceTimers();
 
     expect(deadLetters).toEqual([
       ['first', { name: 'NonRetryableError', message: 'address unknown' }],
@@ -1110,7 +1103,7 @@ describe('DurabilityOutbox replies in queue mode', () => {
     });
 
     await shipments.stage('entry', { order: 'A' });
-    await flush();
+    await advanceTimers();
 
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'entry' }]);
     expect(errors).toHaveBeenCalledWith(

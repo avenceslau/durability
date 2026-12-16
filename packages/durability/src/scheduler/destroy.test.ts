@@ -185,6 +185,43 @@ describe('DurabilityScheduler.destroy with outboxes', () => {
     expect(reported(errors)).toEqual([]);
   });
 
+  it('abandons an outbox publication still running after the wait and publishes or writes nothing after it', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const errors = consoleErrors();
+
+    let finish: (() => void) | undefined;
+    const published: string[][] = [];
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      publish: (entries) => {
+        published.push(entries.map((entry) => entry.key));
+
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+
+    await outbox.stage('invoice-1', 'sent');
+    await vi.advanceTimersByTimeAsync(0);
+    await outbox.stage('invoice-2', 'sent');
+    expect(published).toEqual([['invoice-1']]);
+
+    const destroying = scheduler.destroy({ waitMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await destroying;
+    expect(tables(storage)).toEqual([]);
+
+    finish?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(published).toEqual([['invoice-1']]);
+    expect(tables(storage)).toEqual([]);
+    expect(reported(errors)).toEqual(['durability.destroy.work_abandoned']);
+  });
+
   it('aborts a queue-mode delivery still running after the wait and starts no other', async () => {
     const storage = new FakeStorage();
     const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
@@ -206,7 +243,6 @@ describe('DurabilityScheduler.destroy with outboxes', () => {
           reason = signal.reason;
         });
 
-        // The sink ignores the abort and answers late.
         return new Promise<void>((resolve) => {
           finish = resolve;
         });

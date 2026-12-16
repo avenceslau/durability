@@ -52,7 +52,6 @@ const queuedRowSchema = v.object({
 
 type QueuedRow = v.InferOutput<typeof queuedRowSchema>;
 
-/** The oldest entry of the channel: the only one that may be delivered. */
 const readHead = (sql: SqlStorage, channel: string): EntryRow | undefined =>
   v.parse(
     v.optional(entryRowSchema),
@@ -68,7 +67,6 @@ const readHead = (sql: SqlStorage, channel: string): EntryRow | undefined =>
       .toArray()[0]
   );
 
-/** The head's key and attempt time, without its payload, for the scheduler's timing reads. */
 const readHeadTime = (sql: SqlStorage, channel: string): HeadTime | undefined =>
   v.parse(
     v.optional(headTimeSchema),
@@ -155,8 +153,7 @@ type Delivery<Reply> =
   | { status: 'delivered'; reply: Reply }
   | { status: 'failed'; error: unknown };
 
-/** How long an entry whose settlement could not be recorded waits before it is delivered again. */
-const unrecordedRetryMs = 15_000;
+const unrecordedSettlementRetryMs = 15_000;
 
 const entity = (channel: string, row: EntryRow) =>
   entityOf('queue', channel, {
@@ -169,13 +166,8 @@ export class QueueMode<Value, Reply> {
   readonly #settings: QueueSettings<Value, Reply>;
   readonly #emit: Emit;
   #deliveryRun: Promise<void> | undefined;
-  /**
-   * The head entry whose last settlement could not be written, with the time
-   * from which it may be delivered again.
-   */
-  #unrecorded: { key: string; notBefore: number } | undefined;
+  #unrecordedSettlement: { key: string; notBefore: number } | undefined;
   #attemptController: AbortController | undefined;
-  /** Set when the scheduler destroys the object: nothing is delivered or written after it. */
   #stopped = false;
 
   constructor(
@@ -285,7 +277,9 @@ export class QueueMode<Value, Reply> {
 
   #deliverableAt(head: HeadTime): number {
     const notBefore =
-      this.#unrecorded?.key === head.entry_key ? this.#unrecorded.notBefore : 0;
+      this.#unrecordedSettlement?.key === head.entry_key
+        ? this.#unrecordedSettlement.notBefore
+        : 0;
 
     return Math.max(head.next_attempt_at, notBefore);
   }
@@ -352,7 +346,7 @@ export class QueueMode<Value, Reply> {
       return;
     }
 
-    this.#unrecorded = undefined;
+    this.#unrecordedSettlement = undefined;
     const controller = new AbortController();
     this.#attemptController = controller;
     const startedAt = Date.now();
@@ -388,9 +382,9 @@ export class QueueMode<Value, Reply> {
       // Nothing of the attempt is recorded, so the entry still reads as due.
       // Delivering it again at once would repeat for as long as the storage
       // keeps failing.
-      this.#unrecorded = {
+      this.#unrecordedSettlement = {
         key: row.entry_key,
-        notBefore: Date.now() + unrecordedRetryMs,
+        notBefore: Date.now() + unrecordedSettlementRetryMs,
       };
       reportFailure(
         'durability.outbox.settle_failed',
@@ -501,11 +495,6 @@ export class QueueMode<Value, Reply> {
     }
   }
 
-  /**
-   * Deletes the settled entry and calls the application's handler in the
-   * same commit, so whatever the handler writes commits with the deletion or
-   * not at all. Reports whether the entry was still stored.
-   */
   #deleteSettled(
     row: EntryRow,
     handlerName: 'onDelivered' | 'onDeadLettered',

@@ -146,7 +146,8 @@ const modeOf = (config: { mode?: unknown }): OutboxMode => {
 
 const assertNoOptionOfOtherMode = (
   mode: OutboxMode,
-  config: DurabilityOutboxConfig<unknown>
+  config: DurabilityOutboxConfig<unknown>,
+  retries: DurabilityRetryOptions
 ): void => {
   const other = mode === 'replace' ? 'queue' : 'replace';
 
@@ -154,6 +155,12 @@ const assertNoOptionOfOtherMode = (
     if (config[name] !== undefined) {
       throw new TypeError(`Outbox option ${name} belongs to ${other} mode`);
     }
+  }
+
+  if (mode === 'replace' && retries.maxAttempts !== undefined) {
+    throw new TypeError(
+      'retries.maxAttempts belongs to queue mode; replace mode retries until acknowledged'
+    );
   }
 };
 
@@ -194,8 +201,7 @@ const retryDelayOf =
 
 const replaceSettings = <Value>(
   shared: SharedSettings,
-  config: DurabilityOutboxConfig<Value>,
-  retries: DurabilityRetryOptions
+  config: DurabilityOutboxConfig<Value>
 ): ReplaceSettings<Value> => {
   if (!isFunction(config.publish)) {
     throw new TypeError('Outbox requires a publish function');
@@ -211,12 +217,6 @@ const replaceSettings = <Value>(
 
   if (batchDelayMs > maxDelayMs) {
     throw new RangeError(`batchDelayMs must be at most ${maxDelayMs}`);
-  }
-
-  if (retries.maxAttempts !== undefined) {
-    throw new TypeError(
-      'retries.maxAttempts belongs to queue mode; replace mode retries until acknowledged'
-    );
   }
 
   return {
@@ -261,8 +261,8 @@ export const parseConfig = <Value, Reply>(
 ): ReplaceSettings<Value> | QueueSettings<Value, Reply> => {
   const mode = modeOf(config);
   const channel = assertChannel('Outbox', config.channel ?? defaultChannel);
-  assertNoOptionOfOtherMode(mode, config);
   const retries: DurabilityRetryOptions = config.retries ?? {};
+  assertNoOptionOfOtherMode(mode, config, retries);
 
   if (retries.delay !== undefined && !isFunction(retries.delay)) {
     throw new TypeError('retries.delay must be a function');
@@ -276,5 +276,5 @@ export const parseConfig = <Value, Reply>(
 
   return mode === 'queue'
     ? queueSettings(shared, config, retries)
-    : replaceSettings(shared, config, retries);
+    : replaceSettings(shared, config);
 };

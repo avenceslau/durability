@@ -91,6 +91,11 @@ const nextVersion = (sql: SqlStorage): number => {
   return version;
 };
 
+type Publication = {
+  failure: SerializedError | undefined;
+  retries: Map<string, number | undefined>;
+};
+
 const rowId = (channel: string, key: string): string =>
   JSON.stringify([channel, key]);
 
@@ -104,11 +109,8 @@ export class ReplaceMode<Value> {
   readonly #engine: Engine;
   readonly #settings: ReplaceSettings<Value>;
   readonly #emit: Emit;
-  /** The channel's rows, a range of the table's primary key. */
   readonly #table: DurableTable;
-  /** The channel's one publish run, never one still waiting for a permit. */
-  #running: Promise<void> | undefined;
-  /** Set when the scheduler destroys the object: nothing is published or written after it. */
+  #publishRun: Promise<void> | undefined;
   #stopped = false;
 
   constructor(engine: Engine, settings: ReplaceSettings<Value>, emit: Emit) {
@@ -140,11 +142,6 @@ export class ReplaceMode<Value> {
     );
   }
 
-  /**
-   * Drops a key's pending version inside a held transaction. An in-flight
-   * publication of it still completes, but its acknowledgement and retry
-   * both miss.
-   */
   discard(sql: SqlStorage, key: string): void {
     sql.exec(
       'DELETE FROM durability_outbox WHERE channel = ? AND id = ?',
@@ -193,10 +190,9 @@ export class ReplaceMode<Value> {
   async #stop(): Promise<void> {
     this.#stopped = true;
     // The caller that started the run gets its failure; this only waits.
-    await this.#running?.catch(() => undefined);
+    await this.#publishRun?.catch(() => undefined);
   }
 
-  // Rounding up to a shared boundary makes every stage in the window due together.
   #firstAttemptAt(createdAt: number): number {
     if (this.#settings.batchDelayMs === 0) {
       return createdAt;
@@ -209,8 +205,8 @@ export class ReplaceMode<Value> {
   }
 
   async #runDue(): Promise<void> {
-    if (this.#running) {
-      return this.#running;
+    if (this.#publishRun) {
+      return this.#publishRun;
     }
 
     if (this.#stopped) {
@@ -231,8 +227,8 @@ export class ReplaceMode<Value> {
     const release = await this.#engine.acquirePermit();
 
     try {
-      if (this.#running) {
-        return await this.#running;
+      if (this.#publishRun) {
+        return await this.#publishRun;
       }
 
       return await this.#exclusive(() => this.#runBatch());
@@ -257,9 +253,9 @@ export class ReplaceMode<Value> {
         )
         .toArray().length > 0;
 
-    while (this.#running) {
+    while (this.#publishRun) {
       // eslint-disable-next-line no-await-in-loop
-      await this.#running.catch(() => undefined);
+      await this.#publishRun.catch(() => undefined);
     }
 
     if (this.#stopped) {
@@ -277,12 +273,12 @@ export class ReplaceMode<Value> {
 
   #exclusive(run: () => Promise<void>): Promise<void> {
     const running = run().finally(() => {
-      if (this.#running === running) {
-        this.#running = undefined;
+      if (this.#publishRun === running) {
+        this.#publishRun = undefined;
       }
     });
 
-    this.#running = running;
+    this.#publishRun = running;
 
     return running;
   }
@@ -333,6 +329,20 @@ export class ReplaceMode<Value> {
 
   async #publishBatch(claims: OutboxRow[]): Promise<void> {
     const startedAt = Date.now();
+    const publication = await this.#callPublish(claims, startedAt);
+
+    // The storage is being deleted; the entries go with it.
+    if (this.#stopped) {
+      return;
+    }
+
+    await this.#settle(claims, publication, startedAt);
+  }
+
+  async #callPublish(
+    claims: OutboxRow[],
+    startedAt: number
+  ): Promise<Publication> {
     const retries = new Map<string, number | undefined>();
     let open = true;
 
@@ -387,11 +397,14 @@ export class ReplaceMode<Value> {
       open = false;
     }
 
-    // The storage is being deleted; the entries go with it.
-    if (this.#stopped) {
-      return;
-    }
+    return { failure, retries };
+  }
 
+  async #settle(
+    claims: OutboxRow[],
+    { failure, retries }: Publication,
+    startedAt: number
+  ): Promise<void> {
     const retryError = failure ?? {
       name: 'Retry',
       message: 'Retried by publisher',
@@ -436,26 +449,22 @@ export class ReplaceMode<Value> {
     });
 
     const timestamp = Date.now();
-    const durationMs = Math.max(0, timestamp - startedAt);
+
+    const settledEvent = (row: OutboxRow) => ({
+      ...entity(row),
+      type: 'attempt_settled' as const,
+      timestamp,
+      attempt: row.attempt,
+      durationMs: Math.max(0, timestamp - startedAt),
+    });
 
     for (const row of acknowledged) {
-      this.#emit({
-        ...entity(row),
-        type: 'attempt_settled',
-        timestamp,
-        attempt: row.attempt,
-        durationMs,
-        outcome: 'completed',
-      });
+      this.#emit({ ...settledEvent(row), outcome: 'completed' });
     }
 
     for (const { row, nextAttemptAt } of retried) {
       this.#emit({
-        ...entity(row),
-        type: 'attempt_settled',
-        timestamp,
-        attempt: row.attempt,
-        durationMs,
+        ...settledEvent(row),
         outcome: 'retry_scheduled',
         nextAttemptAt,
         error: retryError,
