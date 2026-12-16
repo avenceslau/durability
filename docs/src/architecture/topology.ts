@@ -466,7 +466,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             transaction,
             'const committed = this.storage.transaction(async (transaction) => {',
-            'await this.reconcile(transaction);'
+            'await this.reconcilePhysicalAlarm(transaction);'
           ),
           durable:
             'Group rows, outbox rows, and the alarm commit together or not at all.',

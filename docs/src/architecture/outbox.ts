@@ -125,8 +125,8 @@ const reconcile = sourceExcerpt(
   schedulerFile,
   'reconcile',
   'Set the object alarm',
-  '  private async reconcile(',
-  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n      this.knownAlarm = target;\n    }\n  }'
+  '  private alarmChange(',
+  '      await this.writeAlarm(change, physicalAlarm);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -385,7 +385,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             transaction,
             'const committed = this.storage.transaction(async (transaction) => {',
-            'await this.reconcile(transaction);'
+            'await this.reconcilePhysicalAlarm(transaction);'
           ),
           durable:
             'The counter, the outbox row, and its version commit together.',
@@ -714,8 +714,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);',
-            'await physicalAlarm.setAlarm(target);'
+            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable:
             'The alarm, reconciled in the transaction that stores the retried rows.',

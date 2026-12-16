@@ -18,8 +18,9 @@ afterEach(() => {
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
-/** A scheduler with one participant whose work is the rows of `custom_work`. */
-const setup = (runDue: () => Promise<void> = async () => undefined) => {
+const setupCustomWorkScheduler = (
+  runDue: () => Promise<void> = async () => undefined
+) => {
   const storage = new FakeStorage();
   const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
   const engine = engineFor({ scheduler });
@@ -56,7 +57,7 @@ const ids = (storage: FakeStorage): number[] =>
 
 describe('Engine.commit', () => {
   it('arms the alarm in the synchronous block that writes the row', () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
 
     add(engine, 1, start + minute);
 
@@ -65,7 +66,7 @@ describe('Engine.commit', () => {
   });
 
   it('writes no alarm when the one it armed already covers the new work', async () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
     const setAlarm = vi.spyOn(storage, 'setAlarm');
 
     add(engine, 1, start + minute);
@@ -78,7 +79,7 @@ describe('Engine.commit', () => {
   });
 
   it('moves the alarm earlier for earlier work, never sooner than the minimum delay', () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
 
     add(engine, 1, start + 10 * minute);
     add(engine, 2, start + minute);
@@ -89,7 +90,7 @@ describe('Engine.commit', () => {
   });
 
   it('rolls back the rows and the alarm when the write throws', () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
 
     add(engine, 1, start + 10 * minute);
 
@@ -113,7 +114,7 @@ describe('Engine.commit', () => {
   });
 
   it('arms once for a commit made inside another', () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
     const setAlarm = vi.spyOn(storage, 'setAlarm');
 
     engine.commit((sql) => {
@@ -132,7 +133,7 @@ describe('Engine.commit', () => {
   });
 
   it("arms again after the caller's transaction rolled the alarm back", async () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
     // Attaching a helper reconciles once; let that pass before the rollback.
     await flush();
 
@@ -146,8 +147,8 @@ describe('Engine.commit', () => {
     expect(ids(storage)).toEqual([]);
     expect(storage.alarmAt).toBeNull();
 
-    // Same turn: the engine still believes the rolled-back alarm is armed.
     add(engine, 2, start + minute);
+    expect(storage.alarmAt).toBeNull();
     await flush();
 
     expect(ids(storage)).toEqual([2]);
@@ -159,7 +160,7 @@ describe('Engine.commit', () => {
       storage.sql.exec('DELETE FROM custom_work WHERE id = 1');
     });
 
-    const { storage, engine } = setup(runDue);
+    const { storage, engine } = setupCustomWorkScheduler(runDue);
     add(engine, 1, start + 1_000);
     add(engine, 2, start + 2_000);
     await flush();
@@ -180,7 +181,7 @@ describe('Engine.commit', () => {
   });
 
   it('deletes the alarm when the last work is removed outside an alarm run', () => {
-    const { storage, engine } = setup();
+    const { storage, engine } = setupCustomWorkScheduler();
 
     add(engine, 1, start + minute);
     engine.commit((sql) => {
@@ -193,7 +194,7 @@ describe('Engine.commit', () => {
   it('leaves the alarm alone while an alarm handler runs', async () => {
     let release: (() => void) | undefined;
 
-    const { storage, scheduler, engine } = setup(
+    const { storage, scheduler, engine } = setupCustomWorkScheduler(
       () =>
         new Promise<void>((resolve) => {
           release = resolve;
@@ -209,7 +210,6 @@ describe('Engine.commit', () => {
     const run = scheduler.alarm();
     await flush();
 
-    // Work in flight keeps its row due, so the running alarm still covers it.
     add(engine, 2, start + 30_000);
     expect(setAlarm).not.toHaveBeenCalled();
 
