@@ -13,6 +13,7 @@
     "src/index.ts",
     "src/socket/client.ts",
     "src/experimental.ts",
+    "src/machine/index.ts",
     "src/routing/index.ts",
     "src/r2-multipart/binding.ts",
     "src/r2-multipart/client.ts",

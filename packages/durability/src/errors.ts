@@ -204,6 +204,64 @@ export class DurabilityDestroyedError extends Error {
   }
 }
 
+/**
+ * Thrown when a machine snapshot cannot be stored or restored: it holds
+ * something that is not JSON, it was stored by another version of the
+ * machine that the machine cannot migrate from, or it names a state the
+ * machine no longer has.
+ */
+export class MachineSnapshotError extends Error {
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = 'MachineSnapshotError';
+
+    if (cause !== undefined) {
+      Object.defineProperty(this, 'cause', { value: cause });
+    }
+  }
+}
+
+/** Thrown for an XState feature a durable machine does not support. */
+export class MachineUnsupportedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MachineUnsupportedError';
+  }
+}
+
+/** Thrown when an action of a transition returned a promise, which cannot run inside its commit. */
+export class MachineActionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MachineActionError';
+  }
+}
+
+/** Thrown when a machine instance is used before `start()`. */
+export class MachineNotStartedError extends Error {
+  constructor(key: string | undefined) {
+    super(
+      key === undefined
+        ? 'The machine has not been started'
+        : `The machine instance "${key}" has not been started`
+    );
+    this.name = 'MachineNotStartedError';
+  }
+}
+
+/**
+ * Thrown when a machine is sent an event, started or deleted from inside one
+ * of its own transitions, such as from an action.
+ */
+export class MachineTransitionInProgressError extends Error {
+  constructor() {
+    super(
+      'A transition of this machine is in progress; raise the event from the machine instead'
+    );
+    this.name = 'MachineTransitionInProgressError';
+  }
+}
+
 /** Error recorded when a target delivery exceeds its configured timeout. */
 export class FanoutTimeoutError extends Error {
   constructor(timeoutMs: number) {

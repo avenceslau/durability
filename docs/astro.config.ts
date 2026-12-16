@@ -20,6 +20,7 @@ const stablePrimitives = [
 const experimentalPrimitives = [
   'outbox',
   'schedule',
+  'machine',
   'tracker',
   'topology',
   'semaphore',

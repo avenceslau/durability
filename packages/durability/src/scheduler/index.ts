@@ -146,6 +146,11 @@ export type Participant = {
    * waiting, as the running attempts are.
    */
   stop?(abandoned: AbortSignal): Promise<void>;
+  /**
+   * Whether the participant holds messages for the outside it has not
+   * delivered yet, for {@link Engine.hasUndelivered}.
+   */
+  hasUndelivered?(sql: SqlStorage): boolean;
 };
 
 /** The channel every helper uses when it is not given one. */
@@ -484,6 +489,10 @@ export class Engine {
             [...created.values()].map((attached) => attached.stop?.(abandoned))
           );
         },
+        hasUndelivered: (sql) =>
+          [...created.values()].some(
+            (attached) => attached.hasUndelivered?.(sql) === true
+          ),
       });
       this.channelsByTable.set(table.name, created);
       channels = created;
@@ -799,6 +808,12 @@ export class Engine {
     this.checkKnownAlarm();
 
     return result;
+  }
+
+  hasUndelivered(): boolean {
+    return this.participants.some(
+      (participant) => participant.hasUndelivered?.(this.sql) === true
+    );
   }
 
   private earliestPending(): PendingTimes {

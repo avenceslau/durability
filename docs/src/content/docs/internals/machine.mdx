@@ -1,0 +1,32 @@
+---
+title: DurabilityMachine internals
+description: How DurabilityMachine writes a machine's snapshot and timers in one commit per event, sets the physical alarm, and runs live work in memory.
+---
+
+Looking for when to use `DurabilityMachine`, examples, and public API details? Read the [DurabilityMachine guide](/primitives/machine/).
+
+## How it uses your Durable Object
+
+`DurabilityMachine` adds no storage or infrastructure of its own. It uses the Durable Object it is constructed in:
+
+- **`ctx.storage.sql`** holds one snapshot row per machine instance, which is XState's persisted snapshot with the child actors its state calls for, and one row per pending timer. An event writes the snapshot, every timer it schedules or cancels and whatever the machine's actions write, such as a message staged in an outbox, in one synchronous commit, which joins whatever the object wrote in the same turn.
+- **The object's one alarm**, owned by the object's one [scheduler](/internals/scheduler/), is set in that commit from the earliest timer, never sooner than `alarmMinDelayMs`, and kept no further than `alarmMinDelayMs` ahead while a stored state calls for live work, so an alarm invocation adopts the work and stays open while it runs. Your class's `alarm()` must delegate to the helper's `alarm()` or to the scheduler's.
+- **The live instance** holds the loaded snapshots and the child actors that run. Eviction discards them: a child actor starts again from the beginning on the next wake of the object.
+
+<ArchitectureWalkthrough example="machine">
+
+<Render file="architecture-help" />
+
+</ArchitectureWalkthrough>
+
+## Behind the scenes
+
+**Durable state:** `durability_machines` is keyed by `(channel, key)` and holds a revision, the index XState gives the instance's next transition, the snapshot as JSON (XState's persisted snapshot: state value, context, history, pending timers, and child actors with their input), and whether a child actor of it has not finished. `durability_machine_timers` is keyed by `(channel, machine, source, timer)`, as XState keys a timer: the address of the actor that set it and the timer's logical key. It holds the occurrence of that scheduling and the time it is due.
+
+XState computes each step, through the synchronous half of its `createDurable` execution, and one synchronous commit writes it. Inside the commit the helper carries out what XState leaves to its host: it runs the machine's actions, writes the rows of the timers XState schedules and deletes those it cancels, then writes the snapshot row as the next revision. Before each step the helper compares the stored revision with the one in memory, so it notices a caller's transaction that rolled back and reads the snapshot again. Child actors start and stop, and subscribers hear of a change, only once a check in a later microtask finds the stored revision unchanged.
+
+**After eviction:** the next wake of the object, a request or the alarm, fires due timers first, then starts again each child actor a stored snapshot holds as running, from XState's own restore. Before it starts one, the helper sends the machine a `durability.interrupted` event, which the machine may take to leave the state. A child actor whose state a due timer leaves is not started. One started again runs from the beginning, and what its earlier run did outside the object may already have happened.
+
+**Delivery:** the helper delivers nothing outside the object. An action runs once, in the commit of its transition. Live work is not retried, and is started again only after an eviction or a rollback. What must reach the outside at least once is a message in an outbox, which has its own retries and hands its reply back as an event.
+
+Implementation: [`machine/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/index.ts) (`DurabilityMachine`); [`machine/transitions.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/transitions.ts) and [`machine/commit.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/commit.ts) (one event, one commit); [`machine/execution.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/execution.ts) (what the helper does for XState); [`machine/timers.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/timers.ts) and [`machine/actors.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/actors.ts) (what a state schedules and runs); [`machine/instances.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/instances.ts) (memory against storage); and [`machine/store.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/machine/store.ts) (the rows).

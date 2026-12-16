@@ -189,6 +189,7 @@ export class QueueMode<Value, Reply> {
       nextPendingAt: (sql) => readHeadTime(sql, channel)?.next_attempt_at,
       nextTimerAt: (sql) => this.#nextDeliveryAt(sql),
       stop: (abandoned) => this.#stop(abandoned),
+      hasUndelivered: (sql) => readHeadTime(sql, channel) !== undefined,
     });
   }
 

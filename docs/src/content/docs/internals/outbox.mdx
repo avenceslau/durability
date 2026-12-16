@@ -14,7 +14,7 @@ Looking for when to use `DurabilityOutbox`, examples, and public API details? Re
 - **The live instance** holds the channel's running batch or delivery, the `retry()` marks and the timeout of a call in flight, and the scheduler's permits and timer. Eviction loses them: a claimed row in replace mode becomes due again at its publish deadline, and the oldest entry in queue mode is delivered again on the next wake.
 - **The sink** is outside the object. In replace mode it can receive a version again after an eviction, or an old timed-out write after a newer one, so it must keep the highest version per key. In queue mode it can receive an entry again, so it must deduplicate on the entry's key.
 
-The walkthrough below follows a channel in replace mode.
+The walkthrough below follows a channel in replace mode. Queue mode is walked through with [`DurabilityMachine`](/internals/machine/), which stages its messages in it.
 
 <ArchitectureWalkthrough example="outbox">
 

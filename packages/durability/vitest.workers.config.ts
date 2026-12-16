@@ -12,5 +12,7 @@ export default defineConfig({
   ],
   test: {
     include: ['tests/**/*.test.ts'],
+    // These run in their own Worker; see vitest.machine.config.ts.
+    exclude: ['tests/machine/**'],
   },
 });

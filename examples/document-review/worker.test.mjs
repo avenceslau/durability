@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import documentReview, { Review } from './worker.ts';
+
+test('document-review routes open, withdraw, status, and 404 fallback', async () => {
+  assert.equal(Review.name, 'Review');
+
+  const actions = [];
+  let withdrawable = true;
+
+  const env = {
+    REVIEWS: {
+      getByName(name) {
+        return {
+          async open(input) {
+            actions.push({ op: 'open', name, input });
+
+            return 'inviting';
+          },
+          async withdraw() {
+            actions.push({ op: 'withdraw', name });
+            const accepted = withdrawable;
+            withdrawable = false;
+
+            return accepted;
+          },
+          async status() {
+            actions.push({ op: 'status', name });
+
+            return undefined;
+          },
+        };
+      },
+    },
+  };
+
+  const opened = await documentReview.fetch(
+    new Request('https://example.test/doc-1/open', {
+      method: 'POST',
+      body: JSON.stringify(['ana', 'bo']),
+    }),
+    env
+  );
+
+  assert.equal(opened.status, 200);
+  assert.equal(await opened.json(), 'inviting');
+
+  const invalid = await documentReview.fetch(
+    new Request('https://example.test/doc-1/open', {
+      method: 'POST',
+      body: JSON.stringify({ reviewers: 'ana' }),
+    }),
+    env
+  );
+
+  assert.equal(invalid.status, 400);
+
+  const withdrawn = await documentReview.fetch(
+    new Request('https://example.test/doc-1/withdraw', { method: 'POST' }),
+    env
+  );
+
+  assert.equal(withdrawn.status, 200);
+  assert.equal(await withdrawn.text(), 'withdrawn');
+
+  const over = await documentReview.fetch(
+    new Request('https://example.test/doc-1/withdraw', { method: 'POST' }),
+    env
+  );
+
+  assert.equal(over.status, 409);
+
+  const status = await documentReview.fetch(
+    new Request('https://example.test/doc-1/status'),
+    env
+  );
+
+  assert.equal(status.status, 200);
+  assert.equal(await status.json(), null);
+
+  const missing = await documentReview.fetch(
+    new Request('https://example.test/doc-1'),
+    env
+  );
+
+  assert.equal(missing.status, 404);
+
+  assert.deepEqual(actions, [
+    {
+      op: 'open',
+      name: 'doc-1',
+      input: { documentId: 'doc-1', reviewers: ['ana', 'bo'] },
+    },
+    { op: 'withdraw', name: 'doc-1' },
+    { op: 'withdraw', name: 'doc-1' },
+    { op: 'status', name: 'doc-1' },
+  ]);
+});

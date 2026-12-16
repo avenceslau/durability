@@ -49,7 +49,7 @@ const attach = sourceExcerpt(
   'attach',
   'Attach the channel to the scheduler',
   '    engine.registerChannel({',
-  '      stop: () => this.#stop(),\n    });'
+  '          .toArray().length > 0,\n    });'
 );
 
 const stage = sourceExcerpt(
@@ -146,7 +146,7 @@ export const walkthrough = validateWalkthrough({
   id: 'outbox',
   title: 'How DurabilityOutbox uses your Durable Object',
   summary:
-    'In replace mode, the outbox keeps the newest version of each key in the object’s SQLite storage, staged in the same transaction as the state it describes, and the shared scheduler’s alarm republishes it until publish acknowledges it. Step through a stage, an eviction mid-publish, a restage during a publish, and a failed publish. Queue mode, which delivers every entry in the order it was staged, is not part of this walkthrough.',
+    'In replace mode, the outbox keeps the newest version of each key in the object’s SQLite storage, staged in the same transaction as the state it describes, and the shared scheduler’s alarm republishes it until publish acknowledges it. Step through a stage, an eviction mid-publish, a restage during a publish, and a failed publish. Queue mode, which delivers every entry in the order it was staged, is walked through with DurabilityMachine.',
   diagram: {
     canvas: { width: 1000, height: 900 },
     direction: 'down',

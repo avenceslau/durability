@@ -132,9 +132,9 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
   /**
    * Stages `value` under `key` in a synchronous commit, with the meaning and
    * the result of `stage`. Inside `ctx.storage.transactionSync()`, or inside
-   * another helper's synchronous commit, the stage joins the caller's
-   * transaction: it commits with the caller's writes, or is rolled back with
-   * them and leaves no trace.
+   * another helper's synchronous commit such as a `DurabilityMachine` action,
+   * the stage joins the caller's transaction: it commits with the caller's
+   * writes, or is rolled back with them and leaves no trace.
    */
   stageSync(key: string, value: Value): number {
     const staged = this.#engine.commit((sql) =>

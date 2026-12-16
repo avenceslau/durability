@@ -24,6 +24,7 @@ const pages = [
   'internals/client',
   'internals/outbox',
   'internals/schedule',
+  'internals/machine',
   'internals/tracker',
   'internals/topology',
   'internals/semaphore',

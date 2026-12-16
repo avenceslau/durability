@@ -13,6 +13,7 @@ description: Package entry points, core defaults, and links to the complete API 
 | `durability/socket`                 | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
 | `durability/client`                 | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
 | `durability/experimental`           | Outbox, schedule, topology, and work tracking                                                             |
+| `durability/xstate`                 | Durable XState machines; XState is an optional peer dependency                                            |
 | `durability/experimental/semaphore` | Shared concurrency holder, client, and admission queue                                                    |
 | `@durability/storage`               | Shared storage migration types                                                                            |
 | `@durability/transforms`            | Typed caller/callee transforms for Cloudflare RPC                                                         |
@@ -48,7 +49,7 @@ Each primitive has its own source file and navigation entry covering when to use
 - [Durability](/primitives/operations/), [DurabilityAlarms](/primitives/alarms/), and [DurabilityScheduler](/primitives/scheduler/).
 - [DurabilityFanout](/primitives/fanout/), [DurabilityLog](/primitives/log/), and [DurabilityRouting](/primitives/routing/).
 - [DurabilitySocket](/primitives/socket/) and [DurabilitySocketClient](/primitives/client/).
-- Experimental: [Outbox](/primitives/outbox/), [Schedule](/primitives/schedule/), [Tracker](/primitives/tracker/), [Topology](/primitives/topology/), [Semaphore](/primitives/semaphore/), and [SemaphoreQueue](/primitives/semaphore-queue/).
+- Experimental: [Outbox](/primitives/outbox/), [Schedule](/primitives/schedule/), [Machine](/primitives/machine/), [Tracker](/primitives/tracker/), [Topology](/primitives/topology/), [Semaphore](/primitives/semaphore/), and [SemaphoreQueue](/primitives/semaphore-queue/).
 
 Cross-cutting references cover [delivery guarantees](/reference/guarantees/), [retries](/reference/retries/), [memoization](/reference/memoization/), [migrations](/reference/migrations/), [retention](/reference/retention/), and [lifecycle hooks](/reference/lifecycle/).
 

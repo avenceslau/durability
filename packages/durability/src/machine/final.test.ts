@@ -1,0 +1,299 @@
+import { setup } from 'xstate';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DurabilityDestroyedError } from '../errors';
+import { DurabilityOutbox } from '../outbox/index';
+import { DurabilityScheduler } from '../scheduler/index';
+import { contextFor, FakeStorage } from '../test-fakes';
+import { DurabilityMachine, type DurabilityMachineConfig } from './index';
+import { advance, deferred, evict, flush, useFakeClock } from './test-support';
+
+beforeEach(useFakeClock);
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const ticketMachine = setup({
+  actions: {
+    // Replaced by the test with one that stages a message.
+    notify: (_resolution: string): void => undefined,
+  },
+}).createMachine({
+  id: 'ticket',
+  initial: 'open',
+  states: {
+    open: {
+      on: {
+        NOTE: ({ actions }, enq) => {
+          enq(actions.notify, 'noted');
+        },
+        CLOSE: { target: 'closed' },
+      },
+    },
+    closed: {
+      type: 'final',
+      entry: ({ actions }, enq) => {
+        enq(actions.notify, 'fixed');
+      },
+    },
+  },
+});
+
+type DestroyOnDone = NonNullable<
+  DurabilityMachineConfig<typeof ticketMachine>['destroyOnDone']
+>;
+
+const tables = (storage: FakeStorage): unknown[] =>
+  storage.sql
+    .exec("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .toArray();
+
+/** A ticket whose closing stages a notification, delivered by `deliver`. */
+const ticketWithNotifications = (
+  storage: FakeStorage,
+  destroyOnDone: DestroyOnDone,
+  deliver: (signal: AbortSignal) => void | Promise<void>
+) => {
+  const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+
+  const notifications = new DurabilityOutbox<string>({
+    scheduler,
+    mode: 'queue',
+    deliver: ({ signal }) => deliver(signal),
+    retries: { delay: () => 1_000 },
+  });
+
+  const machine = new DurabilityMachine({
+    scheduler,
+    machine: ticketMachine.provide({
+      actions: {
+        notify: (resolution) => {
+          notifications.stageSync(machine.idempotencyKey(), resolution);
+        },
+      },
+    }),
+    destroyOnDone,
+  });
+
+  return { scheduler, machine };
+};
+
+describe('a top-level final state', () => {
+  it('ends the machine, announces it once, and leaves the storage alone', async () => {
+    const storage = new FakeStorage();
+    const events: string[] = [];
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: ticketMachine,
+      onLifecycleEvent: (event) => {
+        events.push(event.type);
+      },
+    });
+
+    machine.start();
+    machine.send({ type: 'CLOSE' });
+    await flush();
+
+    expect(machine.snapshot?.status).toBe('done');
+    expect(events).toEqual(['started', 'transition', 'done']);
+    expect(machine.send({ type: 'CLOSE' }).accepted).toBe(false);
+    expect(tables(storage)).not.toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+  });
+});
+
+describe('destroyOnDone', () => {
+  it("deletes the object's storage once the machine is done and nothing waits to be delivered", async () => {
+    const storage = new FakeStorage();
+    const reported = vi.spyOn(console, 'error');
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: ticketMachine,
+      destroyOnDone: 'afterDeliveries',
+    });
+
+    machine.start();
+    machine.send({ type: 'CLOSE' });
+    expect(tables(storage)).not.toEqual([]);
+
+    await flush();
+
+    expect(tables(storage)).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+    expect(machine.snapshot?.status).toBe('done');
+    expect(() => machine.send({ type: 'CLOSE' })).toThrow(
+      DurabilityDestroyedError
+    );
+
+    // Nothing of the helper touches the deleted tables afterwards.
+    await advance(60_000);
+    expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('first lets an outbox in queue mode deliver what the final transition staged', async () => {
+    const storage = new FakeStorage();
+    const delivered = deferred();
+    let deliveries = 0;
+
+    const { machine } = ticketWithNotifications(
+      storage,
+      'afterDeliveries',
+      () => {
+        deliveries += 1;
+
+        return delivered.promise;
+      }
+    );
+
+    machine.start();
+    machine.send({ type: 'CLOSE' });
+    await advance(30_000);
+
+    expect(deliveries).toBe(1);
+    expect(tables(storage)).not.toEqual([]);
+
+    delivered.resolve();
+    await flush();
+
+    expect(tables(storage)).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('waits for a delivery that is retried', async () => {
+    const storage = new FakeStorage();
+    let deliveries = 0;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const { machine } = ticketWithNotifications(
+      storage,
+      'afterDeliveries',
+      () => {
+        deliveries += 1;
+
+        if (deliveries === 1) {
+          throw new Error('no answer');
+        }
+      }
+    );
+
+    machine.start();
+    machine.send({ type: 'CLOSE' });
+    await flush();
+
+    expect(deliveries).toBe(1);
+    expect(tables(storage)).not.toEqual([]);
+
+    // The retry is due a second later, and the destruction right after it.
+    await advance(1_001);
+
+    expect(deliveries).toBe(2);
+    expect(tables(storage)).toEqual([]);
+  });
+
+  it('waits for what an outbox in replace mode on the same scheduler has not published', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const published = deferred();
+
+    const statuses = new DurabilityOutbox<string>({
+      scheduler,
+      publish: () => published.promise,
+    });
+
+    const machine = new DurabilityMachine({
+      scheduler,
+      machine: ticketMachine.provide({
+        actions: {
+          notify: (resolution) => {
+            statuses.stageSync('ticket-1', resolution);
+          },
+        },
+      }),
+      destroyOnDone: 'afterDeliveries',
+    });
+
+    machine.start();
+    machine.send({ type: 'CLOSE' });
+    await flush();
+    expect(tables(storage)).not.toEqual([]);
+
+    published.resolve();
+    await flush();
+    expect(tables(storage)).toEqual([]);
+  });
+
+  it('discards what an outbox holds when asked to, aborting the delivery in flight', async () => {
+    const storage = new FakeStorage();
+    const signals: AbortSignal[] = [];
+
+    const { machine } = ticketWithNotifications(
+      storage,
+      'discardDeliveries',
+      (signal) => {
+        signals.push(signal);
+
+        return new Promise(() => undefined);
+      }
+    );
+
+    machine.start();
+    machine.send({ type: 'NOTE' });
+    await flush();
+    machine.send({ type: 'CLOSE' });
+
+    // The scheduler waits half a minute for work in flight before it gives up on it.
+    await advance(30_000);
+
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.reason).toBeInstanceOf(DurabilityDestroyedError);
+    expect(tables(storage)).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('still destroys the storage when the object was evicted after the final commit', async () => {
+    const storage = new FakeStorage();
+
+    const first = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: ticketMachine,
+      destroyOnDone: 'afterDeliveries',
+    });
+
+    first.start();
+    first.send({ type: 'CLOSE' });
+    evict();
+    expect(tables(storage)).not.toEqual([]);
+
+    const second = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: ticketMachine,
+      destroyOnDone: 'afterDeliveries',
+    });
+
+    await second.alarm();
+    await flush();
+
+    expect(tables(storage)).toEqual([]);
+  });
+
+  it('leaves the storage alone when a keyed instance is done', async () => {
+    const storage = new FakeStorage();
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: ticketMachine,
+      destroyOnDone: 'afterDeliveries',
+    });
+
+    const keyed = machine.instance('item-1');
+    keyed.start();
+    keyed.send({ type: 'CLOSE' });
+    await flush();
+
+    expect(keyed.snapshot?.status).toBe('done');
+    expect(tables(storage)).not.toEqual([]);
+  });
+});
