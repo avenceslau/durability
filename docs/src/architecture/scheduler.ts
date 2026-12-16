@@ -79,7 +79,7 @@ const reconcile = sourceExcerpt(
   'reconcile',
   'Set the object alarm from every table',
   '  private async reconcile(',
-  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n    }\n  }'
+  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n      this.knownAlarm = target;\n    }\n  }'
 );
 
 const earlyTimer = sourceExcerpt(

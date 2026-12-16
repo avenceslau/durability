@@ -239,8 +239,16 @@ export class FakeStorage
   readonly sql: SqlStorage = this.database;
   alarmAt: number | null = null;
 
+  // The alarm lives in the same database, so a rollback restores it too.
   transactionSync<T>(closure: () => T): T {
-    return this.database.transaction(closure);
+    const alarmAt = this.alarmAt;
+
+    try {
+      return this.database.transaction(closure);
+    } catch (error) {
+      this.alarmAt = alarmAt;
+      throw error;
+    }
   }
 
   alarmSetupBarrier?: Promise<void>;
