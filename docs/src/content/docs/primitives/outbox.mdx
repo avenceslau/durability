@@ -104,6 +104,7 @@ Keeping an external index or secondary store in sync with a Durable Object's SQL
 
 - **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` (default 0) rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
 - **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. Attaching two outboxes with the same channel to one scheduler throws `An outbox for channel "<channel>" is already attached to this scheduler`. Due entries of a channel no outbox attaches, such as one a deploy removed, are kept and postponed 60 seconds at a time, with a `durability.channel_missing` report, until that channel's outbox attaches again.
+- **Rows written.** Each key's pending value is one row of `durability_outbox`, a `WITHOUT ROWID` table with no secondary index. A stage writes 2 rows, the entry and the object's version counter; a claim, a retry and an acknowledgement write 1 row each.
 - **Reserved internal channels.** [Topology](/primitives/topology/) and the [semaphore queue](/primitives/semaphore-queue/) publish through internal outbox channels named `durability.topology…` and `durability.semaphore-queue` (or JSON arrays starting with those names); do not use those names for an application outbox.
 
 ## Staging synchronously

@@ -1340,6 +1340,7 @@ export class Account extends DurableObject<Env> {
 - **Retries never give up.** Dropping the newest state would leave the sink stale forever, so there is no attempt limit or dead-letter queue; `retries.delay(attempt)` controls backoff (default: jittered exponential capped at 5 minutes).
 - **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. Attaching two outboxes with the same channel to one scheduler throws. Entries of a channel no outbox attaches are retained and postponed, as fanout does for a removed target.
 - **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
+- **Rows written.** Each key's pending value is one row of `durability_outbox`, a `WITHOUT ROWID` table with no secondary index. A stage writes 2 rows, the entry and the object's version counter; a claim, a retry and an acknowledgement write 1 row each.
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the outbox schema.
 

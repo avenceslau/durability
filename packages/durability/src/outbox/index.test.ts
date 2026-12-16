@@ -7,6 +7,8 @@ import {
 import { DurabilityOutbox, type OutboxEntry } from '../experimental';
 import { discardWithin, publishNow, stageWithin } from './index';
 import { contextFor, FakeStorage } from '../test-fakes';
+import { durabilityOutboxMigrations } from './migrations';
+import { countRowsWritten } from './test-support';
 
 type Published = Pick<OutboxEntry<string>, 'key' | 'version' | 'value'>;
 
@@ -639,5 +641,115 @@ describe('outbox stageSync', () => {
 
     // The version counter rolled back too.
     expect(outbox.stageSync('s1', 'active')).toBe(1);
+  });
+});
+
+describe('outbox rows written', () => {
+  it('writes the rows each step of a publication needs', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: { storage } });
+    const gates: Array<() => void> = [];
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      retries: { delay: () => 1_000 },
+      publish: async () => {
+        await new Promise<void>((resolve) => gates.push(resolve));
+
+        if (gates.length === 1) {
+          throw new Error('sink unavailable');
+        }
+      },
+    });
+
+    const written = countRowsWritten(storage);
+    const counts: Record<string, number> = {};
+
+    const measure = async (step: string, run: () => Promise<void>) => {
+      written.reset();
+      await run();
+      counts[step] = written.total();
+    };
+
+    await measure('stage', async () => {
+      await outbox.stage('a', 'one');
+    });
+    await measure('claim', async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await measure('retry', async () => {
+      gates[0]?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await measure('second claim', async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    await measure('acknowledgement', async () => {
+      gates[1]?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(gates).toHaveLength(2);
+    // The row, plus the version counter's row for a stage.
+    expect(counts).toEqual({
+      stage: 2,
+      claim: 1,
+      retry: 1,
+      'second claim': 1,
+      acknowledgement: 1,
+    });
+  });
+
+  it('moves its rows to a table without secondary indexes, and back', () => {
+    const storage = new FakeStorage();
+    const context = { storage };
+    const migration = 'durability_0034_outbox_without_rowid';
+    const names = durabilityOutboxMigrations.map(({ name }) => name);
+    const before = names[names.indexOf(migration) - 1]!;
+
+    const indexes = () =>
+      storage.sql
+        .exec<{ name: string; origin: string }>(
+          `SELECT name, origin FROM pragma_index_list('durability_outbox')
+           ORDER BY name`
+        )
+        .toArray();
+
+    const entries = () =>
+      storage.sql
+        .exec('SELECT id, channel, entry_key, version FROM durability_outbox')
+        .toArray();
+
+    DurabilityOutbox.migrate(context, before);
+    storage.sql.exec(
+      `INSERT INTO durability_outbox
+       (id, channel, entry_key, version, payload, status, attempt,
+        next_attempt_at, created_at, generation_id)
+       VALUES ('["default","a"]', 'default', 'a', 1, '{}', 'pending', 0, 0, 0, '1')`
+    );
+
+    expect(DurabilityOutbox.migrate(context, migration)).toEqual({
+      applied: [migration],
+      rolledBack: [],
+    });
+    // Only the primary key, which is the table itself.
+    expect(indexes()).toMatchObject([{ origin: 'pk' }]);
+    expect(entries()).toEqual([
+      { id: '["default","a"]', channel: 'default', entry_key: 'a', version: 1 },
+    ]);
+
+    expect(DurabilityOutbox.migrate(context, before)).toEqual({
+      applied: [],
+      rolledBack: [migration],
+    });
+    // No query reads the created_at index, so the rollback leaves it out.
+    expect(indexes().map((index) => index.name)).toEqual([
+      'durability_outbox_due_idx',
+      'durability_outbox_pending_idx',
+      'sqlite_autoindex_durability_outbox_1',
+    ]);
+    expect(entries()).toEqual([
+      { id: '["default","a"]', channel: 'default', entry_key: 'a', version: 1 },
+    ]);
   });
 });
