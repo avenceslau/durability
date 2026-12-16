@@ -45,6 +45,11 @@ for (const slug of pages) {
   test(`${slug}: complete source, graph, and scroll stay synchronized`, async ({
     page,
   }) => {
+    test.slow(
+      slug === 'internals/machine',
+      'The machine walkthrough checks every step across multiple source files and scenarios.'
+    );
+
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`/${slug}/`);
