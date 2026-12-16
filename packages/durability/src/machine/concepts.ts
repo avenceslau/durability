@@ -48,6 +48,12 @@ export type LoadedInstance = {
   /** The stored row's revision; 0 when there is no row. */
   revision: number;
   /**
+   * The stored row's start id, fresh for each `start()` that created a row,
+   * and part of every idempotency key of the instance; empty when there is
+   * no row.
+   */
+  startId: string;
+  /**
    * The revision of the row this object instance last deleted; 0 when it
    * deleted none. A row started afterwards continues from it: if the deletion
    * rolls back, the deleted row is the stored one again, and no revision of
@@ -112,6 +118,13 @@ export type UnconfirmedCommit = {
   /** The revision the instance's row had when the commit returned. */
   revision: number;
   tasks: AfterCommitTask[];
+  /**
+   * The deletion sequence number the commit wrote, for a deletion that the
+   * revision cannot confirm: that of an instance created in the same turn.
+   */
+  deletionSequence?: number;
+  /** Set once the deletion sequence shows that the commit was rolled back. */
+  rolledBack?: boolean;
 };
 
 /** The modules of one helper, as handed to those that deliver events to it. */

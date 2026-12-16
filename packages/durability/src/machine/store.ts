@@ -4,6 +4,7 @@ const nonNegativeInteger = v.pipe(v.number(), v.safeInteger(), v.minValue(0));
 
 const machineRowSchema = v.object({
   revision: nonNegativeInteger,
+  start_id: v.string(),
   transition_index: nonNegativeInteger,
   snapshot: v.string(),
 });
@@ -23,6 +24,7 @@ export type TimerRow = v.InferOutput<typeof timerRowSchema>;
 const revisionRowSchema = v.object({ revision: nonNegativeInteger });
 const keyRowSchema = v.object({ key: v.string() });
 const timeRowSchema = v.object({ at: v.nullable(nonNegativeInteger) });
+const sequenceRowSchema = v.object({ sequence: nonNegativeInteger });
 
 const keysOf = (cursor: SqlStorageCursor<Record<string, SqlStorageValue>>) =>
   v.parse(v.array(keyRowSchema), cursor.toArray()).map((row) => row.key);
@@ -39,7 +41,8 @@ export const readMachine = (
     v.optional(machineRowSchema),
     sql
       .exec(
-        `SELECT revision, transition_index, snapshot FROM durability_machines
+        `SELECT revision, start_id, transition_index, snapshot
+         FROM durability_machines
          WHERE channel = ? AND key = ?`,
         channel,
         key
@@ -71,6 +74,8 @@ export type MachineWrite = {
   /** The revision the row is expected to have; 0 when there is none. */
   revision: number;
   nextRevision: number;
+  /** Written only with the row's first revision. */
+  startId: string;
   /** The index XState gives the instance's next transition. */
   transitionIndex: number;
   snapshot: string;
@@ -89,13 +94,15 @@ export const writeMachine = (sql: SqlStorage, write: MachineWrite): boolean => {
     write.revision === 0
       ? sql.exec(
           `INSERT INTO durability_machines
-             (channel, key, revision, transition_index, snapshot, live_work)
-           VALUES (?, ?, ?, ?, ?, ?)
+             (channel, key, revision, start_id, transition_index, snapshot,
+              live_work)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT DO NOTHING
            RETURNING revision`,
           write.channel,
           write.key,
           write.nextRevision,
+          write.startId,
           write.transitionIndex,
           write.snapshot,
           liveWork
@@ -132,6 +139,34 @@ export const deleteMachine = (
     'DELETE FROM durability_machines WHERE channel = ? AND key = ?',
     channel,
     key
+  );
+};
+
+/** The channel's latest deletion sequence number; 0 when it has none. */
+export const readDeletionSequence = (
+  sql: SqlStorage,
+  channel: string
+): number =>
+  v.parse(
+    v.optional(sequenceRowSchema),
+    sql
+      .exec(
+        'SELECT sequence FROM durability_machine_deletions WHERE channel = ?',
+        channel
+      )
+      .toArray()[0]
+  )?.sequence ?? 0;
+
+export const writeDeletionSequence = (
+  sql: SqlStorage,
+  channel: string,
+  sequence: number
+): void => {
+  sql.exec(
+    `INSERT OR REPLACE INTO durability_machine_deletions (channel, sequence)
+     VALUES (?, ?)`,
+    channel,
+    sequence
   );
 };
 

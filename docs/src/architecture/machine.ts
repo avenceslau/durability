@@ -100,9 +100,9 @@ const tables = sourceExcerpt(
   migrations,
   migrationsFile,
   'tables',
-  'The machine’s two tables',
+  'The machine’s three tables',
   '    // `live_work` repeats whether the snapshot holds a child actor that has',
-  '        PRIMARY KEY (channel, machine, source, timer)\n      ) WITHOUT ROWID;'
+  '        sequence INTEGER NOT NULL\n      ) WITHOUT ROWID;'
 );
 
 const register = sourceExcerpt(
@@ -120,7 +120,7 @@ const start = sourceExcerpt(
   'start',
   'Enter the initial state once',
   '  start(instance: LoadedInstance, input: unknown): void {',
-  '      });\n    });\n  }'
+  '        crypto.randomUUID()\n      );\n    });\n  }'
 );
 
 const apply = sourceExcerpt(
@@ -156,7 +156,7 @@ const idempotencyKey = sourceExcerpt(
   'idempotency-key',
   'The key of the running action',
   '  idempotencyKey(): string {',
-  '    return `${address}:${commit.runningAction}`;\n  }'
+  '    return `${address}:${commit.startId}:${commit.runningAction}`;\n  }'
 );
 
 const writeSnapshot = sourceExcerpt(
@@ -531,7 +531,7 @@ export const walkthrough = validateWalkthrough({
     },
     snapshots: {
       description:
-        'durability_machines: one row per machine instance, keyed by channel and key. It holds a revision, the index of the instance’s next transition, XState’s persisted snapshot as JSON, and live_work, whether a child actor in it is still active.',
+        'durability_machines: one row per machine instance, keyed by channel and key. It holds a revision, the start id of the instance, the index of the instance’s next transition, XState’s persisted snapshot as JSON, and live_work, whether a child actor in it is still active.',
       href: '/reference/storage/',
       source: 'tables',
     },
@@ -661,16 +661,16 @@ export const walkthrough = validateWalkthrough({
         },
         {
           id: 'tables',
-          title: 'Three tables in the object’s SQLite',
+          title: 'Four tables in the object’s SQLite',
           description:
-            'Each helper applies its migrations when it is constructed. The machine has durability_machines, one row per instance, and durability_machine_timers, one row per pending timer. The outbox keeps queue-mode entries in durability_outbox_queue, one row per entry. None has a secondary index.',
+            'Each helper applies its migrations when it is constructed. The machine has durability_machines, one row per instance, durability_machine_timers, one row per pending timer, and durability_machine_deletions, one row per channel. The outbox keeps queue-mode entries in durability_outbox_queue, one row per entry. None has a secondary index.',
           stage: ['snapshots', 'timers', 'entries', 'focus:snapshots'],
           source: sourceFocus(
             tables,
             'CREATE TABLE durability_machines (',
             'PRIMARY KEY (channel, machine, source, timer)'
           ),
-          durable: 'The three tables, empty.',
+          durable: 'The four tables, empty.',
           volatile: 'Nothing.',
           status: 'commit',
         },
@@ -697,7 +697,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             start,
-            'const execution = this.#instances.newExecution(instance, Date.now());',
+            'const execution = this.#instances.newExecution(instance, 0);',
             'const [next, effects] = execution.initialTransition(input);'
           ),
           durable: 'Nothing yet.',
@@ -752,12 +752,12 @@ export const walkthrough = validateWalkthrough({
           id: 'key',
           title: 'The idempotency key names the entry',
           description:
-            'The key is the machine’s id and XState’s id of the action, <transition index>:<effect index>. No other action of the instance has it, and an action never runs twice, so no other entry gets this key.',
+            'The key is the machine’s id, the instance’s start id, fresh for each start, and XState’s id of the action, <transition index>:<effect index>. No other action of the instance has it, and an action never runs twice, so no other entry gets this key.',
           stage: ['focus:entries'],
           source: sourceFocus(
             idempotencyKey,
             'const address = key === defaultKey ? machine.id : `${machine.id}/${key}`;',
-            'return `${address}:${commit.runningAction}`;'
+            'return `${address}:${commit.startId}:${commit.runningAction}`;'
           ),
           durable: 'The entry’s key, stored with the entry.',
           volatile: 'Nothing.',

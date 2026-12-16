@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MachineNotStartedError } from '../errors';
 import type { Json } from '../serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
-import { DurabilityMachine } from './index';
+import { DurabilityMachine, type DurabilityMachineEvent } from './index';
 import {
   advance,
   evict,
@@ -74,9 +74,13 @@ const itemMachine = setup({
 const items = (storage = new FakeStorage()) => {
   const synced: string[] = [];
   const packing: Array<{ name: string; signal: AbortSignal }> = [];
+  const events: DurabilityMachineEvent[] = [];
 
   const machine = new DurabilityMachine({
     context: contextFor(storage),
+    onLifecycleEvent: (event) => {
+      events.push(event);
+    },
     machine: itemMachine.provide({
       actors: {
         sync: createAsyncLogic<number, { name: string }>({
@@ -97,7 +101,24 @@ const items = (storage = new FakeStorage()) => {
     }),
   });
 
-  return { storage, machine, synced, packing };
+  return { storage, machine, synced, packing, events };
+};
+
+/** The lifecycle events about starts, deletions and rollbacks, as `<key>:<type>`. */
+const instanceEvents = (events: DurabilityMachineEvent[]): string[] =>
+  events.flatMap((event) =>
+    ['started', 'deleted', 'rolled_back'].includes(event.type)
+      ? [`${event.key}:${event.type}`]
+      : []
+  );
+
+/** Counts the reads of instance rows from now on. */
+const countRowReads = (storage: FakeStorage) => {
+  const exec = vi.spyOn(storage.sql, 'exec');
+
+  return () =>
+    exec.mock.calls.filter(([query]) => /^\s*SELECT revision,/.test(query))
+      .length;
 };
 
 /** The persisted snapshot XState stored for an instance. */
@@ -299,6 +320,95 @@ describe('keyed instances and rollbacks', () => {
     expect(lamp.delete()).toBe(false);
   });
 
+  it("stops a running child actor when the caller's transaction rolls back the step that left its state", async () => {
+    const { storage, machine, packing } = items();
+    const lamp = machine.instance('lamp');
+    lamp.start({ name: 'lamp' });
+    lamp.send({ type: 'PACK' });
+    await flush();
+
+    expect(() =>
+      storage.transactionSync(() => {
+        lamp.send({ type: 'SHIP' });
+        throw new Error('rolled back');
+      })
+    ).toThrow('rolled back');
+
+    await flush();
+
+    // The snapshot in memory had left the state, so only the step's pending
+    // stop knew the actor; the stored instance's actor runs in its place.
+    expect(lamp.snapshot?.value).toBe('packing');
+    expect(packing.map(({ signal }) => signal.aborted)).toEqual([true, false]);
+  });
+
+  it('tells observers nothing of an instance started and deleted in a rolled-back transaction, and all of those around it', async () => {
+    const { storage, machine, events } = items();
+    const changes: string[] = [];
+
+    machine.subscribe(({ key, snapshot }) => {
+      changes.push(`${key}:${String(snapshot.value)}`);
+    });
+
+    storage.transactionSync(() => {
+      machine.instance('pen').start({ name: 'pen' });
+      machine.instance('pen').delete();
+    });
+
+    expect(() =>
+      storage.transactionSync(() => {
+        machine.instance('lamp').start({ name: 'lamp' });
+        machine.instance('lamp').delete();
+        throw new Error('rolled back');
+      })
+    ).toThrow('rolled back');
+
+    // A later deletion of another instance stores a higher sequence number.
+    machine.instance('cup').start({ name: 'cup' });
+    machine.instance('cup').delete();
+    await flush();
+
+    expect(changes).toEqual(['pen:listed', 'cup:listed']);
+    expect(instanceEvents(events)).toEqual([
+      'pen:started',
+      'pen:deleted',
+      'lamp:rolled_back',
+      'cup:started',
+      'cup:deleted',
+    ]);
+    expect(machine.keys()).toEqual([]);
+  });
+
+  it('starts an instance again after its start and deletion were rolled back in the same turn', async () => {
+    const { storage, machine, events } = items();
+    const lamp = machine.instance('lamp');
+    const changes: string[] = [];
+
+    machine.subscribe(({ key, snapshot }) => {
+      changes.push(`${key}:${String(snapshot.value)}`);
+    });
+
+    expect(() =>
+      storage.transactionSync(() => {
+        lamp.start({ name: 'lamp' });
+        lamp.send({ type: 'SYNC' });
+        lamp.delete();
+        throw new Error('rolled back');
+      })
+    ).toThrow('rolled back');
+
+    lamp.start({ name: 'lamp' });
+    await flush();
+
+    expect(changes).toEqual(['lamp:listed']);
+    expect(instanceEvents(events)).toEqual([
+      'lamp:rolled_back',
+      'lamp:started',
+    ]);
+    expect(machine.keys()).toEqual(['lamp']);
+    expect(lamp.snapshot?.value).toBe('listed');
+  });
+
   it('keeps the stored instance when a rolled-back transaction deleted it and started it again', async () => {
     const { storage, machine, synced } = items();
     const lamp = machine.instance('lamp');
@@ -324,6 +434,35 @@ describe('keyed instances and rollbacks', () => {
     expect(synced).toEqual([]);
 
     expect(lamp.send({ type: 'SHIP' }).snapshot.value).toBe('shipped');
+  });
+});
+
+describe('keyed instances in memory', () => {
+  it('reads an instance without a row from storage each time instead of keeping it', () => {
+    const { storage, machine } = items();
+    const rowReads = countRowReads(storage);
+
+    for (let probe = 0; probe < 3; probe += 1) {
+      expect(machine.instance('ghost').snapshot).toBeUndefined();
+    }
+
+    expect(rowReads()).toBe(3);
+  });
+
+  it('keeps a deleted instance until its deletion is confirmed, and then no longer', async () => {
+    const { storage, machine } = items();
+    const lamp = machine.instance('lamp');
+    lamp.start({ name: 'lamp' });
+    await flush();
+    const rowReads = countRowReads(storage);
+
+    lamp.delete();
+    expect(lamp.snapshot).toBeUndefined();
+    expect(rowReads()).toBe(0);
+
+    await flush();
+    expect(lamp.snapshot).toBeUndefined();
+    expect(rowReads()).toBe(1);
   });
 });
 

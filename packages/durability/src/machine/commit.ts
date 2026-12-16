@@ -102,6 +102,8 @@ type OpenCommit = {
   sql: SqlStorage;
   instance: LoadedInstance;
   afterCommit: AfterCommitTask[];
+  /** The start id of the instance's row, which a start writes first. */
+  startId: string;
   /** XState's id of the action that is running, if one is. */
   runningAction: string | undefined;
 };
@@ -125,12 +127,13 @@ export class Committer {
    * Writes one step in one synchronous commit: the row of the timer that
    * fired is deleted, the step's effects are carried out, and the snapshot
    * XState then persists, child actors included, is written as the row's
-   * next revision.
+   * next revision. A start passes the fresh `startId` of the row it creates.
    */
   commitStep(
     instance: LoadedInstance,
     execution: MachineExecution,
-    step: Step
+    step: Step,
+    startId = instance.startId
   ): void {
     const instances = this.#instances;
     const { next, effects, firedTimer } = step;
@@ -141,6 +144,7 @@ export class Committer {
         sql,
         instance,
         afterCommit: [],
+        startId,
         runningAction: undefined,
       };
 
@@ -159,7 +163,7 @@ export class Committer {
       }
 
       if (next !== previous) {
-        this.#writeSnapshotRow(sql, instance, execution, next);
+        this.#writeSnapshotRow(sql, instance, execution, next, startId);
       }
 
       return commit.afterCommit;
@@ -184,7 +188,13 @@ export class Committer {
     }
 
     this.#instances.commit(instance, (sql) => {
-      this.#writeSnapshotRow(sql, instance, execution, snapshot);
+      this.#writeSnapshotRow(
+        sql,
+        instance,
+        execution,
+        snapshot,
+        instance.startId
+      );
     });
   }
 
@@ -193,8 +203,21 @@ export class Committer {
     const instances = this.#instances;
     const deleted = instance.snapshot;
 
-    instances.commit(instance, (sql) => {
+    // Memory holds the stored instance, so there is no row to delete.
+    if (deleted === undefined) {
+      return false;
+    }
+
+    // The instance may have been created by a commit of this turn, which a
+    // rollback can undo together with the deletion.
+    const needsSequence = instance.unconfirmed.length > 0;
+
+    const deletionSequence = instances.commit(instance, (sql) => {
       deleteMachine(sql, this.#options.channel, instance.key);
+
+      const sequence = needsSequence
+        ? instances.nextDeletionSequence(sql)
+        : undefined;
 
       instance.deletedRevision = Math.max(
         instance.deletedRevision,
@@ -203,18 +226,21 @@ export class Committer {
       instance.execution = undefined;
       instance.snapshot = undefined;
       instance.revision = 0;
+      instance.startId = '';
       instance.restart = [];
       instances.setLiveWork(instance, false);
+
+      return sequence;
     });
 
-    if (deleted === undefined) {
-      return false;
-    }
-
-    instances.deferUntilConfirmed(instance, [
-      { kind: 'stopActors', snapshot: deleted },
-      emitTask({ type: 'deleted' }),
-    ]);
+    instances.deferUntilConfirmed(
+      instance,
+      [
+        { kind: 'stopActors', snapshot: deleted },
+        emitTask({ type: 'deleted' }),
+      ],
+      deletionSequence
+    );
 
     return true;
   }
@@ -277,8 +303,9 @@ export class Committer {
 
   /**
    * The idempotency key of the action that is running: the instance's
-   * address and XState's id of the action's effect. No two actions of an
-   * instance share one, and an action never runs twice.
+   * address, the start id of its row and XState's id of the action's
+   * effect. No two actions of an instance share one, also across a deletion
+   * and a new start under the same key, and an action never runs twice.
    */
   idempotencyKey(): string {
     const commit = this.#open;
@@ -293,7 +320,7 @@ export class Committer {
     const { key } = commit.instance;
     const address = key === defaultKey ? machine.id : `${machine.id}/${key}`;
 
-    return `${address}:${commit.runningAction}`;
+    return `${address}:${commit.startId}:${commit.runningAction}`;
   }
 
   /**
@@ -385,7 +412,8 @@ export class Committer {
     sql: SqlStorage,
     instance: LoadedInstance,
     execution: MachineExecution,
-    snapshot: AnyMachineSnapshot
+    snapshot: AnyMachineSnapshot,
+    startId: string
   ): void {
     const { channel, machine } = this.#options;
     const checkpoint = execution.checkpoint(snapshot);
@@ -399,6 +427,7 @@ export class Committer {
       key: instance.key,
       revision: instance.revision,
       nextRevision,
+      startId,
       transitionIndex: checkpoint.nextTransitionIndex,
       snapshot: stored.json,
       hasLiveWork: stored.hasLiveWork,
@@ -416,6 +445,7 @@ export class Committer {
     instance.execution = execution;
     instance.snapshot = snapshot;
     instance.revision = nextRevision;
+    instance.startId = startId;
     this.#instances.setLiveWork(instance, stored.hasLiveWork);
   }
 }

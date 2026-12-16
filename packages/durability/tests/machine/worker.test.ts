@@ -102,7 +102,7 @@ describe(
 
       expect(inviteKeys).toHaveLength(3);
       expect(new Set(inviteKeys).size).toBe(1);
-      expect(inviteKeys[0]).toMatch(/^review:\d+:\d+$/);
+      expect(inviteKeys[0]).toMatch(/^review:[0-9a-f-]{36}:\d+:\d+$/);
     });
 
     it('refuses an event the state has no transition for and takes one it has', async () => {

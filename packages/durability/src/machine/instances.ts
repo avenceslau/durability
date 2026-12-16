@@ -9,11 +9,18 @@ import type {
   AfterCommitTask,
   LoadedInstance,
   MachineExecution,
+  UnconfirmedCommit,
 } from './concepts.js';
 import { createExecution } from './execution.js';
 import type { MachineOptions } from './options.js';
 import { decodeSnapshot } from './snapshot.js';
-import { keysWithLiveWork, readMachine, readRevision } from './store.js';
+import {
+  keysWithLiveWork,
+  readDeletionSequence,
+  readMachine,
+  readRevision,
+  writeDeletionSequence,
+} from './store.js';
 
 export const defaultKey = '';
 
@@ -22,6 +29,11 @@ export const publicKey = (key: string): string | undefined =>
 
 /** A restart time that is due whenever it is looked at. */
 const atOnce = 0;
+
+/** Whether a task stops child actors that a commit left. */
+const stopsActors = (task: AfterCommitTask): boolean =>
+  task.kind === 'stopActors' ||
+  (task.kind === 'actorEffect' && task.effect.effect.type === '@xstate.stop');
 
 type InstanceHooks = {
   /** Carries out one task of a confirmed commit. */
@@ -56,6 +68,10 @@ export class Instances {
   readonly #interrupted = new Map<string, number>();
   /** Instances with unconfirmed commits. */
   readonly #unconfirmed = new Set<LoadedInstance>();
+  /** Unconfirmed deletions with a sequence number, while it may still stand. */
+  readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
+  /** The latest deletion sequence number this object instance wrote. */
+  #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
 
@@ -77,13 +93,19 @@ export class Instances {
       execution: undefined,
       snapshot: undefined,
       revision: 0,
+      startId: '',
       deletedRevision: 0,
       restart: [],
       unconfirmed: [],
     };
 
     this.#read(instance, atOnce);
-    this.#loaded.set(key, instance);
+
+    // An instance without a row is kept from its first commit on: one that
+    // is only read would otherwise stay in memory for good.
+    if (instance.snapshot !== undefined) {
+      this.#loaded.set(key, instance);
+    }
 
     return instance;
   }
@@ -160,6 +182,9 @@ export class Instances {
     const before = { ...instance };
     const hadLiveWork = this.#withLiveWork.has(instance.key);
     const restartAt = this.#interrupted.get(instance.key);
+    const wasLoaded = this.#loaded.has(instance.key);
+
+    this.#loaded.set(instance.key, instance);
 
     try {
       return this.#engine.commit(write);
@@ -171,18 +196,54 @@ export class Instances {
         this.#interrupted.set(instance.key, restartAt);
       }
 
+      if (!wasLoaded) {
+        this.#loaded.delete(instance.key);
+      }
+
       throw error;
     }
   }
 
-  /** Holds the tasks of the commit that just returned until it is confirmed. */
+  /**
+   * Holds the tasks of the commit that just returned until it is confirmed.
+   * `deletionSequence` is the number a deletion wrote with
+   * {@link nextDeletionSequence}.
+   */
   deferUntilConfirmed(
     instance: LoadedInstance,
-    tasks: AfterCommitTask[]
+    tasks: AfterCommitTask[],
+    deletionSequence?: number
   ): void {
-    instance.unconfirmed.push({ revision: instance.revision, tasks });
+    const commit: UnconfirmedCommit = { revision: instance.revision, tasks };
+
+    if (deletionSequence !== undefined) {
+      commit.deletionSequence = deletionSequence;
+      this.#unconfirmedDeletions.add(commit);
+    }
+
+    instance.unconfirmed.push(commit);
     this.#unconfirmed.add(instance);
     this.#queueCheck();
+  }
+
+  /**
+   * Writes the channel's next deletion sequence number, inside the commit of
+   * a deletion, and returns it. A deletion of an instance created in the same
+   * turn leaves no row whether the turn's commits stand or are rolled back,
+   * which the revision cannot tell apart: the stored number can. Numbers only
+   * grow, and none is written twice, also after a rollback.
+   */
+  nextDeletionSequence(sql: SqlStorage): number {
+    const { channel } = this.#options;
+    const stored = readDeletionSequence(sql, channel);
+
+    this.#markRolledBackDeletions(stored);
+
+    const sequence = Math.max(stored, this.#lastDeletionSequence) + 1;
+    writeDeletionSequence(sql, channel, sequence);
+    this.#lastDeletionSequence = sequence;
+
+    return sequence;
   }
 
   /**
@@ -197,21 +258,38 @@ export class Instances {
     }
 
     const { channel } = this.#options;
-    const stored = readRevision(this.#engine.sql, channel, instance.key);
+    const sql = this.#engine.sql;
+    const stored = readRevision(sql, channel, instance.key);
 
-    if (stored === instance.revision) {
+    const hasUnconfirmedDeletion = instance.unconfirmed.some((commit) =>
+      this.#unconfirmedDeletions.has(commit)
+    );
+
+    if (stored === 0 && hasUnconfirmedDeletion) {
+      this.#markRolledBackDeletions(readDeletionSequence(sql, channel));
+    }
+
+    const firstRolledBack = instance.unconfirmed.findIndex(
+      (commit) => commit.rolledBack === true
+    );
+
+    if (stored === instance.revision && firstRolledBack === -1) {
       return;
     }
 
-    this.reload(instance, atOnce);
-
     // A rollback undoes the latest commits, so the ones that stand are those
-    // up to the last that wrote the stored revision. A deletion leaves
-    // revision 0, which is why this cannot compare revisions by size.
+    // up to the last that wrote the stored revision, and none from a deletion
+    // known to be rolled back. A deletion leaves revision 0, which is why
+    // this cannot compare revisions by size.
+    const candidates =
+      firstRolledBack === -1
+        ? instance.unconfirmed
+        : instance.unconfirmed.slice(0, firstRolledBack);
+
     let confirmedCount = 0;
 
-    for (const [index, commit] of instance.unconfirmed.entries()) {
-      if (commit.revision === instance.revision) {
+    for (const [index, commit] of candidates.entries()) {
+      if (commit.revision === stored) {
         confirmedCount = index + 1;
       }
     }
@@ -219,14 +297,19 @@ export class Instances {
     const rolledBack = instance.unconfirmed.slice(confirmedCount);
     instance.unconfirmed = instance.unconfirmed.slice(0, confirmedCount);
 
-    // A deletion that rolled back had not stopped the child actors yet. They
-    // belong to the execution that was dropped, so they are stopped now, and
-    // the stored ones are started again like the rest.
-    for (const task of rolledBack.flatMap((commit) => commit.tasks)) {
-      if (task.kind === 'stopActors') {
+    // The rolled-back commits had not stopped the child actors they left
+    // yet, and the snapshot in memory no longer holds those actors. They
+    // belong to the execution that is dropped, so they are stopped before it
+    // is, and the stored ones are started again like the rest.
+    for (const commit of rolledBack) {
+      this.#unconfirmedDeletions.delete(commit);
+
+      for (const task of commit.tasks.filter(stopsActors)) {
         this.#hooks.performTask(instance, task);
       }
     }
+
+    this.reload(instance, atOnce);
 
     this.#hooks.performTask(instance, {
       kind: 'emit',
@@ -260,6 +343,7 @@ export class Instances {
     const row = readMachine(this.#engine.sql, channel, instance.key);
 
     instance.revision = row?.revision ?? 0;
+    instance.startId = row?.start_id ?? '';
     instance.restart = [];
 
     if (row === undefined) {
@@ -298,6 +382,21 @@ export class Instances {
 
     if (stored.hasLiveWork) {
       this.#interrupted.set(instance.key, restartAt);
+    }
+  }
+
+  /**
+   * Marks the unconfirmed deletions whose sequence number is above the
+   * stored one as rolled back. Every read of the number looks at all of
+   * them: a deletion that stands later raises the number past those rolled
+   * back before it.
+   */
+  #markRolledBackDeletions(storedSequence: number): void {
+    for (const commit of this.#unconfirmedDeletions) {
+      if ((commit.deletionSequence ?? 0) > storedSequence) {
+        commit.rolledBack = true;
+        this.#unconfirmedDeletions.delete(commit);
+      }
     }
   }
 
@@ -343,8 +442,22 @@ export class Instances {
       const confirmed = instance.unconfirmed;
       instance.unconfirmed = [];
 
+      for (const commit of confirmed) {
+        this.#unconfirmedDeletions.delete(commit);
+      }
+
       for (const task of confirmed.flatMap((commit) => commit.tasks)) {
         this.#hooks.performTask(instance, task);
+      }
+
+      // A deleted instance, or one whose start was rolled back, has nothing
+      // left to confirm; its next use reads storage again.
+      if (
+        instance.snapshot === undefined &&
+        instance.unconfirmed.length === 0 &&
+        this.#loaded.get(instance.key) === instance
+      ) {
+        this.#loaded.delete(instance.key);
       }
     }
 

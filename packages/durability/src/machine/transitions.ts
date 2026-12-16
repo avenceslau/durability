@@ -79,17 +79,22 @@ export class Transitions {
     }
 
     this.#inTransition(instance, () => {
-      // Counting from the clock keeps the effect ids of an instance started
-      // under a key that was deleted apart from those of the earlier one.
-      const execution = this.#instances.newExecution(instance, Date.now());
+      const execution = this.#instances.newExecution(instance, 0);
       const [next, effects] = execution.initialTransition(input);
 
-      this.#committer.commitStep(instance, execution, {
-        next,
-        effects,
-        event: undefined,
-        firedTimer: undefined,
-      });
+      // The fresh start id keeps the idempotency keys of an instance started
+      // under a key that was deleted apart from those of the earlier one.
+      this.#committer.commitStep(
+        instance,
+        execution,
+        {
+          next,
+          effects,
+          event: undefined,
+          firedTimer: undefined,
+        },
+        crypto.randomUUID()
+      );
     });
   }
 

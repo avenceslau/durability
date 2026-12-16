@@ -940,19 +940,24 @@ describe('idempotency keys', () => {
   const nextTransitionIndex = (storage: FakeStorage, key?: string) =>
     Number(storedMachine(storage, key)?.['transition_index']);
 
-  it("gives each action the machine's id, the transition index and the effect index", () => {
+  const startId = (storage: FakeStorage, key?: string) =>
+    String(storedMachine(storage, key)?.['start_id']);
+
+  it("gives each action the machine's id, the start id, the transition index and the effect index", () => {
     const storage = new FakeStorage();
     const machine = letters(storage);
     machine.start();
     const index = nextTransitionIndex(storage);
+    const start = startId(storage);
 
     machine.send({ type: 'SEND' });
     machine.send({ type: 'RECALL' });
 
+    expect(start).toMatch(/^[0-9a-f-]{36}$/);
     expect(keys).toEqual([
-      ['sent', `letter:${index}:0`],
-      ['logged', `letter:${index}:1`],
-      ['sent', `letter:${index + 1}:0`],
+      ['sent', `letter:${start}:${index}:0`],
+      ['logged', `letter:${start}:${index}:1`],
+      ['sent', `letter:${start}:${index + 1}:0`],
     ]);
   });
 
@@ -961,10 +966,57 @@ describe('idempotency keys', () => {
     const draft = letters(storage).instance('to-the-editor');
     draft.start();
     const index = nextTransitionIndex(storage, 'to-the-editor');
+    const start = startId(storage, 'to-the-editor');
 
     draft.send({ type: 'SEND' });
 
-    expect(keys[0]).toEqual(['sent', `letter/to-the-editor:${index}:0`]);
+    expect(keys[0]).toEqual([
+      'sent',
+      `letter/to-the-editor:${start}:${index}:0`,
+    ]);
+  });
+
+  it('gives an instance started again under a deleted key, in the same millisecond, keys the earlier one did not have', async () => {
+    const storage = new FakeStorage();
+    const machine = letters(storage);
+    const draft = machine.instance('to-the-editor');
+
+    draft.start();
+    draft.send({ type: 'SEND' });
+    draft.delete();
+    await flush();
+    draft.start();
+    draft.send({ type: 'SEND' });
+
+    const issued = keys.map(([, key]) => key);
+    expect(issued).toHaveLength(4);
+    expect(new Set(issued).size).toBe(4);
+  });
+
+  it('keeps the start id of the stored instance after an eviction and after a rolled-back deletion and start', async () => {
+    const storage = new FakeStorage();
+    const draft = letters(storage).instance('to-the-editor');
+    draft.start();
+    const start = startId(storage, 'to-the-editor');
+    evict();
+
+    const restored = letters(storage).instance('to-the-editor');
+
+    expect(() =>
+      storage.transactionSync(() => {
+        restored.delete();
+        restored.start();
+        restored.send({ type: 'SEND' });
+        throw new Error('rolled back');
+      })
+    ).toThrow('rolled back');
+
+    await flush();
+    keys = [];
+    restored.send({ type: 'SEND' });
+
+    expect(startId(storage, 'to-the-editor')).toBe(start);
+    expect(keys[0]?.[1]).toMatch(`letter/to-the-editor:${start}:`);
   });
 
   it('gives the transitions after an eviction keys the earlier ones did not have', () => {

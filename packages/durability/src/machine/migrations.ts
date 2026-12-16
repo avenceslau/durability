@@ -16,11 +16,20 @@ export const durabilityMachineMigrations = [
     // primary key, and neither table has an index: a transition then writes
     // one b-tree per row it changes, and the scans read only pending timers
     // and one row per instance of the channel.
+    //
+    // `start_id` is fresh for each start of an instance, so that one started
+    // again under a deleted key gives its actions other idempotency keys.
+    //
+    // `durability_machine_deletions` holds one row per channel: the sequence
+    // number of its latest deletion of an instance created in the same turn.
+    // Such a deletion leaves no row whether it stands or is rolled back, so
+    // the number is what tells the two apart.
     up: `
       CREATE TABLE durability_machines (
         channel TEXT NOT NULL,
         key TEXT NOT NULL,
         revision INTEGER NOT NULL,
+        start_id TEXT NOT NULL,
         transition_index INTEGER NOT NULL,
         snapshot TEXT NOT NULL,
         live_work INTEGER NOT NULL,
@@ -35,8 +44,13 @@ export const durabilityMachineMigrations = [
         due_at INTEGER NOT NULL,
         PRIMARY KEY (channel, machine, source, timer)
       ) WITHOUT ROWID;
+      CREATE TABLE durability_machine_deletions (
+        channel TEXT NOT NULL PRIMARY KEY,
+        sequence INTEGER NOT NULL
+      ) WITHOUT ROWID;
     `,
     down: `
+      DROP TABLE IF EXISTS durability_machine_deletions;
       DROP TABLE IF EXISTS durability_machine_timers;
       DROP TABLE IF EXISTS durability_machines;
     `,
