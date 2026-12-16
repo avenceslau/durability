@@ -25,13 +25,9 @@ const countedTables = [
   'durability_outbox_queue',
 ];
 
-/**
- * The document-review example's machine and outbox, composed as the example
- * composes them, with a delivery and live work the test controls, on storage
- * that counts what the helpers write.
- */
 export class ReviewObject extends DurableObject {
   private readonly cursors: Cursor[] = [];
+  private queryCount = 0;
   private alarmWriteCount = 0;
   private deadlineMs = 60 * 60_000;
   private inviteFailures = 0;
@@ -120,6 +116,7 @@ export class ReviewObject extends DurableObject {
           return (query: string, ...bindings: SqlStorageValue[]) => {
             const cursor = target.exec(query, ...bindings);
             this.cursors.push(cursor);
+            this.queryCount += 1;
 
             return cursor;
           };
@@ -178,7 +175,6 @@ export class ReviewObject extends DurableObject {
     this.openInviteGate?.();
   }
 
-  /** As the example does: a review that is over refuses without a commit. */
   withdraw(): boolean {
     if (this.review.snapshot?.status !== 'active') {
       return false;
@@ -187,11 +183,17 @@ export class ReviewObject extends DurableObject {
     return this.review.send({ type: 'WITHDRAW' }).accepted;
   }
 
+  withdrawAndCountRows() {
+    return {
+      accepted: this.withdraw(),
+      storedRows: this.storedRows(),
+    };
+  }
+
   status() {
     return this.review.snapshot?.value;
   }
 
-  /** Settles the running `collect` actor; false when none runs here. */
   verdict(verdict: Verdict): boolean {
     const finish = this.finishCollect;
     this.finishCollect = undefined;
@@ -200,7 +202,6 @@ export class ReviewObject extends DurableObject {
     return finish !== undefined;
   }
 
-  /** Opens a review inside the object's own transaction, which then throws. */
   async openAndRollBack(input: ReviewInput) {
     const alarmBefore = await this.ctx.storage.getAlarm();
 
@@ -225,7 +226,6 @@ export class ReviewObject extends DurableObject {
     };
   }
 
-  /** What the helpers wrote since the last call. */
   takeWrites(): { rows: number; alarmWrites: number } {
     const rows = this.cursors.reduce(
       (total, cursor) => total + cursor.rowsWritten,
@@ -239,6 +239,13 @@ export class ReviewObject extends DurableObject {
     return { rows, alarmWrites };
   }
 
+  takeQueryCount(): number {
+    const count = this.queryCount;
+    this.queryCount = 0;
+
+    return count;
+  }
+
   seen() {
     return {
       inviteKeys: this.inviteKeys,
@@ -248,7 +255,6 @@ export class ReviewObject extends DurableObject {
     };
   }
 
-  /** The row count of each of the helpers' tables that exists. */
   storedRows(): Record<string, number> {
     const { sql } = this.ctx.storage;
 

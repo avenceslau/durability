@@ -83,7 +83,7 @@ const finalState = sourceExcerpt(
   definitionFile,
   'final-state',
   'A final state that stages the outcome',
-  "const over = (outcome: Outcome['outcome']) =>",
+  "const archivingFinalState = (outcome: Outcome['outcome']) =>",
   '    },\n  });'
 );
 
@@ -682,8 +682,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['caller', 'flow:event'],
           source: sourceFocus(
             fetchHandler,
-            "app.post('/:documentId/open', async (c) => {",
-            'return c.json(await review.open({ documentId, reviewers: reviewers.output }));'
+            "app.post('/:documentId/open', async (context) => {",
+            'await review.open({ documentId, reviewers: reviewers.output })\n  );'
           ),
           durable: 'Nothing until the commit.',
           volatile: 'The RPC call, which waits for start() to return.',

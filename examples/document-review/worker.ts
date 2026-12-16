@@ -34,7 +34,6 @@ type Env = {
   ARCHIVE: R2Bucket;
 };
 
-/** What the review sends out, in the order its transitions committed. */
 type ReviewMessage =
   | ({ kind: 'invite' } & ReviewInput)
   | ({ kind: 'archive' } & Outcome);
@@ -98,17 +97,13 @@ export class Review extends DurableObject<Env> {
         }),
       },
     }),
-    // The storage is deleted once the review is over and the outbox has
-    // delivered the outcome.
     destroyOnDone: 'afterDeliveries',
   });
 
-  /** Starts the review. Calling it again returns the review as it is now. */
   open(input: ReviewInput) {
     return this.review.start(input).value;
   }
 
-  /** Withdraws the review, and answers whether it still could be. */
   withdraw() {
     // A review that is over has deleted its storage: this instance still
     // holds the final snapshot, and a later one has none.
@@ -119,7 +114,6 @@ export class Review extends DurableObject<Env> {
     return this.review.send({ type: 'WITHDRAW' }).accepted;
   }
 
-  /** Read from memory: no storage access after the first call. */
   status() {
     return this.review.snapshot?.value;
   }
@@ -170,9 +164,7 @@ export class Review extends DurableObject<Env> {
     signal: AbortSignal
   ): Promise<Verdict> {
     for (;;) {
-      // A request that hangs must not hold the review open: it is given up
-      // after a while and asked again. `signal` aborts when the state is
-      // left, which ends the wait below and with it the work.
+      // A failed or timed-out request is asked again after the next wait.
       // eslint-disable-next-line no-await-in-loop
       const response = await this.env.REVIEWERS.fetch(
         `https://reviewers/verdicts/${documentId}`,
@@ -194,43 +186,42 @@ export class Review extends DurableObject<Env> {
 
 const app = new Hono<{ Bindings: Env }>();
 
-app.post('/:documentId/open', async (c) => {
-  const documentId = c.req.param('documentId');
-  let body: unknown;
+app.post('/:documentId/open', async (context) => {
+  const documentId = context.req.param('documentId');
 
-  try {
-    body = await c.req.json();
-  } catch {
-    return c.text('Expected a JSON array of reviewer IDs', 400);
-  }
-
-  const reviewers = v.safeParse(reviewersSchema, body);
+  // A body that is not JSON fails the schema like one of the wrong shape.
+  const reviewers = v.safeParse(
+    reviewersSchema,
+    await context.req.json().catch(() => undefined)
+  );
 
   if (!reviewers.success) {
-    return c.text('Expected a JSON array of reviewer IDs', 400);
+    return context.text('Expected a JSON array of reviewer IDs', 400);
   }
 
-  const review = c.env.REVIEWS.getByName(documentId);
+  const review = context.env.REVIEWS.getByName(documentId);
 
-  return c.json(await review.open({ documentId, reviewers: reviewers.output }));
+  return context.json(
+    await review.open({ documentId, reviewers: reviewers.output })
+  );
 });
 
-app.post('/:documentId/withdraw', async (c) => {
-  const review = c.env.REVIEWS.getByName(c.req.param('documentId'));
+app.post('/:documentId/withdraw', async (context) => {
+  const review = context.env.REVIEWS.getByName(context.req.param('documentId'));
 
   return (await review.withdraw())
-    ? c.text('withdrawn')
-    : c.text('The review is already over', 409);
+    ? context.text('withdrawn')
+    : context.text('The review is already over', 409);
 });
 
-app.get('/:documentId/status', async (c) => {
-  const review = c.env.REVIEWS.getByName(c.req.param('documentId'));
+app.get('/:documentId/status', async (context) => {
+  const review = context.env.REVIEWS.getByName(context.req.param('documentId'));
 
-  return c.json((await review.status()) ?? null);
+  return context.json((await review.status()) ?? null);
 });
 
-app.notFound((c) =>
-  c.text(
+app.notFound((context) =>
+  context.text(
     'Expected POST /:documentId/(open|withdraw) or GET /:documentId/status',
     404
   )

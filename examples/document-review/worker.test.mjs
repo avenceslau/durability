@@ -84,6 +84,16 @@ test('document-review routes open, withdraw, status, and 404 fallback', async ()
 
   assert.equal(invalid.status, 400);
 
+  const notJson = await documentReview.fetch(
+    new Request('https://example.test/doc-1/open', {
+      method: 'POST',
+      body: 'ana, bo',
+    }),
+    env
+  );
+
+  assert.equal(notJson.status, 400);
+
   const withdrawn = await documentReview.fetch(
     new Request('https://example.test/doc-1/withdraw', { method: 'POST' }),
     env

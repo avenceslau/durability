@@ -1,9 +1,3 @@
-/**
- * The state machine of one document review. It only decides. What it asks of
- * the outside is either a message, which an action hands to the Durable
- * Object to deliver, or live work, which the Durable Object runs for as long
- * as the state that invokes it is active.
- */
 import * as v from 'valibot';
 import { createAsyncLogic, setup, types } from 'xstate';
 
@@ -32,7 +26,6 @@ const reviewSetup = setup({
     input: types<ReviewInput>(),
     events: {
       WITHDRAW: types<{}>(),
-      // The replies to the invitation the machine sent.
       INVITED: types<{ invited: number }>(),
       INVITE_FAILED: types<{}>(),
     },
@@ -43,7 +36,6 @@ const reviewSetup = setup({
     archive: (_outcome: Outcome): void => undefined,
   },
   actors: {
-    // The Durable Object replaces it with one that asks the reviewers service.
     collect: createAsyncLogic<Verdict, { documentId: string }>({
       run: () => Promise.reject(new Error('collect is not provided')),
     }),
@@ -51,8 +43,7 @@ const reviewSetup = setup({
   delays: { deadline: week },
 });
 
-/** A final state that hands the review's outcome over to be archived. */
-const over = (outcome: Outcome['outcome']) =>
+const archivingFinalState = (outcome: Outcome['outcome']) =>
   reviewSetup.createStateConfig({
     type: 'final',
     entry: ({ context, actions }, enq) => {
@@ -89,7 +80,6 @@ export const reviewMachine = reviewSetup.createMachine({
       },
     },
     collecting: {
-      // Live work: runs in memory for as long as the review is open.
       invoke: {
         src: 'collect',
         input: ({ context }) => ({ documentId: context.documentId }),
@@ -99,15 +89,14 @@ export const reviewMachine = reviewSetup.createMachine({
         }),
         onError: { target: 'failed' },
       },
-      // The deadline belongs to the state: leaving it removes the timer.
       timeout: 'deadline',
       onTimeout: { target: 'expired' },
       on: { WITHDRAW: { target: 'withdrawn' } },
     },
-    approved: over('approved'),
-    rejected: over('rejected'),
-    expired: over('expired'),
-    withdrawn: over('withdrawn'),
-    failed: over('failed'),
+    approved: archivingFinalState('approved'),
+    rejected: archivingFinalState('rejected'),
+    expired: archivingFinalState('expired'),
+    withdrawn: archivingFinalState('withdrawn'),
+    failed: archivingFinalState('failed'),
   },
 });
