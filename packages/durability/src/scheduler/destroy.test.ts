@@ -137,14 +137,17 @@ describe('DurabilityScheduler.destroy', () => {
   });
 });
 
-describe('DurabilityScheduler.destroy with an outbox', () => {
-  it('waits for a publication in flight and writes nothing after it', async () => {
+describe('DurabilityScheduler.destroy with outboxes', () => {
+  const consoleErrors = () =>
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  const reported = (errors: ReturnType<typeof consoleErrors>): unknown[] =>
+    errors.mock.calls.map(([report]) => report?.event);
+
+  it('waits for an outbox publication in flight and writes nothing after it', async () => {
     const storage = new FakeStorage();
     const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
-
-    const errors = vi
-      .spyOn(console, 'error')
-      .mockImplementation(() => undefined);
+    const errors = consoleErrors();
 
     let finish: (() => void) | undefined;
     const published: string[][] = [];
@@ -179,6 +182,58 @@ describe('DurabilityScheduler.destroy with an outbox', () => {
 
     expect(published).toEqual([['invoice-1']]);
     expect(tables(storage)).toEqual([]);
-    expect(errors).not.toHaveBeenCalled();
+    expect(reported(errors)).toEqual([]);
+  });
+
+  it('aborts a queue-mode delivery still running after the wait and starts no other', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const errors = consoleErrors();
+
+    const delivered: string[] = [];
+    let reason: unknown;
+    let finish: (() => void) | undefined;
+
+    const shipments = new DurabilityOutbox<string>({
+      scheduler,
+      mode: 'queue',
+      onDelivered: () => {
+        throw new Error('a delivery settled after destroy');
+      },
+      deliver: ({ value, signal }) => {
+        delivered.push(value);
+        signal.addEventListener('abort', () => {
+          reason = signal.reason;
+        });
+
+        // The sink ignores the abort and answers late.
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+
+    await shipments.stage('shipment-1', 'first');
+    await shipments.stage('shipment-2', 'second');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toEqual(['first']);
+
+    const destroying = scheduler.destroy({ waitMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(reason).toBeUndefined();
+    expect(tables(storage)).toContain('durability_outbox_queue');
+
+    await vi.advanceTimersByTimeAsync(1);
+    await destroying;
+
+    expect(reason).toBeInstanceOf(DurabilityDestroyedError);
+    expect(tables(storage)).toEqual([]);
+
+    finish?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(delivered).toEqual(['first']);
+    expect(tables(storage)).toEqual([]);
+    expect(reported(errors)).toEqual(['durability.destroy.work_abandoned']);
   });
 });

@@ -22,12 +22,19 @@ export type FanoutLifecycleEntity = {
   generation: string;
 };
 
+/** How an outbox channel delivers: the newest value of each key, or every entry in the order it was staged. */
+export type OutboxMode = 'replace' | 'queue';
+
 export type OutboxLifecycleEntity = {
   entityKind: 'outbox_entry';
+  mode: OutboxMode;
   channel: string;
   /** The staged key. */
   id: string;
-  /** The staged version, as a string. */
+  /**
+   * What `stage` returned for the entry, as a string: the value's version in
+   * replace mode, the entry's position in its channel in queue mode.
+   */
   generation: string;
 };
 

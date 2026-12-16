@@ -34,6 +34,7 @@ export {
   type DurabilityOutboxConfig,
   type DurabilityOutboxEvent,
   type OutboxEntry,
+  type QueuedOutboxEntry,
 } from './outbox/index.js';
 
 export { OutboxTimeoutError } from './errors.js';
