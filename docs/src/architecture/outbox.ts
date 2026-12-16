@@ -58,7 +58,7 @@ const stage = sourceExcerpt(
   'stage',
   'Replace the key’s pending row',
   '  stage(sql: SqlStorage, key: string, value: Value): Staging {',
-  '    return { key, generation: version, stagedAt, isNew: true };\n  }'
+  '      isNew: true,\n    };\n  }'
 );
 
 const registerChannel = sourceExcerpt(
