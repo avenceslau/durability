@@ -915,9 +915,15 @@ export class Engine {
       .then((alarm) => {
         this.knownAlarmCheck = undefined;
 
-        // While a handler runs the alarm reads as unset, and the run ends by
-        // reconciling.
+        if (this.destroying) {
+          return undefined;
+        }
+
+        // A rollback can change the earliest timer without changing the
+        // physical alarm: several deadlines can share its minimum delay.
         if (alarm === this.knownAlarm || this.activeAlarms > 0) {
+          this.refreshEarlyAlarm();
+
           return undefined;
         }
 

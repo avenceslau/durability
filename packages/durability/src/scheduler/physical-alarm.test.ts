@@ -154,6 +154,31 @@ describe('Engine.commit', () => {
     expect(storage.alarmAt).toBe(start + minute);
   });
 
+  it('restores an earlier timer on rollback even when both rows share the same alarm', async () => {
+    const runDue = vi.fn(async () => {
+      storage.sql.exec('DELETE FROM custom_work WHERE id = 1');
+    });
+
+    const { storage, engine } = setup(runDue);
+    add(engine, 1, start + 1_000);
+    add(engine, 2, start + 2_000);
+    await flush();
+
+    expect(() =>
+      storage.transactionSync(() => {
+        engine.commit((sql) => {
+          sql.exec('DELETE FROM custom_work WHERE id = 1');
+        });
+        throw new Error('caller failed');
+      })
+    ).toThrow('caller failed');
+
+    expect(storage.alarmAt).toBe(start + 15_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(runDue).toHaveBeenCalledOnce();
+    expect(ids(storage)).toEqual([2]);
+  });
+
   it('deletes the alarm when the last work is removed outside an alarm run', () => {
     const { storage, engine } = setup();
 
