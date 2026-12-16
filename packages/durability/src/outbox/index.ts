@@ -202,7 +202,7 @@ const entity = (row: OutboxRow): OutboxLifecycleEntity => ({
   entityKind: 'outbox_entry',
   channel: row.channel,
   id: row.entry_key,
-  generation: row.generation_id,
+  generation: String(row.version),
 });
 
 /**
@@ -354,7 +354,10 @@ export class DurabilityOutbox<Value = unknown> {
       last_error: null,
       last_error_name: null,
       created_at: createdAt,
-      generation_id: String(version),
+      // A rolled-back stage also rolls back the version counter, so the next
+      // stage of the key can reuse its version. The deferred check in
+      // stageSync tells the two apart only by a generation never reused.
+      generation_id: crypto.randomUUID(),
     };
 
     // Replacing the generation fences any in-flight publication of an older

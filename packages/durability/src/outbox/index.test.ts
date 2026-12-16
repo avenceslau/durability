@@ -593,6 +593,29 @@ describe('outbox stageSync', () => {
     expect(storage.alarmAt).toBeNull();
   });
 
+  it('reports only the committed stage when a rolled-back one had the same version, key, value and time', async () => {
+    const { storage, events, outbox } = fixture();
+
+    expect(() =>
+      storage.transactionSync(() => {
+        outbox.stageSync('s1', 'active');
+
+        throw new Error('renewal refused');
+      })
+    ).toThrow('renewal refused');
+
+    const version = outbox.stageSync('s1', 'active');
+    await vi.advanceTimersByTimeAsync(0);
+
+    const registered = events.filter((event) => event.type === 'registered');
+    expect(registered).toHaveLength(1);
+    expect(registered[0]).toMatchObject({
+      id: 's1',
+      generation: String(version),
+      timestamp: Date.now(),
+    });
+  });
+
   it('leaves no trace when the caller’s transaction rolls back', async () => {
     const { storage, events, publish, outbox } = fixture();
 
