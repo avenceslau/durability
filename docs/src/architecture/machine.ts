@@ -334,9 +334,9 @@ const hasUndelivered = sourceExcerpt(
   scheduler,
   schedulerFile,
   'has-undelivered',
-  'Ask every helper for undelivered messages',
+  'Check both outbox tables for undelivered messages',
   '  hasUndelivered(): boolean {',
-  '    );\n  }'
+  '    });\n  }'
 );
 
 const deleteEverything = sourceExcerpt(
@@ -882,12 +882,12 @@ export const walkthrough = validateWalkthrough({
           id: 'call',
           title: 'deliver calls the reviewers service',
           description:
-            'The example posts the invitation with the entry’s key as the Idempotency-Key header. A response that is not OK throws.',
+            'The example prefixes the entry’s key with the object ID so that different objects cannot send the same Idempotency-Key header. A response that is not OK throws.',
           stage: ['reviewers', 'flow:message'],
           source: sourceFocus(
             deliver,
             'const response = await this.env.REVIEWERS.fetch(',
-            "headers: { 'Idempotency-Key': key },"
+            "headers: { 'Idempotency-Key': `${this.ctx.id}:${key}` },"
           ),
           durable: 'Nothing until the attempt settles.',
           volatile: 'The request and its signal.',
@@ -944,7 +944,10 @@ export const walkthrough = validateWalkthrough({
           description:
             'The second request carries the same Idempotency-Key. Only the service’s own check of that key prevents a second invitation; nothing in the object records what the service did.',
           stage: ['focus:reviewers'],
-          source: sourceFocus(deliver, "headers: { 'Idempotency-Key': key },"),
+          source: sourceFocus(
+            deliver,
+            "headers: { 'Idempotency-Key': `${this.ctx.id}:${key}` },"
+          ),
           durable:
             'Whether the invitation was sent is recorded only by the service, if at all.',
           volatile: 'Nothing from the first attempt survived.',
@@ -1421,11 +1424,11 @@ export const walkthrough = validateWalkthrough({
           id: 'undelivered',
           title: 'The outbox still holds an entry',
           description:
-            'The scheduler asks each helper attached to it. The outbox answers true while its channel has an entry.',
+            'The scheduler checks both outbox tables, including channels that are no longer attached.',
           stage: ['focus:scheduler'],
           source: sourceFocus(
             hasUndelivered,
-            'participant.hasUndelivered?.(this.sql) === true'
+            "['durability_outbox', 'durability_outbox_queue'].some"
           ),
           durable: 'The archive entry.',
           volatile: 'Nothing.',

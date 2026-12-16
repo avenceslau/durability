@@ -125,13 +125,6 @@ export class ReplaceMode<Value> {
       helper: 'An outbox',
       runDue: () => this.#runDue(),
       stop: () => this.#stop(),
-      hasUndelivered: (sql) =>
-        sql
-          .exec(
-            `SELECT 1 FROM ${this.#table.name} WHERE channel = ? LIMIT 1`,
-            settings.channel
-          )
-          .toArray().length > 0,
     });
   }
 

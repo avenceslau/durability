@@ -146,11 +146,6 @@ export type Participant = {
    * waiting, as the running attempts are.
    */
   stop?(abandoned: AbortSignal): Promise<void>;
-  /**
-   * Whether the participant holds messages for the outside it has not
-   * delivered yet, for {@link Engine.hasUndelivered}.
-   */
-  hasUndelivered?(sql: SqlStorage): boolean;
 };
 
 /** The channel every helper uses when it is not given one. */
@@ -489,10 +484,6 @@ export class Engine {
             [...created.values()].map((attached) => attached.stop?.(abandoned))
           );
         },
-        hasUndelivered: (sql) =>
-          [...created.values()].some(
-            (attached) => attached.hasUndelivered?.(sql) === true
-          ),
       });
       this.channelsByTable.set(table.name, created);
       channels = created;
@@ -811,9 +802,22 @@ export class Engine {
   }
 
   hasUndelivered(): boolean {
-    return this.participants.some(
-      (participant) => participant.hasUndelivered?.(this.sql) === true
-    );
+    // A deployment can detach a channel or switch its mode while messages
+    // are still pending. Destruction must wait for those rows too.
+    return ['durability_outbox', 'durability_outbox_queue'].some((table) => {
+      const exists =
+        this.sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+
+      return (
+        exists &&
+        this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
+      );
+    });
   }
 
   private earliestPending(): PendingTimes {

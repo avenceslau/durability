@@ -162,6 +162,64 @@ describe('destroyOnDone', () => {
     expect(storage.alarmAt).toBeNull();
   });
 
+  it.each(['queue', 'replace'] as const)(
+    'keeps an unattached %s outbox until it can deliver again',
+    async (mode) => {
+      const storage = new FakeStorage();
+      const channel = 'notifications';
+      const context = contextFor(storage);
+      const delivered = vi.fn();
+
+      const config =
+        mode === 'queue'
+          ? { mode, deliver: delivered }
+          : { mode, publish: delivered };
+
+      const outbox = new DurabilityOutbox<string>({
+        context,
+        channel,
+        ...config,
+      });
+
+      outbox.stageSync('ticket-1', 'fixed');
+      evict();
+
+      const machine = new DurabilityMachine({
+        context: contextFor(storage),
+        machine: ticketMachine,
+        destroyOnDone: 'afterDeliveries',
+      });
+
+      machine.start();
+      machine.send({ type: 'CLOSE' });
+      await machine.alarm();
+      await flush();
+      expect(tables(storage)).not.toEqual([]);
+      expect(delivered).not.toHaveBeenCalled();
+
+      evict();
+      const restored = contextFor(storage);
+
+      const next = new DurabilityMachine({
+        context: restored,
+        machine: ticketMachine,
+        destroyOnDone: 'afterDeliveries',
+      });
+
+      const restoredOutbox = new DurabilityOutbox<string>({
+        context: restored,
+        channel,
+        ...config,
+      });
+
+      expect(next.snapshot?.status).toBe('done');
+      await restoredOutbox.alarm();
+      await flush();
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(tables(storage)).toEqual([]);
+    }
+  );
+
   it('waits for a delivery that is retried', async () => {
     const storage = new FakeStorage();
     let deliveries = 0;

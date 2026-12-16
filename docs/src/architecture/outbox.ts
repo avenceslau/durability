@@ -49,7 +49,7 @@ const attach = sourceExcerpt(
   'attach',
   'Attach the channel to the scheduler',
   '    engine.registerChannel({',
-  '          .toArray().length > 0,\n    });'
+  '      stop: () => this.#stop(),\n    });'
 );
 
 const stage = sourceExcerpt(

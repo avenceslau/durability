@@ -74,8 +74,7 @@ export class Review extends DurableObject<Env> {
     machine: reviewMachine.provide({
       actions: {
         // An action runs inside the transition's commit: the message exists
-        // exactly when the transition does. The action's idempotency key
-        // is the entry's key, and is what the receiver deduplicates on.
+        // exactly when the transition does.
         invite: (invitation) => {
           this.outbox.stageSync(this.review.idempotencyKey(), {
             kind: 'invite',
@@ -152,7 +151,7 @@ export class Review extends DurableObject<Env> {
       'https://reviewers/invitations',
       {
         method: 'POST',
-        headers: { 'Idempotency-Key': key },
+        headers: { 'Idempotency-Key': `${this.ctx.id}:${key}` },
         body: JSON.stringify({
           documentId: message.documentId,
           reviewers: message.reviewers,

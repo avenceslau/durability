@@ -3,6 +3,34 @@ import test from 'node:test';
 
 import documentReview, { Review } from './worker.ts';
 
+test('invitation retries deduplicate per sending object', async () => {
+  const keys = [];
+
+  const REVIEWERS = {
+    async fetch(_url, { headers }) {
+      keys.push(headers['Idempotency-Key']);
+
+      return new Response(null, { status: 204 });
+    },
+  };
+
+  const invite = (id) => {
+    const sender = { ctx: { id }, env: { REVIEWERS } };
+
+    return Review.prototype.deliver.call(sender, {
+      key: 'review:1:0',
+      value: { kind: 'invite', documentId: id, reviewers: ['ana'] },
+    });
+  };
+
+  await invite('first');
+  await invite('first');
+  await invite('second');
+
+  assert.equal(keys[0], keys[1]);
+  assert.notEqual(keys[0], keys[2]);
+});
+
 test('document-review routes open, withdraw, status, and 404 fallback', async () => {
   assert.equal(Review.name, 'Review');
 
