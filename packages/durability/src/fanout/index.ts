@@ -693,9 +693,10 @@ export class DurabilityFanout<Body = unknown> {
       closed: false,
     }));
 
-    const messages = states.map((state) =>
-      this.#message(state, policy, startedAt)
-    );
+    const deliveries = states.map((state) => ({
+      state,
+      message: this.#message(state, policy, startedAt),
+    }));
 
     for (const claim of claims) {
       this.#emit({
@@ -710,6 +711,8 @@ export class DurabilityFanout<Body = unknown> {
       new Error('Consumer returned without settling the message')
     );
 
+    const stored: Settlement[] = [];
+
     try {
       await this.#deadline(async () => {
         let invocationFailed = false;
@@ -717,10 +720,10 @@ export class DurabilityFanout<Body = unknown> {
 
         try {
           if (target.deliver) {
-            await target.deliver(messages);
+            await target.deliver(deliveries.map(({ message }) => message));
           } else {
             const writes = await Promise.allSettled(
-              messages.map(async (message) => {
+              deliveries.map(async ({ state, message }) => {
                 await target.storage({
                   id: message.deliveryId,
                   messageId: message.id,
@@ -730,7 +733,7 @@ export class DurabilityFanout<Body = unknown> {
                   storedAt: Date.now(),
                   attempts: message.attempt,
                 });
-                await message.ack();
+                stored.push(state);
               })
             );
 
@@ -754,6 +757,8 @@ export class DurabilityFanout<Body = unknown> {
         if (!invocationFailed && target.ackOnReturn) {
           this.#ackUnsettled(states, startedAt);
         }
+
+        this.#ackUnsettled(stored, startedAt);
 
         // A callback failure must not bypass already-started settlements.
         // The outer deadline still bounds a hung storage or RPC operation.
@@ -781,6 +786,25 @@ export class DurabilityFanout<Body = unknown> {
       }
 
       finish();
+    }
+
+    // A timeout skips the acknowledgement above; writes that finished in time
+    // are still acknowledged rather than written again. Only that late
+    // acknowledgement is awaited, under a deadline of its own: one the attempt
+    // deadline already gave up on keeps its persisted claim deadline.
+    const late = this.#ackUnsettled(stored, startedAt);
+
+    if (late.length > 0) {
+      try {
+        await this.#deadline(
+          () => Promise.allSettled(late.map((state) => state.pending)),
+          infrastructureRetryMs
+        );
+      } catch (error) {
+        if (!(error instanceof FanoutTimeoutError)) {
+          throw error;
+        }
+      }
     }
 
     for (const state of states) {
@@ -824,11 +848,11 @@ export class DurabilityFanout<Body = unknown> {
   }
 
   /** Acks every unsettled message of a batch in one transaction. */
-  #ackUnsettled(states: Settlement[], startedAt: number): void {
+  #ackUnsettled(states: Settlement[], startedAt: number): Settlement[] {
     const unsettled = states.filter((state) => state.outcome === undefined);
 
     if (unsettled.length === 0) {
-      return;
+      return unsettled;
     }
 
     const removed = this.#transaction((sql) => {
@@ -869,6 +893,8 @@ export class DurabilityFanout<Body = unknown> {
         });
       void state.pending.catch(() => undefined);
     }
+
+    return unsettled;
   }
 
   #message(
