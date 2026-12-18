@@ -1294,7 +1294,12 @@ describe('fanout channels', () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
     DurabilityFanout.migrate(context, beforeChannels);
-    migrateCapability(storage, 'memos', durabilityMemoMigrations, undefined);
+    migrateCapability(
+      storage,
+      'memos',
+      durabilityMemoMigrations,
+      'durability_0012_create_memos'
+    );
     const deliveryKey = JSON.stringify(['m', 'consumer']);
     storage.sql.exec(
       `INSERT INTO durability_fanout_messages
@@ -1385,6 +1390,92 @@ describe('fanout channels', () => {
     ).toEqual([]);
   });
 
+  it('drops the delivery indexes no query reads from an existing database', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const indexes = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'durability_fanout_deliveries'
+             AND sql IS NOT NULL
+           ORDER BY name`
+        )
+        .toArray()
+        .map((row) => row['name']);
+
+    DurabilityFanout.migrate(context, 'durability_0017_fanout_channels');
+    expect(indexes()).toContain('durability_fanout_deliveries_pending_idx');
+    expect(indexes()).toContain('durability_fanout_deliveries_created_idx');
+
+    DurabilityFanout.migrate(context);
+    expect(indexes()).toEqual([
+      'durability_fanout_deliveries_channel_pending_idx',
+      'durability_fanout_deliveries_due_idx',
+    ]);
+
+    DurabilityFanout.migrate(context, 'durability_0017_fanout_channels');
+    expect(indexes()).toContain('durability_fanout_deliveries_pending_idx');
+    expect(indexes()).toContain('durability_fanout_deliveries_created_idx');
+  });
+
+  it('keeps pending deliveries when deliveries move to a table without rowids and back', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const withRowids = 'durability_0031_fanout_drop_unused_indexes';
+
+    const deliveriesSchema = () =>
+      String(
+        storage.sql
+          .exec(
+            `SELECT sql FROM sqlite_master
+             WHERE type = 'table' AND name = 'durability_fanout_deliveries'`
+          )
+          .one()['sql']
+      );
+
+    const pendingIds = () =>
+      storage.sql
+        .exec('SELECT id FROM durability_fanout_deliveries ORDER BY id')
+        .toArray();
+
+    const received: string[] = [];
+
+    const fanout = new DurabilityFanout<string>({
+      context,
+      batchDelayMs: 60_000,
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: (messages) => {
+            received.push(...messages.map((message) => message.id));
+          },
+        },
+      },
+    });
+
+    expect(deliveriesSchema()).toContain('WITHOUT ROWID');
+    await fanout.enqueue({ id: 'kept', body: 'x' });
+
+    DurabilityFanout.migrate(context, withRowids);
+    expect(deliveriesSchema()).not.toContain('WITHOUT ROWID');
+    expect(pendingIds()).toEqual([
+      { id: JSON.stringify(['kept', 'consumer']) },
+    ]);
+
+    DurabilityFanout.migrate(context);
+    expect(deliveriesSchema()).toContain('WITHOUT ROWID');
+    expect(pendingIds()).toEqual([
+      { id: JSON.stringify(['kept', 'consumer']) },
+    ]);
+
+    vi.advanceTimersByTime(60_000);
+    await fanout.alarm();
+    expect(received).toEqual(['kept']);
+    expect(pendingIds()).toEqual([]);
+  });
+
   it('refuses to downgrade while a named channel holds records', async () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
@@ -1435,7 +1526,11 @@ describe('fanout channels', () => {
     );
     expect(
       DurabilityFanout.migrate(context, beforeChannels).rolledBack
-    ).toEqual(['durability_0017_fanout_channels']);
+    ).toEqual([
+      'durability_0032_fanout_deliveries_without_rowid',
+      'durability_0031_fanout_drop_unused_indexes',
+      'durability_0017_fanout_channels',
+    ]);
     expect(
       storage.sql.exec('SELECT key FROM durability_fanout_messages').toArray()
     ).toEqual([{ key: 'kept' }]);
