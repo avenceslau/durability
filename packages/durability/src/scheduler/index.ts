@@ -332,9 +332,6 @@ export class Engine {
   private alarmRefreshRequested = false;
   private activeAlarms = 0;
   private failedRuns = 0;
-  // The physical alarm as last read or written here, or `undefined` when a
-  // failed write left it unknown. While an alarm handler runs it keeps that
-  // alarm's time, which the platform delivers again if the object dies.
   private knownAlarm: number | null | undefined;
   private checkingAlarm = false;
   private alarmCheckRequested = false;
@@ -766,8 +763,6 @@ export class Engine {
   commit<T>(write: (sql: SqlStorage) => T): T {
     this.assertNotDestroyed();
 
-    // A commit made from inside another one, such as a helper called by a
-    // helper's callback, shares the outer one's alarm change.
     if (this.commitDepth > 0) {
       return this.transactionSync(write);
     }
@@ -787,7 +782,6 @@ export class Engine {
         return written;
       });
     } catch (error) {
-      // The rollback undid the alarm write with the rows.
       this.knownAlarm = alarmBefore;
       throw error;
     } finally {
@@ -862,7 +856,6 @@ export class Engine {
     const onError = (error: unknown): void =>
       reportFailure('durability.alarm.check_failed', {}, error);
 
-    // Let the caller's synchronous transaction commit or roll back before reading.
     const check = Promise.resolve()
       .then(async () => {
         this.alarmCheckRequested = false;
