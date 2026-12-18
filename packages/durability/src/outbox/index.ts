@@ -121,7 +121,7 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
    */
   async stage(key: string, value: Value): Promise<number> {
     const staged = await this.#engine.transaction((sql) =>
-      this.#mode.stage(sql, key, value)
+      this.#stage(sql, key, value)
     );
 
     this.#emitRegistered(staged);
@@ -132,14 +132,12 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
   /**
    * Stages `value` under `key` in a synchronous commit, with the meaning and
    * the result of `stage`. Inside `ctx.storage.transactionSync()`, or inside
-   * another helper's synchronous commit, the stage joins the caller's
-   * transaction: it commits with the caller's writes, or is rolled back with
-   * them and leaves no trace.
+   * another helper's synchronous commit such as a `DurabilityMachine` action,
+   * the stage joins the caller's transaction: it commits with the caller's
+   * writes, or is rolled back with them and leaves no trace.
    */
   stageSync(key: string, value: Value): number {
-    const staged = this.#engine.commit((sql) =>
-      this.#mode.stage(sql, key, value)
-    );
+    const staged = this.#engine.commit((sql) => this.#stage(sql, key, value));
 
     // By the next microtask the caller's synchronous transaction has ended;
     // the entry is still stored only if it committed.
@@ -160,6 +158,12 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
     return staged.generation;
   }
 
+  #stage(sql: SqlStorage, key: string, value: Value): Staging {
+    this.#engine.assertAcceptingWork();
+
+    return this.#mode.stage(sql, key, value);
+  }
+
   #emitRegistered(staged: Staging): void {
     if (!staged.isNew) {
       return;
@@ -175,7 +179,7 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
 
   static {
     stageWithin = (outbox, sql, key, value) => {
-      const staged = outbox.#mode.stage(sql, key, value);
+      const staged = outbox.#stage(sql, key, value);
       outbox.#emitRegistered(staged);
 
       return staged.generation;

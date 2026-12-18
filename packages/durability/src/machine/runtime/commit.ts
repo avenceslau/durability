@@ -1,0 +1,411 @@
+import type {
+  AnyMachineSnapshot,
+  CustomExecutableEffect,
+  SpawnExecutableEffect,
+  TimerKey,
+} from 'xstate';
+import {
+  MachineActionError,
+  MachineSnapshotError,
+  MachineUnsupportedError,
+} from '../../errors.js';
+import { isObject, isThenable } from '../../predicates.js';
+import type {
+  AfterCommitTask,
+  LoadedInstance,
+  MachineEffect,
+  MachineExecution,
+  Step,
+} from './concepts.js';
+import { defaultKey, type Instances } from '../persistence/instances.js';
+import type { MachineOptions } from '../options.js';
+import { encodeSnapshot } from '../persistence/snapshot.js';
+import {
+  deleteFiredTimer,
+  deleteMachine,
+  deleteTimer,
+  writeMachine,
+  writeTimer,
+} from '../persistence/store.js';
+import type { MachineEventDetail } from '../types.js';
+
+const liveWorkKinds = ['async', 'callback'];
+
+/**
+ * Refuses a child actor the helper cannot run. Logic made with
+ * `createAsyncLogic` or `createCallbackLogic` names itself in its snapshot;
+ * a child machine, an observable or step logic keeps state of its own that
+ * no commit would hold.
+ */
+const assertRunsInMemory = (effect: SpawnExecutableEffect): void => {
+  const snapshot: unknown = effect.actor.getSnapshot();
+
+  const kinds =
+    isObject(snapshot) && 'effects' in snapshot ? snapshot.effects : undefined;
+
+  if (isObject(kinds) && liveWorkKinds.some((kind) => kind in kinds)) {
+    return;
+  }
+
+  throw new MachineUnsupportedError(
+    `The actor "${effect.id}" is not made with createAsyncLogic or createCallbackLogic, the only kinds a durable machine runs`
+  );
+};
+
+export const timerName = ({ occurrence: _, ...key }: TimerKey): string =>
+  JSON.stringify(key);
+
+const emitTask = (event: MachineEventDetail): AfterCommitTask => ({
+  kind: 'emit',
+  event,
+});
+
+const announcement = (
+  previous: AnyMachineSnapshot | undefined,
+  { next, event }: Step
+): AfterCommitTask[] => {
+  if (next === previous) {
+    return [];
+  }
+
+  const tasks: AfterCommitTask[] = [
+    emitTask(
+      previous === undefined || event === undefined
+        ? { type: 'started', state: next.value }
+        : {
+            type: 'transition',
+            event: event.type,
+            from: previous.value,
+            to: next.value,
+          }
+    ),
+    {
+      kind: 'notifySubscribers',
+      previous,
+      next,
+      eventType: event?.type,
+    },
+  ];
+
+  if (next.status === 'done' && previous?.status !== 'done') {
+    tasks.push(emitTask({ type: 'done' }));
+  }
+
+  return tasks;
+};
+
+type OpenCommit = {
+  sql: SqlStorage;
+  instance: LoadedInstance;
+  afterCommit: AfterCommitTask[];
+  startId: string;
+  runningActionEffectId: string | undefined;
+};
+
+export class Committer {
+  readonly #instances: Instances;
+  readonly #options: MachineOptions;
+  #open: OpenCommit | undefined;
+
+  constructor(instances: Instances, options: MachineOptions) {
+    this.#instances = instances;
+    this.#options = options;
+  }
+
+  commitStep(
+    instance: LoadedInstance,
+    execution: MachineExecution,
+    step: Step,
+    startId = instance.startId
+  ): void {
+    const instances = this.#instances;
+    const { next, effects, firedTimer } = step;
+    const previous = instance.snapshot;
+
+    const afterCommit = instances.commit(instance, (sql) => {
+      const commit: OpenCommit = {
+        sql,
+        instance,
+        afterCommit: [],
+        startId,
+        runningActionEffectId: undefined,
+      };
+
+      if (firedTimer !== undefined) {
+        deleteFiredTimer(sql, this.#options.channel, firedTimer);
+      }
+
+      this.#open = commit;
+
+      try {
+        for (const effect of effects) {
+          this.#carryOutEffect(commit, effect);
+        }
+      } finally {
+        this.#open = undefined;
+      }
+
+      if (next !== previous) {
+        this.#writeSnapshotRow(sql, instance, execution, next, startId);
+      }
+
+      return commit.afterCommit;
+    });
+
+    instances.deferUntilConfirmed(instance, [
+      ...announcement(previous, step),
+      ...afterCommit,
+    ]);
+  }
+
+  /**
+   * Writes the row again for a snapshot that did not change, after one of
+   * its child actors ended without the machine taking a transition: the
+   * stored snapshot must not call for that actor any more.
+   */
+  commitActorEnd(instance: LoadedInstance): void {
+    const { execution, snapshot } = instance;
+
+    if (execution === undefined || snapshot === undefined) {
+      return;
+    }
+
+    this.#instances.commit(instance, (sql) => {
+      this.#writeSnapshotRow(
+        sql,
+        instance,
+        execution,
+        snapshot,
+        instance.startId
+      );
+    });
+  }
+
+  commitDeletion(instance: LoadedInstance): boolean {
+    const instances = this.#instances;
+    const storedSnapshot = instance.snapshot;
+
+    if (storedSnapshot === undefined) {
+      return false;
+    }
+
+    // The instance may have been created by a commit of this turn, which a
+    // rollback can undo together with the deletion.
+    const needsSequence = instance.unconfirmed.length > 0;
+
+    const deletionSequence = instances.commit(instance, (sql) => {
+      deleteMachine(sql, this.#options.channel, instance.key);
+
+      const sequence = needsSequence
+        ? instances.nextDeletionSequence(sql)
+        : undefined;
+
+      instance.deletedRevision = Math.max(
+        instance.deletedRevision,
+        instance.revision
+      );
+      instance.execution = undefined;
+      instance.snapshot = undefined;
+      instance.revision = 0;
+      instance.startId = '';
+      instance.pendingActorRestarts = [];
+      instances.setLiveWork(instance, false);
+
+      return sequence;
+    });
+
+    instances.deferUntilConfirmed(
+      instance,
+      [
+        { kind: 'stopActors', snapshot: storedSnapshot },
+        emitTask({ type: 'deleted' }),
+      ],
+      deletionSequence
+    );
+
+    return true;
+  }
+
+  /**
+   * Writes the row of a timer XState schedules while a step's effects are
+   * carried out. The row's due time is the record of the deadline. Only a
+   * step's effects schedule timers, so outside a commit there is none to
+   * write.
+   */
+  scheduleTimer(source: string, timer: TimerKey, delayMs: number): void {
+    const commit = this.#open;
+
+    if (commit === undefined) {
+      return;
+    }
+
+    const name = timerName(timer);
+    const dueAt = Date.now() + Math.round(delayMs);
+
+    writeTimer(commit.sql, {
+      channel: this.#options.channel,
+      machine: commit.instance.key,
+      source,
+      timer: name,
+      occurrence: timer.occurrence,
+      dueAt,
+    });
+
+    commit.afterCommit.push(
+      emitTask({ type: 'timer_scheduled', timer: name, dueAt })
+    );
+  }
+
+  cancelTimer(source: string, timer: TimerKey): void {
+    const commit = this.#open;
+
+    if (commit === undefined) {
+      return;
+    }
+
+    const name = timerName(timer);
+
+    const cancelled = deleteTimer(commit.sql, {
+      channel: this.#options.channel,
+      machine: commit.instance.key,
+      source,
+      timer: name,
+    });
+
+    // The timer that fired is cancelled too when its state is left, and its
+    // row went with the firing.
+    if (cancelled) {
+      commit.afterCommit.push(
+        emitTask({ type: 'timer_cancelled', timer: name })
+      );
+    }
+  }
+
+  idempotencyKey(): string {
+    const commit = this.#open;
+
+    if (commit?.runningActionEffectId === undefined) {
+      throw new TypeError(
+        'An idempotency key belongs to an action of the machine, and none is running'
+      );
+    }
+
+    const { machine } = this.#options;
+    const { key } = commit.instance;
+    const address = key === defaultKey ? machine.id : `${machine.id}/${key}`;
+
+    return `${address}:${commit.startId}:${commit.runningActionEffectId}`;
+  }
+
+  #carryOutEffect(commit: OpenCommit, { effect, ...identity }: MachineEffect) {
+    if (effect.kind === 'emit') {
+      throw new MachineUnsupportedError(
+        `The machine emitted "${effect.type}", which a durable machine has no listener for; use subscribe() or stage a message in an outbox`
+      );
+    }
+
+    if (effect.kind === 'action') {
+      commit.runningActionEffectId = identity.id;
+
+      try {
+        this.#runAction(effect);
+      } finally {
+        commit.runningActionEffectId = undefined;
+      }
+
+      return;
+    }
+
+    switch (effect.type) {
+      case '@xstate.start':
+      case '@xstate.stop': {
+        commit.afterCommit.push({
+          kind: 'actorEffect',
+          effect: { ...identity, effect },
+        });
+
+        return;
+      }
+
+      case '@xstate.sendTo': {
+        // A delayed send is a timer, which XState schedules when this runs.
+        if (effect.delay === undefined) {
+          commit.afterCommit.push({
+            kind: 'actorEffect',
+            effect: { ...identity, effect },
+          });
+        } else {
+          effect.exec();
+        }
+
+        return;
+      }
+
+      case '@xstate.spawn': {
+        assertRunsInMemory(effect);
+        effect.exec();
+
+        return;
+      }
+
+      default: {
+        effect.exec();
+      }
+    }
+  }
+
+  #runAction(effect: CustomExecutableEffect): void {
+    const returned: unknown = effect.exec();
+
+    if (isThenable(returned)) {
+      // The caller receives the synchronous error below, not the action's promise.
+      void Promise.resolve(returned).catch(() => undefined);
+
+      const action =
+        effect.type === '' ? 'An inline action' : `The action "${effect.type}"`;
+
+      throw new MachineActionError(
+        `${action} returned a promise; an action runs inside the transition's commit and must be synchronous`
+      );
+    }
+  }
+
+  #writeSnapshotRow(
+    sql: SqlStorage,
+    instance: LoadedInstance,
+    execution: MachineExecution,
+    snapshot: AnyMachineSnapshot,
+    startId: string
+  ): void {
+    const { channel, machine } = this.#options;
+    const checkpoint = execution.checkpoint(snapshot);
+    const stored = encodeSnapshot(checkpoint.snapshot);
+
+    const nextRevision =
+      Math.max(instance.revision, instance.deletedRevision) + 1;
+
+    const written = writeMachine(sql, {
+      channel,
+      key: instance.key,
+      revision: instance.revision,
+      nextRevision,
+      startId,
+      transitionIndex: checkpoint.nextTransitionIndex,
+      snapshot: stored.json,
+      hasLiveWork: stored.hasLiveWork,
+    });
+
+    if (!written) {
+      throw new MachineSnapshotError(
+        `The stored snapshot of machine "${machine.id}" changed outside this helper`
+      );
+    }
+
+    // The engine reads the pending work before the commit returns.
+    instance.execution = execution;
+    instance.snapshot = snapshot;
+    instance.revision = nextRevision;
+    instance.startId = startId;
+    this.#instances.setLiveWork(instance, stored.hasLiveWork);
+  }
+}

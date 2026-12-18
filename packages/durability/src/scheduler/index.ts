@@ -688,9 +688,24 @@ export class Engine {
     }
   }
 
+  assertAcceptingWork(): void {
+    if (this.destroying) {
+      throw new DurabilityDestroyedError();
+    }
+  }
+
   destroy(waitMs = defaultDestroyWaitMs): Promise<void> {
     assertPositiveInteger('waitMs', waitMs);
-    this.destroying ??= this.deleteEverything(waitMs);
+
+    if (!this.destroying) {
+      // A participant's stop hook can synchronously call another helper.
+      let finish!: (deletion: Promise<void>) => void;
+      this.destroying = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      finish(this.deleteEverything(waitMs));
+    }
 
     return this.destroying;
   }
@@ -799,6 +814,25 @@ export class Engine {
     this.checkKnownAlarm();
 
     return result;
+  }
+
+  hasUndelivered(): boolean {
+    // A deployment can detach a channel or switch its mode while messages
+    // are still pending. Destruction must wait for those rows too.
+    return ['durability_outbox', 'durability_outbox_queue'].some((table) => {
+      const exists =
+        this.sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+
+      return (
+        exists &&
+        this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
+      );
+    });
   }
 
   private earliestPending(): PendingTimes {

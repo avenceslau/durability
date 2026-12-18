@@ -5,6 +5,7 @@
     "tests/**/*.ts",
     "bench/**/*.ts",
     "vitest.workers.config.ts",
+    "vitest.machine.config.ts",
     "vitest.bench.config.ts"
   ],
   "compilerOptions": {

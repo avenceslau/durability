@@ -24,6 +24,7 @@ const pages = [
   'internals/client',
   'internals/outbox',
   'internals/schedule',
+  'internals/machine',
   'internals/tracker',
   'internals/topology',
   'internals/semaphore',
@@ -44,6 +45,11 @@ for (const slug of pages) {
   test(`${slug}: complete source, graph, and scroll stay synchronized`, async ({
     page,
   }) => {
+    test.slow(
+      slug === 'internals/machine' || slug === 'compositions/event-stream',
+      'The two longest walkthroughs check every step and navigate back through each scenario.'
+    );
+
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`/${slug}/`);

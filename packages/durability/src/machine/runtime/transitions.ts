@@ -1,0 +1,239 @@
+import { isUnhandled, type EventObject, type InspectionEvent } from 'xstate';
+import * as v from 'valibot';
+import {
+  MachineNotStartedError,
+  MachineTransitionInProgressError,
+  reportFailure,
+  serializeError,
+} from '../../errors.js';
+import type { Engine } from '../../scheduler/index.js';
+import type { Committer } from './commit.js';
+import type { AfterCommitTask, LoadedInstance } from './concepts.js';
+import { publicKey, type Instances } from '../persistence/instances.js';
+import type { EmitEvent } from '../lifecycle.js';
+import type { MachineOptions } from '../options.js';
+import type { TimerRow } from '../persistence/store.js';
+
+/**
+ * Who brought an event: the application, through `send()`, or the helper
+ * itself, for a timer that is due or for what a child actor sent.
+ */
+export type EventOrigin = 'application' | 'helper';
+
+const actorEventSchema = v.looseObject({ actorId: v.string() });
+
+export class Transitions {
+  readonly #engine: Engine;
+  readonly #options: MachineOptions;
+  readonly #instances: Instances;
+  readonly #committer: Committer;
+  readonly #emit: EmitEvent;
+  #transitioning = false;
+  #afterCommit: AfterCommitTask[] = [];
+
+  constructor(
+    engine: Engine,
+    options: MachineOptions,
+    instances: Instances,
+    committer: Committer,
+    emit: EmitEvent
+  ) {
+    this.#engine = engine;
+    this.#options = options;
+    this.#instances = instances;
+    this.#committer = committer;
+    this.#emit = emit;
+  }
+
+  get transitioning(): boolean {
+    return this.#transitioning;
+  }
+
+  inspect(event: InspectionEvent): void {
+    if (this.#transitioning) {
+      this.#afterCommit.push({ kind: 'inspect', event });
+
+      return;
+    }
+
+    this.#options.inspect?.(event);
+  }
+
+  deferActorEvent(target: LoadedInstance, event: EventObject): void {
+    this.#afterCommit.push({
+      kind: 'actorEvent',
+      target,
+      execution: target.execution,
+      event,
+    });
+  }
+
+  start(instance: LoadedInstance, input: unknown): void {
+    this.#instances.sync(instance);
+
+    if (instance.snapshot !== undefined) {
+      return;
+    }
+
+    this.#inTransition(instance, () => {
+      const execution = this.#instances.newExecution(instance, 0);
+      const [next, effects] = execution.initialTransition(input);
+
+      // The fresh start id keeps the idempotency keys of an instance started
+      // under a key that was deleted apart from those of the earlier one.
+      this.#committer.commitStep(
+        instance,
+        execution,
+        {
+          next,
+          effects,
+          event: undefined,
+          firedTimer: undefined,
+        },
+        crypto.randomUUID()
+      );
+    });
+  }
+
+  apply(
+    instance: LoadedInstance,
+    event: EventObject,
+    origin: EventOrigin,
+    firedTimer?: TimerRow
+  ): boolean {
+    this.#instances.sync(instance);
+
+    const { execution, snapshot: previous } = instance;
+
+    if (execution === undefined || previous === undefined) {
+      if (origin === 'application') {
+        throw new MachineNotStartedError(publicKey(instance.key));
+      }
+
+      return false;
+    }
+
+    return this.#inTransition(instance, () => {
+      let computed = execution.transition(previous, event);
+      const [afterTimer, timerEffects] = computed;
+      const delivery = timerEffects[0]?.effect;
+
+      // XState consumes a delayed self-send before delivering it. Checkpointing
+      // between those two steps would lose the event if its action failed.
+      if (
+        firedTimer !== undefined &&
+        delivery?.kind === 'builtin' &&
+        delivery.type === '@xstate.sendTo' &&
+        delivery.target === delivery.source &&
+        previous.timers.some(
+          (timer) =>
+            timer.type === '@xstate.sendTo' &&
+            timer.occurrence === firedTimer.occurrence
+        )
+      ) {
+        event = delivery.event;
+        computed = execution.transition(afterTimer, event);
+      }
+
+      const [next, effects] = computed;
+
+      if (next.status === 'error' && previous.status !== 'error') {
+        this.#keepStateAfterError(instance, event, next.error);
+
+        return false;
+      }
+
+      // XState also leaves the snapshot as it is when it rejects an event's
+      // payload, which it reports as an effect.
+      const accepted = !isUnhandled(previous, computed) && next !== previous;
+
+      if (!accepted && origin === 'application') {
+        this.#emit(instance.key, {
+          type: 'event_refused',
+          event: event.type,
+          state: previous.value,
+        });
+      }
+
+      if (accepted || effects.length > 0 || firedTimer !== undefined) {
+        this.#committer.commitStep(instance, execution, {
+          next,
+          effects,
+          event,
+          firedTimer,
+        });
+      }
+
+      return accepted;
+    });
+  }
+
+  delete(instance: LoadedInstance): boolean {
+    if (this.#transitioning) {
+      throw new MachineTransitionInProgressError();
+    }
+
+    this.#instances.sync(instance);
+
+    return this.#committer.commitDeletion(instance);
+  }
+
+  /**
+   * XState ends a machine for good when it has no transition for a child
+   * actor's error. An instance must not become inert because of a missing
+   * handler, so the error is reported and the state kept. The actor has
+   * ended all the same, which the stored snapshot is made to say.
+   */
+  #keepStateAfterError(
+    instance: LoadedInstance,
+    event: EventObject,
+    error: unknown
+  ): void {
+    const actor = v.safeParse(actorEventSchema, event);
+
+    reportFailure(
+      'durability.machine.actor_error_unhandled',
+      { machine: this.#options.machine.id, eventType: event.type },
+      error
+    );
+
+    this.#committer.commitActorEnd(instance);
+    this.#emit(instance.key, {
+      type: 'actor_error_unhandled',
+      actorId: actor.success ? actor.output.actorId : '',
+      error: serializeError(error),
+    });
+  }
+
+  /**
+   * Runs one step in one transaction. XState calls the machine's transition
+   * functions while it computes the step, so that happens inside the
+   * transaction too: what they write rolls back with the step, and an event
+   * they send to this helper is refused.
+   */
+  #inTransition<Result>(instance: LoadedInstance, run: () => Result): Result {
+    if (this.#transitioning) {
+      throw new MachineTransitionInProgressError();
+    }
+
+    let returned: Result;
+    this.#transitioning = true;
+    const tasks = this.#afterCommit;
+
+    try {
+      returned = this.#engine.transactionSync(run);
+    } finally {
+      this.#transitioning = false;
+      this.#afterCommit = [];
+    }
+
+    // Also for a step that wrote nothing: what was inspected then reaches
+    // the application after the steps before it, and not at all if the
+    // snapshot it was computed from is rolled back.
+    if (tasks.length > 0) {
+      this.#instances.deferUntilConfirmed(instance, tasks);
+    }
+
+    return returned;
+  }
+}

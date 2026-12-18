@@ -8,6 +8,7 @@ Composable capabilities for application-owned Cloudflare Durable Objects:
 - **`DurabilityOutbox`** _(experimental, `durability/experimental`)_ — durable delivery of what is staged with the state it describes, per channel in one of two modes: the newest value of each key, republished until acknowledged, or every entry in the order staged, with its reply handed back in the commit that settles it.
 - **`DurabilitySemaphore`** _(experimental, `durability/experimental/semaphore`)_ — one concurrency limit shared by many client Durable Objects, allocated in arrival-ordered rounds with cumulative claim/release accounting.
 - **`DurabilityTopology`** _(experimental, `durability/experimental`)_ — membership of shard groups held by one coordinator, published to a read store and pushed to every member as the latest value of each state channel, with a read-only cached client.
+- **`DurabilityMachine`** _(experimental, `durability/experimental/xstate`)_ — an [XState](https://stately.ai/docs/xstate) 6 machine run durably: one commit per event, its timers as durable rows, and invoked actors as live work in memory; its durable messages are staged in an outbox.
 - **`DurabilityRouting`** — a DO-side load observer and client-side shard selector (`durability/routing`), supporting location hints and caller transforms.
 - **`DurabilitySocket`** — typed WebSocket RPC and replayable event push from a Durable Object to browsers (`durability/socket`), with a dependency-free browser client (`durability/client`).
 - **`DurabilityTracker`** _(experimental, `durability/experimental`)_ — lists work across capabilities and custom sources, as RPC handles that can be waited on or as plain records.
@@ -289,7 +290,7 @@ Install durability once per Worker, as a peer dependency of libraries that use i
 
 ### Channels
 
-`Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityOutbox`, `DurabilitySchedule`, `DurabilityLog`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, `DurabilityTopology`, and `DurabilitySocket` accept `channel`, defaulting to `default`. Each channel of a helper kind holds one instance. Instances on different channels share the scheduler but not their records: IDs and names are scoped to a channel, and each instance's operations affect only its own state. A library should use a channel of its own, so the application can use the same helper and the same IDs without either seeing the other's work:
+`Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityOutbox`, `DurabilitySchedule`, `DurabilityMachine`, `DurabilityLog`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, `DurabilityTopology`, and `DurabilitySocket` accept `channel`, defaulting to `default`. Each channel of a helper kind holds one instance. Instances on different channels share the scheduler but not their records: IDs and names are scoped to a channel, and each instance's operations affect only its own state. A library should use a channel of its own, so the application can use the same helper and the same IDs without either seeing the other's work:
 
 ```ts
 // In a library
@@ -620,6 +621,176 @@ export class Cron extends DurableObject<Env> {
 - **Channels.** `channel` (default `default`) gives each instance its own schedule, versions, cancels, runs, outcome deliveries, and hooks, so a library can keep a schedule of its own in an object whose application has one; both may tick at the same scheduled time. One instance attaches per channel; attaching a second throws `DurabilitySchedule for channel "library" is already attached to this scheduler`. A channel whose runs hold the alarm invocation open does not delay another channel's ticks. Interrupted-run recovery only looks at the instance's own channel. The schedule and runs of a channel no instance attached, such as one a deploy removed, are kept unchanged and do not arm the alarm, with a `durability.channel_missing` report; reattaching that channel restores its alarm without requiring another application write, and its next alarm pass reports interrupted runs and fires missed ticks under the rules above. The `durability_0018_schedule_channels` migration moves an existing schedule and its runs to the default channel without changing their idempotency keys. Downgrading refuses to discard the schedules, including cancelled ones, and runs of named channels; let their outcomes deliver and remove their rows before rolling back.
 
 Construct each channel's schedule once per object instance, as with every helper. `DurabilitySchedule.migrate(this.ctx, null)` removes its schema.
+
+## Durable state machines (experimental)
+
+`DurabilityMachine` is exported from `durability/experimental/xstate` and may change in a minor release; pin an exact version when depending on it. It runs on [XState](https://stately.ai/docs/xstate) 6, which is in beta: `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that exact version because its API still moves between betas. Install it only when you use this entry point. The entry point also exports the `Machine*Error` classes named below.
+
+It runs an XState machine durably in a Durable Object, and does three things for it. It stores the machine's snapshot and applies each event in one synchronous commit. It keeps the machine's timers (`after`, `timeout`, delayed events) durable. And it runs the live work the machine's states invoke, in memory, for as long as their state is active. Nothing else of the machine is durable: a call that must happen at least once is a message the machine stages in an [outbox](#outbox-experimental), as shown [below](#composing-the-machine-and-the-outbox).
+
+```ts
+import { DurableObject } from 'cloudflare:workers';
+import { DurabilityOutbox } from 'durability/experimental';
+import { DurabilityMachine } from 'durability/experimental/xstate';
+import { createAsyncLogic, setup, types } from 'xstate';
+
+const orderMachine = setup({
+  schemas: {
+    context: types<{ orderId: string; receipt?: string }>(),
+    input: types<{ orderId: string }>(),
+    events: {
+      PAY: types<{}>(),
+      CANCEL: types<{}>(),
+      // The replies to the charge the machine asked for.
+      CHARGED: types<{ receipt: string }>(),
+      CHARGE_FAILED: types<{}>(),
+    },
+  },
+  // The Durable Object, which has the bindings, replaces both.
+  actions: { charge: (_orderId: string): void => undefined },
+  actors: {
+    trackShipment: createAsyncLogic<
+      'delivered' | 'returned',
+      { orderId: string }
+    >({
+      run: () => Promise.reject(new Error('trackShipment is not provided')),
+    }),
+  },
+}).createMachine({
+  id: 'order',
+  version: '1',
+  initial: 'awaitingPayment',
+  context: ({ input }) => ({ orderId: input.orderId }),
+  states: {
+    awaitingPayment: {
+      // A deadline of the state: a durable timer, deleted when the state is left.
+      timeout: 30 * 60_000,
+      onTimeout: { target: 'cancelled' },
+      on: { PAY: { target: 'charging' }, CANCEL: { target: 'cancelled' } },
+    },
+    charging: {
+      // A message: the action stages it in the commit that enters the state.
+      entry: ({ context, actions }, enq) => {
+        enq(actions.charge, context.orderId);
+      },
+      on: {
+        CHARGED: ({ event }) => ({
+          target: 'shipping',
+          context: { receipt: event.receipt },
+        }),
+        CHARGE_FAILED: { target: 'awaitingPayment' },
+      },
+    },
+    shipping: {
+      // Live work: runs in memory while the order is in this state.
+      invoke: {
+        src: 'trackShipment',
+        input: ({ context }) => ({ orderId: context.orderId }),
+        onDone: ({ event }) => ({
+          target: event.output === 'returned' ? 'cancelled' : 'delivered',
+        }),
+        onError: { target: 'shipping', reenter: true },
+      },
+    },
+    delivered: { type: 'final' },
+    cancelled: { type: 'final' },
+  },
+});
+
+export class Order extends DurableObject<Env> {
+  // Durable messages: delivered in order, at least once, each answered
+  // inside the commit that settles it.
+  private readonly payments = new DurabilityOutbox<
+    { orderId: string },
+    { id: string }
+  >({
+    context: this.ctx,
+    mode: 'queue',
+    deliver: ({ key, value, signal }) =>
+      this.env.PAYMENTS.charge(value.orderId, { idempotencyKey: key, signal }),
+    onDelivered: (_entry, receipt) => {
+      this.order.send({ type: 'CHARGED', receipt: receipt.id });
+    },
+    onDeadLettered: () => {
+      this.order.send({ type: 'CHARGE_FAILED' });
+    },
+  });
+
+  private readonly order = new DurabilityMachine({
+    context: this.ctx,
+    machine: orderMachine.provide({
+      actions: {
+        charge: (orderId) => {
+          this.payments.stageSync(this.order.idempotencyKey(), { orderId });
+        },
+      },
+      actors: {
+        trackShipment: createAsyncLogic<
+          'delivered' | 'returned',
+          { orderId: string }
+        >({
+          run: ({ input, signal }) =>
+            this.env.CARRIER.waitForOutcome(input.orderId, { signal }),
+        }),
+      },
+    }),
+    destroyOnDone: 'afterDeliveries',
+  });
+
+  place(orderId: string) {
+    return this.order.start({ orderId }).value;
+  }
+
+  pay() {
+    // false: "not allowed in this state".
+    return this.order.send({ type: 'PAY' }).accepted;
+  }
+
+  status() {
+    return this.order.snapshot?.value;
+  }
+
+  alarm(info?: AlarmInvocationInfo) {
+    return this.order.alarm(info);
+  }
+}
+```
+
+- **Starting.** `start(input?)` enters the machine's initial state if the instance has no stored snapshot, and returns the snapshot either way, so it can be called on every request. `snapshot` is `undefined` before that, and `send` throws `MachineNotStartedError`. Constructing the helper writes no machine state; like every helper it creates its tables the first time.
+- **One event, one commit.** `send(event)` is synchronous. XState computes the transition, and the helper writes the new snapshot, every timer change and everything the machine's actions write in one synchronous block that joins whatever the caller wrote in the same turn. An application can therefore write its own rows and send an event atomically, with or without `ctx.storage.transactionSync()`. If anything in it throws, nothing is written and the snapshot in memory is unchanged. It returns `{ accepted, snapshot }`: `accepted` is `false` when the machine has no transition for the event in its current state, which writes nothing. `snapshot` is read from memory.
+- **Actions** are the functions a transition enqueues with `enq(action, ...args)`, named or inline. They run inside the transition's commit and must be synchronous: an action may write the application's own rows or stage a message with an outbox's `stageSync`, and all of it commits or rolls back with the transition. An action that returns a promise fails the event with `MachineActionError`; make asynchronous work a message or live work. The machine's transition functions run inside the commit too. Sending an event to the helper from inside one of its own transitions throws `MachineTransitionInProgressError`: use `enq.raise`. Another helper's machine, such as one kept per item on its own channel, can be started or sent an event from an action, and its commit joins the transition's.
+- **Idempotency keys.** Inside an action, `idempotencyKey()` returns a key that no other action of the instance shares: the machine's id, the instance key if it has one, the instance's start id, and XState's id of the action's effect, `<transition index>:<effect index>`, for example `order:6f1c2a9e-4b7d-4e0a-9c3f-2d8b5e7a1c04:1:1`. An action never runs twice, because it runs in the commit that records its transition, so the key identifies what the action hands on, such as the entry it stages in an outbox. The start id is a random UUID stored with the instance when it is started, so that an instance started again under a deleted key does not repeat keys.
+- **Timers.** A delayed transition (`after`), a state's or an invocation's deadline (`timeout` with `onTimeout`) and a delayed event (`enq.raise` or `enq.sendTo` with a `delay`) are each a row, written in the commit that schedules them and deleted in the commit that cancels them, so no restart of the object can leave a timer without its state or a state without its timer. A row is keyed as XState keys the timer and holds the time it is due. When it is due the scheduler wakes the helper, which hands XState the timer's firing; XState drops one it no longer holds as pending. For a delayed `sendTo` targeting the machine itself, the timer is consumed in the same commit as the receiving transition. If that transition throws, the timer is retried after 15 seconds. Delivery to a child actor remains in memory. Timers fire from the object's alarm, which is never sooner than `alarmMinDelayMs`; a timer due sooner than that, or any timer with the scheduler's [`liveTimers`](#livetimers-scheduler), fires from memory at its time while the object is alive.
+- **Live work.** An actor a state invokes, or a transition spawns, is live work when it is made with `createAsyncLogic` or `createCallbackLogic`. It is XState's own child actor, with XState's arguments (`input`, `signal`, `self`, `system`; `sendBack` and `receive` for a callback). It is started once the commit that entered its state stands, and stopped once the commit that leaves the state does: the `signal` aborts, or the callback's cleanup runs. A result is sent to the machine as XState's `xstate.done.actor` event, a rejection as `xstate.error.actor`, and what a callback passes to `sendBack` as an ordinary event, each in one commit. It is not retried and nothing of it is stored but that the state calls for it, with its input.
+  - _Result after its state was left, or re-entered:_ dropped by XState. Re-entering (`reenter: true`) stops the running actor and starts another.
+  - _Eviction:_ the actor is gone. On the next wake of the object, a request or the alarm, the helper starts it again from the beginning with the same input, so it must be safe to run again. This is the one thing the helper adds to what XState means by an invocation. Before it starts the actor, the helper sends the machine `{ type: 'durability.interrupted', actorId }`. A machine that has a transition for it can leave the state, and the actor is then not started; one that has none keeps its state. If the interruption transition throws, the actor stays stopped and the helper retries the transition after 15 seconds. Another eviction resets that wait. Declare the event in the machine's `schemas.events` to handle it; `send` refuses it, like every event type that starts with `durability.` or `xstate.`.
+  - _A timer due on the same wake:_ fired first. An actor whose state it leaves is not started.
+  - _A deadline for the work:_ use the invocation's `timeout`, which is a durable timer. The `timeout` option of `createAsyncLogic` is a timer in memory, which starts again with the actor.
+- **Errors nothing handles.** XState ends a machine for good, with status `error`, when it has no transition for a child actor's error. Here an instance must not become inert because a handler is missing: the error is reported (`durability.machine.actor_error_unhandled`, and the lifecycle event `actor_error_unhandled`), the state is kept, and the actor is not started again.
+- **Rolled-back callers.** A caller's transaction that rolls back after `send` returned also undoes the commit. The helper notices before anything else runs: live work of a transition starts, and subscribers hear of it, only after the synchronous code around the commit has finished and the stored row still matches. `start`, `send` and `delete` first compare the stored revision with the one in memory, one row read, so they act on the stored instance even in the same turn as a rollback, and a later rollback of an asynchronous `ctx.storage.transaction()` is noticed at the next of them; by then the transition's live work has started and subscribers have heard of it, so prefer `transactionSync` around a `send`. The instance is then read from storage again, and its live work is stopped and started again as after an eviction. The `snapshot` getter reads memory, which follows a rollback in the next microtask.
+- **Final states.** A machine that reaches a top-level final state is done: every later event is refused. `destroyOnDone` destroys the object's storage with [`scheduler.destroy()`](#deleting-an-objects-storage) once the default instance is done. `'afterDeliveries'` waits until both outbox tables are empty. If a deployment removes a channel or changes its mode, reattach the original channel in its original mode to deliver any remaining entries. `'discardDeliveries'` deletes them with the rest. Afterwards `snapshot` still reads the final snapshot from memory, and `start` and `send` throw `DurabilityDestroyedError`.
+- **Keyed instances.** `instance(key)` is one more instance of the machine under a run-time key, with its own snapshot row, timers and live work and the same `start`, `send`, `snapshot` and `delete()`. A parent can keep one small machine per item without its own snapshot growing. `keys()` lists the stored ones, and `delete()` removes an instance's rows and stops its live work. Memory keeps only instances that have a row or a commit not yet known to stand, so reading an absent key, or deleting many instances, holds no memory. Keyed instances take the place of child machines, which the helper does not run.
+- **Snapshots and versions.** The stored snapshot is XState's own persisted snapshot, as JSON: state value, context, history, pending timers and child actors with their input. It is written whole on every transition, so keep `context` small and keep bulk data in the application's own tables; a context or an input that is not JSON fails the event. The machine's `id` and `version` are stored with it. A snapshot stored by another version is passed to the machine config's synchronous `migrate(persisted, fromVersion)` when it is restored; XState's `machineVersions()` is asynchronous, so use it to migrate ahead of time, not here. An inline migration must preserve the pending timers and active child actor IDs. To change them, first use a transition in the old version to cancel the timers or stop the actors, then schedule the new work through a transition in the new version. An incompatible migration or unreadable snapshot throws `MachineSnapshotError` on access. During actor recovery the scheduler reports `durability.machine.restore_failed` with the instance key, retries that key after 15 seconds and continues with the other instances. A restored snapshot is not entered again: no entry action runs.
+- **The alarm.** Timers arm the object's one alarm in the commit that writes them. A state with live work keeps the alarm no further than `alarmMinDelayMs` ahead, so live work started by a request is adopted by an alarm invocation, which then stays open while live work is running. If the object dies during it the platform delivers that alarm again, and the scheduler hands off before the wall-time limit as for any [long-running alarm call](#long-running-alarm-calls). While an invocation is open the platform delivers no other alarm, so a timer further away than `alarmMinDelayMs` fires when the invocation ends or hands off, unless the scheduler has `liveTimers`.
+- **Observing.** `subscribe(listener)` calls `listener({ key, snapshot, previous, event })` in memory after each committed change, for example to derive a status from the state. `onLifecycleEvent` receives best-effort events with `entityKind: 'machine'`: `started`, `transition` (with `event`, `from`, `to`), `event_refused`, `done`, `deleted`, `rolled_back`, `timer_scheduled`, `timer_cancelled`, `timer_fired`, `actor_started` (with XState's `effectId`; `restore:…` for a restart), `actor_interrupted`, `actor_stopped` and `actor_error_unhandled`. They carry state values, names and ids, never context, input or output. `inspect` receives XState's own inspection events (`@xstate.transition`, `@xstate.actor`), which do carry snapshots and events; those of a transition arrive once its commit stands.
+- **What it takes from `xstate/durable`, and what it leaves.** The helper drives XState's experimental `createDurable` execution, but only its synchronous half: XState computes each transition, names the effects and restores snapshots, and the helper carries the effects out itself, inside the commit or after it. It does not use the asynchronous `run` / `waitForEvent` / `executeEffects` loop, the checkpoint inbox or `executionId`. It does not run child machines, observables, step logic or remote children: an invoked actor of another kind fails the event with `MachineUnsupportedError`. `enq.step` inside async logic is rejected, because live work is not recorded. `enq.emit` fails with `MachineUnsupportedError`, because no actor is there to listen: use `subscribe` or stage a message.
+- **Storage.** Three tables without secondary indexes: `durability_machines` holds one row per instance, `durability_machine_timers` one per pending timer, and `durability_machine_deletions` one per channel, written only by a `delete()` of an instance that a commit of the same turn changed, so that a rollback of both is noticed. A transition writes the snapshot row plus one row per timer it schedules or cancels; a refused event writes nothing; a timer that fires on a snapshot that no longer holds it only deletes its row.
+- **Channels.** `channel` (default `default`) gives each helper its own machine, instances, timers and hooks on one scheduler. `DurabilityMachine.migrate(this.ctx, null)` removes the schema.
+
+### Composing the machine and the outbox
+
+The example above is the pattern. The machine decides and the outbox delivers:
+
+1. An action stages a message with `stageSync`, inside the transition's commit, so the message exists exactly when the transition does. The action's `idempotencyKey()` is the entry's key.
+2. An outbox in [queue mode](#queue-mode) delivers the channel's entries one at a time, in the order their transitions committed, and retries each with its own policy.
+3. `onDelivered` and `onDeadLettered` run inside the commit that deletes the entry. The event the application sends the machine there is written with the settlement, or not at all.
+
+- **The machine never waits for a delivery.** Staging is a row write. Retries, backoff and the dead letter belong to the outbox, and an outage of the payments service holds up neither the machine nor its live work.
+- **The receiver may see a message twice; the machine sees its reply once.** Delivery is at least once: if the object stops between the delivery and the commit that settles it, the entry is delivered again, with the same key, and the receiver must deduplicate on it. The reply is not repeated, because the commit that deletes the entry is the one that sends the event. What can happen is that the machine has moved on meanwhile, for example because the order was cancelled: the reply then finds no transition and is refused, which leaves the settlement as the commit's only write. Make the reply an event that only the waiting state has a transition for.
+- **Order.** A channel's entries are delivered in the order their transitions committed, across every instance of the machine that stages into it. Use one channel per receiver whose messages must stay in order.
+- **Ending.** With `destroyOnDone: 'afterDeliveries'` a message the final transition staged is delivered before the object deletes its storage.
+
+The typechecked [document review example](../../examples/document-review) composes a machine with an outbox in queue mode: a message with a reply, live work, a deadline and final states.
 
 ## Lifecycle metrics hook
 
@@ -1304,7 +1475,7 @@ Loopback namespaces need the application DO declared in Wrangler migrations (or 
 | `stage()` returns        | the value's version                           | the entry's position in its channel                                                              |
 | Rows written by a stage  | 2                                             | 1                                                                                                |
 
-Use replace mode when consumers need the current state and not every change: an index, a cache, a read model, a status. Use queue mode when every message matters and so does their order: commands, notifications, events for another service. To deliver to several consumers, use `DurabilityFanout`.
+Use replace mode when consumers need the current state and not every change: an index, a cache, a read model, a status. Use queue mode when every message matters and so does their order: commands, notifications, events for another service, the messages of a [state machine](#composing-the-machine-and-the-outbox). To deliver to several consumers, use `DurabilityFanout`.
 
 Both modes share the rest:
 
@@ -1313,7 +1484,7 @@ Both modes share the rest:
 - **Options of one mode.** `publish`, `maxBatchSize` and `batchDelayMs` belong to replace mode; `deliver`, `onDelivered`, `onDeadLettered` and `retries.maxAttempts` belong to queue mode. An option of the other mode is a type error, and throws when the outbox is constructed.
 - **Attempts.** `attemptTimeoutMs` (default 60 seconds) bounds one `publish` or `deliver` call. `retries.delay(attempt)` sets the delay after a failed attempt (default: jittered exponential capped at 5 minutes); a policy that throws or returns no usable delay falls back to 60 seconds.
 - **Lifecycle events.** An entry emits `registered`, `attempt_started` and `attempt_settled` with `entityKind: 'outbox_entry'`, its `channel` and the channel's `mode`, the key as `id`, and the number `stage()` returned as `generation`. Only queue mode settles an attempt as `failed`, when it dead-letters the entry.
-- **Destroying the object.** `scheduler.destroy()` waits for a `publish` or `deliver` call in flight, up to its `waitMs`, and starts no other. A `deliver` call still running then has its signal aborted with `DurabilityDestroyedError`. A call that returns later writes nothing.
+- **Destroying the object.** Once `scheduler.destroy()` begins, `stage` rejects and `stageSync` throws `DurabilityDestroyedError`. The scheduler waits for a `publish` or `deliver` call in flight, up to its `waitMs`, and starts no other. A `deliver` call still running then has its signal aborted with `DurabilityDestroyedError`. A call that returns later writes nothing.
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the schema of both modes.
 
@@ -1448,7 +1619,7 @@ export class Order extends DurableObject<Env> {
 ```
 
 - **Every entry, in order.** `stage(key, value)` and `stageSync(key, value)` append an entry to the channel; entries are never merged or replaced. `deliver` is called for the oldest entry of the channel only, one at a time: the next waits until it is delivered or dead-lettered. They return the entry's position, which orders the entries the channel holds; a channel that empties starts again at 1.
-- **Keys.** The key is the entry's identity, and what the receiver deduplicates on. Staging a key again while the channel still holds its entry, queued, being delivered or waiting for a retry, writes nothing and returns the position of that entry; the value of the second call is not looked at. The channel holds a key until its entry is delivered or dead-lettered and no longer: staging it after that appends a new entry, which the receiver sees as a repeat of the key.
+- **Keys.** The key is the entry's identity, and what the receiver deduplicates on. It can be a key the application already has, such as [`idempotencyKey()`](#durable-state-machines-experimental) of the machine action that stages the entry. Staging a key again while the channel still holds its entry, queued, being delivered or waiting for a retry, writes nothing and returns the position of that entry; the value of the second call is not looked at. The channel holds a key until its entry is delivered or dead-lettered and no longer: staging it after that appends a new entry, which the receiver sees as a repeat of the key.
 - **At least once.** The receiver can get an entry more than once, always under the same `entry.key`. `entry.attempt` is the failed attempts recorded so far plus one; starting an attempt writes nothing, so an attempt cut short by an eviction repeats its number. `entry.signal` is aborted when the attempt exceeds `attemptTimeoutMs`.
 - **Retries and dead letters.** `retries` takes the library's retry options (default 5 attempts). A `NonRetryableError` fails the entry at once, and a `RetryAfterError` sets a floor on the next delay. An entry that fails for good is deleted and handed to `onDeadLettered`, or reported as `durability.outbox.dead_lettered` without one, and the entries behind it move on.
 - **Replies.** `onDelivered(entry, reply)` and `onDeadLettered(entry, error)` run synchronously inside the commit that deletes the entry, so whatever they write, the application's own rows or another helper's synchronous `send`, commits with the settlement or not at all. They must not return a promise. A throw rolls the settlement back and is reported as `durability.outbox.settle_failed`, and the entry is delivered again after 15 seconds. The receiver can therefore get an entry twice while its reply is applied once: if the object stops between the delivery and that commit, nothing of the reply was written, and the entry is delivered again.
@@ -1456,7 +1627,7 @@ export class Order extends DurableObject<Env> {
 
 ### Staging synchronously
 
-`stageSync(key, value)` stages in a synchronous commit that joins the caller's: inside `ctx.storage.transactionSync()`, as `ship` does above, or inside another helper's synchronous commit. The entry and its alarm commit with the caller's writes, and delivery starts from memory without waiting for the alarm. If the caller's transaction throws, nothing is left: no row, the alarm as it was, and no `registered` lifecycle event, which is emitted only once the entry is known to be stored. Inside `ctx.storage.transaction()`, use `stage()`.
+`stageSync(key, value)` stages in a synchronous commit that joins the caller's: inside `ctx.storage.transactionSync()`, as `ship` does above, or inside another helper's synchronous commit, such as a `DurabilityMachine` action. The entry and its alarm commit with the caller's writes, and delivery starts from memory without waiting for the alarm. If the caller's transaction throws, nothing is left: no row, the alarm as it was, and no `registered` lifecycle event, which is emitted only once the entry is known to be stored. Inside `ctx.storage.transaction()`, use `stage()`.
 
 ## Shard topology (experimental)
 

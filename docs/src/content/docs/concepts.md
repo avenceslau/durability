@@ -72,7 +72,7 @@ The scheduler's default concurrency budget is 10 handlers, shared across eager o
 
 ## Channels keep instances apart
 
-`Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityLog`, `DurabilitySocket`, and the experimental `DurabilityOutbox`, `DurabilitySchedule`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, and `DurabilityTopology` accept a `channel`, which defaults to `default`. Each channel of a helper kind holds one instance; attaching a second instance to a channel already in use throws.
+`Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityLog`, `DurabilitySocket`, and the experimental `DurabilityOutbox`, `DurabilitySchedule`, `DurabilityMachine`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, and `DurabilityTopology` accept a `channel`, which defaults to `default`. Each channel of a helper kind holds one instance; attaching a second instance to a channel already in use throws.
 
 Instances on different channels share the object's scheduler but not their records. IDs and names are unique within a channel, and each instance runs, lists, and purges only its own channel's work. A library that uses Durability inside your object should use a channel of its own:
 
@@ -110,4 +110,4 @@ Memoization is a retry optimization, not permanent storage or an exactly-once bo
 
 ## Stable and experimental surfaces
 
-Stable capabilities have dedicated root or subpath exports. APIs under `durability/experimental` and `durability/experimental/semaphore` may change in a minor release; pin an exact package version when using them. Some scheduler options and alarm cancellation are also explicitly marked experimental in the reference.
+Stable capabilities have dedicated root or subpath exports. APIs under `durability/experimental` and its subpaths (`durability/experimental/semaphore` and `durability/experimental/xstate`) may change in a minor release; pin an exact package version when using them. Some scheduler options and alarm cancellation are also explicitly marked experimental in the reference.
