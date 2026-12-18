@@ -1,6 +1,6 @@
 ---
 title: DurabilityOutbox internals
-description: How DurabilityOutbox stages latest-value versions in SQLite, reconciles the physical alarm, and retries publication.
+description: How DurabilityOutbox stores the entries of its two modes in SQLite, reconciles the physical alarm, and retries delivery.
 ---
 
 Looking for when to use `DurabilityOutbox`, examples, and public API details? Read the [DurabilityOutbox guide](/primitives/outbox/).
@@ -9,10 +9,12 @@ Looking for when to use `DurabilityOutbox`, examples, and public API details? Re
 
 `DurabilityOutbox` adds no storage or infrastructure of its own. It uses the Durable Object it is constructed in:
 
-- **`ctx.storage.sql`** holds `durability_outbox` and `durability_outbox_seq` next to your own tables, so `stage()` inside `ctx.storage.transaction()` commits or rolls back with the state it describes.
+- **`ctx.storage.sql`** holds `durability_outbox` and `durability_outbox_seq` for replace mode and `durability_outbox_queue` for queue mode, next to your own tables, so `stage()` inside `ctx.storage.transaction()` commits or rolls back with the state it describes.
 - **The object's one alarm** is owned by the object's one [scheduler](/internals/scheduler/), which the outbox joins along with every other helper on the object. Every stage, claim, and retry reconciles it in the same storage transaction. The target is the earliest pending time, but no sooner than `alarmMinDelayMs` from now; an existing alarm between the earliest pending time and the target is kept, otherwise the alarm is set to the target, and it is deleted when nothing is pending. Your class's `alarm()` must delegate to `scheduler.alarm()`.
-- **The live instance** holds the channel's running batch, the `retry()` marks and timeout of a `publish` in flight, and the scheduler's permits and timer. Eviction loses them; the claimed row becomes due again at its publish deadline.
-- **The sink** is outside the object. It can receive a version again after an eviction, or an old timed-out write after a newer one, so it must keep the highest version per key.
+- **The live instance** holds the channel's running batch or delivery, the `retry()` marks and the timeout of a call in flight, and the scheduler's permits and timer. Eviction loses them: a claimed row in replace mode becomes due again at its publish deadline, and the oldest entry in queue mode is delivered again on the next wake.
+- **The sink** is outside the object. In replace mode it can receive a version again after an eviction, or an old timed-out write after a newer one, so it must keep the highest version per key. In queue mode it can receive an entry again, so it must deduplicate on the entry's key.
+
+The walkthrough below follows a channel in replace mode.
 
 <ArchitectureWalkthrough example="outbox">
 
@@ -22,12 +24,14 @@ Looking for when to use `DurabilityOutbox`, examples, and public API details? Re
 
 ## Behind the scenes
 
-**Durable state:** `durability_outbox` holds the newest value per channel/key, with version, generation, attempt, and retry time. It is a `WITHOUT ROWID` table keyed by channel and key, with no secondary index: each index entry would be one more row written by every stage, claim, retry and acknowledgement, while the table holds only unacknowledged keys, so a channel's due rows and the earliest pending time are cheap to scan. `durability_outbox_seq` allocates object-wide monotonically increasing versions, even after acknowledged entries are deleted.
+**Durable state:** `durability_outbox` holds the newest value per channel/key, with version, generation, attempt, and retry time. It is a `WITHOUT ROWID` table keyed by channel and key, with no secondary index: each index entry would be one more row written by every stage, claim, retry and acknowledgement, while the table holds only unacknowledged keys, so a channel's due rows and the earliest pending time are cheap to scan. `durability_outbox_seq` allocates object-wide monotonically increasing versions, even after acknowledged entries are deleted. `durability_outbox_queue` holds one row per entry in queue mode, keyed by channel and position, with its key, payload, generation, recorded failures, next attempt time and last error. The modes have a table each because they are read differently: a replaceable value by its key, a queued entry as the oldest of its channel.
 
-`stage()` replaces the key's pending row. Inside an application storage transaction it commits atomically with the state being described. A new generation fences settlement from an older in-flight publication. The scheduler claims due batches, then calls `publish` outside the transaction. `stageSync()` writes the same row in a synchronous commit that joins the caller's transaction, setting the alarm from the time the scheduler last read or wrote instead of reading it first, and emits `registered` only after a later read finds the row committed.
+**Replace mode:** `stage()` replaces the key's pending row. Inside an application storage transaction it commits atomically with the state being described. A new generation fences settlement from an older in-flight publication. The scheduler claims due batches, then calls `publish` outside the transaction. `stageSync()` writes the same row in a synchronous commit that joins the caller's transaction, setting the alarm from the time the scheduler last read or wrote instead of reading it first, and emits `registered` only after a later read finds the row committed.
 
-**Recovery:** returning acknowledges entries not marked `retry()`. Throw/timeout retries the whole batch without an attempt limit. A crash can repeat an already-successful external write, and a slow old write can arrive after a new one. Sinks must deduplicate `(key, version)` and reject version regressions; a plain unconditional KV write does not provide that guarantee.
+Returning acknowledges entries not marked `retry()`. Throw/timeout retries the whole batch without an attempt limit. A crash can repeat an already-successful external write, and a slow old write can arrive after a new one. Sinks must deduplicate `(key, version)` and reject version regressions; a plain unconditional KV write does not provide that guarantee.
 
-**Lifetime:** superseded pending versions may never publish. Acknowledged rows disappear; detached channels retain/postpone their work. Use [fanout](/primitives/fanout/) when every message matters. Both [topology](/internals/topology/) and the [semaphore queue](/internals/semaphore-queue/) compose internal outbox channels on the same table (`durability.topology…` and `durability.semaphore-queue` or JSON arrays starting with those names).
+**Queue mode:** `stage()` appends a row at the channel's next position, unless the channel still holds an entry under the key. One run per channel reads the oldest row and calls `deliver` outside any transaction; starting an attempt writes nothing. Then one synchronous commit either deletes the row and calls `onDelivered` or `onDeadLettered` inside it, or records the failed attempt and the time of the next. An eviction during a delivery leaves the row as it was, and the next wake delivers it again under the same key.
 
-Implementation: [`outbox/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/outbox/index.ts) (staging, batch claims, and publication).
+**Lifetime:** in replace mode superseded pending versions may never publish, and acknowledged rows disappear. In queue mode a row lives until its entry is delivered or dead-lettered. Detached channels retain their work. Use [fanout](/primitives/fanout/) to deliver every message to several consumers. Both [topology](/internals/topology/) and the [semaphore queue](/internals/semaphore-queue/) compose internal outbox channels on the same table (`durability.topology…` and `durability.semaphore-queue` or JSON arrays starting with those names).
+
+Implementation: [`outbox/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/outbox/index.ts) (the class and staging), [`outbox/config.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/outbox/config.ts) (the options of each mode), [`outbox/replace.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/outbox/replace.ts) (batch claims and publication) and [`outbox/queue.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/outbox/queue.ts) (delivery in staging order, retries and replies).

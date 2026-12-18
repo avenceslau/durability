@@ -22,5 +22,8 @@ export const isObject = (value: unknown): value is object =>
 export const isObjectOrFunction = (value: unknown): value is object =>
   isObject(value) || isFunction(value);
 
+export const isThenable = (value: unknown): value is PromiseLike<unknown> =>
+  isObjectOrFunction(value) && 'then' in value && isFunction(value.then);
+
 export const isJsonObject = (value: Json | undefined): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

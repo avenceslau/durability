@@ -141,9 +141,11 @@ export type Participant = {
   holding?(): boolean;
   /**
    * Stops the participant from starting work and resolves once the work it
-   * has in flight has settled, for {@link Engine.destroy}.
+   * has in flight has settled, for {@link Engine.destroy}. `abandoned` is
+   * aborted with a {@link DurabilityDestroyedError} when destroy stops
+   * waiting, as the running attempts are.
    */
-  stop?(): Promise<void>;
+  stop?(abandoned: AbortSignal): Promise<void>;
 };
 
 /** The channel every helper uses when it is not given one. */
@@ -477,9 +479,9 @@ export class Engine {
             [...created.values()].map((attached) => attached.runDue(now, info))
           );
         },
-        stop: async () => {
+        stop: async (abandoned) => {
           await Promise.all(
-            [...created.values()].map((attached) => attached.stop?.())
+            [...created.values()].map((attached) => attached.stop?.(abandoned))
           );
         },
       });
@@ -695,9 +697,12 @@ export class Engine {
 
   private async deleteEverything(waitMs: number): Promise<void> {
     this.scheduleEarlyAlarm(undefined);
+    const abandoned = new AbortController();
 
     const settled = Promise.allSettled([
-      ...this.participants.map((participant) => participant.stop?.()),
+      ...this.participants.map((participant) =>
+        participant.stop?.(abandoned.signal)
+      ),
       ...[...this.executions].map((execution) => execution.settled),
       this.alarmRefresh,
     ]);
@@ -707,6 +712,8 @@ export class Engine {
       .catch((error: unknown) => error);
 
     if (isErrorInstance(waited, DurabilityDestroyedError)) {
+      abandoned.abort(waited);
+
       for (const execution of this.executions) {
         execution.controller?.abort(waited);
       }
@@ -1805,9 +1812,10 @@ export class DurabilityScheduler {
    * throws {@link DurabilityDestroyedError}; the next instance of the object
    * starts empty.
    *
-   * An outbox publication in flight is waited for the same way, and the
-   * outbox starts no other. Work in flight in other helpers, such as a fanout
-   * delivery, is not waited for: let it drain first.
+   * Outbox publications and deliveries in flight are waited for the same way,
+   * and a queue-mode delivery still running is aborted; no outbox starts
+   * another. Work in flight in other helpers, such as a fanout delivery, is
+   * not waited for: let it drain first.
    */
   destroy(options: { waitMs?: number } = {}): Promise<void> {
     return engineFor({ scheduler: this }).destroy(options.waitMs);

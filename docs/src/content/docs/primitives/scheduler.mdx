@@ -97,7 +97,7 @@ The scheduler is looked up by the object's `ctx.storage`. The first `DurabilityS
 
 Every helper that attaches to the scheduler takes a `channel` option (`default` unless specified) so several instances of one helper kind — such as an application's and a library's — can share the scheduler without colliding. Each channel of a helper kind holds one instance.
 
-For operations, named alarms, fanout deliveries, and outbox entries, reconciliation considers all channels, including unattached ones (for example a channel a deploy removed): due rows of an unattached channel are kept, postponed one minute at a time, and reported as `durability.channel_missing`, running again once an instance attaches that channel. `DurabilitySchedule`, `DurabilitySemaphore`, and `DurabilitySemaphoreQueue` keep an unattached channel's records unchanged without arming the alarm, report it once, and restore its alarm when the channel attaches again.
+For operations, named alarms, fanout deliveries, and outbox entries in replace mode, reconciliation considers all channels, including unattached ones (for example a channel a deploy removed): due rows of an unattached channel are kept, postponed one minute at a time, and reported as `durability.channel_missing`, running again once an instance attaches that channel. `DurabilitySchedule`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, and outbox channels in queue mode keep an unattached channel's records unchanged without arming the alarm, report it once, and restore its alarm when the channel attaches again.
 
 ## Delivery semantics and concurrency
 
@@ -116,7 +116,7 @@ async close() {
 ```
 
 - **No new work.** From the call on, no operation or named alarm attempt starts and `alarm()` returns without running anything.
-- **Work in flight.** It waits up to `waitMs` (default 30 seconds, `destroy({ waitMs })`) for running attempts to settle. Attempts still running then have their `signal` aborted with `DurabilityDestroyedError` and are not waited for further. A `DurabilityOutbox` publication in flight is waited for the same way, and the outbox starts no other; a publication that finishes after the wait writes nothing. Deliveries and scheduled runs in flight in `DurabilityFanout` and `DurabilitySchedule` are not waited for; let them drain before calling it.
+- **Work in flight.** It waits up to `waitMs` (default 30 seconds, `destroy({ waitMs })`) for running attempts to settle. Attempts still running then have their `signal` aborted with `DurabilityDestroyedError` and are not waited for further. - **`DurabilityOutbox`** _(experimental, `durability/experimental`)_ — durable delivery of what is staged with the state it describes, per channel in one of two modes: the newest value of each key, republished until acknowledged, or every entry in the order staged, with its reply handed back in the commit that settles it. Deliveries and scheduled runs in flight in `DurabilityFanout` and `DurabilitySchedule` are not waited for; let them drain before calling it.
 - **Deletion.** The storage and the alarm are deleted in one turn, so they commit together.
 - **Afterwards.** Every write through a helper on this scheduler throws `DurabilityDestroyedError`, so a handler that settles late cannot write anything back. Reads, and a `DurabilitySocket` publish, find the tables gone and fail. The next instance of the object starts with empty storage and creates its tables again when its helpers are constructed.
 

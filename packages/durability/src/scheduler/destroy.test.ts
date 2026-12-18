@@ -305,27 +305,32 @@ describe('DurabilityScheduler.destroy', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
-  it('skips publication when the attempt hook destroys the scheduler', async () => {
-    const { scheduler } = setup(async () => undefined);
-    const publish = vi.fn(async () => undefined);
-    let destroying: Promise<void> | undefined;
+  it.each(['replace', 'queue'] as const)(
+    'skips %s delivery when the attempt hook destroys the scheduler',
+    async (mode) => {
+      const { scheduler } = setup(async () => undefined);
+      const send = vi.fn(async () => undefined);
+      let destroying: Promise<void> | undefined;
 
-    const outbox = new DurabilityOutbox<string>({
-      scheduler,
-      publish,
-      onLifecycleEvent(event) {
-        if (event.type === 'attempt_started') {
-          destroying = scheduler.destroy();
-        }
-      },
-    });
+      const outbox = new DurabilityOutbox<string>({
+        scheduler,
+        ...(mode === 'queue'
+          ? { mode, deliver: send }
+          : { mode, publish: send }),
+        onLifecycleEvent(event) {
+          if (event.type === 'attempt_started') {
+            destroying = scheduler.destroy();
+          }
+        },
+      });
 
-    await outbox.stage('invoice', 'sent');
-    await vi.advanceTimersByTimeAsync(0);
-    expect(destroying).toBeDefined();
-    await destroying;
-    expect(publish).not.toHaveBeenCalled();
-  });
+      await outbox.stage('invoice', 'sent');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(destroying).toBeDefined();
+      await destroying;
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
 
   it('returns the same promise when called again', async () => {
     const { scheduler } = setup(async () => undefined);
@@ -337,14 +342,17 @@ describe('DurabilityScheduler.destroy', () => {
   });
 });
 
-describe('DurabilityScheduler.destroy with an outbox', () => {
-  it('waits for a publication in flight and writes nothing after it', async () => {
+describe('DurabilityScheduler.destroy with outboxes', () => {
+  const consoleErrors = () =>
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  const reported = (errors: ReturnType<typeof consoleErrors>): unknown[] =>
+    errors.mock.calls.map(([report]) => report?.event);
+
+  it('waits for an outbox publication in flight and writes nothing after it', async () => {
     const storage = new FakeStorage();
     const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
-
-    const errors = vi
-      .spyOn(console, 'error')
-      .mockImplementation(() => undefined);
+    const errors = consoleErrors();
 
     const work = pendingWork();
     const published: string[][] = [];
@@ -371,6 +379,94 @@ describe('DurabilityScheduler.destroy with an outbox', () => {
 
     expect(published).toEqual([['invoice-1']]);
     expect(tables(storage)).toEqual([]);
-    expect(errors).not.toHaveBeenCalled();
+    expect(reported(errors)).toEqual([]);
+  });
+
+  it('abandons an outbox publication still running after the wait and publishes or writes nothing after it', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const errors = consoleErrors();
+
+    let finish: (() => void) | undefined;
+    const published: string[][] = [];
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      publish: (entries) => {
+        published.push(entries.map((entry) => entry.key));
+
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+
+    await outbox.stage('invoice-1', 'sent');
+    await vi.advanceTimersByTimeAsync(0);
+    await outbox.stage('invoice-2', 'sent');
+    expect(published).toEqual([['invoice-1']]);
+
+    const destroying = scheduler.destroy({ waitMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await destroying;
+    expect(tables(storage)).toEqual([]);
+
+    finish?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(published).toEqual([['invoice-1']]);
+    expect(tables(storage)).toEqual([]);
+    expect(reported(errors)).toEqual(['durability.destroy.work_abandoned']);
+  });
+
+  it('aborts a queue-mode delivery still running after the wait and starts no other', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const errors = consoleErrors();
+
+    const delivered: string[] = [];
+    let reason: unknown;
+    let finish: (() => void) | undefined;
+
+    const shipments = new DurabilityOutbox<string>({
+      scheduler,
+      mode: 'queue',
+      onDelivered: () => {
+        throw new Error('a delivery settled after destroy');
+      },
+      deliver: ({ value, signal }) => {
+        delivered.push(value);
+        signal.addEventListener('abort', () => {
+          reason = signal.reason;
+        });
+
+        return new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+
+    await shipments.stage('shipment-1', 'first');
+    await shipments.stage('shipment-2', 'second');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered).toEqual(['first']);
+
+    const destroying = scheduler.destroy({ waitMs: 5_000 });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(reason).toBeUndefined();
+    expect(tables(storage)).toContain('durability_outbox_queue');
+
+    await vi.advanceTimersByTimeAsync(1);
+    await destroying;
+
+    expect(reason).toBeInstanceOf(DurabilityDestroyedError);
+    expect(tables(storage)).toEqual([]);
+
+    finish?.();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(delivered).toEqual(['first']);
+    expect(tables(storage)).toEqual([]);
+    expect(reported(errors)).toEqual(['durability.destroy.work_abandoned']);
   });
 });

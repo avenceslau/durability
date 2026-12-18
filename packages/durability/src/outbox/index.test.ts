@@ -129,6 +129,32 @@ describe('outbox', () => {
     expect(second).toBeGreaterThan(first);
   });
 
+  it('versions increase across channels after acknowledged rows are deleted', async () => {
+    const { storage, scheduler } = fixture();
+
+    const left = new DurabilityOutbox<string>({
+      scheduler,
+      channel: 'left',
+      publish: () => undefined,
+    });
+
+    const right = new DurabilityOutbox<string>({
+      scheduler,
+      channel: 'right',
+      publish: () => undefined,
+    });
+
+    const first = await left.stage('a', 'one');
+    await scheduler.alarm();
+    expect(
+      storage.sql.exec('SELECT id FROM durability_outbox').toArray()
+    ).toEqual([]);
+
+    const second = await right.stage('a', 'two');
+
+    expect(second).toBeGreaterThan(first);
+  });
+
   it('does not let an in-flight acknowledgement discard a newer stage', async () => {
     const { scheduler } = fixture();
     let release!: () => void;
@@ -354,6 +380,50 @@ describe('outbox', () => {
     expect(published(publish.mock.calls[0]![0])).toEqual([
       expect.objectContaining({ key: 'b' }),
     ]);
+  });
+
+  it('discard during publication makes its acknowledgement and retry no-ops', async () => {
+    const { storage, scheduler } = fixture();
+    const events: DurabilityLifecycleEvent[] = [];
+    const calls: string[][] = [];
+    let release!: () => void;
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      onLifecycleEvent: (event) => {
+        events.push(event);
+      },
+      publish: async (entries) => {
+        calls.push(entries.map((entry) => entry.key));
+
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+
+        entries.find((entry) => entry.key === 'retried')?.retry(0);
+      },
+    });
+
+    await outbox.stage('acknowledged', 'one');
+    await outbox.stage('retried', 'two');
+    const running = outbox.alarm();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    storage.transactionSync(() => {
+      discardWithin(outbox, storage.sql, 'acknowledged');
+      discardWithin(outbox, storage.sql, 'retried');
+    });
+    release();
+    await running;
+    await outbox.alarm();
+
+    expect(calls).toEqual([['acknowledged', 'retried']]);
+    expect(
+      storage.sql.exec('SELECT id FROM durability_outbox').toArray()
+    ).toEqual([]);
+    expect(events.filter((event) => event.type === 'attempt_settled')).toEqual(
+      []
+    );
   });
 
   it('publishes one key now without a permit and reports what is left pending', async () => {

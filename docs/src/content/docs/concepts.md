@@ -89,7 +89,7 @@ const jobs = new Durability({ context: this.ctx, handlers: { charge } });
 // Both can register { id: 'invoice-1' }; they are different calls.
 ```
 
-Records of a channel that no instance attached, such as one a deploy removed, are kept. Its due operations, alarms, fanout deliveries, and outbox entries are postponed by a minute, and a `durability.channel_missing` error is logged. Schedule and semaphore state stays unchanged until its instance attaches again, and log and socket history stays stored.
+Records of a channel that no instance attached, such as one a deploy removed, are kept. Its due operations, alarms, fanout deliveries, and outbox entries in replace mode are postponed by a minute, and a `durability.channel_missing` error is logged. Schedule and semaphore state and outbox entries in queue mode stay unchanged until its instance attaches again, and log and socket history stays stored.
 
 The channel is part of every persisted key. Records written before channels existed belong to `default` and keep their IDs and names. A schema downgrade refuses to discard records on other channels; remove that state deliberately before rolling back.
 
