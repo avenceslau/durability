@@ -61,9 +61,14 @@ describe('migrations', () => {
         'durability_0003_create_alarms',
         'durability_0004_alarms_generation_and_created_at',
         'durability_0016_alarms_channel',
+        'durability_0028_alarms_drop_channel_pending_index',
       ],
       rolledBack: [],
     });
+    expect(indexNames(storage, 'durability_alarms')).toEqual([
+      'durability_alarms_created_idx',
+      'durability_alarms_pending_idx',
+    ]);
     expect(Durability.migrate(context, 'durability_0001_create_calls')).toEqual(
       {
         applied: [],
@@ -87,6 +92,7 @@ describe('migrations', () => {
     expect(DurabilityAlarms.migrate(context, null)).toEqual({
       applied: [],
       rolledBack: [
+        'durability_0028_alarms_drop_channel_pending_index',
         'durability_0016_alarms_channel',
         'durability_0004_alarms_generation_and_created_at',
         'durability_0003_create_alarms',
@@ -216,6 +222,41 @@ describe('migrations', () => {
     expect(callIndexes()).toContain('durability_calls_channel_pending_idx');
   });
 
+  it('finds due alarms of a channel through the pending index alone', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const alarmIndexes = () => indexNames(storage, 'durability_alarms');
+
+    DurabilityAlarms.migrate(context, 'durability_0016_alarms_channel');
+    expect(alarmIndexes()).toContain('durability_alarms_channel_pending_idx');
+
+    DurabilityAlarms.migrate(context);
+    expect(alarmIndexes()).toEqual([
+      'durability_alarms_created_idx',
+      'durability_alarms_pending_idx',
+    ]);
+    expect(
+      storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT * FROM durability_alarms
+           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
+           ORDER BY next_attempt_at ASC
+           LIMIT 100`,
+          'default',
+          0
+        )
+        .toArray()
+        .map(({ detail }) => detail)
+    ).toEqual([
+      'SEARCH durability_alarms USING INDEX durability_alarms_pending_idx (status=? AND next_attempt_at<?)',
+    ]);
+
+    DurabilityAlarms.migrate(context, 'durability_0016_alarms_channel');
+    expect(alarmIndexes()).toContain('durability_alarms_channel_pending_idx');
+  });
+
   it('stamps legacy rows during migration and removes v4 columns on rollback', () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
@@ -267,7 +308,9 @@ describe('migrations', () => {
           name !== 'durability_0027_calls_drop_channel_pending_index'
       ),
       ...durabilityNamedAlarmMigrations.filter(
-        ({ name }) => name !== 'durability_0016_alarms_channel'
+        ({ name }) =>
+          name !== 'durability_0016_alarms_channel' &&
+          name !== 'durability_0028_alarms_drop_channel_pending_index'
       ),
     ]) {
       storage.sql.exec(migration.up);
@@ -337,6 +380,10 @@ describe('migrations', () => {
       },
       { name: 'durability_0012_create_memos', capability: 'memos' },
       { name: 'durability_0016_alarms_channel', capability: 'namedAlarms' },
+      {
+        name: 'durability_0028_alarms_drop_channel_pending_index',
+        capability: 'namedAlarms',
+      },
     ]);
     expect(Durability.migrate(context)).toEqual({
       applied: [],
@@ -389,6 +436,7 @@ describe('migrations', () => {
       'durability_0015_calls_channel',
       'durability_0016_alarms_channel',
       'durability_0027_calls_drop_channel_pending_index',
+      'durability_0028_alarms_drop_channel_pending_index',
     ]);
   });
 
