@@ -125,6 +125,8 @@ declare const WebSocketRequestResponsePair: {
 
 const reservedOutboundNames = new Set(['status', 'resync']);
 
+const publishesPerTrim = 100;
+
 const sendFrame = (ws: WebSocket, frame: SocketServerFrame): void => {
   trace('socket.send', { frame });
   let text = JSON.stringify(frame);
@@ -476,8 +478,8 @@ class DurabilitySocketCore<
 
   /**
    * Replays retained events after `since` and reports whether the client is
-   * now caught up. A client ahead of the log or behind its oldest row must
-   * rebuild its state from a fresh snapshot instead.
+   * now caught up. A client ahead of the log or behind the newest `retention`
+   * events must rebuild its state from a fresh snapshot instead.
    */
   #replay(
     ws: WebSocket,
@@ -493,12 +495,14 @@ class DurabilitySocketCore<
       return true;
     }
 
-    const oldest = this.#storage.sql
+    const oldestStored = this.#storage.sql
       .exec<{ seq: number }>(
         'SELECT MIN(seq) AS seq FROM durability_socket_events WHERE channel = ?',
         this.#channel
       )
       .one().seq;
+
+    const oldest = Math.max(oldestStored, head - this.#retention + 1);
 
     if (since + 1 < oldest) {
       return false;
@@ -561,11 +565,16 @@ class DurabilitySocketCore<
       )
       .one();
 
-    sql.exec(
-      'DELETE FROM durability_socket_events WHERE channel = ? AND seq <= ?',
-      this.#channel,
-      seq - this.#retention
-    );
+    // Deleting the oldest event on every publish rewrites the oldest pages
+    // each time; deleting a batch at once frees whole pages. Replay reads only
+    // the newest `retention` events, so the rows kept meanwhile are unreachable.
+    if (seq % Math.min(this.#retention, publishesPerTrim) === 0) {
+      sql.exec(
+        'DELETE FROM durability_socket_events WHERE channel = ? AND seq <= ?',
+        this.#channel,
+        seq - this.#retention
+      );
+    }
 
     const frame: SocketServerFrame = {
       v: socketProtocolVersion,

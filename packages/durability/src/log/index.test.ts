@@ -1408,6 +1408,7 @@ describe('log', () => {
     expect(
       DurabilityLog.migrate(context, 'durability_0019_log_channels').rolledBack
     ).toEqual([
+      'durability_0033_log_drop_appended_index',
       'durability_0026_create_log_pending_flushes',
       'durability_0025_log_parts',
     ]);
@@ -1942,6 +1943,48 @@ describe('log channels', () => {
     expect(await library.leases('worker')).toHaveLength(1);
   });
 
+  it('drops the unused append-time index from an existing log and restores it on downgrade', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const appendedIndex = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE name = 'durability_log_records_appended_idx'`
+        )
+        .toArray();
+
+    DurabilityLog.migrate(context, 'durability_0019_log_channels');
+    expect(appendedIndex()).toHaveLength(1);
+
+    const log = new DurabilityLog<string>({ context });
+    expect(appendedIndex()).toEqual([]);
+    expect(await append(log, [{ body: 'a' }])).toEqual([0]);
+
+    expect(
+      storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT COUNT(*) AS count FROM durability_log_records
+           WHERE channel = ?`,
+          'default'
+        )
+        .toArray()
+        .map(({ detail }) => detail)
+    ).toEqual([
+      'SEARCH durability_log_records USING COVERING INDEX sqlite_autoindex_durability_log_records_1 (channel=?)',
+    ]);
+
+    expect(
+      DurabilityLog.migrate(
+        context,
+        'durability_0026_create_log_pending_flushes'
+      ).rolledBack
+    ).toEqual(['durability_0033_log_drop_appended_index']);
+    expect(appendedIndex()).toHaveLength(1);
+  });
+
   it('downgrades default-only data to the legacy shape', async () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
@@ -1959,6 +2002,7 @@ describe('log channels', () => {
       ).rolledBack
     ).toEqual(['durability_0024_log_lease_channels']);
     expect(DurabilityLog.migrate(context, beforeChannels).rolledBack).toEqual([
+      'durability_0033_log_drop_appended_index',
       'durability_0026_create_log_pending_flushes',
       'durability_0025_log_parts',
       'durability_0019_log_channels',
