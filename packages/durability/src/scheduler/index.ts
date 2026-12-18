@@ -229,6 +229,23 @@ type PendingTimes = {
   timer?: number | undefined;
 };
 
+const earliestOf = (times: Iterable<PendingTimes>): PendingTimes => {
+  let physical: number | undefined;
+  let timer: number | undefined;
+
+  for (const next of times) {
+    if (next.physical !== undefined) {
+      physical = Math.min(physical ?? Infinity, next.physical);
+    }
+
+    if (next.timer !== undefined) {
+      timer = Math.min(timer ?? Infinity, next.timer);
+    }
+  }
+
+  return { physical, timer };
+};
+
 type RetryDecision = {
   error: unknown;
   terminal: boolean;
@@ -315,6 +332,10 @@ export class Engine {
   private alarmRefreshRequested = false;
   private activeAlarms = 0;
   private failedRuns = 0;
+  private knownAlarm: number | null | undefined;
+  private checkingAlarm = false;
+  private alarmCheckRequested = false;
+  private commitDepth = 0;
   private readonly executions = new Set<ActiveExecution>();
   private readonly openTransactions = new Set<Promise<unknown>>();
   private destroying: Promise<void> | undefined;
@@ -708,7 +729,7 @@ export class Engine {
 
     // Made in one turn, the two deletions commit together.
     const storageDeleted = this.storage.deleteAll();
-    const alarmDeleted = this.storage.deleteAlarm();
+    const alarmDeleted = this.writeAlarm('delete');
     await Promise.all([storageDeleted, alarmDeleted]);
   }
 
@@ -717,7 +738,7 @@ export class Engine {
 
     const committed = this.storage.transaction(async (transaction) => {
       const value = write(this.sql);
-      await this.reconcile(transaction);
+      await this.reconcilePhysicalAlarm(transaction);
 
       return value;
     });
@@ -728,10 +749,154 @@ export class Engine {
     return committedValue;
   }
 
+  /**
+   * Runs synchronous writes and arms the physical alarm for them in one
+   * synchronous transaction, without reading the alarm. On a SQLite-backed
+   * object the writes and the alarm change commit with everything else the
+   * object wrote in the same turn, and inside the caller's transaction they
+   * join it. A `write` that throws rolls back alone, alarm change included.
+   *
+   * The alarm is armed from the time this engine last read or wrote, so a call
+   * that leaves it where it is costs no alarm write. It is never deleted while
+   * an alarm handler runs.
+   */
+  commit<T>(write: (sql: SqlStorage) => T): T {
+    this.assertNotDestroyed();
+
+    if (this.commitDepth > 0) {
+      return this.transactionSync(write);
+    }
+
+    const alarmBefore = this.knownAlarm;
+    let timer: number | undefined;
+    let result: T;
+    this.commitDepth += 1;
+
+    try {
+      result = this.storage.transactionSync(() => {
+        const written = write(this.sql);
+        const pending = this.earliestPending();
+        timer = pending.timer;
+        this.armKnownAlarm(pending.physical);
+
+        return written;
+      });
+    } catch (error) {
+      this.knownAlarm = alarmBefore;
+      throw error;
+    } finally {
+      this.commitDepth -= 1;
+    }
+
+    this.scheduleEarlyAlarm(timer);
+    this.checkKnownAlarm();
+
+    return result;
+  }
+
+  private earliestPending(): PendingTimes {
+    return earliestOf(
+      this.participants.map((participant) => this.pendingTimes(participant))
+    );
+  }
+
+  private async writeAlarm(
+    change: number | 'delete',
+    via: PhysicalAlarm = this.storage
+  ): Promise<void> {
+    this.knownAlarm = change === 'delete' ? null : change;
+
+    try {
+      if (change === 'delete') {
+        await via.deleteAlarm();
+      } else {
+        await via.setAlarm(change);
+      }
+    } catch (error) {
+      this.knownAlarm = undefined;
+      throw error;
+    }
+  }
+
+  private armKnownAlarm(physicalNextAt: number | undefined): void {
+    const change = this.alarmChange(
+      this.knownAlarm,
+      physicalNextAt,
+      Date.now()
+    );
+
+    // Deleting a running alarm would cancel redelivery if the handler fails.
+    if (
+      change === undefined ||
+      (change === 'delete' && this.activeAlarms > 0)
+    ) {
+      return;
+    }
+
+    void this.writeAlarm(change).catch((error: unknown) =>
+      reportFailure('durability.alarm.arm_failed', {}, error)
+    );
+  }
+
+  /**
+   * A caller's transaction that rolls back after {@link commit} returned also
+   * undoes the alarm write, which nothing reports. Reading the alarm once the
+   * synchronous work around the commit is over finds that, and reconciles so
+   * that work committed since is not left without an alarm.
+   */
+  private checkKnownAlarm(): void {
+    this.alarmCheckRequested = true;
+
+    if (this.checkingAlarm) {
+      return;
+    }
+
+    this.checkingAlarm = true;
+
+    const onError = (error: unknown): void =>
+      reportFailure('durability.alarm.check_failed', {}, error);
+
+    const check = Promise.resolve()
+      .then(async () => {
+        this.alarmCheckRequested = false;
+        const alarm = await this.storage.getAlarm();
+
+        if (this.destroying || this.alarmCheckRequested) {
+          return;
+        }
+
+        // A rollback can change the earliest timer without changing the
+        // physical alarm: several deadlines can share its minimum delay.
+        if (alarm === this.knownAlarm || this.activeAlarms > 0) {
+          this.refreshEarlyAlarm();
+
+          return;
+        }
+
+        this.knownAlarm = alarm;
+        await this.scheduleNextAlarm();
+      })
+      .catch(onError)
+      .finally(() => {
+        this.checkingAlarm = false;
+
+        if (this.alarmCheckRequested && !this.destroying) {
+          this.checkKnownAlarm();
+        }
+      });
+
+    this.waitUntil(check, onError);
+  }
+
   private trackTransaction<T>(committed: Promise<T>): Promise<T> {
     this.openTransactions.add(committed);
     const settled = () => this.openTransactions.delete(committed);
-    void committed.then(settled, settled);
+
+    void committed.then(settled, () => {
+      // A rollback may have undone the physical alarm write.
+      this.knownAlarm = undefined;
+      settled();
+    });
 
     return committed;
   }
@@ -777,22 +942,9 @@ export class Engine {
         (channel) => channel.nextPendingAt !== undefined
       )
     ) {
-      let physical: number | undefined;
-      let timer: number | undefined;
-
-      for (const channel of channels.values()) {
-        const next = this.pendingTimes(channel);
-
-        if (next.physical !== undefined) {
-          physical = Math.min(physical ?? Infinity, next.physical);
-        }
-
-        if (next.timer !== undefined) {
-          timer = Math.min(timer ?? Infinity, next.timer);
-        }
-      }
-
-      return { physical, timer };
+      return earliestOf(
+        [...channels.values()].map((channel) => this.pendingTimes(channel))
+      );
     }
 
     if (participant.nextPendingAt) {
@@ -839,43 +991,39 @@ export class Engine {
     return { physical, timer: eligible?.next_attempt_at };
   }
 
-  /**
-   * Arms the physical alarm from the earliest pending time (the eviction
-   * fallback) and returns the earliest time the in-memory timer should fire.
-   */
-  private async reconcile(physicalAlarm: PhysicalAlarm): Promise<void> {
-    const physicalTimes: number[] = [];
-
-    for (const participant of this.participants) {
-      const { physical } = this.pendingTimes(participant);
-
-      if (physical !== undefined) {
-        physicalTimes.push(physical);
-      }
+  private alarmChange(
+    current: number | null | undefined,
+    next: number | undefined,
+    now: number
+  ): number | 'delete' | undefined {
+    if (next === undefined) {
+      return current === null ? undefined : 'delete';
     }
 
-    const physicalNextAt =
-      physicalTimes.length === 0 ? undefined : Math.min(...physicalTimes);
-
-    const currentAlarm = await physicalAlarm.getAlarm();
-
-    if (physicalNextAt === undefined) {
-      if (currentAlarm !== null) {
-        await physicalAlarm.deleteAlarm();
-      }
-
-      return;
-    }
-
-    const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);
+    const target = Math.max(next, now + this.alarmMinDelayMs);
 
     // Preserve a fallback inside this range so frequent reconciliation cannot push it later.
     if (
-      currentAlarm === null ||
-      currentAlarm < physicalNextAt ||
-      currentAlarm > target
+      current !== undefined &&
+      current !== null &&
+      current >= next &&
+      current <= target
     ) {
-      await physicalAlarm.setAlarm(target);
+      return undefined;
+    }
+
+    return target;
+  }
+
+  private async reconcilePhysicalAlarm(
+    physicalAlarm: PhysicalAlarm
+  ): Promise<void> {
+    const next = this.earliestPending().physical;
+    this.knownAlarm = await physicalAlarm.getAlarm();
+    const change = this.alarmChange(this.knownAlarm, next, Date.now());
+
+    if (change !== undefined) {
+      await this.writeAlarm(change, physicalAlarm);
     }
   }
 
@@ -925,19 +1073,7 @@ export class Engine {
   }
 
   refreshEarlyAlarm(): void {
-    const timerTimes: number[] = [];
-
-    for (const participant of this.participants) {
-      const { timer } = this.pendingTimes(participant);
-
-      if (timer !== undefined) {
-        timerTimes.push(timer);
-      }
-    }
-
-    this.scheduleEarlyAlarm(
-      timerTimes.length === 0 ? undefined : Math.min(...timerTimes)
-    );
+    this.scheduleEarlyAlarm(this.earliestPending().timer);
   }
 
   scheduleNextAlarm(): Promise<void> {
@@ -1273,14 +1409,13 @@ export class Engine {
     await this.scheduleNextAlarm();
   }
 
-  /** Arms the physical alarm directly, outside any transaction; the next run reconciles properly. */
   private async armFallbackAlarm(): Promise<boolean> {
     if (this.destroying) {
       return false;
     }
 
     try {
-      await this.storage.setAlarm(Date.now() + this.alarmMinDelayMs);
+      await this.writeAlarm(Date.now() + this.alarmMinDelayMs);
 
       return true;
     } catch {
@@ -1292,9 +1427,10 @@ export class Engine {
     const committed = this.storage.transaction(async (physicalAlarm) => {
       const currentAlarm = await physicalAlarm.getAlarm();
       const target = Math.max(timestamp, Date.now() + this.alarmMinDelayMs);
+      this.knownAlarm = currentAlarm;
 
       if (currentAlarm === null || currentAlarm > target) {
-        await physicalAlarm.setAlarm(target);
+        await this.writeAlarm(target, physicalAlarm);
       }
     });
 

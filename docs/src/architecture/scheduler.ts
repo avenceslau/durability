@@ -78,8 +78,8 @@ const reconcile = sourceExcerpt(
   schedulerFile,
   'reconcile',
   'Set the object alarm from every table',
-  '  private async reconcile(',
-  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n    }\n  }'
+  '  private alarmChange(',
+  '      await this.writeAlarm(change, physicalAlarm);\n    }\n  }'
 );
 
 const earlyTimer = sourceExcerpt(
@@ -426,8 +426,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'for (const participant of this.participants) {',
-            'await physicalAlarm.setAlarm(target);'
+            'const next = this.earliestPending().physical;',
+            'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'One alarm time for both tables.',
           volatile: 'Nothing.',
@@ -510,7 +510,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);'
+            'const target = Math.max(next, now + this.alarmMinDelayMs);'
           ),
           durable: 'The alarm time.',
           volatile: 'The timer is gone.',
