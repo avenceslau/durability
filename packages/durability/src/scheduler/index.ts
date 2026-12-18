@@ -743,10 +743,10 @@ export class Engine {
       return value;
     });
 
-    const result = await this.trackTransaction(committed);
+    const committedValue = await this.trackTransaction(committed);
     this.refreshEarlyAlarm();
 
-    return result;
+    return committedValue;
   }
 
   /**
@@ -1523,7 +1523,6 @@ export class Engine {
           spec.invoke(attempt, controller.signal)
         );
 
-        // After a timeout nothing awaits the handler, which may still reject.
         void handlerResult.catch(() => undefined);
 
         const result = await Promise.race([handlerResult, timeoutResult]);

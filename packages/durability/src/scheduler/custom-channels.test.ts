@@ -8,7 +8,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("keeps one held channel from suppressing another channel's timer", async () => {
+const setupTimedChannels = () => {
   vi.useFakeTimers();
   const storage = new FakeStorage();
   const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
@@ -16,6 +16,12 @@ it("keeps one held channel from suppressing another channel's timer", async () =
   storage.sql.exec(
     'CREATE TABLE custom_work (channel TEXT, id INTEGER, next_at INTEGER)'
   );
+
+  return { storage, engine };
+};
+
+it("keeps one held channel from suppressing another channel's timer", async () => {
+  const { storage, engine } = setupTimedChannels();
   const start = Date.now();
   storage.sql.exec(
     'INSERT INTO custom_work VALUES (?, 1, ?), (?, 1, ?)',
@@ -206,13 +212,7 @@ it('allows another refresh after a coalesced transaction fails', async () => {
 });
 
 it('coalesces concurrent alarm refreshes but reads pending work again if requested after the first read', async () => {
-  vi.useFakeTimers();
-  const storage = new FakeStorage();
-  const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
-  const engine = engineFor({ scheduler });
-  storage.sql.exec(
-    'CREATE TABLE custom_work (channel TEXT, id INTEGER, next_at INTEGER)'
-  );
+  const { storage, engine } = setupTimedChannels();
   storage.sql.exec(
     "INSERT INTO custom_work VALUES ('library', 1, ?)",
     Date.now() + 5_000
