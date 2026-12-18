@@ -126,7 +126,6 @@ type PhysicalAlarm = Pick<
   'getAlarm' | 'setAlarm' | 'deleteAlarm'
 >;
 
-/** One record table attached to the scheduler: how to find and run its due work. */
 export type Participant = {
   table: DurableTable;
   runDue(now: number, info: AlarmInvocationInfo | undefined): Promise<void>;
@@ -290,10 +289,6 @@ const decideRetry = <Result>(
   }
 };
 
-/**
- * Shared machinery behind {@link DurabilityScheduler}: transactions, the physical
- * alarm, the concurrency pool, and the attempt lifecycle. Package-internal.
- */
 export class Engine {
   readonly sql: SqlStorage;
   /** Holds the timeouts of every helper on the object behind one native timer. */
@@ -443,11 +438,6 @@ export class Engine {
     this.claimedChannels.set(kind, claimed);
   }
 
-  /**
-   * Attaches one channel of a table several helper instances share. The first
-   * attachment registers the table; each run then runs every attached
-   * channel's due rows and retains the rows of channels nothing attached.
-   */
   registerChannel(participant: ChannelParticipant): void {
     const { table, channel, helper } = participant;
     let channels = this.channelsByTable.get(table.name);
@@ -659,7 +649,6 @@ export class Engine {
     this.migrated.add(capability);
   }
 
-  /** Runs synchronous writes atomically without touching the physical alarm. */
   transactionSync<T>(write: (sql: SqlStorage) => T): T {
     this.assertNotDestroyed();
 
@@ -672,13 +661,6 @@ export class Engine {
     }
   }
 
-  /**
-   * Deletes everything the object stores, with its alarm, and refuses further
-   * use of this instance. No new handler starts once this is called. It waits
-   * up to `waitMs` for participants to stop and for running attempts to
-   * settle, aborts the attempts still running after that, and then deletes
-   * regardless: an attempt that settles later finds its tables gone.
-   */
   destroy(waitMs = defaultDestroyWaitMs): Promise<void> {
     assertPositiveInteger('waitMs', waitMs);
     this.destroying ??= this.deleteEverything(waitMs);
@@ -726,10 +708,6 @@ export class Engine {
     await Promise.all([storageDeleted, alarmDeleted]);
   }
 
-  /**
-   * Runs the writes and reconciles the physical alarm in one storage
-   * transaction, then publishes the in-memory timer only after commit.
-   */
   async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {
     this.assertNotDestroyed();
 
@@ -958,7 +936,6 @@ export class Engine {
     );
   }
 
-  /** Coalesces refreshes without dropping requests arriving after the pending-work read. */
   scheduleNextAlarm(): Promise<void> {
     if (this.destroyed) {
       return Promise.resolve();
@@ -1136,11 +1113,6 @@ export class Engine {
     );
   }
 
-  /**
-   * Runs due work and re-arms the physical alarm. A failure that would
-   * otherwise propagate to the platform is turned into a retry of our own,
-   * because the platform drops an alarm after a few failed deliveries.
-   */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
     if (this.destroying) {
       return;
@@ -1307,14 +1279,6 @@ export class Engine {
     });
   }
 
-  /**
-   * Registers the execution in its active map synchronously, then claims and
-   * runs one attempt in the background. The returned promise settles when the
-   * attempt's outcome has been persisted. The key leaves the active map and
-   * its permit is released then too, whether or not a timed-out handler has
-   * settled: nothing can stop a handler, and one that never settles would
-   * otherwise keep its retry from ever starting.
-   */
   startExecution<Result>(
     spec: ExecutionSpec<Result>,
     eagerPermit?: () => void
@@ -1438,6 +1402,7 @@ export class Engine {
         cancelTimeout?.();
       }
     })().finally(() => {
+      // Waiting for a timed-out handler that never settles would block its retry.
       releasePermit?.();
       settleActive();
     });
