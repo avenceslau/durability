@@ -544,7 +544,7 @@ export class DurabilityOutbox<Value = unknown> {
       return claimed;
     });
 
-    if (claims.length > 0) {
+    if (!this.#stopped && claims.length > 0) {
       await this.#publishBatch(claims);
     }
   }
@@ -598,7 +598,13 @@ export class DurabilityOutbox<Value = unknown> {
     let failure: SerializedError | undefined;
 
     try {
-      await this.#deadline(() => this.#publish(entries));
+      await this.#deadline(() => {
+        if (!this.#stopped) {
+          return this.#publish(entries);
+        }
+
+        return undefined;
+      });
     } catch (error) {
       failure = serializeError(error);
     } finally {
