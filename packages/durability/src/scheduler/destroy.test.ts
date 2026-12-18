@@ -283,6 +283,55 @@ describe('DurabilityScheduler.destroy', () => {
     expect(tables(storage)).toEqual([]);
   });
 
+  it('skips publication when destruction begins during the claim commit', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const publish = vi.fn(async () => undefined);
+    const outbox = new DurabilityOutbox<string>({ scheduler, publish });
+
+    await outbox.stage('invoice', 'sent');
+    const commit = pendingWork();
+    storage.transactionCommitBarrier = commit.promise;
+    await vi.advanceTimersByTimeAsync(0);
+
+    const claim = storage.sql
+      .exec('SELECT attempt FROM durability_outbox')
+      .one();
+
+    expect(claim).toMatchObject({ attempt: 1 });
+    const destroying = scheduler.destroy();
+    commit.finish();
+    await destroying;
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it.each(['replace', 'queue'] as const)(
+    'skips %s delivery when the attempt hook destroys the scheduler',
+    async (mode) => {
+      const { scheduler } = setup(async () => undefined);
+      const send = vi.fn(async () => undefined);
+      let destroying: Promise<void> | undefined;
+
+      const outbox = new DurabilityOutbox<string>({
+        scheduler,
+        ...(mode === 'queue'
+          ? { mode, deliver: send }
+          : { mode, publish: send }),
+        onLifecycleEvent(event) {
+          if (event.type === 'attempt_started') {
+            destroying = scheduler.destroy();
+          }
+        },
+      });
+
+      await outbox.stage('invoice', 'sent');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(destroying).toBeDefined();
+      await destroying;
+      expect(send).not.toHaveBeenCalled();
+    }
+  );
+
   it('returns the same promise when called again', async () => {
     const { scheduler } = setup(async () => undefined);
 

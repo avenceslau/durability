@@ -1,4 +1,5 @@
 import {
+  DurabilityDestroyedError,
   isNonRetryable,
   OutboxTimeoutError,
   reportFailure,
@@ -398,9 +399,13 @@ export class QueueMode<Value, Reply> {
     entry: QueuedOutboxEntry<Value>,
     controller: AbortController
   ): Promise<Delivery<Reply>> {
-    const delivered = Promise.resolve().then(() =>
-      this.#settings.deliver(entry)
-    );
+    const delivered = Promise.resolve().then(() => {
+      if (this.#stopped) {
+        throw new DurabilityDestroyedError();
+      }
+
+      return this.#settings.deliver(entry);
+    });
 
     // After a timeout nothing awaits the delivery, which may still reject.
     void delivered.catch(() => undefined);

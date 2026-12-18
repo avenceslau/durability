@@ -338,7 +338,8 @@ export class Engine {
   // failed write left it unknown. While an alarm handler runs it keeps that
   // alarm's time, which the platform delivers again if the object dies.
   private knownAlarm: number | null | undefined;
-  private knownAlarmCheck: Promise<void> | undefined;
+  private checkingAlarm = false;
+  private alarmCheckRequested = false;
   private commitDepth = 0;
   private readonly executions = new Set<ActiveExecution>();
   private readonly openTransactions = new Set<Promise<unknown>>();
@@ -857,22 +858,25 @@ export class Engine {
    * that work committed since is not left without an alarm.
    */
   private checkKnownAlarm(): void {
-    if (this.knownAlarmCheck) {
+    this.alarmCheckRequested = true;
+
+    if (this.checkingAlarm) {
       return;
     }
+
+    this.checkingAlarm = true;
 
     const onError = (error: unknown): void =>
       reportFailure('durability.alarm.check_failed', {}, error);
 
-    // Reading in a later microtask lets the caller's synchronous transaction
-    // finish first, rolled back or not.
+    // Let the caller's synchronous transaction commit or roll back before reading.
     const check = Promise.resolve()
-      .then(() => this.storage.getAlarm())
-      .then((alarm) => {
-        this.knownAlarmCheck = undefined;
+      .then(async () => {
+        this.alarmCheckRequested = false;
+        const alarm = await this.storage.getAlarm();
 
-        if (this.destroying) {
-          return undefined;
+        if (this.destroying || this.alarmCheckRequested) {
+          return;
         }
 
         // A rollback can change the earliest timer without changing the
@@ -880,19 +884,21 @@ export class Engine {
         if (alarm === this.knownAlarm || this.activeAlarms > 0) {
           this.refreshEarlyAlarm();
 
-          return undefined;
+          return;
         }
 
         this.knownAlarm = alarm;
-
-        return this.scheduleNextAlarm();
+        await this.scheduleNextAlarm();
       })
-      .catch((error: unknown) => {
-        this.knownAlarmCheck = undefined;
-        onError(error);
+      .catch(onError)
+      .finally(() => {
+        this.checkingAlarm = false;
+
+        if (this.alarmCheckRequested && !this.destroying) {
+          this.checkKnownAlarm();
+        }
       });
 
-    this.knownAlarmCheck = check;
     this.waitUntil(check, onError);
   }
 
