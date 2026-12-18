@@ -1,7 +1,12 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { R2UploadBucket } from 'durability/r2/upload';
+import { Hono } from 'hono';
 
 type Env = { ARTIFACTS: R2UploadBucket };
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.notFound((c) => c.text('Not found', 404));
 
 export default class ArtifactService extends WorkerEntrypoint<Env> {
   /** Trusted callers must authorize ownership of uploadId before requesting a capability. */
@@ -12,7 +17,7 @@ export default class ArtifactService extends WorkerEntrypoint<Env> {
     return upload;
   }
 
-  override fetch() {
-    return new Response('Not found', { status: 404 });
+  override fetch(request: Request) {
+    return app.fetch(request, this.env, this.ctx);
   }
 }

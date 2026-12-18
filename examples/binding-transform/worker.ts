@@ -1,5 +1,7 @@
-export default {
-  fetch() {
-    return new Response('Not found', { status: 404 });
-  },
-} satisfies ExportedHandler;
+import { Hono } from 'hono';
+
+const app = new Hono();
+
+app.notFound((c) => c.text('Not found', 404));
+
+export default app;
