@@ -489,6 +489,21 @@ const removedAlarms = await this.alarms.purgeBefore(retentionCutoff);
 
 The purge runs in one transaction. It best-effort aborts matching active handlers, but cannot force an abort-ignoring handler to stop. Operation IDs can be reused immediately; a late old generation cannot overwrite the replacement record.
 
+## Deleting an object's storage
+
+An object whose work is over can delete everything it stores. `ctx.storage.deleteAll()` under running helpers is unsafe: an attempt that settles afterwards writes into the emptied database, and the scheduler may arm the alarm again. `scheduler.destroy()` does it in order:
+
+```ts
+async close() {
+  await this.scheduler.destroy();
+}
+```
+
+- **No new work.** From the call on, no operation or named alarm attempt starts and `alarm()` returns without running anything.
+- **Work in flight.** It waits up to `waitMs` (default 30 seconds, `destroy({ waitMs })`) for running attempts to settle. Attempts still running then have their `signal` aborted with `DurabilityDestroyedError` and are not waited for further. A `DurabilityOutbox` publication in flight is waited for the same way, and the outbox starts no other; a publication that finishes after the wait writes nothing. Deliveries and scheduled runs in flight in `DurabilityFanout` and `DurabilitySchedule` are not waited for; let them drain before calling it.
+- **Deletion.** The storage and the alarm are deleted in one turn, so they commit together.
+- **Afterwards.** Every write through a helper on this scheduler throws `DurabilityDestroyedError`, so a handler that settles late cannot write anything back. Reads, and a `DurabilitySocket` publish, find the tables gone and fail. The next instance of the object starts with empty storage and creates its tables again when its helpers are constructed.
+
 ## In-memory timeouts
 
 The runtime makes the global `setTimeout` throw `QuotaExceededError` once 10,000 timers are pending in one Durable Object. The helpers keep their own timeouts in a min-heap behind one native timer, and `scheduler.setTimeout` puts yours in the same heap, so the number pending does not count against that limit:

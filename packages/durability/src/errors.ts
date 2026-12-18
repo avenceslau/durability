@@ -193,6 +193,17 @@ export class FanoutSettlementError extends Error {
   }
 }
 
+/**
+ * Thrown by a helper used after `DurabilityScheduler.destroy()` deleted the
+ * object's storage, and the abort reason of attempts it did not wait for.
+ */
+export class DurabilityDestroyedError extends Error {
+  constructor() {
+    super("Durability was destroyed with this Durable Object's storage");
+    this.name = 'DurabilityDestroyedError';
+  }
+}
+
 /** Error recorded when a target delivery exceeds its configured timeout. */
 export class FanoutTimeoutError extends Error {
   constructor(timeoutMs: number) {

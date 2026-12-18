@@ -70,7 +70,7 @@ const transaction = sourceExcerpt(
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
-  '    return result;\n  }'
+  '    return committedValue;\n  }'
 );
 
 const reconcile = sourceExcerpt(
@@ -411,7 +411,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['caller', 'flow:write'],
           source: sourceFocus(
             transaction,
-            'const result = await this.storage.transaction(async (transaction) => {',
+            'const committed = this.storage.transaction(async (transaction) => {',
             'this.refreshEarlyAlarm();'
           ),
           durable: 'The row and the alarm commit or roll back together.',
