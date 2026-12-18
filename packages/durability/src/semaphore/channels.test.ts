@@ -129,6 +129,83 @@ const withoutChannel = <
 }: Message): Omit<Message, 'clientChannel'> => rest;
 
 describe('semaphore pools on one object', () => {
+  it('keeps outstanding leases charged and settles both kinds of report after leasing is disabled', async () => {
+    const storage = new FakeStorage();
+
+    const enabled = holderFor(
+      {
+        limit: 3,
+        leases: { provisioning: { mode: 'under', reserve: 2 } },
+      },
+      storage
+    );
+
+    const [issued] = await round(enabled, leasing('a', 3));
+    const grantId = issued!.grants[0]!.grantId;
+    const leaseId = issued!.leases![0]!.leaseId;
+
+    await sync(enabled, {
+      clientId: 'a',
+      grants: [{ grantId, claimed: 1, released: 1 }],
+      leases: [{ leaseId, drawn: 1, released: 0 }],
+    });
+
+    const disabled = holderFor({ limit: 3, groupLimit: () => 2 }, storage);
+
+    expect(await disabled.usage()).toMatchObject({
+      granted: 0,
+      leased: 2,
+      available: 1,
+    });
+
+    const [sameGroup, otherGroup] = await round(disabled, leasing('b', 1), {
+      ...leasing('c', 0),
+      demand: [{ group: 'other', count: 2, oldestAt: 2 }],
+    });
+
+    expect(sameGroup!.grants).toEqual([]);
+    expect(sameGroup!.blocked).toEqual([{ group: 'g', reason: 'group_limit' }]);
+    expect(otherGroup!.grants.map(({ permits }) => permits)).toEqual([1]);
+    expect(otherGroup!.leases).toEqual([]);
+
+    const stopped = await sync(disabled, {
+      clientId: 'a',
+      grants: [],
+      leases: [{ leaseId, drawn: 1, released: 0 }],
+    });
+
+    expect(stopped.leases).toEqual([
+      { leaseId, group: 'g', permits: 2, expiresAt: Date.now() },
+    ]);
+    expect(await disabled.usage()).toMatchObject({ leased: 2, available: 0 });
+
+    const [confirmed, admitted] = await round(
+      disabled,
+      {
+        ...leasing('a', 0),
+        leases: [{ leaseId, drawn: 1, released: 0, retired: true }],
+      },
+      leasing('b', 2)
+    );
+
+    expect(confirmed!.leases).toMatchObject([{ leaseId, permits: 1 }]);
+    expect(admitted!.grants.map(({ permits }) => permits)).toEqual([1]);
+
+    const release = {
+      clientId: 'a',
+      grants: [],
+      leases: [{ leaseId, drawn: 1, released: 1, retired: true }],
+    };
+
+    await sync(disabled, release);
+    await sync(disabled, release);
+    expect(await disabled.usage()).toMatchObject({
+      granted: 2,
+      leased: 0,
+      available: 1,
+    });
+  });
+
   it('keeps limits, grants, and leases of each pool apart', async () => {
     const storage = new FakeStorage();
     const scheduler = schedulerFor(storage);

@@ -122,9 +122,13 @@ const scaled = (amount: number | { ratio: number }, limit: number): number =>
 
 /** Permits grants may use, and permits leases may hold, for one limit. */
 export const budgets = (
-  provisioning: SemaphoreProvisioning,
+  provisioning: SemaphoreProvisioning | undefined,
   limit: number
 ): PermitBudget => {
+  if (!provisioning) {
+    return { grants: limit, leases: 0, shared: false };
+  }
+
   if (provisioning.mode === 'over') {
     return {
       grants: limit,
@@ -182,7 +186,7 @@ export type LeaseReportOutcome = {
  */
 export const applyLeaseReports = (
   store: HolderStore,
-  policy: LeasePolicy,
+  policy: LeasePolicy | undefined,
   client: SemaphoreClientIdentity,
   reports: LeaseReport[],
   now: number
@@ -205,7 +209,7 @@ export const applyLeaseReports = (
       });
       // Client-reported usage is untrusted: clamp before it can affect budget.
       const live = Math.max(0, report.drawn - Math.max(0, report.released));
-      outcome.unknownDebt += Math.min(live, policy.permitsPerLease);
+      outcome.unknownDebt += Math.min(live, policy?.permitsPerLease ?? 0);
       continue;
     }
 
@@ -221,7 +225,10 @@ export const applyLeaseReports = (
     // Only the client's own retired report shrinks a lease to what it drew:
     // until then it may still be drawing, whoever asked it to stop.
     const retired =
-      lease.retired === 1 || report.retired === true || lease.expires_at <= now;
+      !policy ||
+      lease.retired === 1 ||
+      report.retired === true ||
+      lease.expires_at <= now;
 
     const permits =
       report.retired === true ? Math.max(released, drawn) : lease.permits;

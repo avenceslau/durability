@@ -108,7 +108,7 @@ export type DurabilitySemaphoreConfig = SchedulerAttachment & {
   roundPeriodMs?: number;
   /** Granted permits a client never claims are reclaimed after this. Defaults to 10 seconds. */
   grantTimeoutMs?: number;
-  /** Omit to disable leases: clients then admit only through confirmed grants. */
+  /** Omit to stop issuing leases. Existing permits stay charged until clients settle them. */
   leases?: SemaphoreLeaseOptions;
   onLifecycleEvent?: (event: DurabilitySemaphoreEvent) => void | Promise<void>;
 };
@@ -377,20 +377,13 @@ export class DurabilitySemaphoreServer {
       limit,
       granted,
       leased,
-      available: this.#grantRoom(limit, granted, leased),
+      available: grantRoom(
+        budgets(this.#leases?.provisioning, limit),
+        granted,
+        leased
+      ),
       groups,
     };
-  }
-
-  /** Permits grants may still receive, given the provisioning mode. */
-  #grantRoom(limit: number, granted: number, leased: number): number {
-    if (!this.#leases) {
-      return Math.max(0, limit - granted);
-    }
-
-    const budget = budgets(this.#leases.provisioning, limit);
-
-    return grantRoom(budget, granted, leased);
   }
 
   // Rounds never overlap: a request arriving mid-round joins the next one,
@@ -534,7 +527,7 @@ export class DurabilitySemaphoreServer {
 
       const leases: LeaseGrant[] = [];
 
-      if (this.#leases && entry.request.leases) {
+      if (entry.request.leases?.length) {
         const outcome = applyLeaseReports(
           store,
           this.#leases,
@@ -564,9 +557,7 @@ export class DurabilitySemaphoreServer {
       used.set(grant.grp, (used.get(grant.grp) ?? 0) + count);
     }
 
-    const budget = this.#leases
-      ? budgets(this.#leases.provisioning, limit)
-      : { grants: limit, leases: 0, shared: false };
+    const budget = budgets(this.#leases?.provisioning, limit);
 
     let leased = 0;
     // A group's limit counts its live lease footprint in every mode, retired
@@ -574,15 +565,13 @@ export class DurabilitySemaphoreServer {
     // which the lease pass reads as grants only.
     const leasedByGroup = new Map<string, number>();
 
-    if (this.#leases) {
-      for (const lease of store.listLeases()) {
-        const footprint = leaseFootprint(lease);
-        leased += footprint;
-        leasedByGroup.set(
-          lease.grp,
-          (leasedByGroup.get(lease.grp) ?? 0) + footprint
-        );
-      }
+    for (const lease of store.listLeases()) {
+      const footprint = leaseFootprint(lease);
+      leased += footprint;
+      leasedByGroup.set(
+        lease.grp,
+        (leasedByGroup.get(lease.grp) ?? 0) + footprint
+      );
     }
 
     let remaining = grantRoom(budget, total, leased + unknownDebt);
@@ -760,7 +749,7 @@ export class DurabilitySemaphoreServer {
       );
 
       const leaseOutcome =
-        this.#leases && message.leases
+        message.leases && (this.#leases || message.leases.length > 0)
           ? applyLeaseReports(store, this.#leases, client, message.leases, now)
           : undefined;
 

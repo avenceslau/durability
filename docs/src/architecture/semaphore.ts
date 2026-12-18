@@ -595,7 +595,7 @@ export const walkthrough = validateWalkthrough({
           id: 'heartbeat',
           title: 'Reports keep the lease alive',
           description:
-            'Every request or sync that reports a live lease moves its expiry ttlMs forward and advances the released count, clamped to what was drawn.',
+            'A report advances the released count, clamped to what was drawn. It renews a live lease while leasing is enabled. After leasing is disabled the holder responds with a retirement notice instead.',
           stage: ['focus:leases'],
           source: sourceFocus(
             leaseReports,
