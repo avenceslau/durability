@@ -27,7 +27,10 @@ const tables = (storage: FakeStorage): string[] =>
     .toArray()
     .map((row) => row.name);
 
-const setup = (work: (call: DurableCall<null>) => Promise<void>) => {
+const setup = (
+  work: (call: DurableCall<null>) => Promise<void>,
+  cleanup = async () => undefined
+) => {
   const storage = new FakeStorage();
 
   const scheduler = new DurabilityScheduler({
@@ -39,7 +42,7 @@ const setup = (work: (call: DurableCall<null>) => Promise<void>) => {
 
   const alarms = new DurabilityAlarms({
     scheduler,
-    handlers: { cleanup: async () => undefined },
+    handlers: { cleanup },
   });
 
   return { storage, scheduler, durability, alarms };
@@ -81,6 +84,28 @@ describe('DurabilityScheduler.destroy', () => {
     expect(started).toEqual(['first']);
     expect(tables(storage)).toEqual([]);
     expect(storage.alarmAt).toBeNull();
+  });
+
+  it('skips a named alarm waiting for a permit when destruction begins', async () => {
+    let finish!: () => void;
+
+    const work = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+
+    const cleanup = vi.fn(async () => undefined);
+    const { scheduler, durability, alarms } = setup(() => work, cleanup);
+
+    await durability.work({ id: 'first', payload: null });
+    await alarms.cleanup(Date.now());
+    const alarm = scheduler.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cleanup).not.toHaveBeenCalled();
+
+    const destroying = scheduler.destroy();
+    finish();
+    await Promise.all([alarm, destroying]);
+    expect(cleanup).not.toHaveBeenCalled();
   });
 
   it('refuses further use of the instance', async () => {

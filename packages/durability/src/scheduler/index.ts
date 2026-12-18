@@ -1345,6 +1345,10 @@ export class Engine {
     const execution = (async (): Promise<void> => {
       releasePermit ??= await this.acquirePermit();
 
+      if (this.destroying) {
+        return;
+      }
+
       // An alarm pass lists due rows before it has permits for them, so by now
       // this row may have failed and been rescheduled by another execution.
       if (
