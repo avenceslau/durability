@@ -288,6 +288,26 @@ export class Billing extends DurableObject<Env> {
 
 Install durability once per Worker, as a peer dependency of libraries that use it: a second copy reaching the same object throws instead of fighting the first over its alarm.
 
+### Define a primitive
+
+`DurabilityScheduler.define()` returns a constructor for an application or library primitive. Instantiate it with the same scheduler as the built-in helpers. Queries read directly; mutations and scheduled runs commit synchronously with the shared alarm.
+
+```ts
+const Sessions = DurabilityScheduler.define({
+  name: 'sessions',
+  migrations,
+  defaults: { ttlMs: 60_000 },
+  queries: { active },
+  mutations: { renew },
+  schedule: { next: earliestExpiry, run: expireDue },
+});
+
+const admins = new Sessions({ scheduler, channel: 'admins', ttlMs: 30_000 });
+admins.renew('session-42');
+```
+
+Each method receives `{ sql, channel, now, options }` before its caller arguments. Scope your SQL by channel; all instances share the object's database. Omit `schedule` if no deadlines are needed. See the [complete session expiry example](https://durability.shirei.dev/primitives/scheduler/#define-a-primitive).
+
 ### Channels
 
 `Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityOutbox`, `DurabilitySchedule`, `DurabilityMachine`, `DurabilityLog`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, `DurabilityTopology`, and `DurabilitySocket` accept `channel`, defaulting to `default`. Each channel of a helper kind holds one instance. Instances on different channels share the scheduler but not their records: IDs and names are scoped to a channel, and each instance's operations affect only its own state. A library should use a channel of its own, so the application can use the same helper and the same IDs without either seeing the other's work:

@@ -52,7 +52,7 @@ const register = sourceExcerpt(
   'register',
   'Register a helper’s channel',
   '  register(participant: Participant): void {',
-  '      this.waitUntil(resumed, onError);\n    }\n  }'
+  '      this.resume(participant.nextPendingAt, onError);\n    }\n  }'
 );
 
 const unattached = sourceExcerpt(
@@ -494,7 +494,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:scheduler'],
           source: sourceFocus(
             engineState,
-            'private readonly participants: Participant[] = [];',
+            'private readonly participants: (Participant | RegisteredSource)[] = [];',
             'private readonly activeByTable = new Map<string, Set<string>>();'
           ),
           durable: 'Rows in both tables, their attempt counts, and the alarm.',
