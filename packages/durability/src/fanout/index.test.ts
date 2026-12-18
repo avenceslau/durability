@@ -1203,7 +1203,12 @@ describe('fanout channels', () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
     DurabilityFanout.migrate(context, beforeChannels);
-    migrateCapability(storage, 'memos', durabilityMemoMigrations, undefined);
+    migrateCapability(
+      storage,
+      'memos',
+      durabilityMemoMigrations,
+      'durability_0012_create_memos'
+    );
     const deliveryKey = JSON.stringify(['m', 'consumer']);
     storage.sql.exec(
       `INSERT INTO durability_fanout_messages
