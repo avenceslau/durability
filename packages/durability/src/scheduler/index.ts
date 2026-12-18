@@ -21,6 +21,7 @@ import {
 } from '../lifecycle.js';
 import {
   isSchemaCurrent,
+  migrate,
   migrateCapability,
   type MigrationCapability,
 } from '../migrations.js';
@@ -28,6 +29,13 @@ import { assertPositiveInteger, type AttemptPolicy } from '../policy.js';
 import { isFunction, isNonEmptyString } from '../predicates.js';
 import { deleteMemos, deleteStaleMemos } from '../memoize/index.js';
 import { SharedTimer } from '../shared-timer.js';
+import {
+  sourceDeadline,
+  synchronous,
+  validateSource,
+  type SchedulerRegistration,
+  type SchedulerSource,
+} from './source.js';
 import {
   channelBindings,
   channelClause,
@@ -146,6 +154,14 @@ export type Participant = {
    * waiting, as the running attempts are.
    */
   stop?(abandoned: AbortSignal): Promise<void>;
+};
+
+type RegisteredSource = {
+  id: string;
+  nextPendingAt(sql: SqlStorage): number | undefined;
+  waitingForPermit: boolean;
+  runDue(now: number): Promise<void>;
+  stop?: never;
 };
 
 /** The channel every helper uses when it is not given one. */
@@ -320,7 +336,7 @@ export class Engine {
   private onAlarmRetry: DurabilitySchedulerOptions['onAlarmRetry'];
   // Only options someone set can conflict; an omitted one takes any value.
   private explicitOptions: DurabilitySchedulerOptions = {};
-  private readonly participants: Participant[] = [];
+  private readonly participants: (Participant | RegisteredSource)[] = [];
   private readonly channelsByTable = new Map<
     string,
     Map<string, ChannelParticipant>
@@ -441,10 +457,91 @@ export class Engine {
     }
   }
 
+  registerSource(source: SchedulerSource): SchedulerRegistration {
+    this.assertAcceptingWork();
+    validateSource(source);
+    const { id } = source;
+
+    if (this.participants.some((item) => 'id' in item && item.id === id)) {
+      throw new Error(`Scheduler source "${id}" is already registered`);
+    }
+
+    if (source.migrations) {
+      migrate(this.storage, source.migrations, {
+        table: `durability_source_${id}_migrations`,
+      });
+    }
+
+    const nextPendingAt = (sql: SqlStorage) => sourceDeadline(source, sql);
+
+    const participant: RegisteredSource = {
+      id,
+      nextPendingAt,
+      waitingForPermit: false,
+      runDue: (now) => this.runSource(source, participant, now),
+    };
+
+    this.participants.push(participant);
+    this.resume(nextPendingAt, (cause) =>
+      reportFailure('durability.source_resume_failed', { id }, cause)
+    );
+
+    return {
+      commit: (write) => {
+        this.assertAcceptingWork();
+
+        return this.commit((sql) => synchronous(write(sql), 'commit'));
+      },
+    };
+  }
+
+  private async runSource(
+    source: SchedulerSource,
+    participant: RegisteredSource,
+    now: number
+  ): Promise<void> {
+    if (this.destroying || participant.waitingForPermit) {
+      return;
+    }
+
+    const due = participant.nextPendingAt(this.sql);
+
+    if (due === undefined || due > now) {
+      return;
+    }
+
+    const permit = this.tryAcquirePermit();
+    participant.waitingForPermit = !permit;
+    const release = permit ?? (await this.acquirePermit());
+    participant.waitingForPermit = false;
+
+    try {
+      if (this.destroying) {
+        return;
+      }
+
+      // Another commit may have moved or removed the deadline during the wait.
+      const timestamp = permit ? now : Date.now();
+      const current = permit ? due : participant.nextPendingAt(this.sql);
+
+      if (current !== undefined && current <= timestamp) {
+        this.commit((sql) =>
+          synchronous(source.runDue({ sql, now: timestamp }), 'runDue')
+        );
+      }
+    } finally {
+      release();
+    }
+  }
+
   register(participant: Participant): void {
     const { name } = participant.table;
 
-    if (this.participants.some(({ table }) => table.name === name)) {
+    if (
+      this.participants.some(
+        (item) => 'table' in item && item.table.name === name
+      )
+    ) {
       throw new Error(`A ${name} helper is already attached to this scheduler`);
     }
 
@@ -503,46 +600,53 @@ export class Engine {
           cause
         );
 
-      const resumed = Promise.resolve()
-        .then(async () => {
-          if (this.activeAlarms > 0) {
-            return undefined;
-          }
-
-          const nextAt = participant.nextPendingAt?.(this.sql);
-
-          if (nextAt === undefined) {
-            return undefined;
-          }
-
-          const currentAlarm = await this.storage.getAlarm();
-
-          if (this.activeAlarms > 0) {
-            return undefined;
-          }
-
-          const now = Date.now();
-
-          if (
-            !this.liveTimers &&
-            nextAt >= now + this.alarmMinDelayMs &&
-            currentAlarm === nextAt
-          ) {
-            return undefined;
-          }
-
-          return this.scheduleNextAlarm();
-        })
-        .catch(async (cause: unknown) => {
-          if (await this.armFallbackAlarm()) {
-            this.retryFailedRun();
-          }
-
-          onError(cause);
-        });
-
-      this.waitUntil(resumed, onError);
+      this.resume(participant.nextPendingAt, onError);
     }
+  }
+
+  private resume(
+    nextPendingAt: (sql: SqlStorage) => number | undefined,
+    onError: (cause: unknown) => void
+  ): void {
+    const resumed = Promise.resolve()
+      .then(async () => {
+        if (this.destroying || this.activeAlarms > 0) {
+          return undefined;
+        }
+
+        const nextAt = nextPendingAt(this.sql);
+
+        if (nextAt === undefined) {
+          return undefined;
+        }
+
+        const currentAlarm = await this.storage.getAlarm();
+
+        if (this.destroying || this.activeAlarms > 0) {
+          return undefined;
+        }
+
+        const now = Date.now();
+
+        if (
+          !this.liveTimers &&
+          nextAt >= now + this.alarmMinDelayMs &&
+          currentAlarm === nextAt
+        ) {
+          return undefined;
+        }
+
+        return this.scheduleNextAlarm();
+      })
+      .catch(async (cause: unknown) => {
+        if (await this.armFallbackAlarm()) {
+          this.retryFailedRun();
+        }
+
+        onError(cause);
+      });
+
+    this.waitUntil(resumed, onError);
   }
 
   /**
@@ -973,7 +1077,18 @@ export class Engine {
    * in-memory timer and skips work that is already executing
    * so a still-due active row cannot re-fire a zero-delay timer in a loop.
    */
-  private pendingTimes(participant: Participant): PendingTimes {
+  private pendingTimes(
+    participant: Participant | RegisteredSource
+  ): PendingTimes {
+    if ('id' in participant) {
+      const due = participant.nextPendingAt(this.sql);
+
+      return {
+        physical: due,
+        timer: participant.waitingForPermit ? undefined : due,
+      };
+    }
+
     const channels = this.channelsByTable.get(participant.table.name);
 
     if (
@@ -1811,6 +1926,11 @@ const engineForObject = (config: DurabilitySchedulerConfig): Engine => {
 export class DurabilityScheduler {
   constructor(config: DurabilitySchedulerConfig) {
     engines.set(this, engineForObject(config));
+  }
+
+  /** Register a SQLite-backed source once per object instance, alongside the built-in helpers. */
+  register(source: SchedulerSource): SchedulerRegistration {
+    return engineFor({ scheduler: this }).registerSource(source);
   }
 
   /** Runs due work for every attached helper and re-arms the physical alarm. */

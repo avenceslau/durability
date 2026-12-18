@@ -78,6 +78,11 @@ export {
   type SchedulerAttachment,
 } from './scheduler/index.js';
 
+export type {
+  SchedulerRegistration,
+  SchedulerSource,
+} from './scheduler/source.js';
+
 export {
   DurabilityDestroyedError,
   DuplicateDurableCallError,
