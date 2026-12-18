@@ -275,7 +275,7 @@ describe('R2 upload binding transform', () => {
       plugins: [
         doTransforms({
           wrangler: configPath,
-          bindings: { ARTIFACTS: r2Uploads, IMAGES: r2Uploads },
+          bindings: [r2Uploads],
           cloudflare: {
             remoteBindings: false,
             persistState: false,
@@ -342,7 +342,7 @@ describe('R2 upload binding transform', () => {
       plugins: [
         doTransforms({
           wrangler: configPath,
-          bindings: { ARTIFACTS: r2Uploads },
+          bindings: [r2Uploads],
           cloudflare: {
             remoteBindings: false,
             persistState: false,

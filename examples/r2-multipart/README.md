@@ -1,15 +1,17 @@
 # Resumable uploads on an R2 binding
 
-Keep the private `ARTIFACTS` bucket binding in `wrangler.jsonc`, then enable its upload capability:
+Keep your private buckets in `wrangler.jsonc`. Enable uploads on every R2 binding in the entry Worker:
 
 ```ts
 import { doTransforms } from '@durability/transforms/vite';
 import { r2Uploads } from 'durability/r2/upload/vite';
 
 export default {
-  plugins: [await doTransforms({ bindings: { ARTIFACTS: r2Uploads } })],
+  plugins: [await doTransforms({ bindings: [r2Uploads] })],
 };
 ```
+
+To enable uploads only on `ARTIFACTS`, use `bindings: { ARTIFACTS: r2Uploads }` instead.
 
 Inside an authorized Worker handler, `env.ARTIFACTS.uploads.get(uploadId)` returns the durable upload handle. Normal R2 methods still work. The plugin generates an independent coordinator for this bucket; no uploader namespace or class export needs manual wiring.
 

@@ -18,7 +18,8 @@ export type BindingTransform = {
 };
 
 export type BindingTransformsPluginOptions = DoTransformsPluginOptions & {
-  bindings: Record<string, BindingTransform>;
+  /** An array matches every binding of each type; a map targets only the named bindings. */
+  bindings: readonly BindingTransform[] | Record<string, BindingTransform>;
   /** This mode includes Cloudflare's plugin; do not also install cloudflare(). */
   cloudflare?: Omit<PluginConfig, 'config' | 'configPath'>;
 };

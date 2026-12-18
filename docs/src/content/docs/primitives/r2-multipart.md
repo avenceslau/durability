@@ -18,7 +18,7 @@ Keep the bucket in your source Wrangler config:
 }
 ```
 
-Register the transform in Vite:
+Enable uploads on all R2 bindings in the entry Worker with one Vite plugin:
 
 ```ts
 import { defineConfig } from 'vite';
@@ -26,13 +26,15 @@ import { doTransforms } from '@durability/transforms/vite';
 import { r2Uploads } from 'durability/r2/upload/vite';
 
 export default defineConfig({
-  plugins: [await doTransforms({ bindings: { ARTIFACTS: r2Uploads } })],
+  plugins: [await doTransforms({ bindings: [r2Uploads] })],
 });
 ```
 
 This mode includes Cloudflare's Vite plugin; do not also add `cloudflare()`. It requires Vite 8, `@cloudflare/vite-plugin` 1.72.1 or later, and Wrangler 4.171.0 or later as development dependencies. Existing `doTransforms()` usage without `bindings` remains a source-transform plugin. Configure an alternate Wrangler path with `wrangler`, or pass Cloudflare options such as `persistState` under `cloudflare`.
 
-The plugin targets the entry Worker, not auxiliary Workers. It reads the selected Cloudflare environment, checks that `ARTIFACTS` is an R2 binding, generates the coordinator export and deployment configuration, and writes `do-transforms.generated.d.ts` beside your main module. Include this file in your TypeScript project. Only configured bindings gain the new API. Source Wrangler settings and bucket names are preserved; the plugin neither provisions resources nor changes bucket public-access settings.
+The plugin finds every R2 binding in the selected Cloudflare environment of the entry Worker, including buckets you add later. It does not extend auxiliary Workers. To opt in only `ARTIFACTS`, use `bindings: { ARTIFACTS: r2Uploads }` instead.
+
+The plugin generates the coordinator exports and deployment configuration, and writes `do-transforms.generated.d.ts` beside your main module. Include this file in your TypeScript project. Source Wrangler settings and bucket names are preserved; the plugin neither provisions resources nor changes bucket public-access settings.
 
 ## Use the bucket
 
@@ -112,7 +114,7 @@ With 5 MiB parts and R2's 10,000-part limit, the maximum size is 52,428,800,000 
 
 Deploy the configuration emitted by `vite build`, not the source config that lacks generated coordinators. For this Worker's default Vite environment, it is `dist/upload_example/wrangler.json`. Wrangler's SQLite class declarations are separate from the application SQL schema, which the coordinator manages through Durability migrations.
 
-The generated class name is `DurabilityBinding_ARTIFACTS`. New Workers use declarative SQLite exports. With an existing legacy migration history, explicitly add a `new_sqlite_classes` migration for that class once; the plugin preserves the history and never invents or reorders tags. Treat changes to binding names, Worker names, coordinator implementations, or the physical bucket behind a binding as state migrations, not cosmetic edits. Drain or deliberately migrate active uploads before changing that bucket. Automatic adoption through coordinator renames or transfers is unsupported. Reserved export collisions and unsafe class lifecycle changes fail closed.
+Each R2 binding gets a class named `DurabilityBinding_<binding name>`, such as `DurabilityBinding_ARTIFACTS`. New Workers use declarative SQLite exports. With an existing legacy migration history, explicitly list each new class once in a `new_sqlite_classes` migration; the plugin preserves the history and never invents or reorders tags. Treat changes to binding names, Worker names, coordinator implementations, or the physical bucket behind a binding as state migrations, not cosmetic edits. Drain or deliberately migrate active uploads before changing that bucket. Automatic adoption through coordinator renames or transfers is unsupported. Reserved export collisions and unsafe class lifecycle changes fail closed.
 
 - **Create:** a crash after R2 creation but before the upload ID is persisted can leave an orphan. Keep an R2 lifecycle rule that aborts incomplete multipart uploads; the DO can only abort IDs it knows.
 - **Part:** a crash after R2 writes but before SQLite records the ETag requires the caller to resend identical bytes. Streams are not durably replayed. A stale write after eviction can invalidate an ETag; if completion cannot reconcile, abort and start a fresh upload.

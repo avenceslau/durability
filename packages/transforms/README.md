@@ -55,14 +55,14 @@ The generated declaration defaults to `do-transforms.generated.d.ts` beside the 
 
 ### Extend an existing resource binding
 
-Binding transforms add typed capabilities while preserving native methods. Register descriptions by the names of existing Wrangler bindings:
+Binding transforms add typed capabilities while preserving native methods. Pass an array to match every Wrangler binding of each listed type. For example, enable uploads on all R2 buckets:
 
 ```ts
 import { doTransforms } from '@durability/transforms/vite';
 import { r2Uploads } from 'durability/r2/upload/vite';
 
 export default {
-  plugins: [await doTransforms({ bindings: { ARTIFACTS: r2Uploads } })],
+  plugins: [await doTransforms({ bindings: [r2Uploads] })],
 };
 ```
 
@@ -70,7 +70,7 @@ This mode asynchronously loads Cloudflare's Vite integration; await it during co
 
 Binding extensions and their generated types apply to the entry Worker, not auxiliary Workers. Give auxiliary Workers their own environment declarations and configuration.
 
-The application keeps its existing `ARTIFACTS` R2 binding. In recognized environment reads, it now has `env.ARTIFACTS.uploads.get(id)` as well as native R2 methods and ordinary `.with(...)` caller transforms. The generated `do-transforms.generated.d.ts` infers the extended binding from its factory's return type. Only configured bindings gain the capability. Pass enhanced bindings to helpers; arbitrary unrecognized environment parameters are not rewritten.
+The application keeps its existing `ARTIFACTS` R2 binding. In recognized environment reads, it now has `env.ARTIFACTS.uploads.get(id)` as well as native R2 methods and ordinary `.with(...)` caller transforms. The generated `do-transforms.generated.d.ts` infers the extended binding from its factory's return type. Use `bindings: { ARTIFACTS: r2Uploads }` instead to select a single bucket. An array accepts at most one transform per binding type. Pass enhanced bindings to helpers; arbitrary unrecognized environment parameters are not rewritten.
 
 A `BindingTransform` describes the expected Wrangler `bindingType`, runtime `module`, and named `factory`. This extension mechanism targets object resource bindings such as R2 and KV, not Durable Object namespaces or plain configuration values. A package specifier or path relative to the Wrangler file can be used. The factory is synchronous and receives the original native binding. Use `extendBinding` to add methods without copying native objects or losing their receivers:
 

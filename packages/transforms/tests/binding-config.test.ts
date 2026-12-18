@@ -50,6 +50,23 @@ describe('binding transform configuration', () => {
     expect(worker).toEqual(first);
   });
 
+  it('matches only resources of the requested type, including buckets added later', () => {
+    const worker = config();
+    worker.r2_buckets = [];
+    worker.kv_namespaces = [{ binding: 'CACHE', id: 'cache' }];
+    expect(configureBindings(worker, [uploads]).size).toBe(0);
+
+    worker.r2_buckets.push({ binding: 'FILES', bucket_name: 'files' });
+    expect([...configureBindings(worker, [uploads]).keys()]).toEqual(['FILES']);
+  });
+
+  it('rejects competing transforms for the same binding type', () => {
+    const worker = config();
+    expect(() => configureBindings(worker, [uploads, uploads])).toThrow(
+      'Multiple transforms for r2_bucket'
+    );
+  });
+
   it('rejects unknown resources and incorrect binding kinds before mutation', () => {
     const worker = config();
     const original = structuredClone(worker);

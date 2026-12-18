@@ -1,15 +1,50 @@
 import { dirname, resolve } from 'node:path';
 import type { WorkerConfig } from '@cloudflare/vite-plugin';
 import { unstable_convertConfigBindingsToStartWorkerBindings } from 'wrangler';
-import type { BindingTransform, ConfiguredBindingTransform } from './types.js';
+import type {
+  BindingTransform,
+  BindingTransformsPluginOptions,
+  ConfiguredBindingTransform,
+} from './types.js';
 import { bindingProject } from '../wrangler.js';
 
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
+function bindingEntries(
+  bindings: Record<string, { type: string }>,
+  transforms: BindingTransformsPluginOptions['bindings']
+): [string, BindingTransform][] {
+  if (!Array.isArray(transforms)) {
+    return Object.entries(transforms);
+  }
+
+  const byType = new Map<string, BindingTransform>();
+
+  for (const transform of transforms) {
+    if (byType.has(transform.bindingType)) {
+      throw new Error(`Multiple transforms for ${transform.bindingType}`);
+    }
+
+    byType.set(transform.bindingType, transform);
+  }
+
+  const entries: [string, BindingTransform][] = [];
+
+  for (const [name, binding] of Object.entries(bindings)) {
+    const transform = byType.get(binding.type);
+
+    if (transform) {
+      entries.push([name, transform]);
+    }
+  }
+
+  return entries;
+}
+
 /** Resolves extension modules and declares one independent state owner per binding. */
 export function configureBindings(
   config: WorkerConfig,
-  transforms: Record<string, BindingTransform>
+  transforms: BindingTransformsPluginOptions['bindings']
 ): Map<string, ConfiguredBindingTransform> {
   const bindings =
     unstable_convertConfigBindingsToStartWorkerBindings(config) ?? {};
@@ -22,7 +57,7 @@ export function configureBindings(
     unstable_convertConfigBindingsToStartWorkerBindings,
   }).bindings.stubBindingNames;
 
-  for (const [name, transform] of Object.entries(transforms)) {
+  for (const [name, transform] of bindingEntries(bindings, transforms)) {
     if (
       !identifier.test(name) ||
       !identifier.test(transform.factory) ||
