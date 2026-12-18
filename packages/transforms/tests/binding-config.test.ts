@@ -118,6 +118,27 @@ describe('binding transform configuration', () => {
     expect(worker.exports['DurabilityBinding_ARTIFACTS']).toBeUndefined();
   });
 
+  it('rejects a rename into a live coordinator without changing exports', () => {
+    const worker = config();
+    worker.exports = {
+      PreviousUploads: {
+        type: 'durable-object',
+        state: 'renamed',
+        renamed_to: 'DurabilityBinding_ARTIFACTS',
+      },
+      DurabilityBinding_ARTIFACTS: {
+        type: 'durable-object',
+        storage: 'sqlite',
+      },
+    };
+    const original = structuredClone(worker.exports);
+
+    expect(() => configureBindings(worker, [uploads])).toThrow(
+      'rename into DurabilityBinding_ARTIFACTS'
+    );
+    expect(worker.exports).toEqual(original);
+  });
+
   it('rejects incompatible coordinator lifecycle changes', () => {
     const worker = config();
     worker.exports = {

@@ -53,6 +53,12 @@ export function configureBindings(
   const configured = new Map<string, ConfiguredBindingTransform>();
   const declarations = { ...config.exports };
 
+  const renameTargets = new Set(
+    Object.values(config.exports).flatMap((declaration) =>
+      'renamed_to' in declaration ? [declaration.renamed_to] : []
+    )
+  );
+
   const supported = bindingProject(config, config.configPath ?? '', {
     unstable_convertConfigBindingsToStartWorkerBindings,
   }).bindings.stubBindingNames;
@@ -116,6 +122,13 @@ export function configureBindings(
             )
           : coordinator.module,
       };
+
+      if (renameTargets.has(className)) {
+        throw new Error(
+          `Binding transform cannot adopt a rename into ${className}`
+        );
+      }
+
       const declaration = config.exports[className];
 
       if (
