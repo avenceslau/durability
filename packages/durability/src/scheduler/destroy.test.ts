@@ -143,58 +143,58 @@ describe('DurabilityScheduler.destroy', () => {
     await destroying;
   });
 
-  it.each(['failure', 'handoff'])(
-    'does not set an alarm after destruction on %s',
-    async (outcome) => {
-      const storage = new FakeStorage();
-
-      const scheduler = new DurabilityScheduler({
-        context: contextFor(storage),
-        alarmHandoffMs: 100,
-      });
-
-      const work = pendingWork();
-
-      engineFor({ scheduler }).register({
-        table: { name: 'work', key: 'id' },
-        nextPendingAt: () => undefined,
-        runDue: async () => {
-          await work.promise;
-          throw new Error('late failure');
-        },
-      });
-
-      const alarm = scheduler.alarm();
-      await scheduler.destroy();
-
-      if (outcome === 'handoff') {
-        await vi.advanceTimersByTimeAsync(100);
-      }
-
-      work.finish();
-      await alarm;
-      expect(storage.alarmAt).toBeNull();
-    }
-  );
-
-  it('drains a handoff transaction before deleting storage', async () => {
+  const startAlarm = (runDue: () => Promise<void>) => {
     const storage = new FakeStorage();
-    const commit = pendingWork();
-    storage.transactionCommitBarrier = commit.promise;
 
     const scheduler = new DurabilityScheduler({
       context: contextFor(storage),
       alarmHandoffMs: 100,
     });
 
-    const work = pendingWork();
     engineFor({ scheduler }).register({
       table: { name: 'work', key: 'id' },
       nextPendingAt: () => undefined,
-      runDue: () => work.promise,
+      runDue,
     });
 
-    const alarm = scheduler.alarm();
+    return {
+      storage,
+      scheduler,
+      alarm: scheduler.alarm(),
+    };
+  };
+
+  it('does not set a fallback alarm when work fails after destruction', async () => {
+    const work = pendingWork();
+
+    const { storage, scheduler, alarm } = startAlarm(async () => {
+      await work.promise;
+      throw new Error('late failure');
+    });
+
+    await scheduler.destroy();
+    work.finish();
+    await alarm;
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('skips handoff after destruction while work is still pending', async () => {
+    const work = pendingWork();
+    const { storage, scheduler, alarm } = startAlarm(() => work.promise);
+    await scheduler.destroy();
+
+    await vi.advanceTimersByTimeAsync(100);
+    await alarm;
+    expect(storage.alarmAt).toBeNull();
+    work.finish();
+  });
+
+  it('drains a handoff transaction before deleting storage', async () => {
+    const work = pendingWork();
+    const { storage, scheduler, alarm } = startAlarm(() => work.promise);
+    const commit = pendingWork();
+    storage.transactionCommitBarrier = commit.promise;
+
     await vi.advanceTimersByTimeAsync(100);
     expect(storage.alarmAt).not.toBeNull();
 
