@@ -8,7 +8,7 @@ Composable capabilities for application-owned Cloudflare Durable Objects:
 - **`DurabilityOutbox`** _(experimental, `durability/experimental`)_ — durable delivery of what is staged with the state it describes, per channel in one of two modes: the newest value of each key, republished until acknowledged, or every entry in the order staged, with its reply handed back in the commit that settles it.
 - **`DurabilitySemaphore`** _(experimental, `durability/experimental/semaphore`)_ — one concurrency limit shared by many client Durable Objects, allocated in arrival-ordered rounds with cumulative claim/release accounting.
 - **`DurabilityTopology`** _(experimental, `durability/experimental`)_ — membership of shard groups held by one coordinator, published to a read store and pushed to every member as the latest value of each state channel, with a read-only cached client.
-- **`DurabilityMachine`** _(experimental, `durability/xstate`)_ — an [XState](https://stately.ai/docs/xstate) 6 machine run durably: one commit per event, its timers as durable rows, and invoked actors as live work in memory; its durable messages are staged in an outbox.
+- **`DurabilityMachine`** _(experimental, `durability/experimental/xstate`)_ — an [XState](https://stately.ai/docs/xstate) 6 machine run durably: one commit per event, its timers as durable rows, and invoked actors as live work in memory; its durable messages are staged in an outbox.
 - **`DurabilityRouting`** — a DO-side load observer and client-side shard selector (`durability/routing`), supporting location hints and caller transforms.
 - **`DurabilitySocket`** — typed WebSocket RPC and replayable event push from a Durable Object to browsers (`durability/socket`), with a dependency-free browser client (`durability/client`).
 - **`DurabilityTracker`** _(experimental, `durability/experimental`)_ — lists work across capabilities and custom sources, as RPC handles that can be waited on or as plain records.
@@ -624,14 +624,14 @@ Construct each channel's schedule once per object instance, as with every helper
 
 ## Durable state machines (experimental)
 
-`DurabilityMachine` is exported from `durability/xstate` and may change in a minor release; pin an exact version when depending on it. It runs on [XState](https://stately.ai/docs/xstate) 6, which is in beta: `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that exact version because its API still moves between betas. Install it only when you use this entry point. The entry point also exports the `Machine*Error` classes named below.
+`DurabilityMachine` is exported from `durability/experimental/xstate` and may change in a minor release; pin an exact version when depending on it. It runs on [XState](https://stately.ai/docs/xstate) 6, which is in beta: `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that exact version because its API still moves between betas. Install it only when you use this entry point. The entry point also exports the `Machine*Error` classes named below.
 
 It runs an XState machine durably in a Durable Object, and does three things for it. It stores the machine's snapshot and applies each event in one synchronous commit. It keeps the machine's timers (`after`, `timeout`, delayed events) durable. And it runs the live work the machine's states invoke, in memory, for as long as their state is active. Nothing else of the machine is durable: a call that must happen at least once is a message the machine stages in an [outbox](#outbox-experimental), as shown [below](#composing-the-machine-and-the-outbox).
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
 import { DurabilityOutbox } from 'durability/experimental';
-import { DurabilityMachine } from 'durability/xstate';
+import { DurabilityMachine } from 'durability/experimental/xstate';
 import { createAsyncLogic, setup, types } from 'xstate';
 
 const orderMachine = setup({

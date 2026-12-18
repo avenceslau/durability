@@ -13,7 +13,7 @@ description: Package entry points, core defaults, and links to the complete API 
 | `durability/socket`                 | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
 | `durability/client`                 | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
 | `durability/experimental`           | Outbox, schedule, topology, and work tracking                                                             |
-| `durability/xstate`                 | Durable XState machines; XState is an optional peer dependency                                            |
+| `durability/experimental/xstate`    | Durable XState machines; XState is an optional peer dependency                                            |
 | `durability/experimental/semaphore` | Shared concurrency holder, client, and admission queue                                                    |
 | `@durability/storage`               | Shared storage migration types                                                                            |
 | `@durability/transforms`            | Typed caller/callee transforms for Cloudflare RPC                                                         |

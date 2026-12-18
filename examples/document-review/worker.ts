@@ -3,7 +3,7 @@ import {
   DurabilityOutbox,
   type QueuedOutboxEntry,
 } from 'durability/experimental';
-import { DurabilityMachine } from 'durability/xstate';
+import { DurabilityMachine } from 'durability/experimental/xstate';
 import { Hono } from 'hono';
 import * as v from 'valibot';
 import { createAsyncLogic } from 'xstate';

@@ -3,7 +3,7 @@ title: DurabilityMachine
 description: Run an XState machine durably in a Durable Object, with its snapshot and timers written in one commit per event and its live work run in memory.
 ---
 
-Import `DurabilityMachine` from `durability/xstate`. Experimental APIs may change in a minor release; pin an exact version of `durability`. `xstate@6.0.0-beta.8` is an optional peer dependency of that entry point. Looking for the SQLite tables, the commit of one event, and the interactive code walkthrough? See [DurabilityMachine internals](/internals/machine/).
+Import `DurabilityMachine` from `durability/experimental/xstate`. Experimental APIs may change in a minor release; pin an exact version of `durability`. `xstate@6.0.0-beta.8` is an optional peer dependency of that entry point. Looking for the SQLite tables, the commit of one event, and the interactive code walkthrough? See [DurabilityMachine internals](/internals/machine/).
 
 ## When should you use it?
 
@@ -23,14 +23,14 @@ Choose another primitive when:
 
 ## Example
 
-`DurabilityMachine` is exported from `durability/xstate` and may change in a minor release; pin an exact version when depending on it. It runs on [XState](https://stately.ai/docs/xstate) 6, which is in beta: `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that exact version because its API still moves between betas. Install it only when you use this entry point. The entry point also exports the `Machine*Error` classes named below.
+`DurabilityMachine` is exported from `durability/experimental/xstate` and may change in a minor release; pin an exact version when depending on it. It runs on [XState](https://stately.ai/docs/xstate) 6, which is in beta: `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that exact version because its API still moves between betas. Install it only when you use this entry point. The entry point also exports the `Machine*Error` classes named below.
 
 It runs an XState machine durably in a Durable Object, and does three things for it. It stores the machine's snapshot and applies each event in one synchronous commit. It keeps the machine's timers (`after`, `timeout`, delayed events) durable. And it runs the live work the machine's states invoke, in memory, for as long as their state is active. Nothing else of the machine is durable: a call that must happen at least once is a message the machine stages in an [outbox](/primitives/outbox/), as shown [below](#composing-the-machine-and-the-outbox).
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
 import { DurabilityOutbox } from 'durability/experimental';
-import { DurabilityMachine } from 'durability/xstate';
+import { DurabilityMachine } from 'durability/experimental/xstate';
 import { createAsyncLogic, setup, types } from 'xstate';
 
 const orderMachine = setup({

@@ -29,7 +29,7 @@
     "./socket": "./src/socket/index.ts",
     "./experimental/semaphore": "./src/semaphore/index.ts",
     "./utils": "./src/utils.ts",
-    "./xstate": "./src/machine/index.ts"
+    "./experimental/xstate": "./src/machine/index.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -75,7 +75,7 @@
         "types": "./dist/utils.d.ts",
         "import": "./dist/utils.js"
       },
-      "./xstate": {
+      "./experimental/xstate": {
         "types": "./dist/machine/index.d.ts",
         "import": "./dist/machine/index.js"
       }

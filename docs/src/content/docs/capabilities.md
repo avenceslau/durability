@@ -70,4 +70,4 @@ These APIs can change in a minor release. Pin exact versions and evaluate their 
 | [`DurabilitySemaphore`](/primitives/semaphore/)                  | Share a concurrency limit across many client objects    | The holder allocates permits; clients must report claims and releases                                     |
 | [`DurabilitySemaphoreQueue`](/primitives/semaphore-queue/)       | Queue work until a semaphore admits it                  | Provide a durable completion check so missed release hooks do not leak permits                            |
 
-Most experimental APIs are exported from `durability/experimental`. Semaphores and their queue use the separate `durability/experimental/semaphore` entry point, and `DurabilityMachine` uses `durability/xstate`, which needs XState as a peer dependency.
+Most experimental APIs are exported from `durability/experimental`. Semaphores and their queue use the separate `durability/experimental/semaphore` entry point, and `DurabilityMachine` uses `durability/experimental/xstate`, which needs XState as a peer dependency.
