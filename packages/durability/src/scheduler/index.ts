@@ -30,12 +30,10 @@ import { isFunction, isNonEmptyString } from '../predicates.js';
 import { deleteMemos, deleteStaleMemos } from '../memoize/index.js';
 import { SharedTimer } from '../shared-timer.js';
 import {
-  sourceDeadline,
-  synchronous,
-  validateSource,
-  type SchedulerRegistration,
-  type SchedulerSource,
-} from './source.js';
+  definePrimitive,
+  type PrimitiveSchema,
+  type SourceSchedule,
+} from './define.js';
 import {
   channelBindings,
   channelClause,
@@ -157,7 +155,7 @@ export type Participant = {
 };
 
 type RegisteredSource = {
-  id: string;
+  name: string;
   nextPendingAt(sql: SqlStorage): number | undefined;
   waitingForPermit: boolean;
   runDue(now: number): Promise<void>;
@@ -344,6 +342,7 @@ export class Engine {
   private readonly claimedChannels = new Map<string, Set<string>>();
   private readonly reportedMissingChannels = new Set<string>();
   private readonly migrated = new Set<MigrationCapability>();
+  private readonly definitions = new Map<string, PrimitiveSchema>();
   private availablePermits = defaultAlarmConcurrency;
   private readonly permitWaiters: Array<(release: () => void) => void> = [];
   private alarmRefresh: Promise<void> | undefined;
@@ -457,46 +456,47 @@ export class Engine {
     }
   }
 
-  registerSource(source: SchedulerSource): SchedulerRegistration {
+  registerSource(
+    schema: PrimitiveSchema,
+    channel: string,
+    schedule: SourceSchedule | undefined
+  ): void {
     this.assertAcceptingWork();
-    validateSource(source);
-    const { id } = source;
+    const { name, migrations } = schema;
+    const previous = this.definitions.get(name);
 
-    if (this.participants.some((item) => 'id' in item && item.id === id)) {
-      throw new Error(`Scheduler source "${id}" is already registered`);
+    if (previous && previous !== schema) {
+      throw new Error(`Another primitive named "${name}" is already attached`);
     }
 
-    if (source.migrations) {
-      migrate(this.storage, source.migrations, {
-        table: `durability_source_${id}_migrations`,
+    if (!previous && migrations) {
+      migrate(this.storage, migrations, {
+        table: `durability_source_${name}_migrations`,
       });
     }
 
-    const nextPendingAt = (sql: SqlStorage) => sourceDeadline(source, sql);
+    this.definitions.set(name, schema);
+    this.claimChannel(`primitive:${name}`, channel, name);
+
+    if (!schedule) {
+      return;
+    }
 
     const participant: RegisteredSource = {
-      id,
-      nextPendingAt,
+      name,
+      nextPendingAt: schedule.nextAt,
       waitingForPermit: false,
-      runDue: (now) => this.runSource(source, participant, now),
+      runDue: (now) => this.runSource(schedule, participant, now),
     };
 
     this.participants.push(participant);
-    this.resume(nextPendingAt, (cause) =>
-      reportFailure('durability.source_resume_failed', { id }, cause)
+    this.resume(schedule.nextAt, (cause) =>
+      reportFailure('durability.source_resume_failed', { name, channel }, cause)
     );
-
-    return {
-      commit: (write) => {
-        this.assertAcceptingWork();
-
-        return this.commit((sql) => synchronous(write(sql), 'commit'));
-      },
-    };
   }
 
   private async runSource(
-    source: SchedulerSource,
+    schedule: SourceSchedule,
     participant: RegisteredSource,
     now: number
   ): Promise<void> {
@@ -525,9 +525,7 @@ export class Engine {
       const current = permit ? due : participant.nextPendingAt(this.sql);
 
       if (current !== undefined && current <= timestamp) {
-        this.commit((sql) =>
-          synchronous(source.runDue({ sql, now: timestamp }), 'runDue')
-        );
+        this.commit((sql) => schedule.runDue(sql, timestamp));
       }
     } finally {
       release();
@@ -1080,7 +1078,7 @@ export class Engine {
   private pendingTimes(
     participant: Participant | RegisteredSource
   ): PendingTimes {
-    if ('id' in participant) {
+    if ('name' in participant) {
       const due = participant.nextPendingAt(this.sql);
 
       return {
@@ -1928,10 +1926,12 @@ export class DurabilityScheduler {
     engines.set(this, engineForObject(config));
   }
 
-  /** Register a SQLite-backed source once per object instance, alongside the built-in helpers. */
-  register(source: SchedulerSource): SchedulerRegistration {
-    return engineFor({ scheduler: this }).registerSource(source);
-  }
+  /**
+   * Define a reusable SQLite-backed primitive. Construct it with `new Primitive({ scheduler })`.
+   * Queries read directly. Mutations and scheduled runs commit synchronously
+   * with the same physical alarm as the built-in helpers.
+   */
+  static readonly define = definePrimitive;
 
   /** Runs due work for every attached helper and re-arms the physical alarm. */
   alarm(info?: AlarmInvocationInfo): Promise<void> {
