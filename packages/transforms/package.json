@@ -65,9 +65,13 @@
     "@cloudflare/workers-types": "^4.20260702.1",
     "better-result": "^2.9.2",
     "vite": "^8.0.0",
-    "wrangler": "4.107.0"
+    "wrangler": "^4.171.0",
+    "@cloudflare/vite-plugin": "^1.72.1"
   },
   "peerDependenciesMeta": {
+    "@cloudflare/vite-plugin": {
+      "optional": true
+    },
     "@cloudflare/workers-types": {
       "optional": true
     },
@@ -79,6 +83,7 @@
     }
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "1.72.1",
     "@cloudflare/vitest-pool-workers": "^0.17.0",
     "@cloudflare/workers-types": "^4.20260702.1",
     "@durability/typescript-config": "workspace:*",
@@ -87,6 +92,6 @@
     "typescript": "6.0.3",
     "vite": "^8.0.0",
     "vitest": "^4.1.5",
-    "wrangler": "4.107.0"
+    "wrangler": "4.171.0"
   }
 }

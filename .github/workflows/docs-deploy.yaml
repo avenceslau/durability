@@ -33,8 +33,10 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # The site reads other workspaces' files with ?raw imports, not their
+      # dependencies, so only its own dependencies are installed.
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm install --frozen-lockfile --filter durability-docs
 
       - name: Build and test the site
         run: |

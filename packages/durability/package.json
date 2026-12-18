@@ -23,6 +23,9 @@
     "./client": "./src/socket/client.ts",
     "./experimental": "./src/experimental.ts",
     "./routing": "./src/routing/index.ts",
+    "./r2/upload": "./src/r2-multipart/binding.ts",
+    "./r2/upload/client": "./src/r2-multipart/client.ts",
+    "./r2/upload/vite": "./src/r2-multipart/vite/index.ts",
     "./socket": "./src/socket/index.ts",
     "./experimental/semaphore": "./src/semaphore/index.ts",
     "./utils": "./src/utils.ts"
@@ -46,6 +49,18 @@
       "./routing": {
         "types": "./dist/routing/index.d.ts",
         "import": "./dist/routing/index.js"
+      },
+      "./r2/upload": {
+        "types": "./dist/r2-multipart/binding.d.ts",
+        "import": "./dist/r2-multipart/binding.js"
+      },
+      "./r2/upload/client": {
+        "types": "./dist/r2-multipart/client.d.ts",
+        "import": "./dist/r2-multipart/client.js"
+      },
+      "./r2/upload/vite": {
+        "types": "./dist/r2-multipart/vite/index.d.ts",
+        "import": "./dist/r2-multipart/vite/index.js"
       },
       "./socket": {
         "types": "./dist/socket/index.d.ts",

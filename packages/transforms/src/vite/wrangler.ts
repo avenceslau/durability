@@ -1,5 +1,5 @@
+import { experimental_generateTypes } from 'wrangler';
 import type {
-  Unstable_Config,
   unstable_convertConfigBindingsToStartWorkerBindings,
   unstable_readConfig,
 } from 'wrangler';
@@ -34,9 +34,15 @@ export type WranglerConfigFunctions = {
   unstable_convertConfigBindingsToStartWorkerBindings: typeof unstable_convertConfigBindingsToStartWorkerBindings;
 };
 
+type BindingConfig = Pick<
+  ReturnType<typeof unstable_readConfig>,
+  'main' | 'durable_objects' | 'exports' | 'migrations'
+> &
+  Parameters<typeof unstable_convertConfigBindingsToStartWorkerBindings>[0];
+
 export type WranglerProject = {
   configPath: string;
-  config: Unstable_Config;
+  config: BindingConfig;
   bindings: WranglerBindings;
 };
 
@@ -44,7 +50,7 @@ export function loadWranglerProject(
   configPath: string,
   wrangler: WranglerConfigFunctions
 ): WranglerProject {
-  let config: Unstable_Config;
+  let config: WranglerProject['config'];
 
   try {
     config = wrangler.unstable_readConfig(
@@ -61,6 +67,39 @@ export function loadWranglerProject(
     );
   }
 
+  return bindingProject(config, configPath, wrangler);
+}
+
+export function stubBindingNames(
+  bindings: NonNullable<
+    ReturnType<typeof unstable_convertConfigBindingsToStartWorkerBindings>
+  >
+): ReadonlySet<string> {
+  return new Set(
+    Object.entries(bindings).flatMap(([name, binding]) => {
+      if (!isObjectOrFunction(binding)) {
+        return [];
+      }
+
+      const { type }: Members<'type'> = binding;
+
+      return !isString(type) ||
+        unwrappedBindingTypes.has(type) ||
+        type.startsWith('unsafe_')
+        ? []
+        : [name];
+    })
+  );
+}
+
+export function bindingProject(
+  config: BindingConfig,
+  configPath: string,
+  wrangler: Pick<
+    WranglerConfigFunctions,
+    'unstable_convertConfigBindingsToStartWorkerBindings'
+  >
+): WranglerProject {
   const durableObjectBindings = config.durable_objects.bindings;
 
   const startWorkerBindings =
@@ -73,24 +112,13 @@ export function loadWranglerProject(
       durableObjectBindingNames: new Set(
         durableObjectBindings.map((binding) => binding.name)
       ),
-      stubBindingNames: new Set(
-        Object.entries(startWorkerBindings).flatMap(([name, binding]) => {
-          if (!isObjectOrFunction(binding)) {
-            return [];
-          }
-
-          const { type }: Members<'type'> = binding;
-
-          return !isString(type) ||
-            unwrappedBindingTypes.has(type) ||
-            type.startsWith('unsafe_')
-            ? []
-            : [name];
-        })
-      ),
+      stubBindingNames: stubBindingNames(startWorkerBindings),
       durableObjectClassNames: new Set([
         ...durableObjectBindings.flatMap((binding) =>
           binding.script_name === undefined ? [binding.class_name] : []
+        ),
+        ...Object.entries(config.exports).flatMap(([name, declaration]) =>
+          declaration.type === 'durable-object' ? [name] : []
         ),
         ...(config.migrations ?? []).flatMap((migration) => [
           ...(migration.new_sqlite_classes ?? []),
@@ -106,10 +134,8 @@ export async function generateEnvTypes(
   configPath: string,
   typesPath: string
 ): Promise<string> {
-  const wrangler = await import('wrangler');
-
   try {
-    const { env } = await wrangler.experimental_generateTypes({
+    const { env } = await experimental_generateTypes({
       config: configPath,
       includeRuntime: false,
       path: typesPath,

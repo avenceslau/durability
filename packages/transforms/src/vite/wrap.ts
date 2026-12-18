@@ -1,5 +1,9 @@
 import type MagicString from 'magic-string';
-import { configuredBindingKind } from './binding-kinds.js';
+import {
+  configuredBindingKind,
+  configuredBindingName,
+} from './binding-kinds.js';
+import type { ConfiguredBindingTransform } from './bindings/types.js';
 import {
   resolveBinding,
   type NodeRelation,
@@ -21,6 +25,7 @@ import type { WranglerBindings } from './wrangler.js';
 type Wrapper = {
   start: number;
   end: number;
+  bindingName?: string | undefined;
   namespaceCall?:
     | {
         calleeStart: number;
@@ -35,7 +40,7 @@ type Wrapper = {
 export function unusedName(code: string, name: string): string {
   let candidate = name;
 
-  while (new RegExp(`\\b${candidate}\\b`).test(code)) {
+  while (code.includes(candidate)) {
     candidate += '_';
   }
 
@@ -234,7 +239,17 @@ function stubReferenceWrapper(
         scopes.nodeScopes.get(node) ?? scopes.rootScope
       ) === 'stub' && !isUnsafePosition(scopes.relations, node);
 
-    return isStub ? { start: node.start, end: node.end } : undefined;
+    return isStub
+      ? {
+          start: node.start,
+          end: node.end,
+          bindingName: configuredBindingName(
+            scopes,
+            node,
+            scopes.nodeScopes.get(node) ?? scopes.rootScope
+          ),
+        }
+      : undefined;
   }
 
   if (
@@ -251,7 +266,7 @@ function stubReferenceWrapper(
     : undefined;
 
   return binding?.kind === 'stub' && binding.wrapReferences
-    ? { start: node.start, end: node.end }
+    ? { start: node.start, end: node.end, bindingName: binding.bindingName }
     : undefined;
 }
 
@@ -296,18 +311,62 @@ export function findWrappers(search: WrapSearch, ast: SyntaxNode): Wrapper[] {
 export function applyWrappers(
   transformed: MagicString,
   code: string,
-  wrappers: Wrapper[]
+  wrappers: Wrapper[],
+  bindingTransforms?: ReadonlyMap<string, ConfiguredBindingTransform>
 ): void {
   const helperName = unusedName(code, '__doTransformsCreateStub');
   const restoreHelperName = unusedName(code, '__doTransformsRestorableStub');
   const imports = new Set<string>();
+  const bindingHelper = unusedName(code, '__doTransformsBinding');
+  const workerExports = unusedName(code, '__doTransformsExports');
+  const extensions = new Map<string, string>();
+  const extensionCode: string[] = [];
+  let needsWorkerExports = false;
+
+  const bindingNames = new Set(
+    wrappers.flatMap(({ bindingName }) => (bindingName ? [bindingName] : []))
+  );
+
+  for (const name of bindingNames) {
+    const extension = bindingTransforms?.get(name);
+
+    if (!extension) {
+      continue;
+    }
+
+    const wrapperName = unusedName(
+      code,
+      `__doTransformsBinding${extensions.size}`
+    );
+
+    const factory = unusedName(code, `__doTransformsFactory${extensions.size}`);
+
+    const coordinator = extension.className
+      ? `, ${workerExports}[${JSON.stringify(extension.className)}]`
+      : '';
+
+    needsWorkerExports ||= extension.className !== undefined;
+    imports.add(`createBindingStub as ${bindingHelper}`);
+    extensionCode.push(
+      `import { ${extension.factory} as ${factory} } from ${JSON.stringify(extension.module)};`,
+      `const ${wrapperName} = (binding) => ${bindingHelper}(binding, (original) => ${factory}(original${coordinator}));`
+    );
+    extensions.set(name, wrapperName);
+  }
 
   for (const wrapper of wrappers) {
     const call = wrapper.namespaceCall;
 
     if (!call) {
-      imports.add(`createTransformStub as ${helperName}`);
-      transformed.prependLeft(wrapper.start, `${helperName}(`);
+      const wrapperName = wrapper.bindingName
+        ? extensions.get(wrapper.bindingName)
+        : undefined;
+
+      if (!wrapperName) {
+        imports.add(`createTransformStub as ${helperName}`);
+      }
+
+      transformed.prependLeft(wrapper.start, `${wrapperName ?? helperName}(`);
       transformed.appendRight(wrapper.end, ')');
       continue;
     }
@@ -321,9 +380,15 @@ export function applyWrappers(
     );
   }
 
+  if (needsWorkerExports) {
+    extensionCode.unshift(
+      `import { exports as ${workerExports} } from 'cloudflare:workers';`
+    );
+  }
+
   const importOffset = code.startsWith('#!') ? code.indexOf('\n') + 1 : 0;
   transformed.prependLeft(
     importOffset,
-    `import { ${[...imports].join(', ')} } from '@durability/transforms';\n`
+    `import { ${[...imports].join(', ')} } from '@durability/transforms';\n${extensionCode.length ? `${extensionCode.join('\n')}\n` : ''}`
   );
 }
