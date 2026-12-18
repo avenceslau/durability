@@ -130,7 +130,7 @@ const transaction = sourceExcerpt(
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
-  '    return result;\n  }'
+  '    return committedValue;\n  }'
 );
 
 const reconcile = sourceExcerpt(
@@ -447,7 +447,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publishBatch,
             'let failure: SerializedError | undefined;',
-            'await this.#deadline(() => this.#settings.publish(entries));'
+            'return this.#settings.publish(entries);'
           ),
           durable: 'The row stays pending while publish runs.',
           volatile: 'The publish call, its timeout, and any retry() marks.',
@@ -586,7 +586,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'flow:publish'],
           source: sourceFocus(
             publishBatch,
-            'await this.#deadline(() => this.#settings.publish(entries));'
+            'return this.#settings.publish(entries);'
           ),
           durable: 'The row: version 1, its generation ID, attempt 1.',
           volatile: 'The publish call and the channel’s running batch.',
