@@ -364,7 +364,7 @@ export const walkthrough = validateWalkthrough({
           id: 'stage',
           title: 'Stage the newest version of the key',
           description:
-            'Inside the same transaction, stage() takes the next version from durability_outbox_seq and replaces the key’s row: new payload, generation equal to the version, attempt 0, due now.',
+            'Inside the same transaction, stage() takes the next version from durability_outbox_seq and replaces the key’s row: new payload, a fresh generation ID, attempt 0, due now.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
             stage,
@@ -556,7 +556,7 @@ export const walkthrough = validateWalkthrough({
             'A pass has claimed the key at version 1 and its publish call is running.',
           stage: ['*', 'flow:publish'],
           source: sourceFocus(publishBatch, 'return this.#publish(entries);'),
-          durable: 'The row: version 1, generation 1, attempt 1.',
+          durable: 'The row: version 1, its generation ID, attempt 1.',
           volatile: 'The publish call and the channel’s running batch.',
           status: 'normal',
         },
@@ -564,7 +564,7 @@ export const walkthrough = validateWalkthrough({
           id: 'restage',
           title: 'Stage version 2 over it',
           description:
-            'set() stages a new value for the same key. INSERT OR REPLACE swaps the row: version 2, generation 2, attempt 0, due now. Version 1’s value is no longer in storage.',
+            'set() stages a new value for the same key. INSERT OR REPLACE swaps the row: version 2, a new generation ID, attempt 0, due now. Version 1’s value is no longer in storage.',
           stage: ['flow:register'],
           source: sourceFocus(
             stage,
