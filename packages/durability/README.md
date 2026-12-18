@@ -288,9 +288,25 @@ export class Billing extends DurableObject<Env> {
 
 Install durability once per Worker, as a peer dependency of libraries that use it: a second copy reaching the same object throws instead of fighting the first over its alarm.
 
-### Register custom work
+### Define a primitive
 
-`DurabilityScheduler.register()` lets libraries schedule work from their own SQLite rows. Register once per instance. The read-only `nextAt(sql)` returns the earliest deadline in Unix milliseconds or `undefined`. The scheduler runs `runDue({ sql, now })` in a synchronous transaction under a shared permit. Use the returned handle's `commit(write)` to update rows and reconcile the same alarm as the built-in helpers. See the [scheduler guide](https://durability.shirei.dev/primitives/scheduler/#register-custom-work) for a session expiry example.
+`DurabilityScheduler.define()` returns a constructor for an application or library primitive. Instantiate it with the same scheduler as the built-in helpers. Queries read directly; mutations and scheduled runs commit synchronously with the shared alarm.
+
+```ts
+const Sessions = DurabilityScheduler.define({
+  name: 'sessions',
+  migrations,
+  defaults: { ttlMs: 60_000 },
+  queries: { active },
+  mutations: { renew },
+  schedule: { next: earliestExpiry, run: expireDue },
+});
+
+const admins = new Sessions({ scheduler, channel: 'admins', ttlMs: 30_000 });
+admins.renew('session-42');
+```
+
+Each method receives `{ sql, channel, now, options }` before its caller arguments. Scope your SQL by channel; all instances share the object's database. Omit `schedule` if no deadlines are needed. See the [complete session expiry example](https://durability.shirei.dev/primitives/scheduler/#define-a-primitive).
 
 ### Channels
 

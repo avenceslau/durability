@@ -12,7 +12,7 @@ Use `DurabilityScheduler` when a single Durable Object combines multiple Durabil
 Choose `DurabilityScheduler` when:
 
 - One Durable Object attaches **two or more helpers** (`Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityOutbox`, etc.) and you want one explicit `alarm()` delegation and one place for scheduler options (`alarmConcurrency`, `alarmMinDelayMs`, `alarmHandoffMs`, `liveTimers`, `onAlarmRetry`).
-- Your library already stores deadlines in SQLite and needs to [register custom work](#register-custom-work) without managing the physical alarm.
+- Your library already stores deadlines in SQLite and needs to [define a primitive](#define-a-primitive) without managing the physical alarm.
 - Your object schedules **many workload-proportional in-memory timeouts** (for example per-socket idle timers) that could exceed the runtime's 10,000 native-timer limit.
 
 Choose a simpler approach or another primitive when:
@@ -94,59 +94,110 @@ The scheduler is looked up by the object's `ctx.storage`. The first `DurabilityS
 - **Any `alarm()` runs everything.** `scheduler.alarm()` and every helper's `alarm()` call the same engine, so delegating the object's `alarm` to any one of them runs the due work of every helper. A library can build its helpers from the context it is given, and the application only forwards `alarm`.
 - **One copy of the library.** Engines live in a registry shared by every copy of `durability` in the isolate. A second copy reaching an object that already has an engine throws `Another copy of durability is already attached to this Durable Object`; install `durability` once, for example as a peer dependency of libraries that use it.
 
-## Register custom work
+## Define a primitive
 
-Use `scheduler.register()` when your application or library already stores deadlines in SQLite. The table is the schedule: there is no second reminder to update when a deadline moves. For a single replaceable reminder, prefer a named alarm.
+Use `DurabilityScheduler.define()` to package SQLite-backed work as a class. A library defines its methods and deadlines once. Each Durable Object constructs its own instances alongside the built-in helpers. For a single replaceable reminder, prefer a named alarm.
 
-This source removes expired sessions in batches. Register it once when constructing the object and use the returned handle for writes that affect its deadlines.
+### Using a definition
 
 ```ts
-const sessions = scheduler.register({
-  id: 'sessions',
+import { DurableObject } from 'cloudflare:workers';
+import { DurabilityScheduler } from 'durability';
+import { Sessions } from './sessions';
+
+export class Account extends DurableObject {
+  private scheduler = new DurabilityScheduler({ context: this.ctx });
+  private users = new Sessions({ scheduler: this.scheduler, channel: 'users' });
+  private admins = new Sessions({
+    scheduler: this.scheduler,
+    channel: 'admins',
+    ttlMs: 30_000,
+  });
+
+  renewUser(id: string) {
+    return this.users.renew(id);
+  }
+
+  adminActive(id: string) {
+    return this.admins.active(id);
+  }
+
+  override alarm(info?: AlarmInvocationInfo) {
+    return this.scheduler.alarm(info);
+  }
+}
+```
+
+The methods infer their arguments and return types from the definition: `renew(id)` returns a timestamp and `active(id)` returns a boolean. The same ID can exist in both channels because the library includes the channel in its primary key and every query.
+
+### Writing the library
+
+```ts
+import { DurabilityScheduler } from 'durability';
+
+export const Sessions = DurabilityScheduler.define({
+  name: 'sessions',
+  defaults: { ttlMs: 60_000 },
   migrations: [
     {
       name: '001_sessions',
       up: `
-        CREATE TABLE sessions (id TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-        CREATE INDEX sessions_by_expiry ON sessions(expires_at);
+        CREATE TABLE sessions (
+          channel TEXT NOT NULL, id TEXT NOT NULL, expires_at INTEGER NOT NULL,
+          PRIMARY KEY (channel, id)
+        );
+        CREATE INDEX sessions_by_expiry ON sessions(channel, expires_at);
       `,
       down: 'DROP TABLE sessions;',
     },
   ],
-  nextAt(sql) {
-    return sql
-      .exec<{ due: number | null }>(
-        'SELECT MIN(expires_at) AS due FROM sessions'
-      )
-      .one().due ?? undefined;
+  queries: {
+    active({ sql, channel, now }, id: string) {
+      return sql.exec(
+        'SELECT 1 FROM sessions WHERE channel = ? AND id = ? AND expires_at > ?',
+        channel, id, now
+      ).toArray().length > 0;
+    },
   },
-  runDue({ sql, now }) {
-    sql.exec(
-      `DELETE FROM sessions WHERE id IN (
-         SELECT id FROM sessions WHERE expires_at <= ?
-         ORDER BY expires_at LIMIT 100
-       )`,
-      now
-    );
-  },
-});
+  mutations: {
+    renew({ sql, channel, now, options }, id: string) {
+      const expiresAt = now + options.ttlMs;
+      sql.exec(
+        `INSERT INTO sessions VALUES (?, ?, ?)
+         ON CONFLICT(channel, id) DO UPDATE SET expires_at = excluded.expires_at`,
+        channel, id, expiresAt
+      );
 
-sessions.commit((sql) => {
-  sql.exec(
-    `INSERT INTO sessions VALUES (?, ?)
-     ON CONFLICT(id) DO UPDATE SET expires_at = excluded.expires_at`,
-    'session-42',
-    Date.now() + 60_000
-  );
+      return expiresAt;
+    },
+  },
+  schedule: {
+    next({ sql, channel }) {
+      return sql.exec<{ due: number | null }>(
+        'SELECT MIN(expires_at) AS due FROM sessions WHERE channel = ?', channel
+      ).one().due ?? undefined;
+    },
+    run({ sql, channel, now }) {
+      sql.exec(
+        `DELETE FROM sessions WHERE channel = ? AND id IN (
+           SELECT id FROM sessions WHERE channel = ? AND expires_at <= ?
+           ORDER BY expires_at LIMIT 100
+         )`,
+        channel, channel, now
+      );
+    },
+  },
 });
 ```
 
-- **Registration:** use a stable, unique ID starting with a lowercase letter and containing only lowercase letters, digits and underscores. Reattach each source on every construction. Optional migrations use a separate history table per ID; your application tables still share one SQLite database. Removing a registration leaves the rows in place but stops scheduling them.
-- **Deadlines:** `nextAt(sql)` must be a cheap, read-only query. It runs during shared alarm reconciliation, including other helpers' commits. Return a non-negative Unix timestamp in milliseconds, or `undefined` when idle. Returning a past deadline requests another pass. A wake can be late, so check expiry on access too.
-- **Commit:** `sessions.commit(write)` returns the callback's result and updates the shared alarm in the same synchronous transaction. Throwing rolls back the writes. Do not write deadlines directly through `ctx.storage.sql` without notifying the scheduler.
-- **Execution:** `runDue` uses a shared permit and runs inside a synchronous commit. Advance or remove due rows in a bounded batch. If it throws, the pass follows the scheduler's alarm retry policy. Stage external effects with `DurabilityOutbox.stageSync()` on the same scheduler; never start network requests inside the commit.
+- **Identity:** define the class at module scope. Use a stable name starting with a lowercase letter and containing only lowercase letters, digits and underscores. Each name identifies one definition per object. Construct it once per channel on each wake. The default channel is `default`.
+- **Storage:** all channels share the definition's migration history and the object's SQLite database. Migrations run on first attachment per instance. Channels do not rewrite or isolate SQL for you. Omitting an instance leaves its rows in place but stops scheduling them.
+- **Configuration:** keys in `defaults` become optional constructor arguments. Callbacks see the merged values as `options`. The names `scheduler` and `channel` are reserved.
+- **Queries:** use only reads. The scheduler supplies `sql`, `channel`, `now` and `options` without opening a write transaction. A wake can be late, so check expiry on access, not just during cleanup.
+- **Mutations:** synchronous writes commit with the shared alarm. They join an enclosing `ctx.storage.transactionSync()`, including mutations on other primitives. Throw to roll back.
+- **Scheduling:** omit `schedule` for a primitive such as a counter. Otherwise, `next` must cheaply read the earliest Unix timestamp in milliseconds or return `undefined` when idle. It runs during other helpers' commits too. `run` gets a shared permit and a synchronous transaction. Advance or remove due rows in bounded batches: leaving a past deadline requests another pass. A thrown error follows the scheduler's alarm retry policy.
 
-All callbacks are synchronous. The exported types are `SchedulerSource` and `SchedulerRegistration`. The host still forwards just one `alarm(info)` to the scheduler.
+Never return promises from these callbacks. For network effects, stage work with `DurabilityOutbox.stageSync()` on the same scheduler inside the mutation or scheduled run.
 
 ## Channels
 

@@ -7,32 +7,38 @@ import {
 import { expect, it } from 'vitest';
 import { DurabilityScheduler } from '../../src';
 
-function registerExpiry(context: DurableObjectState) {
-  const scheduler = new DurabilityScheduler({ context });
+function deadline({ sql }: { sql: SqlStorage }) {
+  return (
+    sql
+      .exec<{ due: number | null }>(
+        'SELECT MIN(expires_at) AS due FROM sessions'
+      )
+      .one().due ?? undefined
+  );
+}
 
-  return scheduler.register({
-    id: 'sessions',
-    migrations: [
-      {
-        name: '001_sessions',
-        up: 'CREATE TABLE sessions (expires_at INTEGER NOT NULL)',
-        down: 'DROP TABLE sessions',
-      },
-    ],
-    nextAt(sql) {
-      return (
-        sql
-          .exec<{ due: number | null }>(
-            'SELECT MIN(expires_at) AS due FROM sessions'
-          )
-          .one().due ?? undefined
-      );
+const Sessions = DurabilityScheduler.define({
+  name: 'sessions',
+  migrations: [
+    {
+      name: '001_sessions',
+      up: 'CREATE TABLE sessions (expires_at INTEGER NOT NULL)',
+      down: 'DROP TABLE sessions',
     },
-    runDue({ sql, now }) {
+  ],
+  queries: { deadline },
+  mutations: {
+    create({ sql }, due: number) {
+      sql.exec('INSERT INTO sessions VALUES (?)', due);
+    },
+  },
+  schedule: {
+    next: deadline,
+    run({ sql, now }) {
       sql.exec('DELETE FROM sessions WHERE expires_at <= ?', now);
     },
-  });
-}
+  },
+});
 
 it('shares the application alarm with a library across eviction', async () => {
   const name = crypto.randomUUID();
@@ -40,11 +46,9 @@ it('shares the application alarm with a library across eviction', async () => {
   const due = Date.now() + 60_000;
 
   await runInDurableObject(stub, async (_instance, state) => {
-    const sessions = registerExpiry(state);
-
-    sessions.commit((sql) => {
-      sql.exec('INSERT INTO sessions VALUES (?)', due);
-    });
+    const scheduler = new DurabilityScheduler({ context: state });
+    const sessions = new Sessions({ scheduler });
+    sessions.create(due);
     expect(await state.storage.getAlarm()).toBe(due);
   });
 
@@ -52,7 +56,9 @@ it('shares the application alarm with a library across eviction', async () => {
   const recovered = workers.ChannelsTestObject.getByName(name);
 
   await runInDurableObject(recovered, async (_instance, state) => {
-    registerExpiry(state);
+    const scheduler = new DurabilityScheduler({ context: state });
+    const sessions = new Sessions({ scheduler });
+    expect(sessions.deadline()).toBe(due);
     expect(await state.storage.getAlarm()).toBe(due);
     // Make the persisted row due without sleeping for the alarm's physical delay.
     state.storage.sql.exec('UPDATE sessions SET expires_at = 0');
