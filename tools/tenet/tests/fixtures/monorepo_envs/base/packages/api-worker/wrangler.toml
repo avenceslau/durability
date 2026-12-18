@@ -1,0 +1,16 @@
+name = "api-worker"
+main = "src/index.ts"
+
+[[services]]
+binding = "BACKEND"
+service = "backend-worker"
+
+[env.staging]
+[[env.staging.services]]
+binding = "BACKEND"
+service = "backend-worker-staging"
+
+[env.production]
+[[env.production.services]]
+binding = "BACKEND"
+service = "backend-worker-prod"

@@ -1,0 +1,7 @@
+name = "inventory-do"
+main = "src/index.ts"
+
+[durable_objects]
+bindings = [
+  { name = "INVENTORY", class_name = "Inventory" }
+]

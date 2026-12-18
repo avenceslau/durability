@@ -1,0 +1,2 @@
+name = "long-api"
+main = "src/index.ts"

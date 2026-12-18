@@ -1,0 +1,22 @@
+import { DurableObject } from "cloudflare:workers";
+
+type BaseInfo = {
+  ownerId: number;
+  name: string;
+};
+
+type Extra = {
+  itemId: string;
+};
+
+type ExtendedInfo = BaseInfo & Extra;
+
+export class Catalog extends DurableObject {
+  async getInfo(): Promise<ExtendedInfo> {
+    return { ownerId: 1, name: "test", itemId: "abc" };
+  }
+
+  async setInfo(info: ExtendedInfo): Promise<void> {
+    console.log(info);
+  }
+}

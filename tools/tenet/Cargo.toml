@@ -1,0 +1,45 @@
+[package]
+name = "tenet"
+version = "0.1.0"
+edition = "2021"
+# tsrs crates (bundled-tsrs) need Rust 1.99 (edition 2024).
+rust-version = "1.99"
+
+[features]
+default = ["bundled-tsrs"]
+bundled-tsrs = ["dep:tsrs_project", "dep:tsrs_ls", "dep:tsrs_lsproto", "dep:tsrs_vfs", "dep:tsrs_core"]
+
+[dependencies]
+oxc = { version = "0.107", features = ["full"] }
+oxc_resolver = "11"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+json5 = "0.4"          # Parse JSONC (JSON with comments and trailing commas)
+walkdir = "2"
+miette = { version = "7", features = ["fancy"] }
+thiserror = "2"
+rustc-hash = "2"
+rayon = "1.10"
+git2 = "0.20"
+which = "7"  # Find external tsrs binaries in PATH
+dirs = "5"   # Cache directory
+toml = "0.8"           # Parse wrangler.toml
+serde_yaml = "0.9"     # Parse pnpm-workspace.yaml
+glob = "0.3"           # Expand workspace glob patterns
+tracing = "0.1"        # Structured logging and diagnostics
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # RUST_LOG support
+chrono = { version = "0.4", features = ["serde"] }  # Timestamps for snapshots
+tokio = { version = "1", features = ["full"] }  # Async runtime for LSP
+tower-lsp = "0.20"     # LSP server implementation
+
+# tsrs (oxc-project/tsrs), pinned to the v0.18.0 release. Not published to crates.io.
+# Keep the project and language service APIs at the same revision.
+tsrs_project = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
+tsrs_ls = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
+tsrs_lsproto = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
+tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
+
+[dev-dependencies]
+tempfile = "3.26.0"

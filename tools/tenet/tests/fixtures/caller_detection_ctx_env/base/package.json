@@ -1,0 +1,5 @@
+{
+  "name": "caller-detection-ctx-env-test",
+  "private": true,
+  "workspaces": ["packages/*"]
+}

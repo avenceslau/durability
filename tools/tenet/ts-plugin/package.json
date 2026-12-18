@@ -1,0 +1,38 @@
+{
+  "name": "tenet-ts-plugin",
+  "version": "0.1.0",
+  "description": "TypeScript Language Service Plugin for Tenet - backwards compatibility checking for DurableObject and WorkerEntrypoint classes",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch",
+    "clean": "rm -rf dist",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "typescript",
+    "typescript-plugin",
+    "cloudflare",
+    "durable-objects",
+    "worker-entrypoint",
+    "backwards-compatibility",
+    "api-compatibility",
+    "tenet"
+  ],
+  "author": "",
+  "license": "MIT",
+  "peerDependencies": {
+    "typescript": ">=4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "typescript": "^5.0.0"
+  },
+  "engines": {
+    "node": ">=16.0.0"
+  }
+}

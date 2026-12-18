@@ -1,0 +1,5 @@
+{
+  "name": "passthrough-wrapper-test",
+  "private": true,
+  "workspaces": ["packages/*"]
+}

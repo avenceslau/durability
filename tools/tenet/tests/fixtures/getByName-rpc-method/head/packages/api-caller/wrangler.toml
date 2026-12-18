@@ -1,0 +1,8 @@
+name = "api-caller"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+
+[[durable_objects.bindings]]
+name = "USER_SERVICE"
+class_name = "UserService"
+script_name = "user-service"
