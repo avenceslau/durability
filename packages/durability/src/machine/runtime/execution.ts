@@ -5,7 +5,7 @@ import type {
   TimerKey,
 } from 'xstate';
 import { createDurable } from 'xstate/durable';
-import { MachineUnsupportedError } from '../errors.js';
+import { MachineUnsupportedError } from '../../errors.js';
 import type { MachineExecution } from './concepts.js';
 
 export type ExecutionHost = {

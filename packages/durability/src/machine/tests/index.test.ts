@@ -9,9 +9,9 @@ import {
   type InspectionEvent,
 } from 'xstate';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { DurabilityScheduler } from '../scheduler/index';
-import { contextFor, FakeStorage } from '../test-fakes';
-import { encodeSnapshot } from './snapshot';
+import { DurabilityScheduler } from '../../scheduler/index';
+import { contextFor, FakeStorage } from '../../test-fakes';
+import { encodeSnapshot } from '../persistence/snapshot';
 import {
   DurabilityMachine,
   MachineActionError,
@@ -20,7 +20,7 @@ import {
   MachineTransitionInProgressError,
   MachineUnsupportedError,
   type DurabilityMachineEvent,
-} from './index';
+} from '../index';
 import {
   countWrites,
   evict,
@@ -31,7 +31,7 @@ import {
   storedMachine,
   storedSnapshot,
   useFakeClockInEachTest,
-} from './test-support';
+} from './support';
 
 useFakeClockInEachTest();
 

@@ -15,21 +15,26 @@ import {
 import { isFunction, isNonEmptyString } from '../predicates.js';
 import { engineFor } from '../scheduler/index.js';
 import type { DurableTable } from '../storage.js';
-import { ActorRunner } from './actors.js';
-import { Committer } from './commit.js';
+import { ActorRunner } from './runtime/actors.js';
+import { Committer } from './runtime/commit.js';
 import type {
   AfterCommitTask,
   LoadedInstance,
   MachineModules,
-} from './concepts.js';
-import { eventSchema, reservedEventPrefixes } from './events.js';
-import { alreadyDue, defaultKey, Instances, publicKey } from './instances.js';
+} from './runtime/concepts.js';
+import { eventSchema, reservedEventPrefixes } from './runtime/events.js';
+import {
+  alreadyDue,
+  defaultKey,
+  Instances,
+  publicKey,
+} from './persistence/instances.js';
 import { lifecycleEmitter } from './lifecycle.js';
-import { durabilityMachineMigrations } from './migrations.js';
+import { durabilityMachineMigrations } from './persistence/migrations.js';
 import { parseOptions } from './options.js';
-import { earliestTimer, machineKeys } from './store.js';
-import { failedDeliveryRetryMs, fireDueTimers } from './timers.js';
-import { Transitions } from './transitions.js';
+import { earliestTimer, machineKeys } from './persistence/store.js';
+import { failedDeliveryRetryMs, fireDueTimers } from './runtime/timers.js';
+import { Transitions } from './runtime/transitions.js';
 import type {
   DurabilityMachineConfig,
   DurabilityMachineEvent,
@@ -55,7 +60,7 @@ export {
   MachineUnsupportedError,
 } from '../errors.js';
 
-export { durabilityMachineMigrations } from './migrations.js';
+export { durabilityMachineMigrations } from './persistence/migrations.js';
 
 const machinesTable: DurableTable = { name: 'durability_machines', key: 'key' };
 

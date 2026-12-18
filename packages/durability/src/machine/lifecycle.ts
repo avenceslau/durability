@@ -1,4 +1,4 @@
-import { defaultKey } from './instances.js';
+import { defaultKey } from './persistence/instances.js';
 import type {
   DurabilityMachineEvent,
   MachineEventBase,

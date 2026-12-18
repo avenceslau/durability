@@ -1,17 +1,17 @@
 import { createCallbackLogic, createMachine, setup } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
-import { DurabilityDestroyedError } from '../errors';
-import { DurabilityOutbox } from '../outbox/index';
-import { DurabilityScheduler } from '../scheduler/index';
-import { contextFor, FakeStorage } from '../test-fakes';
-import { DurabilityMachine, type DurabilityMachineConfig } from './index';
+import { DurabilityDestroyedError } from '../../errors';
+import { DurabilityOutbox } from '../../outbox/index';
+import { DurabilityScheduler } from '../../scheduler/index';
+import { contextFor, FakeStorage } from '../../test-fakes';
+import { DurabilityMachine, type DurabilityMachineConfig } from '../index';
 import {
   advance,
   deferred,
   evict,
   flush,
   useFakeClockInEachTest,
-} from './test-support';
+} from './support';
 
 useFakeClockInEachTest();
 

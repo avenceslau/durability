@@ -9,9 +9,9 @@ import {
 } from 'xstate';
 import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
-import { MachineUnsupportedError, serializeError } from '../errors';
-import { contextFor, FakeStorage } from '../test-fakes';
-import { DurabilityMachine, type DurabilityMachineEvent } from './index';
+import { MachineUnsupportedError, serializeError } from '../../errors';
+import { contextFor, FakeStorage } from '../../test-fakes';
+import { DurabilityMachine, type DurabilityMachineEvent } from '../index';
 import {
   advance,
   countWrites,
@@ -24,7 +24,7 @@ import {
   storedMachine,
   useFakeClockInEachTest,
   type Deferred,
-} from './test-support';
+} from './support';
 
 useFakeClockInEachTest();
 

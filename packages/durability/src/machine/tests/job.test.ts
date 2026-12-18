@@ -1,10 +1,10 @@
 import { createAsyncLogic, setup, types } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
-import { NonRetryableError } from '../errors';
-import { DurabilityOutbox, type QueuedOutboxEntry } from '../outbox/index';
-import { DurabilityScheduler } from '../scheduler/index';
-import { contextFor, FakeStorage } from '../test-fakes';
-import { DurabilityMachine } from './index';
+import { NonRetryableError } from '../../errors';
+import { DurabilityOutbox, type QueuedOutboxEntry } from '../../outbox/index';
+import { DurabilityScheduler } from '../../scheduler/index';
+import { contextFor, FakeStorage } from '../../test-fakes';
+import { DurabilityMachine } from '../index';
 import {
   advance,
   deferred,
@@ -17,7 +17,7 @@ import {
   storedTimers,
   useFakeClockInEachTest,
   type Deferred,
-} from './test-support';
+} from './support';
 
 useFakeClockInEachTest();
 

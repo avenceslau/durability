@@ -9,14 +9,14 @@ import type {
   StopExecutableEffect,
 } from 'xstate';
 import type { DurableEffect, DurableExecution } from 'xstate/durable';
-import type { Engine } from '../scheduler/index.js';
+import type { Engine } from '../../scheduler/index.js';
 import type { Committer } from './commit.js';
-import type { Instances } from './instances.js';
-import type { EmitEvent } from './lifecycle.js';
-import type { MachineOptions } from './options.js';
-import type { TimerRow } from './store.js';
+import type { Instances } from '../persistence/instances.js';
+import type { EmitEvent } from '../lifecycle.js';
+import type { MachineOptions } from '../options.js';
+import type { TimerRow } from '../persistence/store.js';
 import type { Transitions } from './transitions.js';
-import type { MachineEventDetail } from './types.js';
+import type { MachineEventDetail } from '../types.js';
 
 export type MachineExecution = DurableExecution<AnyStateMachine>;
 

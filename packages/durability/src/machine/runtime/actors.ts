@@ -5,14 +5,14 @@ import {
   type StartExecutableEffect,
 } from 'xstate';
 import type { DurableEffect } from 'xstate/durable';
-import { reportFailure } from '../errors.js';
+import { reportFailure } from '../../errors.js';
 import type {
   ActorEffect,
   LoadedInstance,
   MachineModules,
 } from './concepts.js';
 import { interruptedEvent } from './events.js';
-import { keysWithDueTimers } from './store.js';
+import { keysWithDueTimers } from '../persistence/store.js';
 import { failedDeliveryRetryMs } from './timers.js';
 
 const childActors = (

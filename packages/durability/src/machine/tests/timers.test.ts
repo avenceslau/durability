@@ -1,7 +1,7 @@
 import { createAsyncLogic, createMachine, types } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
-import { contextFor, FakeStorage } from '../test-fakes';
-import { DurabilityMachine, type DurabilityMachineEvent } from './index';
+import { contextFor, FakeStorage } from '../../test-fakes';
+import { DurabilityMachine, type DurabilityMachineEvent } from '../index';
 import {
   advance,
   countWrites,
@@ -15,7 +15,7 @@ import {
   storedMachine,
   storedTimers,
   useFakeClockInEachTest,
-} from './test-support';
+} from './support';
 
 useFakeClockInEachTest();
 

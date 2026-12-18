@@ -1,8 +1,12 @@
 import type { EventObject } from 'xstate';
 import * as v from 'valibot';
-import { MachineUnsupportedError, reportFailure } from '../errors.js';
+import { MachineUnsupportedError, reportFailure } from '../../errors.js';
 import type { MachineModules } from './concepts.js';
-import { dueTimers, postponeTimer, type TimerRow } from './store.js';
+import {
+  dueTimers,
+  postponeTimer,
+  type TimerRow,
+} from '../persistence/store.js';
 
 export const failedDeliveryRetryMs = 15_000;
 

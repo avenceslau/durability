@@ -5,14 +5,14 @@ import {
   MachineTransitionInProgressError,
   reportFailure,
   serializeError,
-} from '../errors.js';
-import type { Engine } from '../scheduler/index.js';
+} from '../../errors.js';
+import type { Engine } from '../../scheduler/index.js';
 import type { Committer } from './commit.js';
 import type { AfterCommitTask, LoadedInstance } from './concepts.js';
-import { publicKey, type Instances } from './instances.js';
-import type { EmitEvent } from './lifecycle.js';
-import type { MachineOptions } from './options.js';
-import type { TimerRow } from './store.js';
+import { publicKey, type Instances } from '../persistence/instances.js';
+import type { EmitEvent } from '../lifecycle.js';
+import type { MachineOptions } from '../options.js';
+import type { TimerRow } from '../persistence/store.js';
 
 /**
  * Who brought an event: the application, through `send()`, or the helper
