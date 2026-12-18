@@ -19,6 +19,7 @@ export const clientFactories: ReadonlyMap<string, string> = new Map([
 export type Binding = {
   kind: BindingKind;
   wrapReferences: boolean;
+  bindingName?: string;
 };
 
 export type Scope = {
