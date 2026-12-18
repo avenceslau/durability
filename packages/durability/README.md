@@ -288,6 +288,10 @@ export class Billing extends DurableObject<Env> {
 
 Install durability once per Worker, as a peer dependency of libraries that use it: a second copy reaching the same object throws instead of fighting the first over its alarm.
 
+### Register custom work
+
+`DurabilityScheduler.register()` lets libraries schedule work from their own SQLite rows. Register once per instance. The read-only `nextAt(sql)` returns the earliest deadline in Unix milliseconds or `undefined`. The scheduler runs `runDue({ sql, now })` in a synchronous transaction under a shared permit. Use the returned handle's `commit(write)` to update rows and reconcile the same alarm as the built-in helpers. See the [scheduler guide](https://durability.shirei.dev/primitives/scheduler/#register-custom-work) for a session expiry example.
+
 ### Channels
 
 `Durability`, `DurabilityAlarms`, `DurabilityFanout`, `DurabilityOutbox`, `DurabilitySchedule`, `DurabilityMachine`, `DurabilityLog`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, `DurabilityTopology`, and `DurabilitySocket` accept `channel`, defaulting to `default`. Each channel of a helper kind holds one instance. Instances on different channels share the scheduler but not their records: IDs and names are scoped to a channel, and each instance's operations affect only its own state. A library should use a channel of its own, so the application can use the same helper and the same IDs without either seeing the other's work:
