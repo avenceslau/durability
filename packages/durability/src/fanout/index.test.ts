@@ -515,6 +515,97 @@ describe('fanout', () => {
     });
   });
 
+  it('uses the same number of transactions to store one message and ten', async () => {
+    const transactionsToStore = async (messageCount: number) => {
+      const write = vi.fn(async (message: StoredMessage<string>) => {
+        await new Promise((resolve) =>
+          setTimeout(resolve, Number(message.messageId))
+        );
+      });
+
+      const { fanout, storage } = fixture({ archive: { storage: write } });
+      const transactions = vi.spyOn(storage, 'transaction');
+
+      await fanout.enqueue(
+        Array.from({ length: messageCount }, (_, index) => ({
+          id: String(index + 1),
+          body: 'x',
+        }))
+      );
+      await vi.advanceTimersByTimeAsync(messageCount);
+      await vi.waitFor(async () =>
+        expect((await fanout.load()).outbound.pendingDeliveries).toBe(0)
+      );
+      expect(write).toHaveBeenCalledTimes(messageCount);
+
+      return transactions.mock.calls.length;
+    };
+
+    expect(await transactionsToStore(10)).toBe(await transactionsToStore(1));
+  });
+
+  it('acknowledges storage writes that finished before the batch timed out', async () => {
+    const write = vi.fn(async (message: StoredMessage<string>) => {
+      if (message.messageId === 'hung' && write.mock.calls.length === 1) {
+        return new Promise<void>(() => undefined);
+      }
+
+      return undefined;
+    });
+
+    const { config } = fixture({ archive: { storage: write } });
+    const fanout = new DurabilityFanout({ ...config, attemptTimeoutMs: 25 });
+
+    await fanout.enqueue([
+      { id: 'hung', body: 'hung' },
+      { id: 'fast', body: 'fast' },
+    ]);
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(25);
+    await running;
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await fanout.alarm();
+    expect(write.mock.calls.map(([message]) => message.messageId)).toEqual([
+      'hung',
+      'fast',
+      'hung',
+    ]);
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(0);
+  });
+
+  it('ends the pass at the attempt deadline while a storage acknowledgement is still pending', async () => {
+    const { storage, config } = fixture({
+      archive: { storage: async () => undefined },
+    });
+
+    const transact = storage.transaction.bind(storage);
+
+    const write = vi.fn(async (_message: StoredMessage<string>) => {
+      vi.spyOn(storage, 'transaction').mockImplementationOnce(
+        async (callback) => {
+          await transact(callback);
+
+          return new Promise<never>(() => undefined);
+        }
+      );
+    });
+
+    const fanout = new DurabilityFanout({
+      ...config,
+      targets: { archive: { storage: write } },
+      attemptTimeoutMs: 25,
+    });
+
+    await fanout.enqueue({ id: 'stored', body: 'stored' });
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(25);
+    await running;
+
+    expect(write).toHaveBeenCalledOnce();
+  });
+
   it('does not represent uncertain storage failures as definite rejection', async () => {
     const { fanout, storage } = fixture({
       target: { deliver: async () => undefined },
@@ -1203,7 +1294,12 @@ describe('fanout channels', () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
     DurabilityFanout.migrate(context, beforeChannels);
-    migrateCapability(storage, 'memos', durabilityMemoMigrations, undefined);
+    migrateCapability(
+      storage,
+      'memos',
+      durabilityMemoMigrations,
+      'durability_0012_create_memos'
+    );
     const deliveryKey = JSON.stringify(['m', 'consumer']);
     storage.sql.exec(
       `INSERT INTO durability_fanout_messages
@@ -1294,6 +1390,92 @@ describe('fanout channels', () => {
     ).toEqual([]);
   });
 
+  it('drops the delivery indexes no query reads from an existing database', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const indexes = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'durability_fanout_deliveries'
+             AND sql IS NOT NULL
+           ORDER BY name`
+        )
+        .toArray()
+        .map((row) => row['name']);
+
+    DurabilityFanout.migrate(context, 'durability_0017_fanout_channels');
+    expect(indexes()).toContain('durability_fanout_deliveries_pending_idx');
+    expect(indexes()).toContain('durability_fanout_deliveries_created_idx');
+
+    DurabilityFanout.migrate(context);
+    expect(indexes()).toEqual([
+      'durability_fanout_deliveries_channel_pending_idx',
+      'durability_fanout_deliveries_due_idx',
+    ]);
+
+    DurabilityFanout.migrate(context, 'durability_0017_fanout_channels');
+    expect(indexes()).toContain('durability_fanout_deliveries_pending_idx');
+    expect(indexes()).toContain('durability_fanout_deliveries_created_idx');
+  });
+
+  it('keeps pending deliveries when deliveries move to a table without rowids and back', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const withRowids = 'durability_0031_fanout_drop_unused_indexes';
+
+    const deliveriesSchema = () =>
+      String(
+        storage.sql
+          .exec(
+            `SELECT sql FROM sqlite_master
+             WHERE type = 'table' AND name = 'durability_fanout_deliveries'`
+          )
+          .one()['sql']
+      );
+
+    const pendingIds = () =>
+      storage.sql
+        .exec('SELECT id FROM durability_fanout_deliveries ORDER BY id')
+        .toArray();
+
+    const received: string[] = [];
+
+    const fanout = new DurabilityFanout<string>({
+      context,
+      batchDelayMs: 60_000,
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: (messages) => {
+            received.push(...messages.map((message) => message.id));
+          },
+        },
+      },
+    });
+
+    expect(deliveriesSchema()).toContain('WITHOUT ROWID');
+    await fanout.enqueue({ id: 'kept', body: 'x' });
+
+    DurabilityFanout.migrate(context, withRowids);
+    expect(deliveriesSchema()).not.toContain('WITHOUT ROWID');
+    expect(pendingIds()).toEqual([
+      { id: JSON.stringify(['kept', 'consumer']) },
+    ]);
+
+    DurabilityFanout.migrate(context);
+    expect(deliveriesSchema()).toContain('WITHOUT ROWID');
+    expect(pendingIds()).toEqual([
+      { id: JSON.stringify(['kept', 'consumer']) },
+    ]);
+
+    vi.advanceTimersByTime(60_000);
+    await fanout.alarm();
+    expect(received).toEqual(['kept']);
+    expect(pendingIds()).toEqual([]);
+  });
+
   it('refuses to downgrade while a named channel holds records', async () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
@@ -1344,7 +1526,11 @@ describe('fanout channels', () => {
     );
     expect(
       DurabilityFanout.migrate(context, beforeChannels).rolledBack
-    ).toEqual(['durability_0017_fanout_channels']);
+    ).toEqual([
+      'durability_0032_fanout_deliveries_without_rowid',
+      'durability_0031_fanout_drop_unused_indexes',
+      'durability_0017_fanout_channels',
+    ]);
     expect(
       storage.sql.exec('SELECT key FROM durability_fanout_messages').toArray()
     ).toEqual([{ key: 'kept' }]);

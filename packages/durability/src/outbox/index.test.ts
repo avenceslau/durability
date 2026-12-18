@@ -539,6 +539,37 @@ describe('outbox', () => {
 
     await expect(outbox.stage('', 'value')).rejects.toThrow(TypeError);
   });
+
+  it('drops the created_at index no query reads from an existing database', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const indexes = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'durability_outbox'
+             AND sql IS NOT NULL
+           ORDER BY name`
+        )
+        .toArray()
+        .map((row) => row['name']);
+
+    DurabilityOutbox.migrate(context, 'durability_0006_create_outbox');
+    expect(indexes()).toContain('durability_outbox_created_idx');
+
+    DurabilityOutbox.migrate(
+      context,
+      'durability_0030_outbox_drop_created_index'
+    );
+    expect(indexes()).toEqual([
+      'durability_outbox_due_idx',
+      'durability_outbox_pending_idx',
+    ]);
+
+    DurabilityOutbox.migrate(context, 'durability_0006_create_outbox');
+    expect(indexes()).toContain('durability_outbox_created_idx');
+  });
 });
 
 describe('outbox stageSync', () => {
