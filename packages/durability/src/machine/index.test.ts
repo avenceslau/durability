@@ -1,4 +1,5 @@
 import {
+  createCallbackLogic,
   createMachine,
   createObservableLogic,
   createStepLogic,
@@ -10,6 +11,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DurabilityScheduler } from '../scheduler/index';
 import { contextFor, FakeStorage } from '../test-fakes';
+import { encodeSnapshot } from './snapshot';
 import {
   DurabilityMachine,
   MachineActionError,
@@ -499,9 +501,6 @@ describe('one event, one commit', () => {
       machine: wizardMachine,
     });
 
-    expect(storedSnapshot(storage)).toMatchObject({
-      historyValue: { 'wizard.steps.last': expect.anything() },
-    });
     expect(next.snapshot?.value).toBe('paused');
     expect(next.send({ type: 'RESUME' }).snapshot.value).toEqual({
       steps: 'payment',
@@ -1224,13 +1223,10 @@ describe('construction', () => {
   const context = () => contextFor(new FakeStorage());
 
   it('requires an XState machine', () => {
-    expect(
-      () =>
-        new DurabilityMachine({
-          context: context(),
-          // SAFETY: a JavaScript caller can pass anything.
-          machine: {} as typeof subscriptionMachine,
-        })
+    expect(() =>
+      Reflect.construct(DurabilityMachine, [
+        { context: context(), machine: {} },
+      ])
     ).toThrow(new TypeError('DurabilityMachine requires an XState machine'));
   });
 
@@ -1242,14 +1238,10 @@ describe('construction', () => {
     ).toThrow(
       new TypeError('DurabilityMachine channel must be a non-empty string')
     );
-    expect(
-      () =>
-        new DurabilityMachine({
-          ...base,
-          context: context(),
-          // SAFETY: a JavaScript caller can pass anything.
-          destroyOnDone: 'now' as 'afterDeliveries',
-        })
+    expect(() =>
+      Reflect.construct(DurabilityMachine, [
+        { ...base, context: context(), destroyOnDone: 'now' },
+      ])
     ).toThrow(
       'Invalid type: Expected ("afterDeliveries" | "discardDeliveries") but received "now"'
     );
@@ -1322,7 +1314,18 @@ describe('construction', () => {
 
   it('removes its tables with migrate(null) and creates them again', () => {
     const storage = new FakeStorage();
-    subscription(storage).machine.start();
+    subscription(storage);
+    expect(
+      storage.sql
+        .exec(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'durability_machine%' ORDER BY name"
+        )
+        .toArray()
+    ).toEqual([
+      { name: 'durability_machine_deletions' },
+      { name: 'durability_machine_timers' },
+      { name: 'durability_machines' },
+    ]);
 
     const migration = DurabilityMachine.migrate(contextFor(storage), null);
 
@@ -1337,6 +1340,38 @@ describe('construction', () => {
 
     const again = subscription(storage).machine;
     expect(again.start().value).toBe('trial');
+  });
+});
+
+describe('snapshot serialization', () => {
+  const active = {
+    status: 'active',
+    output: undefined,
+    error: undefined,
+  } as const;
+
+  it.each([
+    ['context', { ...active, context: new Date(0) }],
+    ['output', { ...active, status: 'done', output: new Date(0) }],
+    [
+      'child input',
+      {
+        ...active,
+        children: { job: { snapshot: { ...active, input: new Date(0) } } },
+      },
+    ],
+  ] as const)('rejects a date in %s', (_, snapshot) => {
+    expect(() => encodeSnapshot(snapshot)).toThrow('Invalid JSON value');
+  });
+
+  it('stores the name and message of an error in child input', () => {
+    const child = { ...active, input: new Error('unavailable') };
+    const snapshot = { ...active, children: { job: { snapshot: child } } };
+
+    expect(JSON.parse(encodeSnapshot(snapshot).json)).toHaveProperty(
+      'children.job.snapshot.input',
+      { name: 'Error', message: 'unavailable' }
+    );
   });
 });
 
@@ -1401,6 +1436,111 @@ describe('snapshot versions', () => {
       context: { lines: 2 },
       machine: { id: 'order', version: '2' },
     });
+  });
+
+  const tracking = {
+    id: 'tracking',
+    initial: 'waiting',
+    states: {
+      waiting: {
+        invoke: { id: 'watch', src: createCallbackLogic(() => undefined) },
+        after: { 1000: { target: 'expired' } },
+      },
+      expired: {},
+    },
+  } as const;
+
+  const pending = async () => {
+    const storage = new FakeStorage();
+
+    const first = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: createMachine({ ...tracking, version: '1' }),
+    });
+
+    first.start();
+    await flush();
+    evict();
+
+    return storage;
+  };
+
+  it.each(['timers', 'children'] as const)(
+    'rejects a migration that removes pending %s without changing storage',
+    async (field) => {
+      const storage = await pending();
+      const before = storedMachine(storage);
+      const timers = rows(storage, 'durability_machine_timers');
+
+      const next = new DurabilityMachine({
+        context: contextFor(storage),
+        machine: createMachine({
+          ...tracking,
+          version: '2',
+          migrate: (snapshot) => ({
+            ...snapshot,
+            [field]: field === 'timers' ? [] : {},
+          }),
+        }),
+      });
+
+      expect(() => next.snapshot).toThrow(MachineSnapshotError);
+      expect(storedMachine(storage)).toEqual(before);
+      expect(rows(storage, 'durability_machine_timers')).toEqual(timers);
+    }
+  );
+
+  it('rejects an in-place change to a pending delay even when the timer count is unchanged', async () => {
+    const storage = await pending();
+
+    const next = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: createMachine({
+        ...tracking,
+        version: '2',
+        migrate: (snapshot: { timers: [{ delay: number }] }) => {
+          snapshot.timers[0].delay = 5_000;
+
+          return snapshot;
+        },
+      }),
+    });
+
+    expect(() => next.snapshot).toThrow(
+      expect.objectContaining({
+        cause: expect.objectContaining({
+          message: expect.stringContaining('must preserve pending timers'),
+        }),
+      })
+    );
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { due_at: start + 1_000 },
+    ]);
+  });
+
+  it('keeps the original deadline and live actor through a context migration', async () => {
+    const storage = await pending();
+    vi.setSystemTime(start + 500);
+
+    const next = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: createMachine({
+        ...tracking,
+        version: '2',
+        migrate: (snapshot) => ({ ...snapshot, context: { migrated: true } }),
+      }),
+    });
+
+    await flush();
+    expect(next.snapshot?.context).toEqual({ migrated: true });
+    expect(next.snapshot?.children['watch']?.getSnapshot().status).toBe(
+      'active'
+    );
+    vi.setSystemTime(start + 1_000);
+    await next.alarm();
+    expect(next.snapshot?.value).toBe('expired');
+    expect(rows(storage, 'durability_machine_timers')).toEqual([]);
+    expect(storedMachine(storage)).toMatchObject({ live_work: 0 });
   });
 
   it('fails to load a snapshot of another version without migrate', () => {

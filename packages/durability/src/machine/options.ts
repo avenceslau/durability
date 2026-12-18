@@ -9,7 +9,6 @@ import { isFunction, isThenable } from '../predicates.js';
 import { assertChannel, defaultChannel } from '../scheduler/index.js';
 import type { DurabilityMachineConfig } from './types.js';
 
-/** A helper's configuration once validated. */
 export type MachineOptions = {
   channel: string;
   machine: AnyStateMachine;
@@ -17,7 +16,6 @@ export type MachineOptions = {
   inspect: ((event: InspectionEvent) => void) | undefined;
 };
 
-/** Validates a helper's configuration; throws a `TypeError` for what it cannot run. */
 export const parseOptions = <TMachine extends AnyStateMachine>(
   config: DurabilityMachineConfig<TMachine>
 ): MachineOptions => {

@@ -12,6 +12,8 @@ import type {
   MachineModules,
 } from './concepts.js';
 import { interruptedEvent } from './events.js';
+import { keysWithDueTimers } from './store.js';
+import { failedDeliveryRetryMs } from './timers.js';
 
 const childActors = (
   snapshot: AnyMachineSnapshot | undefined
@@ -28,12 +30,6 @@ const childActors = (
   );
 };
 
-/**
- * Runs the machine's child actors: the live work its states invoke or spawn.
- * A child actor runs in memory from the commit that enters its state until
- * the one that leaves it. One that an eviction cut off is started again, from
- * the beginning, the next time the object wakes.
- */
 export class ActorRunner {
   readonly #modules: MachineModules;
   readonly #started = new WeakSet<object>();
@@ -76,14 +72,27 @@ export class ActorRunner {
   }
 
   restartInterrupted(now: number): void {
-    const { instances } = this.#modules;
+    const { engine, instances, options } = this.#modules;
+    const interrupted = instances.interrupted();
 
-    for (const [key, restartAt] of [...instances.interrupted()]) {
-      if (restartAt > now) {
+    if (interrupted.size === 0) {
+      return;
+    }
+
+    // A bounded timer pass may have left an actor's deadline for the next pass.
+    const due = keysWithDueTimers(engine.sql, options.channel, now);
+
+    for (const [key, restartAt] of [...interrupted]) {
+      if (restartAt > now || due.has(key)) {
         continue;
       }
 
-      const instance = instances.load(key);
+      const instance = instances.loadForRecovery(key, 'alarm');
+
+      if (!instance) {
+        continue;
+      }
+
       const restarts = instance.pendingActorRestarts;
 
       // Cleared first: a rollback found while an actor is announced reads
@@ -197,6 +206,14 @@ export class ActorRunner {
         { machine: options.machine.id, actor: effect.id },
         error
       );
+
+      this.#modules.instances.retryActorRestart(
+        instance,
+        restart,
+        Date.now() + failedDeliveryRetryMs
+      );
+
+      return;
     }
 
     this.#start(instance, restart, true);

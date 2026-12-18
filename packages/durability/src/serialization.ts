@@ -52,12 +52,6 @@ const storedValueSchema = v.variant('kind', [
   v.object({ kind: v.literal('undefined') }),
 ]);
 
-/**
- * Parses a value into what `JSON.stringify` would produce: `undefined`
- * properties are dropped and `undefined` array elements become `null`.
- * `jsonSchema` rejects both as given, although they are routine in values such
- * as lifecycle events whose handler returned nothing.
- */
 export const toJson = (value: unknown): Json => {
   if (Array.isArray(value)) {
     // `map` keeps the holes of a sparse array, which are not JSON.

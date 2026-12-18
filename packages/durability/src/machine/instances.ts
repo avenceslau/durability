@@ -13,7 +13,8 @@ import type {
 } from './concepts.js';
 import { createExecution } from './execution.js';
 import type { MachineOptions } from './options.js';
-import { decodeSnapshot } from './snapshot.js';
+import { decodeSnapshot, pendingWork } from './snapshot.js';
+import { failedDeliveryRetryMs } from './timers.js';
 import {
   keysWithLiveWork,
   readDeletionSequence,
@@ -29,7 +30,6 @@ export const publicKey = (key: string): string | undefined =>
 
 export const alreadyDue = 0;
 
-/** Whether a task stops child actors that a commit left. */
 const stopsActors = (task: AfterCommitTask): boolean =>
   task.kind === 'stopActors' ||
   (task.kind === 'actorEffect' && task.effect.effect.type === '@xstate.stop');
@@ -60,11 +60,9 @@ export class Instances {
    * time from which they may be started again.
    */
   readonly #interrupted = new Map<string, number>();
-  /** Instances with unconfirmed commits. */
   readonly #unconfirmed = new Set<LoadedInstance>();
   /** Unconfirmed deletions with a sequence number, while it may still stand. */
   readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
-  /** The latest deletion sequence number this object instance wrote. */
   #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
@@ -108,7 +106,6 @@ export class Instances {
     return this.#loaded.values();
   }
 
-  /** A new execution for an instance, whose timers and child actors come back to it. */
   newExecution(
     instance: LoadedInstance,
     transitionIndex: number
@@ -126,25 +123,31 @@ export class Instances {
     });
   }
 
-  /**
-   * The keys whose stored snapshot holds a child actor that has not
-   * finished. The first call reads them from storage; every commit keeps
-   * them current afterwards.
-   */
   keysWithLiveWork(): ReadonlySet<string> {
     if (!this.#scannedLiveWork) {
-      this.#scannedLiveWork = true;
+      this.scanLiveWork();
+    }
 
-      for (const key of keysWithLiveWork(
-        this.#engine.sql,
-        this.#options.channel
-      )) {
-        this.#withLiveWork.add(key);
+    return this.#withLiveWork;
+  }
+
+  /** An async rollback can restore live work after its actor was stopped or deleted. */
+  scanLiveWork(): void {
+    const stored = keysWithLiveWork(this.#engine.sql, this.#options.channel);
+
+    for (const key of stored) {
+      if (this.#withLiveWork.has(key)) {
+        continue;
+      }
+
+      this.#withLiveWork.add(key);
+
+      if (!this.#interrupted.has(key)) {
         this.#interrupted.set(key, alreadyDue);
       }
     }
 
-    return this.#withLiveWork;
+    this.#scannedLiveWork = true;
   }
 
   /** The keys whose stored child actors no object instance runs. */
@@ -152,6 +155,59 @@ export class Instances {
     this.keysWithLiveWork();
 
     return this.#interrupted;
+  }
+
+  loadForRecovery(
+    key: string,
+    phase: 'schedule' | 'alarm'
+  ): LoadedInstance | undefined {
+    if ((this.#interrupted.get(key) ?? alreadyDue) > Date.now()) {
+      return undefined;
+    }
+
+    try {
+      const loaded = this.#loaded.get(key);
+
+      // Scheduling runs inside commits. Only the alarm can reconcile a later
+      // rollback before restarting actors or deleting the object's storage.
+      if (loaded && phase === 'alarm') {
+        this.sync(loaded);
+      }
+
+      return loaded ?? this.load(key);
+    } catch (error) {
+      if (!(error instanceof MachineSnapshotError)) {
+        throw error;
+      }
+
+      this.#interrupted.set(key, Date.now() + failedDeliveryRetryMs);
+      reportFailure(
+        'durability.machine.restore_failed',
+        {
+          machine: this.#options.machine.id,
+          channel: this.#options.channel,
+          key,
+        },
+        error
+      );
+
+      return undefined;
+    }
+  }
+
+  retryActorRestart(
+    instance: LoadedInstance,
+    restart: LoadedInstance['pendingActorRestarts'][number],
+    restartAt: number
+  ): void {
+    const { effect } = restart;
+
+    if (instance.snapshot?.children[effect.id] !== effect.actor) {
+      return;
+    }
+
+    instance.pendingActorRestarts.push(restart);
+    this.#interrupted.set(instance.key, restartAt);
   }
 
   clearInterrupted(key: string): void {
@@ -168,7 +224,6 @@ export class Instances {
     }
   }
 
-  /** Runs a commit that changes an instance, and puts its memory back if the commit fails. */
   commit<Written>(
     instance: LoadedInstance,
     write: (sql: SqlStorage) => Written
@@ -240,12 +295,6 @@ export class Instances {
     return sequence;
   }
 
-  /**
-   * Makes memory hold the stored instance. A transaction of the caller that
-   * rolls back after a commit returned also undoes the instance's row, which
-   * nothing reports: memory is then ahead of storage, and only the stored
-   * revision tells. The rolled-back commits are dropped with their tasks.
-   */
   sync(instance: LoadedInstance): void {
     if (this.#stopped) {
       throw new DurabilityDestroyedError();
@@ -327,20 +376,20 @@ export class Instances {
     this.#read(instance, restartAt);
   }
 
-  /** Once stopped, the tables may be gone, so nothing is checked any more. */
   stop(): void {
     this.#stopped = true;
+    // Pending stops may be the only references to actors removed from the snapshot.
+    this.#checkCommits();
   }
 
   #read(instance: LoadedInstance, restartAt: number): void {
     const { channel, machine } = this.#options;
     const row = readMachine(this.#engine.sql, channel, instance.key);
 
-    instance.revision = row?.revision ?? 0;
-    instance.startId = row?.start_id ?? '';
-    instance.pendingActorRestarts = [];
-
     if (row === undefined) {
+      instance.revision = 0;
+      instance.startId = '';
+      instance.pendingActorRestarts = [];
       instance.execution = undefined;
       instance.snapshot = undefined;
       this.setLiveWork(instance, false);
@@ -348,11 +397,25 @@ export class Instances {
       return;
     }
 
-    const stored = decodeSnapshot(row.snapshot);
     const execution = this.newExecution(instance, row.transition_index);
 
     try {
+      const stored = decodeSnapshot(row.snapshot, machine.version);
       const [snapshot, effects] = execution.restore(stored.persisted);
+
+      if (
+        stored.beforeMigration !== undefined &&
+        pendingWork(execution.checkpoint(snapshot).snapshot) !==
+          stored.beforeMigration
+      ) {
+        throw new Error(
+          'A snapshot migration must preserve pending timers and active actor IDs'
+        );
+      }
+
+      instance.revision = row.revision;
+      instance.startId = row.start_id;
+      instance.pendingActorRestarts = [];
 
       // The other effects re-arm the timers, whose rows already stand.
       for (const restored of effects) {
@@ -365,17 +428,16 @@ export class Instances {
 
       instance.execution = execution;
       instance.snapshot = snapshot;
+      this.setLiveWork(instance, stored.hasLiveWork);
+
+      if (stored.hasLiveWork) {
+        this.#interrupted.set(instance.key, restartAt);
+      }
     } catch (cause) {
       throw new MachineSnapshotError(
         `Machine "${machine.id}" cannot restore its stored snapshot`,
         cause
       );
-    }
-
-    this.setLiveWork(instance, stored.hasLiveWork);
-
-    if (stored.hasLiveWork) {
-      this.#interrupted.set(instance.key, restartAt);
     }
   }
 
@@ -416,22 +478,14 @@ export class Instances {
     });
   }
 
-  /**
-   * Confirms the commits made since the last check, in a microtask: by then
-   * the synchronous code around them has finished, and with it any
-   * transaction of the caller that could still roll them back. The tasks of
-   * the commits that stand are carried out.
-   */
   #checkCommits(): void {
-    if (this.#stopped) {
-      return;
-    }
-
     const instances = [...this.#unconfirmed];
     this.#unconfirmed.clear();
 
     for (const instance of instances) {
-      this.sync(instance);
+      if (!this.#stopped) {
+        this.sync(instance);
+      }
 
       const confirmed = instance.unconfirmed;
       instance.unconfirmed = [];
@@ -441,11 +495,11 @@ export class Instances {
       }
 
       for (const task of confirmed.flatMap((commit) => commit.tasks)) {
-        this.#hooks.performTask(instance, task);
+        if (!this.#stopped || stopsActors(task)) {
+          this.#hooks.performTask(instance, task);
+        }
       }
 
-      // A deleted instance, or one whose start was rolled back, has nothing
-      // left to confirm; its next use reads storage again.
       if (
         instance.snapshot === undefined &&
         instance.unconfirmed.length === 0 &&

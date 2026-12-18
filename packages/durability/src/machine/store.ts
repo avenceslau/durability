@@ -47,7 +47,6 @@ export const readMachine = (
       .toArray()[0]
   );
 
-/** The stored revision, or 0 when the instance has no row. */
 export const readRevision = (
   sql: SqlStorage,
   channel: string,
@@ -71,12 +70,10 @@ export type MachineWrite = {
   /** The revision the row is expected to have; 0 when there is none. */
   revision: number;
   nextRevision: number;
-  /** Written only with the row's first revision. */
   startId: string;
   /** The index XState gives the instance's next transition. */
   transitionIndex: number;
   snapshot: string;
-  /** Whether the snapshot holds a child actor that has not finished. */
   hasLiveWork: boolean;
 };
 
@@ -121,7 +118,6 @@ export const writeMachine = (sql: SqlStorage, write: MachineWrite): boolean => {
   return cursor.toArray().length > 0;
 };
 
-/** Deletes an instance's row and its timers. */
 export const deleteMachine = (
   sql: SqlStorage,
   channel: string,
@@ -139,7 +135,6 @@ export const deleteMachine = (
   );
 };
 
-/** The channel's latest deletion sequence number; 0 when it has none. */
 export const readDeletionSequence = (
   sql: SqlStorage,
   channel: string
@@ -184,7 +179,6 @@ export const keysWithLiveWork = (sql: SqlStorage, channel: string): string[] =>
     )
   );
 
-/** What identifies a timer row: the instance, the actor that set it, and XState's key. */
 export type TimerIdentity = {
   channel: string;
   machine: string;
@@ -194,7 +188,6 @@ export type TimerIdentity = {
   timer: string;
 };
 
-/** Writes a timer, in place of an earlier scheduling of the same key. */
 export const writeTimer = (
   sql: SqlStorage,
   timer: TimerIdentity & { occurrence: number | undefined; dueAt: number }
@@ -212,7 +205,6 @@ export const writeTimer = (
   );
 };
 
-/** Deletes a timer. False when it was not stored. */
 export const deleteTimer = (sql: SqlStorage, timer: TimerIdentity): boolean =>
   sql
     .exec(
@@ -247,7 +239,6 @@ export const deleteFiredTimer = (
   );
 };
 
-/** Keeps a timer that could not be fired from being looked at again before `dueAt`. */
 export const postponeTimer = (
   sql: SqlStorage,
   channel: string,
@@ -267,7 +258,6 @@ export const postponeTimer = (
   );
 };
 
-/** How many due timers one pass fires; the rest stay due for the next. */
 const duePerPass = 100;
 
 export const dueTimers = (
@@ -291,7 +281,22 @@ export const dueTimers = (
       .toArray()
   );
 
-/** When the earliest timer of any instance is due. */
+export const keysWithDueTimers = (
+  sql: SqlStorage,
+  channel: string,
+  now: number
+): Set<string> =>
+  new Set(
+    keysOf(
+      sql.exec(
+        `SELECT DISTINCT machine AS key FROM durability_machine_timers
+         WHERE channel = ? AND due_at <= ?`,
+        channel,
+        now
+      )
+    )
+  );
+
 export const earliestTimer = (
   sql: SqlStorage,
   channel: string

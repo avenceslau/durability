@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { deserialize, serialize } from './serialization';
+import { deserialize, serialize, toJson } from './serialization';
+
+it('normalizes undefined fields and array entries but refuses dates', () => {
+  expect(toJson({ omitted: undefined, items: [undefined] })).toEqual({
+    items: [null],
+  });
+  expect(() => toJson(new Date(0))).toThrow('Invalid JSON value');
+});
 
 describe('serialize', () => {
   it('round-trips JSON values and a bare undefined', () => {

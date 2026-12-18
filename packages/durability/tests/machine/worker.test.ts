@@ -18,17 +18,17 @@ const noRows = {};
 
 const newStub = () => env.MACHINE_TEST.get(env.MACHINE_TEST.newUniqueId());
 
-const resetAndReportRejection = (stub: Stub): Promise<boolean> =>
-  stub.abort().then(
-    () => false,
-    () => true
-  );
+const expectReset = async (stub: Stub) => {
+  // Observe the RPC rejection immediately: Vitest's .rejects leaves it unhandled in workerd.
+  const failure = await stub.simulateCrash().catch((error: unknown) => error);
+  expect(failure).toMatchObject({ durableObjectReset: true });
+};
 
-const waitForCollecting = async (stub: Stub, runs = 1) => {
+const waitForCollecting = async (stub: Stub) => {
   await expect.poll(() => stub.status(), { timeout: 5_000 }).toBe('collecting');
   await expect
     .poll(async () => (await stub.seen()).collectRuns, { timeout: 5_000 })
-    .toBe(runs);
+    .toBe(1);
 };
 
 describe(
@@ -97,7 +97,7 @@ describe(
       expect(inviteKeys[0]).toMatch(/^review:[0-9a-f-]{36}:\d+:\d+$/);
     });
 
-    it('refuses an event the state has no transition for and takes one it has', async () => {
+    it('accepts withdrawal only once and ignores a late verdict after withdrawal', async () => {
       const stub = newStub();
       await stub.open(input);
       await waitForCollecting(stub);
@@ -108,7 +108,6 @@ describe(
         .toBe('withdrawn');
       expect(await stub.withdraw()).toBe(false);
 
-      // Leaving the state stopped the live work: its late result is dropped.
       expect(await stub.verdict({ approved: true, comments: 0 })).toBe(true);
       await expect
         .poll(() => stub.storedRows(), { timeout: 5_000 })
@@ -157,17 +156,15 @@ describe(
       await stub.open(input);
       await waitForCollecting(stub);
 
-      // The alarm adopts the live work: its invocation stays open while the
-      // work runs.
       await expect
         .poll(async () => (await stub.seen()).alarmRetries, { timeout: 5_000 })
         .toEqual([false]);
+      expect((await stub.seen()).activeAlarmCount).toBe(1);
+      const alarmBeforeReset = await stub.physicalAlarm();
 
-      await expect(resetAndReportRejection(stub)).resolves.toBe(true);
+      await expectReset(stub);
       const recovered = env.MACHINE_TEST.get(id);
 
-      // The platform delivers the interrupted alarm again, and the new
-      // instance starts the live work again in the stored state.
       await expect
         .poll(async () => (await recovered.seen()).alarmRetries, {
           timeout: 20_000,
@@ -175,8 +172,9 @@ describe(
         .toContain(true);
       expect(await recovered.status()).toBe('collecting');
       expect((await recovered.seen()).collectRuns).toBe(1);
-      // A redelivered run arms a new alarm time.
-      expect(await recovered.physicalAlarm()).not.toBeNull();
+      const alarmAfterReset = await recovered.physicalAlarm();
+      expect(alarmAfterReset).not.toBeNull();
+      expect(alarmAfterReset).not.toBe(alarmBeforeReset);
 
       expect(await recovered.verdict({ approved: false, comments: 1 })).toBe(
         true
@@ -194,7 +192,7 @@ describe(
       await stub.open(input, { deadlineMs: 1_500 });
       await waitForCollecting(stub);
 
-      await expect(resetAndReportRejection(stub)).resolves.toBe(true);
+      await expectReset(stub);
       await scheduler.wait(1_600);
       const recovered = env.MACHINE_TEST.get(id);
       await runDurableObjectAlarm(recovered);

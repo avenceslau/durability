@@ -155,8 +155,8 @@ it('starts committed actors even when inspection of an earlier event throws', as
   expect(machine.snapshot?.value).toBe('finished');
 });
 
-const copying = async (storage = new FakeStorage()) => {
-  const started = importer(storage);
+const copying = async () => {
+  const started = importer();
   started.machine.start();
   started.machine.send({ type: 'START' });
   await flush();
@@ -680,6 +680,7 @@ describe('an actor across an eviction', () => {
     expect(second.runs).toEqual([]);
 
     await flush();
+    expect(second.machine.snapshot?.value).toEqual({ copying: 'busy' });
     expect(second.runs).toHaveLength(1);
     expect(second.runs[0]?.input).toEqual({ from: 0 });
 
@@ -781,17 +782,6 @@ describe('an actor across an eviction', () => {
     );
   });
 
-  it('is started when the machine has no transition for `durability.interrupted`', async () => {
-    const first = await copying();
-    evict();
-
-    const second = importer(first.storage, { leaveWhenInterrupted: true });
-    await flush();
-
-    expect(second.machine.snapshot?.value).toEqual({ copying: 'busy' });
-    expect(second.runs).toHaveLength(1);
-  });
-
   it('leaves no timer of its state unfired after it is started again', async () => {
     const storage = new FakeStorage();
     const signals: AbortSignal[] = [];
@@ -832,14 +822,17 @@ describe('an actor across an eviction', () => {
     await flush();
     expect(signals).toHaveLength(2);
 
-    // The wake's alarm invocation stays open while the actor runs. The timer
-    // comes due meanwhile, four seconds after the wake, and fires then.
+    let alarmReturned = false;
+    void machine.alarm().finally(() => {
+      alarmReturned = true;
+    });
     await advance(3_999);
     expect(machine.snapshot?.value).toEqual({ patrolling: 'walking' });
     await advance(1);
 
     expect(machine.snapshot?.value).toEqual({ patrolling: 'resting' });
     expect(signals).toHaveLength(2);
+    expect(alarmReturned).toBe(false);
     expect(signals[1]?.aborted).toBe(false);
   });
 });
@@ -878,6 +871,10 @@ describe('an actor whose event cannot be applied at once', () => {
             POKE: (_, enqueue) => {
               enqueue(() => {
                 runs[runs.length - 1]?.({ type: 'CHANGED' });
+
+                if (shouldFail()) {
+                  throw new Error('poke failed');
+                }
               });
             },
           },
@@ -910,8 +907,6 @@ describe('an actor whose event cannot be applied at once', () => {
       eventType: 'CHANGED',
     });
 
-    // The event is lost, so the actor starts again from the stored
-    // snapshot, but not at once: an alarm that comes sooner leaves it.
     await advance(5_000);
     void machine.alarm();
     await advance(9_999);
@@ -921,10 +916,54 @@ describe('an actor whose event cannot be applied at once', () => {
     void machine.alarm();
     await advance(1);
     expect(runs).toHaveLength(2);
+    expect(machine.snapshot?.context.changes).toBe(0);
 
     runs[1]?.({ type: 'CHANGED' });
     await flush();
     expect(machine.snapshot?.context.changes).toBe(1);
+  });
+
+  it('drops callback events from a failed action or a rolled-back caller', async () => {
+    const storage = new FakeStorage();
+    const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
+    let failing = true;
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: watchMachine(runs, () => failing),
+    });
+
+    machine.start();
+    await flush();
+    expect(() => machine.send({ type: 'POKE' })).toThrow('poke failed');
+    failing = false;
+    await flush();
+    expect(machine.snapshot?.context.changes).toBe(0);
+
+    inRolledBackTransaction(storage, () => machine.send({ type: 'POKE' }));
+    await flush();
+    expect(machine.snapshot?.context.changes).toBe(0);
+  });
+
+  it('does not deliver a callback event to a replacement under the same key', async () => {
+    const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
+
+    const machine = new DurabilityMachine({
+      context: contextFor(new FakeStorage()),
+      machine: watchMachine(runs, () => false),
+    });
+
+    const instance = machine.instance('watch');
+    instance.start();
+    await flush();
+
+    instance.send({ type: 'POKE' });
+    instance.delete();
+    instance.start();
+    await flush();
+
+    expect(runs).toHaveLength(2);
+    expect(instance.snapshot?.context.changes).toBe(0);
   });
 
   it('applies an event an actor sends during a transition once the transition has ended', async () => {

@@ -4,7 +4,6 @@ import { MachineUnsupportedError, reportFailure } from '../errors.js';
 import type { MachineModules } from './concepts.js';
 import { dueTimers, postponeTimer, type TimerRow } from './store.js';
 
-/** How long an event that could not be committed waits before it is tried again. */
 export const failedDeliveryRetryMs = 15_000;
 
 const timerKeySchema = v.looseObject({});
@@ -42,10 +41,6 @@ const fireTimer = (
   emit(instance.key, { type: 'timer_fired', timer: row.timer, accepted });
 };
 
-/**
- * Fires every timer that is due, earliest first. One that cannot be fired is
- * reported and looked at again later, and does not hold up the others.
- */
 export const fireDueTimers = (modules: MachineModules, now: number): void => {
   const { engine, options } = modules;
   const { channel } = options;

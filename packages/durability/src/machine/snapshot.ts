@@ -5,6 +5,8 @@ import { isPlainObject, toJson } from '../serialization.js';
 
 const persistedSnapshotSchema = v.looseObject({
   status: v.picklist(['active', 'done', 'error', 'stopped']),
+  machine: v.optional(v.object({ version: v.optional(v.string()) })),
+  timers: v.optional(v.array(v.unknown()), []),
   children: v.optional(
     v.record(
       v.string(),
@@ -22,14 +24,12 @@ const hasLiveWork = (
     (child) => child.snapshot.status === 'active'
   );
 
-/** What is written of a snapshot: XState's persisted form, and what the row repeats of it. */
 export type StoredSnapshot = {
   json: string;
   /** Whether a child actor of the snapshot has not finished. */
   hasLiveWork: boolean;
 };
 
-/** A value with every error in it replaced by the error's name and message. */
 const withErrorsAsJson = (value: unknown): unknown => {
   if (value instanceof Error) {
     return serializeError(value);
@@ -52,10 +52,6 @@ const withErrorsAsJson = (value: unknown): unknown => {
   );
 };
 
-/**
- * The stored form of XState's persisted snapshot. Throws when context,
- * output or a child actor's input is not JSON.
- */
 export const encodeSnapshot = (
   persisted: Snapshot<unknown>
 ): StoredSnapshot => {
@@ -74,16 +70,34 @@ export const encodeSnapshot = (
   };
 };
 
-/** The stored JSON, parsed for XState to restore. */
-export const decodeSnapshot = (
-  json: string
-): { persisted: Snapshot<unknown>; hasLiveWork: boolean } => {
+export const pendingWork = (snapshot: Snapshot<unknown>): string => {
+  const persisted = v.parse(persistedSnapshotSchema, snapshot);
+
+  const actors = Object.keys(persisted.children)
+    .filter((id) => persisted.children[id]?.snapshot.status === 'active')
+    .sort();
+
+  const { timers } = persisted;
+
+  if (persisted.status !== 'active' && (timers.length || actors.length)) {
+    throw new Error('An inactive machine cannot own pending timers or actors');
+  }
+
+  return JSON.stringify({ timers, actors });
+};
+
+export const decodeSnapshot = (json: string, version: string | undefined) => {
   const parsed: unknown = JSON.parse(json);
+  const stored = v.parse(persistedSnapshotSchema, parsed);
+
+  // SAFETY: XState validates the remaining fields when restoring its own snapshot.
+  const persisted = parsed as Snapshot<unknown>;
 
   return {
-    // SAFETY: the row was written from XState's own persisted snapshot, and
-    // XState validates it again when it restores it.
-    persisted: parsed as Snapshot<unknown>,
-    hasLiveWork: hasLiveWork(v.parse(persistedSnapshotSchema, parsed)),
+    persisted,
+    hasLiveWork: hasLiveWork(stored),
+    // Capture this before a migration can mutate its input.
+    beforeMigration:
+      stored.machine?.version === version ? undefined : pendingWork(persisted),
   };
 };

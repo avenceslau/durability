@@ -171,15 +171,10 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     return this.#modules.engine.alarm(alarmInfo);
   }
 
-  /** The default instance's snapshot; `undefined` before `start()`. */
   get snapshot(): SnapshotFrom<TMachine> | undefined {
     return this.#snapshotOf(defaultKey);
   }
 
-  /**
-   * Enters the machine's initial state if the default instance has no stored
-   * snapshot, and returns the snapshot either way.
-   */
   start(
     ...input: undefined extends InputFrom<TMachine>
       ? [input?: InputFrom<TMachine>]
@@ -241,11 +236,6 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     );
   }
 
-  /**
-   * Calls `listener` after each committed change of any instance's state,
-   * once the commit is known to stand, and returns a function that stops it.
-   * In memory only.
-   */
   subscribe(listener: (change: MachineChange<TMachine>) => void): () => void {
     if (!isFunction(listener)) {
       throw new TypeError('listener must be a function');
@@ -307,10 +297,8 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
   #deliverActorEvent(instance: LoadedInstance, event: EventObject): void {
     const { engine, transitions, instances, options } = this.#modules;
 
-    // An actor can send from inside one of the machine's own actions. Its
-    // event then waits for the transition to end.
     if (transitions.transitioning) {
-      queueMicrotask(() => this.#deliverActorEvent(instance, event));
+      transitions.deferActorEvent(instance, event);
 
       return;
     }
@@ -349,6 +337,14 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
           previous: task.previous,
           event: task.eventType,
         } as MachineChange<TMachine>);
+
+        return;
+      }
+
+      case 'actorEvent': {
+        if (task.target.execution === task.execution) {
+          this.#deliverActorEvent(task.target, task.event);
+        }
 
         return;
       }
@@ -396,13 +392,14 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       return;
     }
 
-    if (this.#destroyIsDue()) {
+    if (this.#destroyIsDue('alarm')) {
       await this.#modules.engine.destroy();
 
       return;
     }
 
     fireDueTimers(this.#modules, now);
+    this.#modules.instances.scanLiveWork();
     this.#actors.restartInterrupted(now);
 
     // The scheduler sets its in-memory timer again when this returns, which
@@ -445,14 +442,16 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     );
   }
 
-  #destroyIsDue(): boolean {
+  #destroyIsDue(phase: 'schedule' | 'alarm' = 'schedule'): boolean {
     const { engine, instances, options } = this.#modules;
 
     if (options.destroyOnDone === undefined) {
       return false;
     }
 
-    if (instances.load(defaultKey).snapshot?.status !== 'done') {
+    const instance = instances.loadForRecovery(defaultKey, phase);
+
+    if (instance?.snapshot?.status !== 'done') {
       return false;
     }
 

@@ -21,6 +21,8 @@ import {
 
 useFakeClockInEachTest();
 
+const nestedTimerDelayMs = 1;
+
 type Registration = {
   state: 'ready' | 'paused' | 'finished';
   startNow: boolean;
@@ -44,7 +46,6 @@ const jobMachine = setup({
       slotRequested: boolean;
       retries: number;
       idleGraces: number;
-      undo: boolean;
       outcome?: string;
     }>(),
     events: {
@@ -91,7 +92,6 @@ const jobMachine = setup({
     slotRequested: false,
     retries: 0,
     idleGraces: 0,
-    undo: false,
   },
   states: {
     registering: {
@@ -157,9 +157,7 @@ const jobMachine = setup({
             });
           },
           on: {
-            SLOT_GRANTED: ({ context }) => ({
-              target: context.undo ? 'undoing' : 'running',
-            }),
+            SLOT_GRANTED: { target: 'running' },
           },
           after: {
             slotRecheck: {
@@ -183,7 +181,7 @@ const jobMachine = setup({
               if (event.output.needsUndo) {
                 return {
                   target: 'undoing',
-                  context: { undo: true, outcome: 'errored' },
+                  context: { outcome: 'errored' },
                 };
               }
 
@@ -426,8 +424,8 @@ const job = (storage = new FakeStorage(), answers: CoordinatorAnswers = {}) => {
   return { storage, machine, notes, received, runs, undos };
 };
 
-const running = async (storage = new FakeStorage()) => {
-  const started = job(storage, {
+const running = async () => {
+  const started = job(new FakeStorage(), {
     register: () => ({ state: 'ready', startNow: true }),
   });
 
@@ -452,7 +450,6 @@ describe('a long-running job from start to removal', () => {
     await flush();
 
     expect(state(machine)).toEqual({ working: 'admission' });
-    // Registering asked for the slot, so admission does not ask again.
     expect(received).toEqual(['register', 'report queued']);
 
     expect(machine.send({ type: 'PAUSE' }).accepted).toBe(false);
@@ -507,18 +504,25 @@ describe('a long-running job from start to removal', () => {
   });
 
   it.each([
-    [
-      { state: 'ready', startNow: true },
-      undefined,
-      { working: { running: 'busy' } },
-    ],
-    [{ state: 'paused', startNow: false }, undefined, { working: 'paused' }],
-    [{ state: 'finished', startNow: false }, undefined, 'finished'],
-    [{ state: 'ready', startNow: true }, 'PAUSE', { working: 'paused' }],
-    [{ state: 'ready', startNow: true }, 'CANCEL', 'finished'],
+    [{ state: 'ready', startNow: true }, { working: { running: 'busy' } }],
+    [{ state: 'paused', startNow: false }, { working: 'paused' }],
+    [{ state: 'finished', startNow: false }, 'finished'],
   ] as const)(
-    'branches on the registration reply %j after %s',
-    async (reply, before, expected) => {
+    'branches on the registration reply %j',
+    async (reply, expected) => {
+      const { machine } = job(new FakeStorage(), { register: () => reply });
+      machine.start();
+      await flush();
+      expect(state(machine)).toEqual(expected);
+    }
+  );
+
+  it.each([
+    ['PAUSE', { working: 'paused' }],
+    ['CANCEL', 'finished'],
+  ] as const)(
+    'handles %s before the registration reply',
+    async (before, expected) => {
       const registration = deferred<Registration>();
 
       const { machine } = job(new FakeStorage(), {
@@ -528,11 +532,8 @@ describe('a long-running job from start to removal', () => {
       machine.start();
       await flush();
 
-      const accepted =
-        before === undefined || machine.send({ type: before }).accepted;
-
-      expect(accepted).toBe(true);
-      registration.resolve(reply);
+      expect(machine.send({ type: before }).accepted).toBe(true);
+      registration.resolve({ state: 'ready', startNow: true });
       await flush();
 
       expect(state(machine)).toEqual(expected);
@@ -567,9 +568,7 @@ describe('a long-running job from start to removal', () => {
     await advance(minute);
     expect(state(machine)).toEqual({ working: 'admission' });
 
-    // The second recheck's messages are delivered a millisecond after it,
-    // as in the first test.
-    await advance(minute + 1);
+    await advance(minute + nestedTimerDelayMs);
     expect(received).toEqual([
       'register',
       'report queued',
@@ -726,24 +725,6 @@ describe('a long-running job from start to removal', () => {
 });
 
 describe('a long-running job across evictions', () => {
-  it('registers again when evicted before the registration was answered', async () => {
-    const first = job(new FakeStorage(), {
-      register: () => deferred<Registration>().promise,
-    });
-
-    first.machine.start();
-    await flush();
-    evict();
-
-    const second = job(first.storage);
-    await second.machine.alarm();
-    await flush();
-
-    expect(first.received).toEqual(['register']);
-    expect(second.received).toEqual(['register', 'report queued']);
-    expect(state(second.machine)).toEqual({ working: 'admission' });
-  });
-
   it('refuses the registration reply that comes again once it was admitted', async () => {
     const keys: string[] = [];
     const late = deferred<Registration>();
@@ -758,6 +739,7 @@ describe('a long-running job across evictions', () => {
 
     first.machine.start();
     await flush();
+    expect(first.received).toEqual(['register']);
     evict();
 
     const second = job(first.storage, {
@@ -770,6 +752,7 @@ describe('a long-running job across evictions', () => {
 
     await second.machine.alarm();
     await flush();
+    expect(second.received).toEqual(['register', 'report queued']);
     expect(state(second.machine)).toEqual({ working: 'admission' });
     expect(keys).toEqual([expect.any(String), keys[0]]);
 
@@ -832,6 +815,44 @@ describe('a long-running job across evictions', () => {
     expect(state(second.machine)).toEqual({ working: 'paused' });
     expect(second.runs).toEqual([]);
     expect(second.notes.has('paused')).toBe(true);
+  });
+
+  it('retries a failed pause after eviction without restarting the draining run', async () => {
+    const first = await running();
+    first.machine.send({ type: 'PAUSE' });
+    await flush();
+    evict();
+
+    const second = job(first.storage);
+
+    const record = vi.spyOn(second.notes, 'add').mockImplementationOnce(() => {
+      throw new Error('pause unavailable');
+    });
+
+    const reported = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    await flush();
+    expect(reported).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'durability.machine.actor_restart_failed',
+      })
+    );
+    expect(second.runs).toHaveLength(0);
+    expect(state(second.machine)).toEqual({ working: { running: 'draining' } });
+    expect(second.notes.has('paused')).toBe(false);
+
+    await advance(14_999);
+    await second.machine.alarm();
+    expect(record).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(record).toHaveBeenCalledTimes(2);
+    await second.machine.alarm();
+    expect(state(second.machine)).toEqual({ working: 'paused' });
+    expect(second.notes.has('paused')).toBe(true);
+    expect(second.runs).toHaveLength(0);
+    expect(second.received).toEqual(['report paused']);
   });
 
   it('stays paused across an eviction, then resumes and parks while a step sleeps', async () => {

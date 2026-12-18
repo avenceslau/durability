@@ -215,7 +215,7 @@ Drain all queue channels before deploying a version without queue mode. The down
 - **Options of one mode.** `publish`, `maxBatchSize` and `batchDelayMs` belong to replace mode; `deliver`, `onDelivered`, `onDeadLettered` and `retries.maxAttempts` belong to queue mode. An option of the other mode is a type error, and throws when the outbox is constructed, as does a `retries.delay` that is not a function.
 - **Attempts.** `attemptTimeoutMs` (default 60 seconds) bounds one `publish` or `deliver` call. `retries.delay(attempt)` sets the delay after a failed attempt; a policy that throws or returns no usable delay falls back to 60 seconds.
 - **Lifecycle events.** An entry emits `registered`, `attempt_started` and `attempt_settled` with `entityKind: 'outbox_entry'`, its `channel` and the channel's `mode`, the key as `id`, and the number `stage()` returned as `generation`. Only queue mode settles an attempt as `failed`, when it dead-letters the entry.
-- **Destroying the object.** `scheduler.destroy()` waits for a `publish` or `deliver` call in flight, up to its `waitMs`, and starts no other. A `deliver` call still running then has its signal aborted with `DurabilityDestroyedError`. A call that returns later writes nothing.
+- **Destroying the object.** Once `scheduler.destroy()` begins, `stage` rejects and `stageSync` throws `DurabilityDestroyedError`. The scheduler waits for a `publish` or `deliver` call in flight, up to its `waitMs`, and starts no other. A `deliver` call still running then has its signal aborted with `DurabilityDestroyedError`. A call that returns later writes nothing.
 
 ## Staging synchronously
 

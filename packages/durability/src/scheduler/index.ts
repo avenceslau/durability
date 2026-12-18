@@ -688,9 +688,24 @@ export class Engine {
     }
   }
 
+  assertAcceptingWork(): void {
+    if (this.destroying) {
+      throw new DurabilityDestroyedError();
+    }
+  }
+
   destroy(waitMs = defaultDestroyWaitMs): Promise<void> {
     assertPositiveInteger('waitMs', waitMs);
-    this.destroying ??= this.deleteEverything(waitMs);
+
+    if (!this.destroying) {
+      // A participant's stop hook can synchronously call another helper.
+      let finish!: (deletion: Promise<void>) => void;
+      this.destroying = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      finish(this.deleteEverything(waitMs));
+    }
 
     return this.destroying;
   }

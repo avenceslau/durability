@@ -5,7 +5,6 @@ import type {
   MachineEventDetail,
 } from './types.js';
 
-/** Emits a lifecycle event about the instance stored under `key`. */
 export type EmitEvent = (key: string, detail: MachineEventDetail) => void;
 
 export const lifecycleEmitter =

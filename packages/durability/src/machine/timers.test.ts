@@ -39,7 +39,6 @@ const invitationMachine = createMachine({
   id: 'invitation',
   schemas: { context: types<{ reminders: number }>() },
   delays: {
-    // Each reminder waits a minute longer than the one before.
     remind: ({ context }) => (context.reminders + 1) * minute,
     expire: 10 * minute,
   },
@@ -90,7 +89,6 @@ const invitation = (
   return { storage, machine, events };
 };
 
-/** The stored timers by XState's key, with their occurrence and due time. */
 const timerRows = (storage: FakeStorage) =>
   Object.fromEntries(
     rows(storage, 'durability_machine_timers').map((row) => [
@@ -129,10 +127,10 @@ describe('timed transitions', () => {
       },
     ]);
     expect(storage.alarmAt).toBe(start + minute);
-    // `countWrites` files an `INSERT OR REPLACE` under "OR", so the timer
-    // rows are counted in the total.
-    expect(writes.rows()).toMatchObject({ durability_machines: 1 });
-    expect(writes.total()).toBe(3);
+    expect(writes.rows()).toEqual({
+      durability_machines: 1,
+      durability_machine_timers: 2,
+    });
     expect(writes.setAlarms()).toBe(1);
   });
 
@@ -159,7 +157,7 @@ describe('timed transitions', () => {
     expect(events.map((event) => event.type)).not.toContain('timer_fired');
   });
 
-  it('fires a due timer at its time and re-enters the state with new timers', async () => {
+  it('reschedules both timers on re-entry with new occurrences and the updated reminder delay', async () => {
     const { storage, machine, events } = invitation(new FakeStorage(), {
       liveTimers: true,
     });
@@ -172,9 +170,6 @@ describe('timed transitions', () => {
     await advance(1);
     expect(machine.snapshot?.context.reminders).toBe(1);
 
-    // Both timers belong to the state, so re-entering it schedules both
-    // again, under new occurrences, the reminder with the delay the new
-    // context gives.
     expect(timerRows(storage)).toEqual({
       [remind]: { occurrence: 2, dueAt: start + minute + 2 * minute },
       [expire]: { occurrence: 3, dueAt: start + minute + 10 * minute },
@@ -225,10 +220,10 @@ describe('timed transitions', () => {
     machine.start();
     await flush();
 
-    // The row stands for one left by an earlier scheduling of the reminder,
-    // whose occurrence XState no longer holds as pending.
+    const staleReminderOccurrence = 7;
     storage.sql.exec(
-      'UPDATE durability_machine_timers SET occurrence = 7 WHERE timer = ?',
+      'UPDATE durability_machine_timers SET occurrence = ? WHERE timer = ?',
+      staleReminderOccurrence,
       remind
     );
     const writes = countWrites(storage);
@@ -627,6 +622,114 @@ describe('delayed events raised by the machine', () => {
   });
 });
 
+describe('a delayed send to the machine itself', () => {
+  it('keeps an immediate self-send from an after transition separate', async () => {
+    const machine = new DurabilityMachine({
+      context: contextFor(new FakeStorage()),
+      machine: createMachine({
+        id: 'notice',
+        schemas: { events: { NOTIFY: types<{}>() } },
+        initial: 'waiting',
+        states: {
+          waiting: {
+            after: {
+              1000: ({ self }, enqueue) => {
+                enqueue.sendTo(self, { type: 'NOTIFY' });
+              },
+            },
+            on: { NOTIFY: { target: 'sent' } },
+          },
+          sent: {},
+        },
+      }),
+    });
+
+    const events: Array<string | undefined> = [];
+    machine.subscribe(({ event }) => events.push(event));
+    machine.start();
+    await advance(1_000);
+    expect(events).toEqual([undefined, 'xstate.timer', 'NOTIFY']);
+  });
+
+  it('retries a failed delivery after eviction without committing its writes twice', async () => {
+    const storage = new FakeStorage();
+    storage.sql.exec('CREATE TABLE receipts (amount INTEGER)');
+    let attempts = 0;
+
+    const payment = createMachine({
+      id: 'payment',
+      schemas: { events: { CHARGE: types<{ amount: number }>() } },
+      initial: 'waiting',
+      states: {
+        waiting: {
+          entry: ({ self }, enqueue) => {
+            enqueue.sendTo(
+              self,
+              { type: 'CHARGE', amount: 42 },
+              { delay: 1_000 }
+            );
+          },
+          on: {
+            CHARGE: ({ event }, enqueue) => {
+              enqueue(() => {
+                storage.sql.exec(
+                  'INSERT INTO receipts VALUES (?)',
+                  event.amount
+                );
+                attempts++;
+
+                if (attempts === 1) {
+                  throw new Error('charge failed');
+                }
+              });
+
+              return { target: 'paid' };
+            },
+          },
+        },
+        paid: {},
+      },
+    });
+
+    const reported = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    const first = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: payment,
+    });
+
+    first.start();
+    await advance(1_000);
+    expect(attempts).toBe(1);
+    expect(first.snapshot?.value).toBe('waiting');
+    expect(rows(storage, 'receipts')).toEqual([]);
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { due_at: start + 16_000 },
+    ]);
+    expect(reported).toHaveBeenCalledWith(
+      expect.objectContaining({ event: 'durability.machine.timer_failed' })
+    );
+    evict();
+
+    const restored = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: payment,
+    });
+
+    await advance(14_999);
+    expect(attempts).toBe(1);
+    await advance(1);
+    await restored.alarm();
+    await restored.alarm();
+    expect(restored.snapshot?.value).toBe('paid');
+    expect(attempts).toBe(2);
+    expect(rows(storage, 'receipts')).toEqual([{ amount: 42 }]);
+    expect(storedTimers(storage)).toEqual([]);
+  });
+});
+
 describe('two timers due on the same wake', () => {
   it('keeps a timer that the one fired before it scheduled again', async () => {
     const storage = new FakeStorage();
@@ -646,7 +749,6 @@ describe('two timers due on the same wake', () => {
               );
             },
             after: { 30_000: { target: 'lapsed' } },
-            // Renewing enters the state again, which sets both timers anew.
             on: { renew: { target: 'held', reenter: true } },
           },
           lapsed: {},
@@ -657,13 +759,18 @@ describe('two timers due on the same wake', () => {
     machine.start();
     evict();
 
-    // Both timers are due when the object wakes. The renewal fires first
-    // and schedules the lapse again, so the lapse that was due is stale.
     vi.setSystemTime(start + 31_000);
+
+    const deadlines = () =>
+      rows(storage, 'durability_machine_timers')
+        .map((row) => row['due_at'])
+        .sort();
+
+    expect(deadlines()).toEqual([start + 20_000, start + 30_000]);
     await machine.alarm();
 
     expect(machine.snapshot?.value).toBe('held');
-    expect(storedTimers(storage)).toHaveLength(2);
+    expect(deadlines()).toEqual([start + 51_000, start + 61_000]);
 
     vi.setSystemTime(start + 51_000);
     await machine.alarm();
@@ -676,6 +783,49 @@ describe('two timers due on the same wake', () => {
 });
 
 describe('a due timer and an interrupted actor', () => {
+  it('does not restart expired work beyond the first batch of due timers', async () => {
+    const storage = new FakeStorage();
+    const run = vi.fn(() => deferred<string>().promise);
+
+    const review = createMachine({
+      id: 'review',
+      initial: 'reading',
+      states: {
+        reading: {
+          invoke: { id: 'read', src: createAsyncLogic({ run }) },
+          after: { [minute]: { target: 'overdue' } },
+        },
+        overdue: {},
+      },
+    });
+
+    const first = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: review,
+    });
+
+    for (let index = 0; index < 101; index++) {
+      first.instance(String(index)).start();
+    }
+
+    await flush();
+    expect(run).toHaveBeenCalledTimes(101);
+    evict();
+    vi.setSystemTime(start + minute);
+
+    const woken = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: review,
+    });
+
+    await flush();
+
+    expect(run).toHaveBeenCalledTimes(101);
+    await advance(1);
+    expect(storedTimers(storage)).toEqual([]);
+    expect(woken.instance('99').snapshot?.value).toBe('overdue');
+  });
+
   it('fires the timer before the actor is started again, and does not start it once its state is left', async () => {
     const storage = new FakeStorage();
     const run = vi.fn(() => deferred<string>().promise);

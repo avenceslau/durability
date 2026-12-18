@@ -204,12 +204,6 @@ export class DurabilityDestroyedError extends Error {
   }
 }
 
-/**
- * Thrown when a machine snapshot cannot be stored or restored: it holds
- * something that is not JSON, it was stored by another version of the
- * machine that the machine cannot migrate from, or it names a state the
- * machine no longer has.
- */
 export class MachineSnapshotError extends Error {
   constructor(message: string, cause?: unknown) {
     super(message);
@@ -227,7 +221,6 @@ export class MachineUnsupportedError extends Error {
   }
 }
 
-/** Thrown when an action of a transition returned a promise, which cannot run inside its commit. */
 export class MachineActionError extends Error {
   constructor(message: string) {
     super(message);
@@ -235,7 +228,6 @@ export class MachineActionError extends Error {
   }
 }
 
-/** Thrown when a machine instance is used before `start()`. */
 export class MachineNotStartedError extends Error {
   constructor(key: string | undefined) {
     super(
@@ -247,10 +239,6 @@ export class MachineNotStartedError extends Error {
   }
 }
 
-/**
- * Thrown when a machine is sent an event, started or deleted from inside one
- * of its own transitions, such as from an action.
- */
 export class MachineTransitionInProgressError extends Error {
   constructor() {
     super(

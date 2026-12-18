@@ -9,7 +9,6 @@ import type {
 import type { SerializedError } from '../errors.js';
 import type { SchedulerAttachment } from '../scheduler/index.js';
 
-/** One committed change of an instance's state, as passed to subscribers. */
 export type MachineChange<TMachine extends AnyStateMachine> = {
   key: string | undefined;
   snapshot: SnapshotFrom<TMachine>;
@@ -19,12 +18,7 @@ export type MachineChange<TMachine extends AnyStateMachine> = {
   event: string | undefined;
 };
 
-/** What `send` returns. */
 export type MachineSendResult<TMachine extends AnyStateMachine> = {
-  /**
-   * Whether the machine had a transition for the event in the state it was
-   * in. A refused event writes nothing.
-   */
   accepted: boolean;
   snapshot: SnapshotFrom<TMachine>;
 };
@@ -36,7 +30,6 @@ export type MachineSendResult<TMachine extends AnyStateMachine> = {
  */
 export type MachineInterruptedEvent = {
   type: 'durability.interrupted';
-  /** The id of the child actor that was running. */
   actorId: string;
 };
 
@@ -47,7 +40,6 @@ export type MachineEventBase = {
   timestamp: number;
 };
 
-/** What a lifecycle event says, apart from which instance it is about and when. */
 export type MachineEventDetail =
   | { type: 'started'; state: StateValue }
   | { type: 'transition'; event: string; from: StateValue; to: StateValue }
@@ -98,31 +90,19 @@ export type DurabilityMachineConfig<TMachine extends AnyStateMachine> =
      * deliver what it holds, `discardDeliveries` deletes that with the rest.
      */
     destroyOnDone?: 'afterDeliveries' | 'discardDeliveries';
-    /**
-     * Receives XState's inspection events (`@xstate.actor`,
-     * `@xstate.transition`). Those of a transition arrive once its commit is
-     * known to stand; those of a transition that is rolled back never do.
-     */
     inspect?: (event: InspectionEvent) => void;
     onLifecycleEvent?: (event: DurabilityMachineEvent) => void | Promise<void>;
   };
 
-/** One instance of the machine: the default one, or one under a key. */
 export type MachineInstance<TMachine extends AnyStateMachine> = {
   /** The instance key, or `undefined` for the default instance. */
   readonly key: string | undefined;
-  /** The current snapshot, read from memory; `undefined` before `start()`. */
   readonly snapshot: SnapshotFrom<TMachine> | undefined;
-  /**
-   * Enters the machine's initial state if the instance has no stored
-   * snapshot, and returns the snapshot either way.
-   */
   start(
     ...input: undefined extends InputFrom<TMachine>
       ? [input?: InputFrom<TMachine>]
       : [input: InputFrom<TMachine>]
   ): SnapshotFrom<TMachine>;
-  /** Applies one event in one commit. */
   send(event: EventFromLogic<TMachine>): MachineSendResult<TMachine>;
   /** Deletes the snapshot and stops its child actors. True when it was started. */
   delete(): boolean;

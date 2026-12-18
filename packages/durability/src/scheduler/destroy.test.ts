@@ -343,6 +343,37 @@ describe('DurabilityScheduler.destroy', () => {
 });
 
 describe('DurabilityScheduler.destroy with outboxes', () => {
+  it.each(['replace', 'queue'] as const)(
+    'refuses new %s entries while destruction waits for an active handler',
+    async (mode) => {
+      const work = pendingWork();
+      const { durability, scheduler, storage } = setup(() => work.promise);
+      const send = vi.fn(async () => undefined);
+
+      const outbox = new DurabilityOutbox<string>({
+        scheduler,
+        ...(mode === 'queue'
+          ? { mode, deliver: send }
+          : { mode, publish: send }),
+      });
+
+      await durability.work({ id: 'running', payload: null });
+      const destroying = scheduler.destroy();
+
+      expect(() => outbox.stageSync('sync', 'late')).toThrow(
+        DurabilityDestroyedError
+      );
+      await expect(outbox.stage('async', 'late')).rejects.toBeInstanceOf(
+        DurabilityDestroyedError
+      );
+      expect(tables(storage)).toContain('durability_outbox');
+      work.finish();
+      await destroying;
+      expect(send).not.toHaveBeenCalled();
+      expect(tables(storage)).toEqual([]);
+    }
+  );
+
   const consoleErrors = () =>
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 

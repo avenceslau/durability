@@ -1,9 +1,5 @@
 import type { DurableMigrations } from '@durability/storage';
 
-/**
- * Ordered SQLite migrations for durable state machines. Applied automatically
- * on construction.
- */
 export const durabilityMachineMigrations = [
   {
     name: 'durability_0036_create_machines',

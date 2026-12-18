@@ -39,7 +39,7 @@ const reviewObject = sourceExcerpt(
   'review-object',
   'Review Durable Object',
   'export class Review extends DurableObject<Env> {',
-  '    return this.review.alarm(info);\n  }'
+  '    return this.review.alarm(alarmInfo);\n  }'
 );
 
 const deliver = sourceExcerpt(
@@ -210,7 +210,7 @@ const readInstance = sourceExcerpt(
   'read-instance',
   'Restore a stored snapshot',
   '  #read(instance: LoadedInstance, restartAt: number): void {',
-  '      this.#interrupted.set(instance.key, restartAt);\n    }\n  }'
+  '        cause\n      );\n    }\n  }'
 );
 
 const storedChildren = sourceExcerpt(
@@ -272,7 +272,7 @@ const destroyIsDue = sourceExcerpt(
   machineFile,
   'destroy-is-due',
   'Wait for the outbox before destroying',
-  '  #destroyIsDue(): boolean {',
+  "  #destroyIsDue(phase: 'schedule' | 'alarm' = 'schedule'): boolean {",
   '    );\n  }'
 );
 
@@ -931,8 +931,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:wake'],
           source: sourceFocus(
             reviewObject,
-            'alarm(info?: AlarmInvocationInfo) {',
-            'return this.review.alarm(info);'
+            'alarm(alarmInfo?: AlarmInvocationInfo) {',
+            'return this.review.alarm(alarmInfo);'
           ),
           durable: 'The same entry and key.',
           volatile: 'New helpers with nothing running.',
@@ -1416,7 +1416,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             destroyIsDue,
-            "if (instances.load(defaultKey).snapshot?.status !== 'done') {",
+            "if (instance?.snapshot?.status !== 'done') {",
             "options.destroyOnDone === 'discardDeliveries' || !engine.hasUndelivered()"
           ),
           durable: 'The final snapshot and the archive entry.',
@@ -1460,7 +1460,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             runDue,
-            'if (this.#destroyIsDue()) {',
+            "if (this.#destroyIsDue('alarm')) {",
             'await this.#modules.engine.destroy();'
           ),
           durable: 'Unchanged until the deletion.',
@@ -1490,7 +1490,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:object'],
           source: sourceFocus(
             reviewObject,
-            '// A review that is over has deleted its storage: this instance still',
+            "if (this.review.snapshot?.status !== 'active') {",
             'return false;'
           ),
           durable: 'Nothing.',

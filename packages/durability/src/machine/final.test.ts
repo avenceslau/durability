@@ -1,4 +1,4 @@
-import { setup } from 'xstate';
+import { createCallbackLogic, createMachine, setup } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
 import { DurabilityDestroyedError } from '../errors';
 import { DurabilityOutbox } from '../outbox/index';
@@ -110,7 +110,127 @@ describe('a top-level final state', () => {
   });
 });
 
+describe('scheduler destruction with pending actor effects', () => {
+  it.each(['delete', 'exit', 'subscriber shutdown'] as const)(
+    'cleans up once after %s without starting a replacement',
+    async (operation) => {
+      const scheduler = new DurabilityScheduler({
+        context: contextFor(new FakeStorage()),
+      });
+
+      const cleanup = vi.fn();
+      const watch = vi.fn(() => cleanup);
+
+      const machine = new DurabilityMachine({
+        scheduler,
+        machine: createMachine({
+          id: 'monitor',
+          initial: 'watching',
+          states: {
+            watching: {
+              invoke: { src: createCallbackLogic(watch) },
+              on: { STOP: { target: 'idle' } },
+            },
+            idle: { on: { START: { target: 'watching' } } },
+          },
+        }),
+      });
+
+      const monitor = machine.instance('monitor');
+      monitor.start();
+      await flush();
+      expect(watch).toHaveBeenCalledOnce();
+
+      const subscriber = vi.fn(() => {
+        if (operation === 'subscriber shutdown') {
+          void scheduler.destroy();
+        }
+      });
+
+      machine.subscribe(subscriber);
+
+      if (operation === 'delete') {
+        monitor.delete();
+        monitor.start();
+      } else {
+        monitor.send({ type: 'STOP' });
+        monitor.send({ type: 'START' });
+      }
+
+      expect(cleanup).not.toHaveBeenCalled();
+
+      if (operation === 'subscriber shutdown') {
+        await flush();
+      }
+
+      await scheduler.destroy();
+      await flush();
+      expect(cleanup).toHaveBeenCalledOnce();
+      expect(watch).toHaveBeenCalledOnce();
+      expect(subscriber).toHaveBeenCalledTimes(
+        operation === 'subscriber shutdown' ? 1 : 0
+      );
+    }
+  );
+});
+
 describe('destroyOnDone', () => {
+  it('refuses staging from actor cleanup after the empty-outbox check', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+
+    const cleanup = vi.fn(() => {
+      try {
+        return outbox.stageSync('late', 'closed');
+      } catch (error) {
+        return error;
+      }
+    });
+
+    const machine = new DurabilityMachine({
+      scheduler,
+      destroyOnDone: 'afterDeliveries',
+      machine: createMachine({
+        id: 'ticket',
+        initial: 'open',
+        states: {
+          open: {
+            on: {
+              WATCH: { target: 'watching' },
+              CLOSE: { target: 'closed' },
+            },
+          },
+          watching: {
+            invoke: {
+              src: createCallbackLogic(() => cleanup),
+            },
+          },
+          closed: { type: 'final' },
+        },
+      }),
+    });
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      mode: 'queue',
+      deliver: async () => undefined,
+    });
+
+    machine.start();
+    const watcher = machine.instance('watcher');
+    watcher.start();
+    watcher.send({ type: 'WATCH' });
+    await flush();
+    machine.send({ type: 'CLOSE' });
+    await flush();
+
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(cleanup.mock.results[0]?.value).toBeInstanceOf(
+      DurabilityDestroyedError
+    );
+    expect(tables(storage)).toEqual([]);
+  });
+
   it("deletes the object's storage once the machine is done and nothing waits to be delivered", async () => {
     const storage = new FakeStorage();
     const reported = vi.spyOn(console, 'error');
@@ -132,6 +252,30 @@ describe('destroyOnDone', () => {
 
     await advance(60_000);
     expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('keeps storage when an async transaction rolls back the final transition before an alarm', async () => {
+    const storage = new FakeStorage();
+    const machine = ticketDestroyedWhenDone(contextFor(storage));
+    machine.start();
+    await flush();
+
+    await expect(
+      storage.transaction(async () => {
+        machine.send({ type: 'CLOSE' });
+        await Promise.resolve();
+        throw new Error('rolled back');
+      })
+    ).rejects.toThrow('rolled back');
+
+    await machine.alarm();
+    await flush();
+
+    expect(tables(storage)).not.toEqual([]);
+    expect(machine.snapshot?.value).toBe('open');
+    expect(machine.send({ type: 'CLOSE' }).accepted).toBe(true);
+    await flush();
+    expect(tables(storage)).toEqual([]);
   });
 
   it('first lets an outbox in queue mode deliver what the final transition staged', async () => {

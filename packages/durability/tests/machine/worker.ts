@@ -38,6 +38,7 @@ export class ReviewObject extends DurableObject {
   private finishCollect: ((verdict: Verdict) => void) | undefined;
   private archivedOutcome: string | undefined;
   private readonly alarmRetries: boolean[] = [];
+  private activeAlarmCount = 0;
 
   private readonly scheduler = new DurabilityScheduler({
     context: {
@@ -252,6 +253,7 @@ export class ReviewObject extends DurableObject {
       collectRuns: this.collectRuns,
       archivedOutcome: this.archivedOutcome,
       alarmRetries: this.alarmRetries,
+      activeAlarmCount: this.activeAlarmCount,
     };
   }
 
@@ -280,15 +282,19 @@ export class ReviewObject extends DurableObject {
     return this.ctx.storage.getAlarm();
   }
 
-  /** Resets the object as a crash would, in-flight alarm invocation included. */
-  async abort(): Promise<void> {
+  async simulateCrash(): Promise<void> {
     await this.ctx.storage.sync();
     this.ctx.abort('reset');
   }
 
-  override alarm(info?: AlarmInvocationInfo) {
-    this.alarmRetries.push(info?.isRetry ?? false);
+  override async alarm(alarmInfo?: AlarmInvocationInfo) {
+    this.alarmRetries.push(alarmInfo?.isRetry ?? false);
+    this.activeAlarmCount++;
 
-    return this.review.alarm(info);
+    try {
+      await this.review.alarm(alarmInfo);
+    } finally {
+      this.activeAlarmCount--;
+    }
   }
 }

@@ -6,7 +6,6 @@ export const start = new Date('2026-01-01T00:00:00Z').getTime();
 
 export const minute = 60_000;
 
-/** Runs each test on fake timers from `start`, then restores real timers and mocks. */
 export const useFakeClockInEachTest = (): void => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -102,7 +101,6 @@ export type Writes = {
   reset: () => void;
 };
 
-/** Counts the rows each write statement changes and the alarm writes. */
 export const countWrites = (storage: FakeStorage): Writes => {
   const sql = storage.sql;
   const exec = sql.exec.bind(sql);

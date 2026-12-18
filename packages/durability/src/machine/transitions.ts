@@ -8,7 +8,7 @@ import {
 } from '../errors.js';
 import type { Engine } from '../scheduler/index.js';
 import type { Committer } from './commit.js';
-import type { LoadedInstance } from './concepts.js';
+import type { AfterCommitTask, LoadedInstance } from './concepts.js';
 import { publicKey, type Instances } from './instances.js';
 import type { EmitEvent } from './lifecycle.js';
 import type { MachineOptions } from './options.js';
@@ -22,10 +22,6 @@ export type EventOrigin = 'application' | 'helper';
 
 const actorEventSchema = v.looseObject({ actorId: v.string() });
 
-/**
- * Takes an instance from one snapshot to the next: XState computes the step
- * and one synchronous commit writes it.
- */
 export class Transitions {
   readonly #engine: Engine;
   readonly #options: MachineOptions;
@@ -33,8 +29,7 @@ export class Transitions {
   readonly #committer: Committer;
   readonly #emit: EmitEvent;
   #transitioning = false;
-  /** What XState reported to the application's inspector during the transition in progress. */
-  #inspected: InspectionEvent[] = [];
+  #afterCommit: AfterCommitTask[] = [];
 
   constructor(
     engine: Engine,
@@ -50,19 +45,13 @@ export class Transitions {
     this.#emit = emit;
   }
 
-  /** Whether a transition of this helper is being computed or committed. */
   get transitioning(): boolean {
     return this.#transitioning;
   }
 
-  /**
-   * Takes what XState reports to the application's inspector. What it
-   * reports while a transition is computed waits until the transition's
-   * commit is confirmed, and is dropped if the commit does not stand.
-   */
   inspect(event: InspectionEvent): void {
     if (this.#transitioning) {
-      this.#inspected.push(event);
+      this.#afterCommit.push({ kind: 'inspect', event });
 
       return;
     }
@@ -70,7 +59,15 @@ export class Transitions {
     this.#options.inspect?.(event);
   }
 
-  /** Enters the machine's initial state if the instance has no stored snapshot. */
+  deferActorEvent(target: LoadedInstance, event: EventObject): void {
+    this.#afterCommit.push({
+      kind: 'actorEvent',
+      target,
+      execution: target.execution,
+      event,
+    });
+  }
+
   start(instance: LoadedInstance, input: unknown): void {
     this.#instances.sync(instance);
 
@@ -98,13 +95,6 @@ export class Transitions {
     });
   }
 
-  /**
-   * Applies an event to an instance: XState computes the step from the
-   * stored snapshot and one commit writes it, together with the deletion of
-   * the timer row whose firing the event is. True when the machine had a
-   * transition for the event. The application's events need a started
-   * instance; the helper's own are dropped without one.
-   */
   apply(
     instance: LoadedInstance,
     event: EventObject,
@@ -124,7 +114,27 @@ export class Transitions {
     }
 
     return this.#inTransition(instance, () => {
-      const computed = execution.transition(previous, event);
+      let computed = execution.transition(previous, event);
+      const [afterTimer, timerEffects] = computed;
+      const delivery = timerEffects[0]?.effect;
+
+      // XState consumes a delayed self-send before delivering it. Checkpointing
+      // between those two steps would lose the event if its action failed.
+      if (
+        firedTimer !== undefined &&
+        delivery?.kind === 'builtin' &&
+        delivery.type === '@xstate.sendTo' &&
+        delivery.target === delivery.source &&
+        previous.timers.some(
+          (timer) =>
+            timer.type === '@xstate.sendTo' &&
+            timer.occurrence === firedTimer.occurrence
+        )
+      ) {
+        event = delivery.event;
+        computed = execution.transition(afterTimer, event);
+      }
+
       const [next, effects] = computed;
 
       if (next.status === 'error' && previous.status !== 'error') {
@@ -158,7 +168,6 @@ export class Transitions {
     });
   }
 
-  /** Deletes an instance's snapshot. True when it was started. */
   delete(instance: LoadedInstance): boolean {
     if (this.#transitioning) {
       throw new MachineTransitionInProgressError();
@@ -209,25 +218,20 @@ export class Transitions {
 
     let returned: Result;
     this.#transitioning = true;
-    this.#inspected = [];
+    const tasks = this.#afterCommit;
 
     try {
       returned = this.#engine.transactionSync(run);
     } finally {
       this.#transitioning = false;
+      this.#afterCommit = [];
     }
-
-    const inspected = this.#inspected;
-    this.#inspected = [];
 
     // Also for a step that wrote nothing: what was inspected then reaches
     // the application after the steps before it, and not at all if the
     // snapshot it was computed from is rolled back.
-    if (inspected.length > 0) {
-      this.#instances.deferUntilConfirmed(
-        instance,
-        inspected.map((event) => ({ kind: 'inspect', event }))
-      );
+    if (tasks.length > 0) {
+      this.#instances.deferUntilConfirmed(instance, tasks);
     }
 
     return returned;

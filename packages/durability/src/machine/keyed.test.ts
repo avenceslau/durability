@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MachineNotStartedError } from '../errors';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { DurabilityMachine, type DurabilityMachineEvent } from './index';
+import { readDeletionSequence } from './store';
 import {
   advance,
   evict,
@@ -100,7 +101,6 @@ const keyedItems = (storage = new FakeStorage()) => {
   return { storage, machine, synced, packing, events };
 };
 
-/** The lifecycle events about starts, deletions and rollbacks, as `<key>:<type>`. */
 const instanceEvents = (events: DurabilityMachineEvent[]): string[] =>
   events.flatMap((event) =>
     ['started', 'deleted', 'rolled_back'].includes(event.type)
@@ -108,7 +108,6 @@ const instanceEvents = (events: DurabilityMachineEvent[]): string[] =>
       : []
   );
 
-/** Counts the reads of instance rows from now on. */
 const countRowReads = (storage: FakeStorage) => {
   const exec = vi.spyOn(storage.sql, 'exec');
 
@@ -118,6 +117,31 @@ const countRowReads = (storage: FakeStorage) => {
 };
 
 describe('keyed instances', () => {
+  it('recovers a keyed actor on alarm after its exit rolls back asynchronously', async () => {
+    const { storage, machine, packing } = keyedItems();
+    const lamp = machine.instance('lamp');
+    lamp.start({ name: 'lamp' });
+    lamp.send({ type: 'PACK' });
+    await flush();
+
+    await expect(
+      storage.transaction(async () => {
+        lamp.send({ type: 'SHIP' });
+        await Promise.resolve();
+        expect(packing[0]?.signal.aborted).toBe(true);
+        throw new Error('rolled back');
+      })
+    ).rejects.toThrow('rolled back');
+
+    const alarm = machine.alarm();
+    await flush();
+    expect(lamp.snapshot?.value).toBe('packing');
+    expect(packing).toHaveLength(2);
+    expect(packing[1]?.signal.aborted).toBe(false);
+    lamp.send({ type: 'SHIP' });
+    await alarm;
+  });
+
   it('keeps each instance in its own snapshot row with its own timers and child actors', async () => {
     const { storage, machine, synced } = keyedItems();
     const pen = machine.instance('pen');
@@ -142,13 +166,20 @@ describe('keyed instances', () => {
     expect(synced).toEqual(['notebook']);
     expect(book.snapshot?.context.synced).toBe(8);
     expect(pen.snapshot?.context.synced).toBe(0);
+  });
+
+  it('times each instance from its own state entry', async () => {
+    const { machine } = keyedItems();
+    const pen = machine.instance('pen');
+    const book = machine.instance('book');
+    pen.start({ name: 'pen' });
+    book.start({ name: 'book' });
 
     vi.setSystemTime(start + 30_000);
     book.send({ type: 'SYNC' });
     await advance(30_000);
     await machine.alarm();
 
-    // Each instance's timer runs from when that instance entered the state.
     expect(pen.snapshot?.value).toBe('stale');
     expect(book.snapshot?.value).toBe('listed');
   });
@@ -177,6 +208,88 @@ describe('keyed instances', () => {
     expect(() => machine.instance('')).toThrow(
       new TypeError('Machine instance keys must be non-empty strings')
     );
+  });
+
+  it('retries an unreadable snapshot without blocking or restarting a healthy neighbor', async () => {
+    const { machine, storage } = keyedItems();
+
+    for (const name of ['book', 'lamp']) {
+      const order = machine.instance(name);
+      order.start({ name });
+      order.send({ type: 'PACK' });
+    }
+
+    await flush();
+    evict();
+    const saved = String(storedMachine(storage, 'book')?.['snapshot']);
+    storage.sql.exec(
+      `UPDATE durability_machines SET snapshot = json_set(snapshot, '$.value', 'removed')
+       WHERE key = 'book'`
+    );
+
+    const reported = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    const recovered = keyedItems(storage);
+    await flush();
+    expect(recovered.packing.map((run) => run.name)).toEqual(['lamp']);
+    expect(reported).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'durability.machine.restore_failed',
+        key: 'book',
+      })
+    );
+
+    await advance(14_999);
+    const early = recovered.machine.alarm();
+    await flush();
+    expect(reported).toHaveBeenCalledOnce();
+    storage.sql.exec(
+      "UPDATE durability_machines SET snapshot = ? WHERE key = 'book'",
+      saved
+    );
+
+    await advance(1);
+    const retry = recovered.machine.alarm();
+    await flush();
+    expect(recovered.packing.map((run) => run.name)).toEqual(['lamp', 'book']);
+    recovered.machine.instance('lamp').send({ type: 'SHIP' });
+    recovered.machine.instance('book').send({ type: 'SHIP' });
+    await Promise.all([early, retry]);
+  });
+
+  it('keeps keyed work running when the default snapshot cannot be checked for destruction', async () => {
+    const { machine, storage } = keyedItems();
+    machine.start({ name: 'catalogue' });
+    machine.send({ type: 'PACK' });
+    const lamp = machine.instance('lamp');
+    lamp.start({ name: 'lamp' });
+    lamp.send({ type: 'PACK' });
+    await flush();
+    evict();
+    storage.sql.exec(
+      `UPDATE durability_machines SET snapshot = json_set(snapshot, '$.value', 'removed')
+       WHERE key = ''`
+    );
+
+    const reported = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    const recovered = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: itemMachine,
+      destroyOnDone: 'afterDeliveries',
+    });
+
+    await flush();
+    expect(reported).toHaveBeenCalledOnce();
+    recovered.instance('lamp').send({ type: 'SHIP' });
+    await flush();
+    expect(recovered.keys()).toEqual(['lamp']);
+    expect(storedMachine(storage, 'lamp')).toMatchObject({ live_work: 0 });
+    expect(reported).toHaveBeenCalledOnce();
   });
 
   it('restores the timers and child actors of every instance after an eviction', async () => {
@@ -267,9 +380,10 @@ describe('keyed instances and rollbacks', () => {
     expect(storedMachine(storage, 'lamp')).toEqual(before);
     expect(lamp.snapshot?.value).toBe('packing');
 
-    // The actor that ran belongs to what was dropped from memory: it is
-    // stopped, and the stored instance's is started in its place.
-    expect(packing.map(({ signal }) => signal.aborted)).toEqual([true, false]);
+    expect(packing).toHaveLength(2);
+    const [original, restored] = packing;
+    expect(original?.signal.aborted).toBe(true);
+    expect(restored?.signal.aborted).toBe(false);
 
     expect(lamp.send({ type: 'SHIP' }).snapshot.value).toBe('shipped');
     await flush();
@@ -285,7 +399,7 @@ describe('keyed instances and rollbacks', () => {
       lamp.delete();
     });
 
-    // Memory still says the instance is gone.
+    expect(lamp.snapshot).toBeUndefined();
     const sent = lamp.send({ type: 'PACK' });
 
     expect(sent.accepted).toBe(true);
@@ -335,14 +449,18 @@ describe('keyed instances and rollbacks', () => {
       machine.instance('pen').delete();
     });
 
+    let rolledBackSequence = 0;
     inRolledBackTransaction(storage, () => {
       machine.instance('lamp').start({ name: 'lamp' });
       machine.instance('lamp').delete();
+      rolledBackSequence = readDeletionSequence(storage.sql, 'default');
     });
 
-    // A later deletion of another instance stores a higher sequence number.
     machine.instance('cup').start({ name: 'cup' });
     machine.instance('cup').delete();
+    expect(readDeletionSequence(storage.sql, 'default')).toBeGreaterThan(
+      rolledBackSequence
+    );
     await flush();
 
     expect(changes).toEqual(['pen:listed', 'cup:listed']);
@@ -391,7 +509,6 @@ describe('keyed instances and rollbacks', () => {
     await flush();
     const before = storedMachine(storage, 'lamp');
 
-    // The instance started again reaches the revision the stored one has.
     inRolledBackTransaction(storage, () => {
       lamp.delete();
       lamp.start({ name: 'lamp' });
@@ -482,7 +599,6 @@ describe('a machine that keeps a machine per item', () => {
       context,
       machine: cartMachine.provide({
         actions: {
-          // Another helper's instance is started inside this transition.
           listItem: (count: number) => {
             itemMachines
               .instance(`item-${count}`)
@@ -510,11 +626,9 @@ describe('a machine that keeps a machine per item', () => {
     expect(itemMachines.keys()).toEqual(['item-1', 'item-2']);
     expect(itemMachines.instance('item-2').snapshot?.value).toBe('listed');
     expect(storedTimers(storage)).toHaveLength(2);
-    // The parent's snapshot holds only its own context.
-    expect(storedSnapshot(storage)).toMatchObject({
-      context: { items: 2 },
-      children: {},
-    });
+    const snapshot = storedSnapshot(storage);
+    expect(snapshot).toHaveProperty('context', { items: 2 });
+    expect(snapshot).toHaveProperty('children', {});
   });
 
   it("leaves no item behind when the parent's transition fails", async () => {

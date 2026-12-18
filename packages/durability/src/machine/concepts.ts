@@ -27,16 +27,10 @@ export type MachineExecution = DurableExecution<AnyStateMachine>;
 export type MachineEffect = DurableEffect<ExecutableEffect>;
 
 export type LoadedInstance = {
-  /** The storage key: the empty string for the default instance. */
   key: string;
   execution: MachineExecution | undefined;
   snapshot: AnyMachineSnapshot | undefined;
   revision: number;
-  /**
-   * The stored row's start id, fresh for each `start()` that created a row,
-   * and part of every idempotency key of the instance; empty when there is
-   * no row.
-   */
   startId: string;
   /**
    * The revision of the row this object instance last deleted; 0 when it
@@ -68,17 +62,18 @@ export type AfterCommitTask =
       next: AnyMachineSnapshot;
       eventType: string | undefined;
     }
+  | {
+      kind: 'actorEvent';
+      target: LoadedInstance;
+      execution: MachineExecution | undefined;
+      event: EventObject;
+    }
   | { kind: 'actorEffect'; effect: ActorEffect }
   /** Stops the child actors of a snapshot that was deleted. */
   | { kind: 'stopActors'; snapshot: AnyMachineSnapshot }
   /** Hands the application's inspector what XState reported during the step. */
   | { kind: 'inspect'; event: InspectionEvent };
 
-/**
- * An unconfirmed commit: one that returned, but that a transaction of the
- * caller around it can still roll back. It is confirmed when a later read
- * finds the revision it wrote still stored.
- */
 export type UnconfirmedCommit = {
   revision: number;
   tasks: AfterCommitTask[];
@@ -87,7 +82,6 @@ export type UnconfirmedCommit = {
    * revision cannot confirm: that of an instance created in the same turn.
    */
   deletionSequence?: number;
-  /** Set once the deletion sequence shows that the commit was rolled back. */
   rolledBack?: boolean;
 };
 

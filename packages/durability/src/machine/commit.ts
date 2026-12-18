@@ -98,7 +98,6 @@ type OpenCommit = {
   sql: SqlStorage;
   instance: LoadedInstance;
   afterCommit: AfterCommitTask[];
-  /** The start id of the instance's row, which a start writes first. */
   startId: string;
   runningActionEffectId: string | undefined;
 };
@@ -113,7 +112,6 @@ export class Committer {
     this.#options = options;
   }
 
-  /** A start passes the fresh `startId` of the row it creates. */
   commitStep(
     instance: LoadedInstance,
     execution: MachineExecution,
@@ -185,10 +183,9 @@ export class Committer {
 
   commitDeletion(instance: LoadedInstance): boolean {
     const instances = this.#instances;
-    const deleted = instance.snapshot;
+    const storedSnapshot = instance.snapshot;
 
-    // Memory holds the stored instance, so there is no row to delete.
-    if (deleted === undefined) {
+    if (storedSnapshot === undefined) {
       return false;
     }
 
@@ -220,7 +217,7 @@ export class Committer {
     instances.deferUntilConfirmed(
       instance,
       [
-        { kind: 'stopActors', snapshot: deleted },
+        { kind: 'stopActors', snapshot: storedSnapshot },
         emitTask({ type: 'deleted' }),
       ],
       deletionSequence
@@ -398,8 +395,6 @@ export class Committer {
       hasLiveWork: stored.hasLiveWork,
     });
 
-    // Every transition starts from the stored revision, so only a write to
-    // the row from outside the helper, during the step, gets here.
     if (!written) {
       throw new MachineSnapshotError(
         `The stored snapshot of machine "${machine.id}" changed outside this helper`

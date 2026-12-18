@@ -1,16 +1,3 @@
-/**
- * `DurabilityMachine` and `DurabilityOutbox` composed in one Durable Object,
- * one object per document review.
- *
- * The machine in `machine.ts` decides. Its messages (the invitation, the
- * archived outcome) are staged in an outbox in the commit of the transition
- * that sends them, delivered at least once in the order they were staged,
- * and answered with an event inside the commit that settles them. Its live
- * work (`collect`) runs in memory while the review is open, and its deadline
- * is a durable timer.
- * Once the review is over and the outcome is archived, the object deletes
- * its own storage.
- */
 import { DurableObject } from 'cloudflare:workers';
 import {
   DurabilityOutbox,
@@ -105,8 +92,6 @@ export class Review extends DurableObject<Env> {
   }
 
   withdraw() {
-    // A review that is over has deleted its storage: this instance still
-    // holds the final snapshot, and a later one has none.
     if (this.review.snapshot?.status !== 'active') {
       return false;
     }
@@ -118,8 +103,8 @@ export class Review extends DurableObject<Env> {
     return this.review.snapshot?.value;
   }
 
-  alarm(info?: AlarmInvocationInfo) {
-    return this.review.alarm(info);
+  alarm(alarmInfo?: AlarmInvocationInfo) {
+    return this.review.alarm(alarmInfo);
   }
 
   /**
@@ -164,14 +149,16 @@ export class Review extends DurableObject<Env> {
     signal: AbortSignal
   ): Promise<Verdict> {
     for (;;) {
-      // A failed or timed-out request is asked again after the next wait.
       // eslint-disable-next-line no-await-in-loop
       const response = await this.env.REVIEWERS.fetch(
         `https://reviewers/verdicts/${documentId}`,
         {
           signal: AbortSignal.any([signal, AbortSignal.timeout(pollTimeoutMs)]),
         }
-      ).catch(() => undefined);
+      ).catch((error: unknown) => {
+        signal.throwIfAborted();
+        console.warn('Verdict poll failed', error);
+      });
 
       if (response?.status === verdictReadyStatus) {
         // eslint-disable-next-line no-await-in-loop
@@ -189,10 +176,15 @@ const app = new Hono<{ Bindings: Env }>();
 app.post('/:documentId/open', async (context) => {
   const documentId = context.req.param('documentId');
 
-  // A body that is not JSON fails the schema like one of the wrong shape.
   const reviewers = v.safeParse(
     reviewersSchema,
-    await context.req.json().catch(() => undefined)
+    await context.req.json().catch((error: unknown) => {
+      if (!(error instanceof SyntaxError)) {
+        throw error;
+      }
+
+      return undefined;
+    })
   );
 
   if (!reviewers.success) {
