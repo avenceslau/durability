@@ -68,6 +68,7 @@
     "durability/no-alarm-changes-in-constructor": "error",
     "durability/no-delete-all-in-transaction": "error",
     "durability/no-deferred-storage-writes": "error",
+    "durability/no-wait-until-in-durable-object": "error",
     "durability/transaction-sync-callback": "error"
   }
 }

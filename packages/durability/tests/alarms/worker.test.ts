@@ -1,5 +1,9 @@
 import { env } from 'cloudflare:workers';
-import { evictDurableObject, runDurableObjectAlarm } from 'cloudflare:test';
+import {
+  evictDurableObject,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import type { NamedAlarmTestObject } from './worker';
 
@@ -79,19 +83,30 @@ describe('durability in workerd', () => {
   it('retries a named alarm with the same idempotency key after eviction', async () => {
     const id = env.ALARM_TEST.newUniqueId();
     const stub = env.ALARM_TEST.get(id);
-    // Past alarmMinDelayMs, so the in-memory timer cannot run it before the test fires the alarm.
-    const scheduledTime = Date.now() + 1_100;
 
-    await stub.scheduleCleanup(scheduledTime);
+    const scheduledTime = await runInDurableObject(
+      stub,
+      async (instance, state) => {
+        const due = Date.now() + 1_100;
+        await instance.scheduleCleanup(due);
+        expect(await state.storage.getAlarm()).toBeGreaterThanOrEqual(due);
+
+        return due;
+      }
+    );
+
+    // The runtime may already have fired the alarm by the time the test wakes.
     await scheduler.wait(1_110);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await stub.getRecorded()).toEqual([
-      {
-        attempt: 1,
-        idempotencyKey: expect.stringMatching(/^durability-alarm:v1:/),
-        scheduledTime,
-      },
-    ]);
+    await runDurableObjectAlarm(stub);
+    await waitFor(async () => {
+      expect(await stub.getRecorded()).toEqual([
+        {
+          attempt: 1,
+          idempotencyKey: expect.stringMatching(/^durability-alarm:v1:/),
+          scheduledTime,
+        },
+      ]);
+    });
 
     await evictDurableObject(stub);
     const recovered = env.ALARM_TEST.get(id);

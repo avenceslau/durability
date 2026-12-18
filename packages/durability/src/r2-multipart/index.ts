@@ -217,6 +217,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
     };
 
     // Release the part slot even if the RPC caller disconnects.
+    // oxlint-disable-next-line durability/no-wait-until-in-durable-object
     this.ctx.waitUntil(pending.then(release, release));
 
     return pending;
@@ -320,6 +321,8 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
       }
     };
 
+    // A disconnected RPC must not leave the in-memory control lock held.
+    // oxlint-disable-next-line durability/no-wait-until-in-durable-object
     this.ctx.waitUntil(pending.then(release, release));
 
     return pending;
