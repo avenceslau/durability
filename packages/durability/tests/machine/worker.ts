@@ -43,6 +43,8 @@ export class ReviewObject extends DurableObject {
   private readonly scheduler = new DurabilityScheduler({
     context: {
       storage: this.countingStorage(),
+      // Preserve the real scheduler context while counting storage calls. Recovery relies on alarms.
+      // oxlint-disable-next-line durability/no-wait-until-in-durable-object
       waitUntil: (promise: Promise<unknown>) => this.ctx.waitUntil(promise),
     },
     alarmMinDelayMs: 1_000,
