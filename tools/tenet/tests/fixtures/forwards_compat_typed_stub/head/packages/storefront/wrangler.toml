@@ -1,0 +1,12 @@
+name = "storefront"
+main = "src/index.ts"
+
+[durable_objects]
+bindings = [
+  { name = "STOREFRONT", class_name = "Storefront" },
+  { name = "INVENTORY", class_name = "Inventory", script_name = "inventory" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["Storefront"]

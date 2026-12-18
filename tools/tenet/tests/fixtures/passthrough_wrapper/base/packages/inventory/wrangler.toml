@@ -1,0 +1,11 @@
+name = "inventory"
+main = "src/index.ts"
+
+[durable_objects]
+bindings = [
+  { name = "INVENTORY", class_name = "Inventory" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["Inventory"]

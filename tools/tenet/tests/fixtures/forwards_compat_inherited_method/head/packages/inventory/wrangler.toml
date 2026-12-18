@@ -1,0 +1,12 @@
+name = "inventory"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "REGIONAL_INVENTORY", class_name = "RegionalInventory" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["Inventory", "RegionalInventory"]

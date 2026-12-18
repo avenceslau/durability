@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "baseUrl": ".",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "target": "esnext",
+    "types": [],
+    "paths": {
+      "inventory": ["../inventory/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "../inventory/src/**/*.ts"]
+}

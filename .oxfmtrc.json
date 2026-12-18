@@ -13,6 +13,7 @@
     "**/coverage/**",
     "**/*.generated.d.ts",
     "docs/src/kit/**",
-    "tools/oxlint/anti-slop/**"
+    "tools/oxlint/anti-slop/**",
+    "tools/tenet/tests/fixtures/**"
   ]
 }

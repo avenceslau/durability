@@ -1,0 +1,13 @@
+name = "stock-monitor"
+main = "src/index.ts"
+compatibility_date = "2024-01-01"
+
+[[durable_objects.bindings]]
+name = "STOREFRONTS"
+class_name = "Storefront"
+script_name = "storefront"
+
+[[durable_objects.bindings]]
+name = "INVENTORY"
+class_name = "Inventory"
+script_name = "inventory"
