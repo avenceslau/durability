@@ -43,6 +43,18 @@ export const durabilityOutboxMigrations = [
     `,
   },
   {
+    // No query reads this index, and every stage and acknowledgement
+    // rewrote its pages.
+    name: 'durability_0030_outbox_drop_created_index',
+    up: `
+      DROP INDEX IF EXISTS durability_outbox_created_idx;
+    `,
+    down: `
+      CREATE INDEX IF NOT EXISTS durability_outbox_created_idx
+      ON durability_outbox (created_at);
+    `,
+  },
+  {
     // Every index entry is one more row written by each stage, claim, retry
     // and acknowledgement. The table holds only the newest unacknowledged
     // version of each key, so the queries that used the indexes, a channel's
