@@ -290,7 +290,6 @@ const decideRetry = <Result>(
 };
 
 export class Engine {
-  readonly sql: SqlStorage;
   /** Holds the timeouts of every helper on the object behind one native timer. */
   readonly timer = new SharedTimer();
   private context: DurabilityContext;
@@ -332,8 +331,13 @@ export class Engine {
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
     this.context = context;
     this.storage = traceStorage(context.storage);
-    this.sql = this.storage.sql;
     this.configure(options);
+  }
+
+  get sql(): SqlStorage {
+    this.assertNotDestroyed();
+
+    return this.storage.sql;
   }
 
   /**
@@ -718,18 +722,18 @@ export class Engine {
       return value;
     });
 
-    this.openTransactions.add(committed);
-    let result: T;
-
-    try {
-      result = await committed;
-    } finally {
-      this.openTransactions.delete(committed);
-    }
-
+    const result = await this.trackTransaction(committed);
     this.refreshEarlyAlarm();
 
     return result;
+  }
+
+  private trackTransaction<T>(committed: Promise<T>): Promise<T> {
+    this.openTransactions.add(committed);
+    const settled = () => this.openTransactions.delete(committed);
+    void committed.then(settled, settled);
+
+    return committed;
   }
 
   private trackActive(table: string, key: string): void {
@@ -1130,10 +1134,18 @@ export class Engine {
       );
     }
 
+    if (this.destroying) {
+      return;
+    }
+
     try {
       await this.runAlarm(info);
       this.failedRuns = 0;
     } catch (error) {
+      if (this.destroying) {
+        return;
+      }
+
       // Throwing lets the platform retry, but it gives up after a few failures
       // and drops the alarm, stranding pending work. Keeping our own alarm
       // armed turns the failure into a retry we control instead.
@@ -1248,6 +1260,10 @@ export class Engine {
       this.activeAlarms -= 1;
     }
 
+    if (this.destroying) {
+      return;
+    }
+
     if (result === handoff) {
       await this.armForHandoff(Date.now());
 
@@ -1259,6 +1275,10 @@ export class Engine {
 
   /** Arms the physical alarm directly, outside any transaction; the next run reconciles properly. */
   private async armFallbackAlarm(): Promise<boolean> {
+    if (this.destroying) {
+      return false;
+    }
+
     try {
       await this.storage.setAlarm(Date.now() + this.alarmMinDelayMs);
 
@@ -1269,7 +1289,7 @@ export class Engine {
   }
 
   private armForHandoff(timestamp: number): Promise<void> {
-    return this.storage.transaction(async (physicalAlarm) => {
+    const committed = this.storage.transaction(async (physicalAlarm) => {
       const currentAlarm = await physicalAlarm.getAlarm();
       const target = Math.max(timestamp, Date.now() + this.alarmMinDelayMs);
 
@@ -1277,6 +1297,8 @@ export class Engine {
         await physicalAlarm.setAlarm(target);
       }
     });
+
+    return this.trackTransaction(committed);
   }
 
   startExecution<Result>(
@@ -1347,12 +1369,11 @@ export class Engine {
       let cancelTimeout: (() => void) | undefined;
 
       try {
-        const handlerResult = Promise.resolve().then(() =>
-          spec.invoke(attempt, controller.signal)
-        );
+        await Promise.resolve();
 
-        // After a timeout nothing awaits the handler, which may still reject.
-        void handlerResult.catch(() => undefined);
+        if (this.destroying) {
+          return;
+        }
 
         const timeoutResult = new Promise<never>((_resolve, reject) => {
           cancelTimeout = this.timer.schedule(() => {
@@ -1361,6 +1382,13 @@ export class Engine {
             reject(error);
           }, policy.attemptTimeoutMs);
         });
+
+        const handlerResult = Promise.resolve(
+          spec.invoke(attempt, controller.signal)
+        );
+
+        // After a timeout nothing awaits the handler, which may still reject.
+        void handlerResult.catch(() => undefined);
 
         const result = await Promise.race([handlerResult, timeoutResult]);
 
