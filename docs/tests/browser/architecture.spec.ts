@@ -46,8 +46,8 @@ for (const slug of pages) {
     page,
   }) => {
     test.slow(
-      slug === 'internals/machine',
-      'The machine walkthrough checks every step across multiple source files and scenarios.'
+      slug === 'internals/machine' || slug === 'compositions/event-stream',
+      'The two longest walkthroughs check every step and navigate back through each scenario.'
     );
 
     const errors: string[] = [];
