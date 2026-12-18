@@ -1,5 +1,90 @@
 # durability
 
+## 5.6.2
+
+### Patch Changes
+
+- 665788f: Acknowledge a fanout storage target's successful writes in one transaction per batch instead of one per message, so archiving a batch commits once rather than once per message. Writes that finish before an attempt times out are still acknowledged after the timeout, under a deadline of their own.
+
+  **Nothing breaks:** the storage target's contract and the delivery identity it receives are unchanged.
+
+- 49bff85: Drop the `durability_alarms_channel_pending_idx` index with the `durability_0028_alarms_drop_channel_pending_index` migration. `durability_alarms_pending_idx` already serves every query for pending alarms, including one channel's due alarms, so the extra index only added a page to every write that schedules, retries or fails a named alarm. Reverting the migration recreates the index.
+
+  **Nothing breaks:** the migration runs when the helper is constructed, as the others do. A rollback with `DurabilityAlarms.migrate(context, target)` to an earlier target also reverts it and lists it in `rolledBack`.
+
+- adde252: Drop the `durability_calls_channel_pending_idx` index with the `durability_0027_calls_drop_channel_pending_index` migration. It duplicated `durability_calls_pending_idx`, which already finds a channel's due calls, so every registration, retry and settlement wrote one more index page than it needed. Reverting the migration recreates the index.
+
+  **Nothing breaks:** the migration runs when the helper is constructed, as the others do. A rollback with `Durability.migrate(context, target)` to an earlier target also reverts it and lists it in `rolledBack`.
+
+- f103165: Drop the `durability_log_records` index on append time with the `durability_0033_log_drop_appended_index` migration. No query used it, and maintaining it wrote an extra database page on every `DurabilityLog` append and trim. A downgrade recreates it.
+
+  **Nothing breaks:** the migration runs when the log is constructed, as the others do. A rollback with `DurabilityLog.migrate(context, target)` to an earlier target also reverts it and lists it in `rolledBack`.
+
+- dcc2714: Drop the outbox `created_at` index (`durability_outbox_created_idx`), which no query reads, with the `durability_0030_outbox_drop_created_index` migration. Every stage and acknowledgement rewrote its pages, so each now writes one page fewer; this also applies to the topology and semaphore queue outboxes. Rolling the migration back recreates it.
+
+  **Nothing breaks:** the migration runs when the outbox is constructed, as the others do.
+
+- e75b610: Add `DurabilityMachine` (experimental, `durability/experimental/xstate`), which runs an XState 6 machine durably in a Durable Object. Each event is one synchronous commit of the snapshot and its timers, which joins the caller's transaction. The machine's actions run inside that commit; `after`, state `timeout` and invoke `timeout` are durable timers; actors made with `createAsyncLogic` or `createCallbackLogic` run in memory while their state is active and start again after an eviction. Instances can be keyed, and a final state can destroy the object's storage once every outbox has delivered. Durable messages are staged in a `DurabilityOutbox` in queue mode from an action. The machine's tables are added by the `durability_0036_create_machines` migration.
+
+  `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that version.
+
+  **What you must do:** nothing unless you use `durability/experimental/xstate`. To use it, install `xstate@6.0.0-beta.8`, exactly that version, and write the machine in XState 6 syntax. A project that already depends on another XState version is told of an unmet peer dependency by its package manager, whether or not it imports `durability/experimental/xstate`, until it moves to that version.
+
+- f3ea0fb: Write fewer pages per fanout delivery. The `durability_0031_fanout_drop_unused_indexes` migration drops `durability_fanout_deliveries_pending_idx` and `durability_fanout_deliveries_created_idx`, which no query reads but every delivery's insert and settlement updated (and each claim, for the pending one). The `durability_0032_fanout_deliveries_without_rowid` migration then stores deliveries in a `WITHOUT ROWID` table keyed by channel and delivery ID, copying existing deliveries, so an insert or settlement no longer also writes a separate primary-key index. Rolling either migration back restores the previous table and indexes with their rows.
+
+  **Nothing breaks:** both migrations run when the fanout is constructed and keep pending deliveries. Only code that reads `durability_fanout_deliveries` directly can no longer use its `rowid`.
+
+- 22559c4: Store memoized results in a `WITHOUT ROWID` table with the `durability_0029_memos_without_rowid` migration, so saving or deleting a result writes one b-tree instead of the table and its primary-key index. Memoized keys keep the order they were saved in, including results saved before the migration, and reverting the migration restores the previous table.
+
+  **Nothing breaks:** the migration copies existing results and runs when `Durability` or `DurabilityAlarms` is constructed. Only code that reads `durability_memos` directly sees the new `saved_order` column and can no longer order by `rowid`.
+
+- ba60f90: `DurabilityOutbox` (experimental, `durability/experimental`) delivers a channel in one of two modes, chosen with the new `mode` option. `mode: 'replace'`, the default, is the outbox as it was: a key holds its newest value, and due keys are published in batches with `publish`. `mode: 'queue'` delivers every staged entry with `deliver(entry)`, one at a time, first in, first out across the channel, never merged or replaced; each entry is retried with the library's retry options until it is delivered or dead-lettered, and a dead-lettered entry does not hold up the ones behind it.
+
+  `stage(key, value)` and `stageSync(key, value)` are the same calls in both modes and return a number: the value's version in replace mode, the entry's position in its channel in queue mode. In queue mode the key is the entry's identity, which the receiver deduplicates on, and staging a key again while the channel still holds its entry writes nothing.
+
+  In queue mode, `onDelivered(entry, reply)` and `onDeadLettered(entry, error)` run synchronously inside the commit that deletes the settled entry, so a write made there commits with the settlement or not at all. A handler that throws or returns a promise rolls the settlement back, and the entry is delivered again after 15 seconds. `DurabilityScheduler.destroy()` waits for a queue-mode delivery in flight as it does for a publication, and aborts its signal with `DurabilityDestroyedError` once it stops waiting.
+
+  `DurabilityOutboxConfig` is a union on `mode`: an option of the other mode is a type error and a construction error, as are `retries.maxAttempts` in replace mode, which retries until acknowledged, and a `retries.delay` that is not a function. One channel belongs to one outbox, whichever its mode. Lifecycle events of outbox entries carry the `mode` of their channel.
+
+  Entries in queue mode are one row each in the new `durability_outbox_queue` table, added by the `durability_0035_create_outbox_queue` outbox migration.
+
+  **What breaks, and what to change:**
+  - `retries.maxAttempts` on an outbox without `mode: 'queue'` now throws when the outbox is constructed; it was ignored. Remove it, or use queue mode.
+  - A `retries.delay` that is not a function now throws when the outbox is constructed; it used to fall back to 60 seconds at every retry. Pass a function.
+  - `DurabilityOutboxConfig` is now a union of the two modes' options. Types derived from it with `Omit` or `Pick` no longer tell the modes apart: narrow it to one mode first, for example with `Extract<DurabilityOutboxConfig<Value>, { mode: 'queue' }>`.
+  - Lifecycle events of outbox entries have the new field `mode`. Code that builds such events itself, for example in tests, must set it.
+
+- 5b19c11: Add `stageSync(key, value)` to `DurabilityOutbox`, which stages in a synchronous commit that joins the caller's: inside `ctx.storage.transactionSync()` or another helper's synchronous commit, the entry commits with the caller's writes or is rolled back with them, alarm change included. Publication starts from memory without waiting for the alarm, and the `registered` lifecycle event is emitted only once the entry is known to be stored.
+
+  **Nothing breaks:** `stage()` is unchanged.
+
+- bee4e9c: `DurabilityOutbox` writes fewer rows. Its table is now `WITHOUT ROWID`, keyed by channel and entry, with no secondary index, so a stage writes 2 rows instead of 6 (the entry and the version counter), and a claim, a retry or an acknowledgement writes 1 row instead of 3, 3 and 5. This also applies to the outbox channels of topology and the semaphore queue. The `durability_0034_outbox_without_rowid` migration copies the pending entries into the new table; its `down` restores the previous table with its due and pending indexes, but not the `created_at` index, which no query reads.
+
+  **Nothing breaks:** the API is unchanged and the migration runs when the outbox is constructed. An earlier version of the library deployed again reverts it with its stored `down` script.
+
+- 8c2a587: Enable resumable uploads on all R2 bindings in the entry Worker or select individual buckets by name. Configure `doTransforms({ bindings: [r2Uploads] })` with `r2Uploads` from `durability/r2/upload/vite`, then use `env.ARTIFACTS.uploads.get(uploadId)` without manually wiring an uploader namespace. The transforms integration generates independent SQLite coordinators per binding, preserves existing resources and migration history, and infers the extended binding types. Include `BindingTransform` descriptions and `extendBinding` for application-defined extensions, with a build-your-own example.
+
+  Include the browser-safe `uploadFile` client from `durability/r2/upload/client`, shared transport types, configurable concurrency capped by the server, fresh-stream retries, resume progress, cancellation, and explicit completion. Persist part acknowledgements, reconcile uncertain R2 completion, and expire abandoned uploads without exposing bucket credentials or URLs.
+
+- ddb3b07: A redelivered alarm run (`isRetry`) now arms the physical alarm `alarmMinDelayMs` ahead before it does anything else. The platform drops an alarm after a fixed number of redeliveries of the same alarm time, including runs that die without throwing, so pending work could be left with no alarm; a new alarm time starts a new budget.
+
+  **Nothing breaks:** the helpers' API and the order work runs in are unchanged. A redelivered run makes one more alarm write.
+
+- c15a0a4: Add `DurabilityScheduler.destroy()`, which deletes everything a Durable Object stores, with its alarm, once its work is over. No new attempt or outbox publication starts after the call, running attempts and a publication in flight are waited for up to `waitMs` (default 30 seconds), attempts still running are then aborted with `DurabilityDestroyedError`, and the storage and alarm are deleted in one turn. Afterwards every write through a helper on the scheduler throws `DurabilityDestroyedError`.
+
+  **Nothing breaks:** the method and the error are new.
+
+- b94c799: `DurabilitySocket` deletes events older than its retention window in batches, at most every 100 publishes, instead of deleting the oldest event on every publish. Once a channel holds more than `retention` events, each publish now writes fewer database pages. Replay still reads exactly the newest `retention` events.
+
+  **What changes for you:** between two trims a channel's rows in `durability_socket_events` number up to `retention` + 99 (twice `retention` less one when `retention` is below 100). Only code that reads that table directly sees the extra rows; nothing in the API changes.
+
+- e9d1e8a: The scheduler can now write a helper's rows and set the alarm for them in one synchronous commit that joins the caller's, without reading the alarm first. The alarm is set from the time the scheduler last read or wrote, so a commit that leaves it where it is writes no alarm, and it is never deleted while an alarm handler runs. A caller's transaction that rolls the alarm write back is found by a read after the synchronous work, which reconciles the alarm again.
+
+  **Nothing breaks:** no helper uses it yet, and the public API is unchanged.
+
+- Updated dependencies [8c2a587]
+  - @durability/transforms@0.7.2
+
 ## 5.6.1
 
 ### Patch Changes
