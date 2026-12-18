@@ -155,6 +155,34 @@ describe('Engine.commit', () => {
     expect(storage.alarmAt).toBe(start + minute);
   });
 
+  it('checks again when a rollback and commit follow an in-flight alarm read', async () => {
+    const { storage, engine } = setupCustomWorkScheduler();
+    await flush();
+
+    const read = vi.spyOn(storage, 'getAlarm');
+    add(engine, 1, start + minute);
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledOnce();
+
+    engine.commit((sql) => {
+      sql.exec('DELETE FROM custom_work');
+    });
+    expect(storage.alarmAt).toBeNull();
+
+    expect(() =>
+      storage.transactionSync(() => {
+        add(engine, 1, start + minute);
+        throw new Error('caller failed');
+      })
+    ).toThrow('caller failed');
+
+    add(engine, 2, start + minute);
+    await flush();
+
+    expect(ids(storage)).toEqual([2]);
+    expect(storage.alarmAt).toBe(start + minute);
+  });
+
   it('restores an earlier timer on rollback even when both rows share the same alarm', async () => {
     const runDue = vi.fn(async () => {
       storage.sql.exec('DELETE FROM custom_work WHERE id = 1');
