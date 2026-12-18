@@ -54,4 +54,67 @@ export const durabilityOutboxMigrations = [
       ON durability_outbox (created_at);
     `,
   },
+  {
+    // Every index entry is one more row written by each stage, claim, retry
+    // and acknowledgement. The table holds only the newest unacknowledged
+    // version of each key, so the queries that used the indexes, a channel's
+    // due rows and the scheduler's earliest pending time, scan few rows
+    // without them, and a channel's rows are one range of the primary key.
+    // No query reads the created_at index, so rolling back does not
+    // recreate it.
+    name: 'durability_0034_outbox_without_rowid',
+    up: `
+      ALTER TABLE durability_outbox RENAME TO durability_outbox_with_rowid;
+      CREATE TABLE durability_outbox (
+        id TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        entry_key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending')),
+        attempt INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        last_error TEXT,
+        last_error_name TEXT,
+        created_at INTEGER NOT NULL,
+        generation_id TEXT NOT NULL,
+        PRIMARY KEY (channel, id)
+      ) WITHOUT ROWID;
+      INSERT INTO durability_outbox
+        (id, channel, entry_key, version, payload, status, attempt,
+         next_attempt_at, last_error, last_error_name, created_at, generation_id)
+      SELECT id, channel, entry_key, version, payload, status, attempt,
+        next_attempt_at, last_error, last_error_name, created_at, generation_id
+      FROM durability_outbox_with_rowid;
+      DROP TABLE durability_outbox_with_rowid;
+    `,
+    down: `
+      ALTER TABLE durability_outbox RENAME TO durability_outbox_without_rowid;
+      CREATE TABLE durability_outbox (
+        id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL,
+        entry_key TEXT NOT NULL,
+        version INTEGER NOT NULL,
+        payload TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending')),
+        attempt INTEGER NOT NULL DEFAULT 0,
+        next_attempt_at INTEGER NOT NULL,
+        last_error TEXT,
+        last_error_name TEXT,
+        created_at INTEGER NOT NULL,
+        generation_id TEXT NOT NULL
+      );
+      INSERT INTO durability_outbox
+        (id, channel, entry_key, version, payload, status, attempt,
+         next_attempt_at, last_error, last_error_name, created_at, generation_id)
+      SELECT id, channel, entry_key, version, payload, status, attempt,
+        next_attempt_at, last_error, last_error_name, created_at, generation_id
+      FROM durability_outbox_without_rowid;
+      DROP TABLE durability_outbox_without_rowid;
+      CREATE INDEX durability_outbox_due_idx
+      ON durability_outbox (channel, status, next_attempt_at, version);
+      CREATE INDEX durability_outbox_pending_idx
+      ON durability_outbox (status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;

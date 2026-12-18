@@ -220,6 +220,8 @@ export class DurabilityOutbox<Value = unknown> {
   readonly #attemptTimeoutMs: number;
   readonly #delay: (attempt: number) => number;
   readonly #emit: Emit;
+  /** The channel's rows, a range of the table's primary key. */
+  readonly #table: DurableTable;
   /** The channel's one publish run, never one still waiting for a permit. */
   #running: Promise<void> | undefined;
   /** Set when the scheduler destroys the object: nothing is published or written after it. */
@@ -227,6 +229,7 @@ export class DurabilityOutbox<Value = unknown> {
 
   constructor(config: DurabilityOutboxConfig<Value>) {
     this.#channel = assertChannel('Outbox', config.channel ?? defaultChannel);
+    this.#table = { ...outboxTable, channel: this.#channel };
 
     if (!isFunction(config.publish)) {
       throw new TypeError('Outbox requires a publish function');
@@ -325,7 +328,9 @@ export class DurabilityOutbox<Value = unknown> {
     return (
       this.#engine.sql
         .exec(
-          'SELECT 1 FROM durability_outbox WHERE id = ? AND generation_id = ?',
+          `SELECT 1 FROM durability_outbox
+           WHERE channel = ? AND id = ? AND generation_id = ?`,
+          row.channel,
           row.id,
           row.generation_id
         )
@@ -399,7 +404,8 @@ export class DurabilityOutbox<Value = unknown> {
 
     discardWithin = (outbox, sql, key) => {
       sql.exec(
-        'DELETE FROM durability_outbox WHERE id = ?',
+        'DELETE FROM durability_outbox WHERE channel = ? AND id = ?',
+        outbox.#channel,
         rowId(outbox.#channel, key)
       );
     };
@@ -470,7 +476,8 @@ export class DurabilityOutbox<Value = unknown> {
     const pending = () =>
       this.#engine.sql
         .exec(
-          'SELECT 1 FROM durability_outbox WHERE id = ?',
+          'SELECT 1 FROM durability_outbox WHERE channel = ? AND id = ?',
+          this.#channel,
           rowId(this.#channel, key)
         )
         .toArray().length > 0;
@@ -527,7 +534,7 @@ export class DurabilityOutbox<Value = unknown> {
         // A crash mid-publication leaves the claim due again at the deadline.
         const attempt = claimAttempt(
           sql,
-          outboxTable,
+          this.#table,
           row.id,
           row.generation_id,
           Number.MAX_SAFE_INTEGER,
@@ -632,7 +639,7 @@ export class DurabilityOutbox<Value = unknown> {
         };
 
         if (failure === undefined && !retries.has(row.id)) {
-          if (deleteAttempt(sql, outboxTable, ref)) {
+          if (deleteAttempt(sql, this.#table, ref)) {
             acknowledged.push(row);
           }
 
@@ -644,7 +651,7 @@ export class DurabilityOutbox<Value = unknown> {
 
         const settled = updateAttempt(
           sql,
-          outboxTable,
+          this.#table,
           ref,
           'next_attempt_at = ?, last_error = ?, last_error_name = ?',
           nextAttemptAt,

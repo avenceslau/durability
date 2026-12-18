@@ -599,7 +599,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publishBatch,
             'const ref = {',
-            'if (deleteAttempt(sql, outboxTable, ref)) {'
+            'if (deleteAttempt(sql, this.#table, ref)) {'
           ),
           durable: 'Version 2’s row, untouched.',
           volatile: 'Version 1’s settlement, which changed nothing.',
