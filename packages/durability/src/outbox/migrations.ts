@@ -42,4 +42,16 @@ export const durabilityOutboxMigrations = [
       DROP TABLE IF EXISTS durability_outbox_seq;
     `,
   },
+  {
+    // No query reads this index, and every stage and acknowledgement
+    // rewrote its pages.
+    name: 'durability_0030_outbox_drop_created_index',
+    up: `
+      DROP INDEX IF EXISTS durability_outbox_created_idx;
+    `,
+    down: `
+      CREATE INDEX IF NOT EXISTS durability_outbox_created_idx
+      ON durability_outbox (created_at);
+    `,
+  },
 ] satisfies DurableMigrations;

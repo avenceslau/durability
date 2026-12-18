@@ -622,31 +622,40 @@ describe('DurabilitySocket', () => {
     const storage = new FakeStorage();
     const { context, socket } = createSocket(storage);
 
-    for (const id of ['1', '2', '3', '4', '5']) {
-      socket.removed(id);
-    }
-
-    expect(
+    const storedSeqs = () =>
       storage.sql
         .exec<{ seq: number }>(
           'SELECT seq FROM durability_socket_events ORDER BY seq'
         )
         .toArray()
-    ).toEqual([{ seq: 3 }, { seq: 4 }, { seq: 5 }]);
+        .map(({ seq }) => seq);
+
+    for (const id of ['1', '2', '3', '4', '5']) {
+      socket.removed(id);
+    }
 
     await connect(socket);
     const ws = serverSide(context);
+    await socket.webSocketMessage(
+      ws,
+      frame({ type: 'subscribe', id: 'stale', names: ['removed'], since: 1 })
+    );
     await socket.webSocketMessage(
       ws,
       frame({ type: 'subscribe', id: 's', names: ['removed'], since: 2 })
     );
 
     expect(ws.frames()).toEqual([
+      { v: 1, type: 'subscribed', id: 'stale', seq: 5, replayed: false },
       { v: 1, type: 'event', seq: 3, name: 'removed', payload: '3' },
       { v: 1, type: 'event', seq: 4, name: 'removed', payload: '4' },
       { v: 1, type: 'event', seq: 5, name: 'removed', payload: '5' },
       { v: 1, type: 'subscribed', id: 's', seq: 5, replayed: true },
     ]);
+
+    expect(storedSeqs()).toEqual([1, 2, 3, 4, 5]);
+    socket.removed('6');
+    expect(storedSeqs()).toEqual([4, 5, 6]);
   });
 
   it('reports a snapshot is needed when `since` is missing, stale, or ahead', async () => {
@@ -945,14 +954,15 @@ describe('DurabilitySocket channels', () => {
       library.changed(`l${index}`);
     }
 
-    for (const index of [4, 5, 6, 7, 8]) {
+    for (const index of [4, 5, 6, 7, 8, 9]) {
       app.changed(`a${index}`);
     }
 
     expect(storedEvents(context)).toEqual([
-      { channel: 'default', seq: 6 },
       { channel: 'default', seq: 7 },
       { channel: 'default', seq: 8 },
+      { channel: 'default', seq: 9 },
+      { channel: 'library', seq: 1 },
       { channel: 'library', seq: 2 },
       { channel: 'library', seq: 3 },
     ]);
@@ -1000,7 +1010,7 @@ describe('DurabilitySocket channels', () => {
         v: 1,
         type: 'subscribed',
         id: 's',
-        seq: 8,
+        seq: 9,
         replayed: false,
       },
     ]);

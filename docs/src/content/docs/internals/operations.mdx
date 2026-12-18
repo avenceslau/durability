@@ -21,7 +21,7 @@ Looking for when to use `Durability`, examples, and public API details? Read the
 
 ## Behind the scenes
 
-**Durable state:** `durability_calls` holds one row per channel and operation ID, with primary key `(channel, id)`: handler name, serialized payload, generation, status, attempt count, retry time, error, and result. Shared `durability_memos` holds intermediate memoized results. Pending-time, per-channel pending-time, and creation-time indexes support scheduling and purge.
+**Durable state:** `durability_calls` holds one row per channel and operation ID, with primary key `(channel, id)`: handler name, serialized payload, generation, status, attempt count, retry time, error, and result. Shared `durability_memos` holds intermediate memoized results. Pending-time and creation-time indexes support scheduling and purge.
 
 1. Registration serializes the payload and inserts a pending row in a storage transaction. An existing ID must match both handler and canonical payload. The transaction also reconciles the physical alarm.
 2. A new operation starts eagerly only if the shared scheduler has an immediately available permit. Otherwise the persisted due row waits for a timer/alarm pass.

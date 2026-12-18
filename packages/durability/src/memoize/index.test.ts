@@ -9,7 +9,10 @@ import {
   NonRetryableError,
   type DurableCall,
 } from '../index';
+import { migrateCapability } from '../migrations';
+import { serialize } from '../serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
+import { durabilityMemoMigrations } from './migrations';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -452,6 +455,96 @@ describe('memoize', () => {
         },
       ],
     });
+  });
+
+  it('keeps the saved order of memoized keys across the rowid migration', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const beforeWithoutRowid = 'durability_0012_create_memos';
+
+    const memosSchema = () =>
+      String(
+        storage.sql
+          .exec(
+            `SELECT sql FROM sqlite_master
+             WHERE type = 'table' AND name = 'durability_memos'`
+          )
+          .one()['sql']
+      );
+
+    Durability.migrate(context);
+    migrateCapability(
+      storage,
+      'memos',
+      durabilityMemoMigrations,
+      beforeWithoutRowid
+    );
+    storage.sql.exec(
+      `INSERT INTO durability_calls
+         (id, channel, operation, payload, status, attempt, next_attempt_at,
+          created_at, generation_id)
+       VALUES ('job', 'default', 'work', ?, 'pending', 1, 0, 0, 'g')`,
+      serialize(null)
+    );
+
+    for (const key of ['zeta', 'alpha']) {
+      storage.sql.exec(
+        `INSERT INTO durability_memos (owner, key, generation_id, memo_key, result)
+         VALUES ('durability_calls', 'job', 'g', ?, ?)`,
+        key,
+        serialize(key)
+      );
+    }
+
+    const durability = new Durability({
+      context,
+      retries: { delay: () => 60_000 },
+      handlers: {
+        work: async ({ memoize }: DurableCall<null>) => {
+          await memoize('zeta', () => 'again');
+          await memoize('alpha', () => 'again');
+          await memoize('middle', () => 'middle');
+          throw new Error('upload failed');
+        },
+      },
+    });
+
+    expect(memosSchema()).toContain('WITHOUT ROWID');
+
+    const tracker = new DurabilityTracker({ sources: { jobs: durability } });
+
+    await durability.alarm();
+
+    await expect(tracker.records({ limit: 10 })).resolves.toMatchObject({
+      records: [
+        {
+          id: 'job',
+          state: {
+            status: 'pending',
+            memoized: ['zeta', 'alpha', 'middle'],
+          },
+        },
+      ],
+    });
+
+    migrateCapability(
+      storage,
+      'memos',
+      durabilityMemoMigrations,
+      beforeWithoutRowid
+    );
+
+    expect(memosSchema()).not.toContain('WITHOUT ROWID');
+    expect(
+      storage.sql
+        .exec<{ memo_key: string }>(
+          'SELECT memo_key FROM durability_memos ORDER BY rowid'
+        )
+        .toArray()
+        .map(({ memo_key }) => memo_key)
+    ).toEqual(['zeta', 'alpha', 'middle']);
   });
 
   it('returns the persisted shape on the first run too', async () => {
