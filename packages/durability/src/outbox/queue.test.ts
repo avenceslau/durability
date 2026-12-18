@@ -11,6 +11,7 @@ import {
   type DurabilityOutboxConfig,
   type QueuedOutboxEntry,
 } from '../experimental';
+import { migrateCapability } from '../migrations';
 import { engineFor } from '../scheduler/index';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { durabilityOutboxMigrations } from './migrations';
@@ -586,6 +587,37 @@ describe('DurabilityOutbox in queue mode', () => {
         outcome: 'completed',
       },
     ]);
+  });
+
+  it('refuses an older deployment while a queue entry awaits delivery', async () => {
+    const storage = new FakeStorage();
+    const { outbox } = setup(storage);
+    const deliver = vi.fn(async () => undefined);
+    const orders = outbox({ deliver });
+    orders.stageSync('invoice', { order: 'A' });
+
+    const queueMigration = 'durability_0035_create_outbox_queue';
+    const names = durabilityOutboxMigrations.map(({ name }) => name);
+
+    const previous = durabilityOutboxMigrations.slice(
+      0,
+      names.indexOf(queueMigration)
+    );
+
+    const downgrade = () =>
+      migrateCapability(
+        contextFor(storage).storage,
+        'outbox',
+        previous,
+        undefined
+      );
+
+    expect(downgrade).toThrow('cannot_downgrade_pending_outbox_queue');
+    expect(entryRows(storage)).toMatchObject([{ entry_key: 'invoice' }]);
+
+    await advanceTimers();
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(downgrade().rolledBack).toContain(queueMigration);
   });
 
   it('creates its table in a migration that reverts', () => {

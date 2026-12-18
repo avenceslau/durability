@@ -141,7 +141,13 @@ export const durabilityOutboxMigrations = [
       ) WITHOUT ROWID;
     `,
     down: `
-      DROP TABLE IF EXISTS durability_outbox_queue;
+      CREATE TABLE durability_outbox_queue_guard (
+        pending INTEGER CONSTRAINT cannot_downgrade_pending_outbox_queue CHECK (pending = 0)
+      );
+      INSERT INTO durability_outbox_queue_guard
+      SELECT 1 FROM durability_outbox_queue LIMIT 1;
+      DROP TABLE durability_outbox_queue_guard;
+      DROP TABLE durability_outbox_queue;
     `,
   },
 ] satisfies DurableMigrations;
