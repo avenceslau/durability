@@ -460,6 +460,170 @@ describe('semaphore', () => {
       });
     });
 
+    it.each([
+      { mode: 'under', reserve: 2 },
+      { mode: 'over', extra: { ratio: 1 } },
+    ] satisfies SemaphoreProvisioning[])(
+      '$mode: outstanding leases leave no room for grants after a limit reduction',
+      async (provisioning) => {
+        let limit = 2;
+
+        const { semaphore, round, events } = fixture({
+          limit: () => limit,
+          leases: { provisioning },
+        });
+
+        const [first] = await round(
+          leasing('a', [{ group: 'old', count: 2, oldestAt: 1 }])
+        );
+
+        const grant = first!.grants[0]!;
+        const lease = first!.leases![0]!;
+        const ceiling = provisioning.mode === 'under' ? 1 : 2;
+        expect(lease.permits).toBe(ceiling);
+
+        await semaphore.handle({
+          type: 'sync',
+          v: 1,
+          clientId: 'a',
+          grants: [
+            {
+              grantId: grant.grantId,
+              claimed: grant.permits,
+              released: grant.permits,
+            },
+          ],
+          leases: [{ leaseId: lease.leaseId, drawn: ceiling, released: 0 }],
+        });
+
+        limit = 1;
+        const before = await semaphore.usage();
+        const demand = request('b', [{ group: 'new', count: 1, oldestAt: 2 }]);
+        const [blocked] = await round(demand);
+
+        expect(given(blocked!)).toEqual([]);
+        expect(before).toMatchObject({
+          granted: 0,
+          leased: ceiling,
+          available: 0,
+        });
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: 'round',
+            granted: 0,
+            usage: expect.objectContaining({ available: 0, leased: ceiling }),
+          })
+        );
+
+        const [, admitted] = await round(
+          leasing(
+            'a',
+            [],
+            [{ leaseId: lease.leaseId, drawn: ceiling, released: 1 }]
+          ),
+          demand
+        );
+
+        expect(given(admitted!)).toEqual([{ group: 'new', permits: 1 }]);
+      }
+    );
+
+    it('under: existing grants constrain new leases even when the reserve is unused', async () => {
+      let limit = 3;
+
+      const { semaphore, round } = fixture({
+        limit: () => limit,
+        leases: { provisioning: { mode: 'under', reserve: 1 } },
+      });
+
+      const [first] = await round(
+        request('a', [{ group: 'old', count: 2, oldestAt: 1 }])
+      );
+
+      const grantId = first!.grants[0]!.grantId;
+
+      await semaphore.handle({
+        type: 'sync',
+        v: 1,
+        clientId: 'a',
+        grants: [{ grantId, claimed: 2, released: 0 }],
+      });
+
+      limit = 2;
+      const demand = leasing('b', [{ group: 'new', count: 1, oldestAt: 2 }]);
+      const [blocked] = await round(demand);
+      expect(leased(blocked!)).toEqual([]);
+      expect(given(blocked!)).toEqual([]);
+      expect(await semaphore.usage()).toMatchObject({ granted: 2, leased: 0 });
+
+      const [, admitted] = await round(
+        request('a', [], [{ grantId, claimed: 2, released: 1 }]),
+        demand
+      );
+
+      expect(leased(admitted!)).toEqual([
+        { group: 'new', permits: 1, retired: false },
+      ]);
+    });
+
+    it('does not increase inherited excess while a retired lease awaits confirmation', async () => {
+      let limit = 3;
+
+      const { semaphore, round } = fixture({
+        limit: () => limit,
+        leases: { provisioning: { mode: 'under', reserve: 2 } },
+      });
+
+      const [first] = await round(
+        leasing('a', [{ group: 'old', count: 1, oldestAt: 1 }])
+      );
+
+      const grantId = first!.grants[0]!.grantId;
+      const leaseId = first!.leases![0]!.leaseId;
+      limit = 1;
+
+      const [retired, blocked] = await round(
+        {
+          ...leasing('a', [], [{ leaseId, drawn: 1, released: 0 }]),
+          grants: [{ grantId, claimed: 1, released: 1 }],
+        },
+        request('b', [{ group: 'new', count: 1, oldestAt: 2 }])
+      );
+
+      expect(leased(retired!)).toEqual([
+        { group: 'old', permits: 2, retired: true },
+      ]);
+      expect(given(blocked!)).toEqual([]);
+      expect(await semaphore.usage()).toMatchObject({
+        granted: 0,
+        leased: 2,
+        available: 0,
+      });
+    });
+
+    it('strict: an unknown lease consumes grant room only in the reporting round', async () => {
+      const { round, events } = fixture({
+        limit: 2,
+        leases: { provisioning: { mode: 'strict' } },
+      });
+
+      const demand = request('b', [{ group: 'g', count: 2, oldestAt: 1 }]);
+
+      const [, partial] = await round(
+        leasing('a', [], [{ leaseId: 'forgotten', drawn: 2, released: 1 }]),
+        demand
+      );
+
+      expect(given(partial!)).toEqual([{ group: 'g', permits: 1 }]);
+      expect(events[0]).toMatchObject({
+        type: 'round',
+        usage: { granted: 1, available: 0 },
+      });
+
+      const [next] = await round(demand);
+      expect(given(next!)).toEqual([{ group: 'g', permits: 1 }]);
+    });
+
     it('strict: grants and lease footprint share the limit, grants first', async () => {
       const { semaphore, round } = fixture({
         limit: 10,

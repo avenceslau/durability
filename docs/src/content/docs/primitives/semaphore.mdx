@@ -87,7 +87,7 @@ Enforcing a shared concurrency ceiling across independent Durable Objects withou
 - **Idempotent cumulative accounting:** clients report `claimed` and `released` as monotonic high-water marks clamped to each grant, so duplicate, delayed, or reordered reports never free capacity twice.
 - **Fair batched allocation:** requests arriving within a round allocate together in `oldestAt` order, respecting both the pool `limit` and per-group `groupLimit`.
 - **Automatic reclaim of unclaimed grants:** permits not claimed within `grantTimeoutMs` (default 10 seconds) are reclaimed on the holder's alarm.
-- **Live ceilings without disrupting running work:** lowering `limit` or `groupLimit` stops new admissions until usage drops below the new cap.
+- **Live ceilings without disrupting running work:** lowering a limit does not cancel existing permits. The holder stops allocating new permits when the applicable ceiling is full.
 
 **Where those guarantees stop:**
 
@@ -130,9 +130,11 @@ new DurabilitySemaphore({
 });
 ```
 
-- **`strict`** — grants allocate first, then leases from whatever is left; a live lease's footprint (permits not yet released) is reserved from the same pool. Total never exceeds the limit.
-- **`under`** — a reserve inside the limit is kept for leases; grants use at most `limit - reserve`, never exceeding the limit while giving leases guaranteed headroom. The reserve never takes the last permit: with a reserve at or above the limit (including after lowering the limit), grants keep one so excluded groups and non-lease clients still make progress.
-- **`over`** — leases come from a separate budget above the limit; the effective ceiling is `limit + extra`.
+- **`strict`** — grants and leases share the limit. Grants allocate first.
+- **`under`** — leases reserve part of the limit. The reserve leaves at least one grant permit when the limit is positive.
+- **`over`** — grants can use the limit and leases can use the extra allowance. The combined ceiling is `limit + extra`.
+
+When the limit falls, existing grants and leases can temporarily exceed their new shares. The excess reduces what the other side can receive. For example, if the limit drops from three to two while two grants are outstanding, the holder cannot issue a new lease even if its reserve is unused. A client may still draw from a previously issued lease; those permits already count toward the ceiling.
 
 Leases are issued only to clients that report `leases` (the queue always does), to groups without their own limit unless `limitedGroups: 'withinGroupLimit'`, and only to a client holding no undrawn permits for that group. A group's limit counts its grants and the footprint of its leases together in every provisioning mode, including retired leases not yet confirmed, so a leased group never admits past its limit. Each round shares the remaining lease budget equally among candidates, oldest demand first, up to `permitsPerLease` (with fewer permits than candidates, the oldest get one each).
 

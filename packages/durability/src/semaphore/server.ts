@@ -8,6 +8,7 @@ import {
 } from '../migrations.js';
 import { assertPositiveInteger } from '../policy.js';
 import { isFunction, isNumber } from '../predicates.js';
+import { grantRoom, leaseCapacity } from './capacity.js';
 import {
   allocateLeases,
   applyLeaseReports,
@@ -389,7 +390,7 @@ export class DurabilitySemaphoreServer {
 
     const budget = budgets(this.#leases.provisioning, limit);
 
-    return Math.max(0, budget.grants - granted - (budget.shared ? leased : 0));
+    return grantRoom(budget, granted, leased);
   }
 
   // Rounds never overlap: a request arriving mid-round joins the next one,
@@ -563,7 +564,6 @@ export class DurabilitySemaphoreServer {
       used.set(grant.grp, (used.get(grant.grp) ?? 0) + count);
     }
 
-    // In strict mode live lease footprint is reserved from the same pool as grants.
     const budget = this.#leases
       ? budgets(this.#leases.provisioning, limit)
       : { grants: limit, leases: 0, shared: false };
@@ -585,7 +585,7 @@ export class DurabilitySemaphoreServer {
       }
     }
 
-    let remaining = budget.grants - total - (budget.shared ? leased : 0);
+    let remaining = grantRoom(budget, total, leased + unknownDebt);
 
     const demands = pending
       .flatMap((entry) =>
@@ -677,10 +677,7 @@ export class DurabilitySemaphoreServer {
             }))
       );
 
-      // The allocator nets out live footprint itself; hand it gross capacity.
-      const leaseBudget = budget.shared
-        ? Math.max(0, limit - total - granted)
-        : budget.leases;
+      const leaseBudget = leaseCapacity(budget, total + granted);
 
       const outcome = allocateLeases(store, this.#leases, {
         budget: leaseBudget,
@@ -694,10 +691,9 @@ export class DurabilitySemaphoreServer {
 
       leased = outcome.footprint;
       leaseEvents = outcome.events;
-      // Returned headroom helps grants only when they share the limit with leases.
       contended =
         outcome.unserved ||
-        (budget.shared &&
+        ((budget.shared || leased > budget.leases) &&
           [...allocations.values()].some((allocation) =>
             allocation.blocked.some(({ reason }) => reason === 'limit')
           ));
@@ -716,9 +712,7 @@ export class DurabilitySemaphoreServer {
         allocation.leases = [...byLease.values()];
       }
 
-      if (budget.shared) {
-        remaining = limit - total - granted - leased;
-      }
+      remaining = grantRoom(budget, total + granted, leased + unknownDebt);
     }
 
     const groups = new Map(
@@ -745,7 +739,7 @@ export class DurabilitySemaphoreServer {
         limit,
         granted: total + granted,
         leased,
-        available: Math.max(0, remaining),
+        available: remaining,
         groups,
       },
     };

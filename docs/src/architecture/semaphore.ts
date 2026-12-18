@@ -410,11 +410,11 @@ export const walkthrough = validateWalkthrough({
           id: 'leases',
           title: 'Lease what is left',
           description:
-            'In strict mode leases share the limit with grants: the lease budget is what grants left, and a live lease’s unreleased permits stay reserved from the same pool. Only clients that sent a leases array are candidates.',
+            'The holder counts existing and newly issued grants before assigning leases. If a lower limit leaves grants above their share, that excess reduces the lease budget. Only clients that sent a leases array are candidates.',
           stage: ['focus:leases'],
           source: sourceFocus(
             allocate,
-            'const leaseBudget = budget.shared',
+            'const leaseBudget = leaseCapacity(budget, total + granted);',
             'leaseEvents = outcome.events;'
           ),
           durable: 'New lease rows with an expiry ttlMs away.',
@@ -556,7 +556,7 @@ export const walkthrough = validateWalkthrough({
           id: 'charged',
           title: 'Claimed permits stay charged',
           description:
-            'A claimed permit counts until the client reports it released. The holder cannot stop external work; a client that never reports keeps that capacity in use, and a lowered limit only stops new admissions.',
+            'A claimed permit counts until the client reports it released. Lowering a limit stops the holder from issuing new permits at capacity; it cannot cancel running work or revoke a local draw already reserved by a lease.',
           stage: ['focus:grants'],
           source: sourceFocus(
             outstanding,

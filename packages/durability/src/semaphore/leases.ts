@@ -1,5 +1,6 @@
 import { assertPositiveInteger } from '../policy.js';
 import { isNumber } from '../predicates.js';
+import type { PermitBudget } from './capacity.js';
 import type {
   LeaseGrant,
   LeaseReport,
@@ -13,8 +14,7 @@ import type { HolderStore, LeaseRow } from './store.js';
  * - `over`: leases draw from a separate budget above the limit, so the
  *   ceiling is `limit + extra` (the original gatekeeper behaviour).
  * - `under`: a slice of the limit is reserved for leases; grants may use at
- *   most `limit - reserve`, and always at least one permit. Nothing ever
- *   exceeds the limit and leases have guaranteed headroom.
+ *   most `limit - reserve`. Outstanding permits still count after a decrease.
  * - `strict`: grants and live lease footprint share the limit, grants first.
  */
 export type SemaphoreProvisioning =
@@ -119,8 +119,6 @@ export const resolveLeasePolicy = (
 
 const scaled = (amount: number | { ratio: number }, limit: number): number =>
   isNumber(amount) ? amount : Math.floor(limit * amount.ratio);
-
-type PermitBudget = { grants: number; leases: number; shared: boolean };
 
 /** Permits grants may use, and permits leases may hold, for one limit. */
 export const budgets = (
