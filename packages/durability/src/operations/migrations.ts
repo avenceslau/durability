@@ -149,4 +149,15 @@ export const durabilityOperationMigrations = [
       ON durability_calls (created_at);
     `,
   },
+  {
+    // The pending index already finds the due calls of one channel, so an
+    // index led by the channel only added a page to every registration and
+    // every status or retry-time change.
+    name: 'durability_0027_calls_drop_channel_pending_index',
+    up: 'DROP INDEX IF EXISTS durability_calls_channel_pending_idx;',
+    down: `
+      CREATE INDEX IF NOT EXISTS durability_calls_channel_pending_idx
+      ON durability_calls (channel, status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;

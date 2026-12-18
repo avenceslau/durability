@@ -152,7 +152,7 @@ targets: {
 batchDelayMs: 100,
 ```
 
-Await settlement calls. Storage targets automatically acknowledge successful writes; failed writes retry independently of consumer targets. Their write contract must be idempotent by the supplied delivery identity.
+Await settlement calls. Storage targets acknowledge successful writes in one transaction per batch. Failed writes retry independently of consumer targets. Writes must be idempotent by the supplied delivery identity.
 
 ## Channels
 

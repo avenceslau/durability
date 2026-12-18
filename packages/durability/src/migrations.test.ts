@@ -25,6 +25,17 @@ const tableNames = (storage: FakeStorage): string[] =>
     .toArray()
     .map(({ name }) => name);
 
+const indexNames = (storage: FakeStorage, table: string): string[] =>
+  storage.sql
+    .exec<{ name: string }>(
+      `SELECT name FROM sqlite_master
+       WHERE type = 'index' AND tbl_name = ? AND name NOT LIKE 'sqlite_%'
+       ORDER BY name`,
+      table
+    )
+    .toArray()
+    .map(({ name }) => name);
+
 describe('migrations', () => {
   it('migrates each capability up and down independently', () => {
     const storage = new FakeStorage();
@@ -36,6 +47,7 @@ describe('migrations', () => {
         'durability_0002_pending_index',
         'durability_0004_calls_generation_and_created_at',
         'durability_0015_calls_channel',
+        'durability_0027_calls_drop_channel_pending_index',
       ],
       rolledBack: [],
     });
@@ -49,13 +61,19 @@ describe('migrations', () => {
         'durability_0003_create_alarms',
         'durability_0004_alarms_generation_and_created_at',
         'durability_0016_alarms_channel',
+        'durability_0028_alarms_drop_channel_pending_index',
       ],
       rolledBack: [],
     });
+    expect(indexNames(storage, 'durability_alarms')).toEqual([
+      'durability_alarms_created_idx',
+      'durability_alarms_pending_idx',
+    ]);
     expect(Durability.migrate(context, 'durability_0001_create_calls')).toEqual(
       {
         applied: [],
         rolledBack: [
+          'durability_0027_calls_drop_channel_pending_index',
           'durability_0015_calls_channel',
           'durability_0004_calls_generation_and_created_at',
           'durability_0002_pending_index',
@@ -74,6 +92,7 @@ describe('migrations', () => {
     expect(DurabilityAlarms.migrate(context, null)).toEqual({
       applied: [],
       rolledBack: [
+        'durability_0028_alarms_drop_channel_pending_index',
         'durability_0016_alarms_channel',
         'durability_0004_alarms_generation_and_created_at',
         'durability_0003_create_alarms',
@@ -168,6 +187,76 @@ describe('migrations', () => {
     ).toBe('DROP INDEX IF EXISTS durability_calls_pending_idx;');
   });
 
+  it('finds due calls of a channel through the pending index alone', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const callIndexes = () => indexNames(storage, 'durability_calls');
+
+    Durability.migrate(context, 'durability_0015_calls_channel');
+    expect(callIndexes()).toContain('durability_calls_channel_pending_idx');
+
+    Durability.migrate(context);
+    expect(callIndexes()).toEqual([
+      'durability_calls_created_idx',
+      'durability_calls_pending_idx',
+    ]);
+    expect(
+      storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT id FROM durability_calls
+           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
+           ORDER BY next_attempt_at ASC
+           LIMIT 100`,
+          'default',
+          0
+        )
+        .toArray()
+        .map(({ detail }) => detail)
+    ).toEqual([
+      'SEARCH durability_calls USING INDEX durability_calls_pending_idx (status=? AND next_attempt_at<?)',
+    ]);
+
+    Durability.migrate(context, 'durability_0015_calls_channel');
+    expect(callIndexes()).toContain('durability_calls_channel_pending_idx');
+  });
+
+  it('finds due alarms of a channel through the pending index alone', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const alarmIndexes = () => indexNames(storage, 'durability_alarms');
+
+    DurabilityAlarms.migrate(context, 'durability_0016_alarms_channel');
+    expect(alarmIndexes()).toContain('durability_alarms_channel_pending_idx');
+
+    DurabilityAlarms.migrate(context);
+    expect(alarmIndexes()).toEqual([
+      'durability_alarms_created_idx',
+      'durability_alarms_pending_idx',
+    ]);
+    expect(
+      storage.sql
+        .exec<{ detail: string }>(
+          `EXPLAIN QUERY PLAN
+           SELECT * FROM durability_alarms
+           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
+           ORDER BY next_attempt_at ASC
+           LIMIT 100`,
+          'default',
+          0
+        )
+        .toArray()
+        .map(({ detail }) => detail)
+    ).toEqual([
+      'SEARCH durability_alarms USING INDEX durability_alarms_pending_idx (status=? AND next_attempt_at<?)',
+    ]);
+
+    DurabilityAlarms.migrate(context, 'durability_0016_alarms_channel');
+    expect(alarmIndexes()).toContain('durability_alarms_channel_pending_idx');
+  });
+
   it('stamps legacy rows during migration and removes v4 columns on rollback', () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
@@ -214,10 +303,14 @@ describe('migrations', () => {
 
     for (const migration of [
       ...durabilityOperationMigrations.filter(
-        ({ name }) => name !== 'durability_0015_calls_channel'
+        ({ name }) =>
+          name !== 'durability_0015_calls_channel' &&
+          name !== 'durability_0027_calls_drop_channel_pending_index'
       ),
       ...durabilityNamedAlarmMigrations.filter(
-        ({ name }) => name !== 'durability_0016_alarms_channel'
+        ({ name }) =>
+          name !== 'durability_0016_alarms_channel' &&
+          name !== 'durability_0028_alarms_drop_channel_pending_index'
       ),
     ]) {
       storage.sql.exec(migration.up);
@@ -281,8 +374,17 @@ describe('migrations', () => {
         capability: 'namedAlarms',
       },
       { name: 'durability_0015_calls_channel', capability: 'operations' },
+      {
+        name: 'durability_0027_calls_drop_channel_pending_index',
+        capability: 'operations',
+      },
       { name: 'durability_0012_create_memos', capability: 'memos' },
+      { name: 'durability_0029_memos_without_rowid', capability: 'memos' },
       { name: 'durability_0016_alarms_channel', capability: 'namedAlarms' },
+      {
+        name: 'durability_0028_alarms_drop_channel_pending_index',
+        capability: 'namedAlarms',
+      },
     ]);
     expect(Durability.migrate(context)).toEqual({
       applied: [],
@@ -334,6 +436,8 @@ describe('migrations', () => {
       'durability_0004_generation_and_created_at',
       'durability_0015_calls_channel',
       'durability_0016_alarms_channel',
+      'durability_0027_calls_drop_channel_pending_index',
+      'durability_0028_alarms_drop_channel_pending_index',
     ]);
   });
 
@@ -518,7 +622,7 @@ describe('migrate', () => {
       storage.sql
         .exec('SELECT COUNT(*) AS count FROM durability_migrations')
         .toArray()[0]?.['count']
-    ).toBe(4);
+    ).toBe(5);
   });
 
   it('moves to a target and drops its history table once empty', () => {
