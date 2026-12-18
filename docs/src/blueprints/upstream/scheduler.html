@@ -1,0 +1,790 @@
+<svg width="0" height="0" style="position:absolute">
+    <defs>
+      <pattern id="cobalt-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <line x1="0" y1="0" x2="0" y2="6" stroke="var(--ink)" stroke-opacity="0.35" stroke-width="1"/>
+      </pattern>
+      <pattern id="cobalt-hatch-fine" width="4.5" height="4.5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+        <rect width="4.5" height="4.5" fill="var(--tint-2)" fill-opacity="0.55"/>
+        <line x1="0" y1="0" x2="0" y2="4.5" stroke="var(--ink)" stroke-opacity="0.48" stroke-width="0.85"/>
+      </pattern>
+      <marker id="arr-ink" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-hd" viewBox="0 0 8 8" refX="6.5" refY="4" markerWidth="4.8" markerHeight="4.8" orient="auto-start-reverse">
+        <path d="M 0 1.2 L 7.5 4 L 0 6.8 z" fill="var(--ink)"/>
+      </marker>
+      <marker id="arr-warn" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
+        <path d="M 0 1 L 8 4 L 0 7 z" fill="var(--warn)"/>
+      </marker>
+      <!-- Reusable FIG_007 Hex-Socket Cap Screw -->
+      <g id="hex-bolt">
+        <circle cx="0" cy="0" r="6.8" class="hd-cavity"/>
+        <polygon points="0,-3.8 3.3,-1.9 3.3,1.9 0,3.8 -3.3,1.9 -3.3,-1.9" class="hd-part-hi"/>
+      </g>
+      <g id="hex-bolt-sm">
+        <circle cx="0" cy="0" r="5.2" class="hd-cavity"/>
+        <polygon points="0,-2.8 2.4,-1.4 2.4,1.4 0,2.8 -2.4,1.4 -2.4,-1.4" class="hd-part-hi"/>
+      </g>
+      <g id="corner-boss">
+        <circle cx="0" cy="0" r="6.2" class="hd-part-deep"/>
+      </g>
+    </defs>
+  </svg>
+<section data-autoplay-seq="sc-early,sc-reconcile,sc-evict,sc-handoff,sc-fail" class="detail-diagram-wrap" aria-label="DurabilityScheduler Interactive Diagram">
+      <div class="plate">
+        <span class="margin-tl">FIG_002</span>
+        <span class="margin-tr">[ DURABILITY_SCHEDULER ]</span>
+        <span class="margin-br">MIN(DUE) // 1 ALARM</span>
+        <div class="plate-head">
+          <div class="plate-head-top">
+            <div class="phase-strip">
+              <span class="phase-pill" id="sc-ph-1">1 TX: Row + Alarm = Min</span>
+              <span class="phase-pill" id="sc-ph-2">2 Bell / Early Timer</span>
+              <span class="phase-pill" id="sc-ph-3">3 The Pass: 10 Permits</span>
+            </div>
+          <div class="autoplay-bar"><span class="autoplay-step" data-autoplay-step>1 / 5</span><button class="btn ghost autoplay-btn is-active" type="button" data-autoplay-toggle aria-pressed="true">Autoplay: ON</button></div></div>
+          <span class="live-note" id="sc-status"><strong>ONE BELL:</strong> Each helper shown tracks its own due rows. Each table clips its next-due ticket on the rail, and the Durable Object&rsquo;s single alarm bell hangs over the front ticket. Click a table on the left to add or clear a row.</span>
+        </div>
+
+        <style>
+          #sc-big-svg .sc-tk-box { fill: var(--paper); stroke: var(--ink); stroke-width: 1.15; }
+          #sc-big-svg .sc-tk.is-late .sc-tk-box { stroke: var(--warn); fill: var(--warn-tint); }
+          #sc-big-svg .sc-tk.is-late .sc-tk-due { fill: var(--warn); }
+          #sc-big-svg .sc-tk.is-new .sc-tk-box { stroke-width: 2; }
+          #sc-big-svg .sc-hg { fill: var(--tint-2); stroke: var(--ink); stroke-width: 1; }
+          #sc-big-svg .sc-hg.is-warn { fill: var(--warn-tint); stroke: var(--warn); }
+          #sc-big-svg .sc-chit-box { fill: var(--ink); stroke: var(--paper); stroke-width: 1; }
+          #sc-big-svg .sc-chit-txt { fill: var(--on-ink); font-family: var(--font-mono); font-size: 6.4px; font-weight: 700; letter-spacing: 0.04em; text-anchor: middle; dominant-baseline: central; }
+          #sc-big-svg .sc-chit.is-warn .sc-chit-box { fill: var(--warn); }
+          #sc-big-svg .sc-chit.is-warn .sc-chit-txt { fill: var(--on-warn); }
+          #sc-big-svg .sc-chit.is-ok .sc-chit-box { fill: var(--ok); }
+          #sc-big-svg .sc-chit.is-ok .sc-chit-txt { fill: var(--on-ok); }
+          #sc-big-svg .sc-prog { fill: var(--ink); }
+          #sc-big-svg .sc-prog.is-warn { fill: var(--warn); }
+          #sc-big-svg .sc-durable.is-survived .sc-durable-frame { stroke: var(--ok); stroke-width: 2; }
+          #sc-big-svg #sc-bell-body .sc-bell-dome { fill: var(--tint-2); stroke: var(--ink); stroke-width: 1.3; }
+          #sc-big-svg #sc-bell.is-warn .sc-bell-dome { fill: var(--warn-tint); stroke: var(--warn); }
+          #sc-big-svg #sc-bell.is-ok .sc-bell-dome { fill: var(--ok-tint); stroke: var(--ok); }
+          #sc-big-svg .sc-wave { fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-linecap: round; }
+          #sc-big-svg .sc-st:hover .sc-st-box { stroke-width: 1.7; }
+          #sc-big-svg .sc-st.is-hot .sc-st-box { fill: var(--tint-2); }
+          #sc-big-svg .sc-ram { transition: opacity 0.3s ease; }
+          #sc-big-svg .sc-ram.evicted { opacity: 0.32; }
+          #sc-big-svg .sc-ram.evicted .sc-ram-frame { stroke: var(--warn); }
+          #sc-big-svg .sc-now { stroke: var(--warn); stroke-width: 1.6; }
+          #sc-big-svg .sc-wall-fill { fill: var(--ink); }
+          #sc-big-svg .sc-wall-fill.is-warn { fill: var(--warn); }
+          #sc-big-svg .sc-wall-fill.is-ok { fill: var(--ok); }
+        </style>
+
+        <svg viewBox="0 0 980 476" xmlns="http://www.w3.org/2000/svg" id="sc-big-svg" data-grid="8">
+          <!-- ===================== LEFT: SQLITE ORDER BOOKS (DURABLE) ===================== -->
+          <g class="sc-durable" id="sc-books">
+            <rect x="16" y="32" width="192" height="272" rx="4" class="hd-housing sc-durable-frame"/>
+            <text x="24" y="50" class="hd-micro" style="font-size:8.6px">SQLITE TABLES &middot; DURABLE</text>
+            <text x="24" y="61" class="lbl-sm" style="font-size:7.2px">each helper owns its own table</text>
+            <use href="#hex-bolt-sm" x="200" y="40"/>
+          </g>
+          <g id="sc-stations"></g>
+
+          <!-- TX feed: every table's write + alarm reconcile happen in one storage transaction -->
+          <path d="M 224 264 L 224 96 M 224 112 L 264 112" class="hd-bus" id="sc-feed"/>
+          <text x="240" y="216" class="hd-micro" style="font-size:7.4px" transform="rotate(-90 240 216)">SAME TX: ROW + ALARM</text>
+
+          <!-- ===================== TOP: THE ONE BELL ON ITS SLIDER (DURABLE ALARM) ===================== -->
+          <text x="440" y="30" class="hd-lbl-sub" style="font-size:9px">ONE PHYSICAL ALARM &middot; ctx.storage.setAlarm()</text>
+          <line x1="264" y1="40" x2="864" y2="40" class="hd-heavy"/>
+          <circle cx="264" cy="40" r="3.2" class="hd-part-deep"/>
+          <circle cx="864" cy="40" r="3.2" class="hd-part-deep"/>
+          <!-- 15s floor zone: the bell can never park closer to NOW than alarmMinDelayMs -->
+          <rect x="288" y="48" width="144" height="48" class="hd-hatch" opacity="0.75"/>
+          <text x="360" y="31" text-anchor="middle" class="hd-micro" style="font-size:8px;fill:var(--warn)">&#9666; 15s FLOOR &#9656;</text>
+
+          <g id="sc-bell" class="sc-durable" transform="translate(528,0)">
+            <g id="sc-bell-waves" opacity="0">
+              <path d="M -36 62 Q -44 74 -36 86" class="sc-wave"/>
+              <path d="M -43 58 Q -53 74 -43 90" class="sc-wave"/>
+              <path d="M 36 62 Q 44 74 36 86" class="sc-wave"/>
+              <path d="M 43 58 Q 53 74 43 90" class="sc-wave"/>
+            </g>
+            <rect x="-16" y="34" width="32" height="12" rx="2" class="hd-part-deep sc-durable-frame"/>
+            <circle cx="-9" cy="40" r="3" class="hd-cavity"/>
+            <circle cx="9" cy="40" r="3" class="hd-cavity"/>
+            <rect x="-2.5" y="46" width="5" height="10" class="hd-part"/>
+            <g id="sc-bell-body">
+              <path d="M -26 92 C -26 66, -16 56, 0 56 C 16 56, 26 66, 26 92 Z" class="sc-bell-dome"/>
+              <path d="M -18 86 C -18 70, -12 63, -3 61" class="hd-fine"/>
+              <rect x="-30" y="90" width="60" height="6" rx="2" class="hd-part-deep"/>
+              <text x="0" y="80" text-anchor="middle" class="hd-micro" style="font-size:7.6px">ALARM</text>
+              <circle cx="0" cy="100" r="3.4" class="hd-part-deep"/>
+            </g>
+          </g>
+
+          <!-- Readout -->
+          <rect x="872" y="24" width="96" height="80" rx="4" class="hd-housing"/>
+          <text x="920" y="46" text-anchor="middle" class="hd-micro" style="font-size:7.4px">ALARM SET FOR</text>
+          <text x="920" y="73" text-anchor="middle" class="hd-num" style="font-size:19px" id="sc-alarm-val">+25s</text>
+          <text x="920" y="88" text-anchor="middle" class="lbl-sm" style="font-size:6.8px">max(earliest,</text>
+          <text x="920" y="98" text-anchor="middle" class="lbl-sm" style="font-size:6.8px">now + 15s)</text>
+
+          <!-- ===================== MIDDLE: THE TICKET RAIL (PENDING TIMES READ FROM SQLITE) ===================== -->
+          <rect x="264" y="108" width="600" height="8" rx="2" class="hd-part-deep"/>
+          <line x1="288" y1="96" x2="288" y2="128" class="sc-now"/>
+          <line x1="272" y1="116" x2="272" y2="264" class="hd-line"/>
+          <line x1="304" y1="116" x2="304" y2="264" class="hd-line"/>
+          <g id="sc-ticks"></g>
+          <text x="264" y="188" text-anchor="end" class="hd-micro" style="font-size:8px;fill:var(--warn)">NOW</text>
+          <g id="sc-tickets"></g>
+
+          <!-- Drop chute: due tickets fall from NOW into the pass -->
+          <text x="320" y="228" class="hd-micro" style="font-size:7.6px">DUE &rarr; alarm() PASS</text>
+          <text x="320" y="240" class="lbl-sm" style="font-size:7px">runs due rows of every table</text>
+
+          <!-- ===================== BOTTOM: LIVE ISOLATE (RAM) — THE PASS ===================== -->
+          <g class="sc-ram" id="sc-ram">
+            <rect x="240" y="264" width="728" height="200" rx="5" class="hd-cavity sc-ram-frame" style="stroke-dasharray:5 4"/>
+            <!-- FIFO queue -->
+            <text x="272" y="296" class="hd-micro" style="font-size:8px">FIFO WAIT QUEUE</text>
+            <rect x="272" y="304" width="232" height="40" rx="3" class="hd-part"/>
+            <g id="sc-queue-slots"></g>
+            <text x="272" y="357" class="lbl-sm" style="font-size:7px" id="sc-queue-txt">0 waiting &middot; permits free</text>
+            <path d="M 504 324 L 516 324" class="hd-line" marker-end="url(#arr-hd)"/>
+            <!-- 10 permits -->
+            <text x="920" y="296" text-anchor="end" class="hd-micro" style="font-size:8px">10 PERMITS &middot; alarmConcurrency</text>
+            <g id="sc-permits"></g>
+            <!-- Early timer -->
+            <rect x="272" y="368" width="232" height="64" rx="3" class="hd-part"/>
+            <g transform="translate(296,382)">
+              <rect x="-11" y="-4" width="22" height="4" rx="1" class="hd-part-deep"/>
+              <path d="M -9 0 L 9 0 L 1.5 17 L 9 34 L -9 34 L -1.5 17 Z" class="sc-hg" id="sc-hg-big"/>
+              <rect x="-11" y="34" width="22" height="4" rx="1" class="hd-part-deep"/>
+            </g>
+            <text x="320" y="385" class="hd-micro" style="font-size:8.4px">EARLY TIMER</text>
+            <text x="320" y="400" class="hd-num" style="font-size:8.6px" id="sc-timer-txt">IDLE &middot; nothing due &lt; 15s</text>
+            <text x="320" y="413" class="lbl-sm" style="font-size:7px" id="sc-timer-sub">covers rows due before the alarm</text>
+            <text x="320" y="425" class="lbl-sm" style="font-size:7px">one native timer &middot; RAM only</text>
+            <!-- Alarm invocation wall time -->
+            <rect x="520" y="368" width="440" height="64" rx="3" class="hd-part"/>
+            <text x="528" y="385" class="hd-micro" style="font-size:8.4px">alarm() WALL TIME</text>
+            <text x="944" y="385" text-anchor="end" class="hd-num" style="font-size:8.4px" id="sc-wall-txt">NOT RUNNING</text>
+            <rect x="528" y="392" width="416" height="16" rx="2" class="hd-cavity"/>
+            <rect x="528" y="392" width="0" height="16" rx="2" class="sc-wall-fill" id="sc-wall-fill"/>
+            <line x1="916.3" y1="388" x2="916.3" y2="412" class="sc-now"/>
+            <text x="528" y="422" class="lbl-sm" style="font-size:7px">0m</text>
+            <text x="910" y="422" text-anchor="end" class="lbl-sm" style="font-size:7px;fill:var(--warn)">14m HANDOFF &#9656;</text>
+            <text x="944" y="422" text-anchor="end" class="lbl-sm" style="font-size:7px">15m</text>
+            <text x="256" y="454" class="hd-micro" style="font-size:7.8px" id="sc-ram-title">LIVE ISOLATE &middot; RAM &middot; WIPED ON EVICTION</text>
+          </g>
+
+          <!-- ===================== LEGEND ===================== -->
+          <g transform="translate(16,328)">
+            <line x1="0" y1="8" x2="24" y2="8" class="hd-heavy"/>
+            <text x="32" y="11" class="hd-micro" style="font-size:7.4px">SOLID = DURABLE</text>
+            <text x="32" y="22" class="lbl-sm" style="font-size:6.8px">tables + the alarm survive</text>
+            <line x1="0" y1="40" x2="24" y2="40" class="hd-line" style="stroke-dasharray:5 4"/>
+            <text x="32" y="43" class="hd-micro" style="font-size:7.4px">DASHED = RAM</text>
+            <text x="32" y="54" class="lbl-sm" style="font-size:6.8px">timers, queue, permits</text>
+            <rect x="0" y="64" width="24" height="16" rx="2" class="sc-tk-box"/>
+            <text x="32" y="75" class="hd-micro" style="font-size:7.4px">TICKET = NEXT DUE ROW</text>
+            <text x="32" y="86" class="lbl-sm" style="font-size:6.8px">one per table, on the rail</text>
+            <path d="M 4 96 L 20 96 L 13 104 L 20 112 L 4 112 L 11 104 Z" class="sc-hg"/>
+            <text x="32" y="107" class="hd-micro" style="font-size:7.4px">EARLY TIMER ON</text>
+            <text x="32" y="118" class="lbl-sm" style="font-size:6.8px">due before the alarm</text>
+          </g>
+        </svg>
+
+        <div class="plate-controls">
+          <div class="ctrl-group">
+            <button class="btn" id="sc-early">Row Due +3s (Early Timer)</button>
+            <button class="btn" id="sc-reconcile">Earlier Row Moves the Bell</button>
+            <button class="btn warn" id="sc-evict">Evict DO &rarr; Bell Still Rings</button>
+            <button class="btn" id="sc-handoff">14m Alarm Handoff</button>
+            <button class="btn warn" id="sc-fail">Engine Error &rarr; Fallback</button>
+          </div>
+          <span class="live-note" id="sc-meta">GUARANTEE: <strong>1 SHARED ALARM · 15s MINIMUM WHEN ARMING HERE</strong> &bull; <strong>0 SCHEDULER JOB TABLES</strong></span>
+        </div>
+      </div>
+    </section>
+
+  <script>
+// ==================== FIG_002 DURABILITY SCHEDULER — TICKET RAIL + ONE BELL ====================
+    window.initPlate = function initSchedulerTicketRail() {
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const svg = document.getElementById('sc-big-svg');
+      if (!svg) return;
+      const bp = window.__bp || { glideCapsule() { return () => {}; }, flashBadge() { return () => {}; }, clearCapsules() {} };
+
+      // ---------- geometry ----------
+      const NOW_X = 288, PX_PER_S = 9.6, MAX_S = 60, FLOOR_S = 15;   // 15s = 144 = 18 grid steps
+      const RAIL_Y = 112, TK_TOP = 120, TK_H = 40, TK_W = 48;
+      const LANE_Y = 232;                 // free horizontal lane for transient badges (x >= 420)
+      const DROP_Y = 280;                 // capsule track above the FIFO / permit labels
+      const SLOT_X0 = 520, SLOT_W = 32, SLOT_GAP = 8, SLOT_Y = 304, SLOT_H = 40;
+      const X = (t) => NOW_X + PX_PER_S * Math.max(0, Math.min(MAX_S, t));
+      const snap8 = (v) => Math.round(v / 8) * 8;   // resting positions sit on the dot grid
+      const slotCx = (i) => SLOT_X0 + i * (SLOT_W + SLOT_GAP) + SLOT_W / 2;
+
+      const STATIONS = [
+        { k: 'ops', abbr: 'OPS',    name: 'OPERATIONS',   table: 'durability_calls',             def: 25 },
+        { k: 'alm', abbr: 'ALARM',  name: 'NAMED ALARMS', table: 'durability_alarms',            def: 34 },
+        { k: 'fan', abbr: 'FANOUT', name: 'FANOUT',       table: 'durability_fanout_deliveries', def: 18 },
+        { k: 'obx', abbr: 'OUTBOX', name: 'OUTBOX',       table: 'durability_outbox',            def: 48 },
+      ];
+      const ST_Y = (i) => 72 + i * 56;
+
+      const $ = (id) => document.getElementById(id);
+      const statusEl = $('sc-status');
+      const ph = [$('sc-ph-1'), $('sc-ph-2'), $('sc-ph-3')];
+      const bellG = $('sc-bell'), bellBody = $('sc-bell-body'), bellWaves = $('sc-bell-waves');
+      const alarmVal = $('sc-alarm-val');
+      const ticketsG = $('sc-tickets'), stationsG = $('sc-stations'), permitsG = $('sc-permits');
+      const ramG = $('sc-ram'), ramTitle = $('sc-ram-title'), booksG = $('sc-books');
+      const timerTxt = $('sc-timer-txt'), timerSub = $('sc-timer-sub'), hgBig = $('sc-hg-big');
+      const wallFill = $('sc-wall-fill'), wallTxt = $('sc-wall-txt'), queueTxt = $('sc-queue-txt');
+
+      function el(tag, attrs, parent, text) {
+        const n = document.createElementNS(SVG_NS, tag);
+        for (const a in attrs) n.setAttribute(a, attrs[a]);
+        if (text != null) n.textContent = text;
+        if (parent) parent.appendChild(n);
+        return n;
+      }
+
+      // ---------- static build: axis ticks, stations, queue + permit slots ----------
+      const ticksG = $('sc-ticks');
+      [0, 15, 30, 45, 60].forEach((t) => {
+        el('line', { x1: X(t), y1: 100, x2: X(t), y2: 108, class: 'hd-line' }, ticksG);
+        if (t > 0) el('text', { x: X(t), y: 188, 'text-anchor': 'middle', class: 'lbl-sm', style: 'font-size:7.6px' }, ticksG, `+${t}s`);
+      });
+      for (let t = 5; t < 60; t += 5) if (t % 15) el('line', { x1: X(t), y1: 104, x2: X(t), y2: 108, class: 'hd-fine' }, ticksG);
+
+      const stEls = {};
+      STATIONS.forEach((s, i) => {
+        const y = ST_Y(i);
+        const g = el('g', { class: 'sc-st pn-clickable', 'data-st': s.k, role: 'button', tabindex: '0', 'aria-label': `Add or clear a ${s.name} row` }, stationsG);
+        el('rect', { x: 24, y, width: 176, height: 48, rx: 3, class: 'hd-cavity sc-st-box' }, g);
+        el('text', { x: 32, y: y + 15, class: 'hd-micro', style: 'font-size:9px' }, g, s.name);
+        el('text', { x: 32, y: y + 31, class: 'lbl-sm', style: 'font-size:7px' }, g, s.table);
+        const due = el('text', { x: 32, y: y + 42, class: 'hd-num', style: 'font-size:8.2px' }, g, '');
+        const pill = el('g', { class: 'bp-click-pill' }, g);
+        const pillBox = el('rect', { x: 152, y: y + 8, width: 40, height: 16, rx: 3, class: 'bp-pill-box' }, pill);
+        const pillTxt = el('text', { x: 172, y: y + 16.2, class: 'bp-pill-txt' }, pill, '+ ROW');
+        el('line', { x1: 200, y1: y + 24, x2: 224, y2: y + 24, class: 'hd-bus' }, stationsG);
+        g.addEventListener('click', () => toggleStation(s.k));
+        g.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleStation(s.k); } });
+        stEls[s.k] = { g, due, pill, pillBox, pillTxt, y };
+      });
+
+      const queueG = $('sc-queue-slots');
+      for (let i = 0; i < 4; i++) el('rect', { x: 280 + i * 56, y: 308, width: 48, height: 32, rx: 2, class: 'hd-cavity', opacity: 0.55 }, queueG);
+
+      const slotEls = [];
+      for (let i = 0; i < 10; i++) {
+        const x = SLOT_X0 + i * (SLOT_W + SLOT_GAP);
+        const g = el('g', {}, permitsG);
+        el('rect', { x, y: SLOT_Y, width: SLOT_W, height: SLOT_H, rx: 2, class: 'hd-part-hi' }, g);
+        el('rect', { x: x + 4, y: SLOT_Y + 28, width: SLOT_W - 8, height: 4, rx: 1, class: 'hd-cavity' }, g);
+        const prog = el('rect', { x: x + 4, y: SLOT_Y + 28, width: 0, height: 4, rx: 1, class: 'sc-prog' }, g);
+        el('text', { x: x + SLOT_W / 2, y: SLOT_Y + 38, 'text-anchor': 'middle', class: 'hd-num', style: 'font-size:6.6px' }, g, String(i + 1));
+        slotEls.push({ g, prog, chit: null, x });
+      }
+
+      // ---------- run bookkeeping (everything cancellable for RESET / new scenario) ----------
+      let gen = 0;
+      const timers = [];
+      function later(ms, fn) {
+        const my = gen;
+        const id = setTimeout(() => { if (my === gen) fn(); }, ms);
+        timers.push(id);
+        return id;
+      }
+      function tween(ms, step, done) {
+        const my = gen;
+        const t0 = performance.now();
+        const f = (now) => {
+          if (my !== gen) return;
+          const r = Math.min(1, Math.max(0, (now - t0) / ms));
+          const e = r < 0.5 ? 2 * r * r : 1 - Math.pow(-2 * r + 2, 2) / 2;
+          step(e, r);
+          if (r < 1) requestAnimationFrame(f); else if (done) done();
+        };
+        requestAnimationFrame(f);
+      }
+      function cancelAll() {
+        gen++;
+        while (timers.length) clearTimeout(timers.pop());
+        bp.clearCapsules(svg);
+      }
+      const liveBadges = [];
+      function badge(x, label, tone, ms) {
+        for (let i = liveBadges.length - 1; i >= 0; i--) {
+          if (Math.abs(liveBadges[i].x - x) < 160) { liveBadges[i].cancel(); liveBadges.splice(i, 1); }
+        }
+        liveBadges.push({ x, cancel: bp.flashBadge(svg, x, LANE_Y, label, tone || 'ink', ms || 1300) });
+      }
+      function status(html) { statusEl.innerHTML = html; }
+      function phase(n, tone) {
+        ph.forEach((p, i) => { p.className = 'phase-pill' + (i + 1 === n ? (tone ? ' active-' + tone : ' active') : ''); });
+      }
+
+      // ---------- model ----------
+      const S = { rows: {}, alarm: null, sliding: false, bellX: X(25), timerKey: null, ram: true, tickets: {} };
+
+      function fmt(t) { return t <= 0 ? 'DUE' : `+${Math.round(t)}s`; }
+
+      function mkTicket(k) {
+        const s = STATIONS.find((q) => q.k === k);
+        const g = el('g', { class: 'sc-tk' }, ticketsG);
+        el('rect', { x: -4, y: RAIL_Y - 5, width: 8, height: 14, rx: 1.5, class: 'hd-part-deep' }, g);
+        el('rect', { x: -TK_W / 2, y: TK_TOP, width: TK_W, height: TK_H, rx: 2, class: 'sc-tk-box' }, g);
+        el('line', { x1: -TK_W / 2 + 4, y1: TK_TOP + 20, x2: TK_W / 2 - 4, y2: TK_TOP + 20, class: 'hd-fine', 'stroke-dasharray': '2 2' }, g);
+        el('text', { x: 0, y: TK_TOP + 13, 'text-anchor': 'middle', class: 'hd-micro', style: 'font-size:7.8px' }, g, s.abbr);
+        const due = el('text', { x: 0, y: TK_TOP + 33, 'text-anchor': 'middle', class: 'hd-num sc-tk-due', style: 'font-size:9.4px' }, g, '');
+        const hg = el('path', { d: 'M -6 164 L 6 164 L 1 172 L 6 180 L -6 180 L -1 172 Z', class: 'sc-hg', opacity: 0 }, g);
+        S.tickets[k] = { g, due, hg };
+        return S.tickets[k];
+      }
+
+      function placeTicket(k) {
+        const t = S.rows[k];
+        const tk = S.tickets[k] || mkTicket(k);
+        if (t == null) return;
+        const tx = S.sliding ? X(t) : snap8(X(t));
+        tk.g.setAttribute('transform', `translate(${tx.toFixed(1)},0)`);
+        tk.due.textContent = t < 0 ? 'LATE' : fmt(t);
+        tk.g.classList.toggle('is-late', t < 0);
+        tk.hg.setAttribute('opacity', S.timerKey === k && S.ram ? 1 : 0);
+      }
+
+      function removeTicket(k, animate) {
+        const tk = S.tickets[k];
+        delete S.tickets[k];
+        if (!tk) return;
+        if (!animate) { tk.g.remove(); return; }
+        tween(220, (e) => tk.g.setAttribute('opacity', String(1 - e)), () => tk.g.remove());
+      }
+
+      function setBellX(x) { S.bellX = x; bellG.setAttribute('transform', `translate(${x.toFixed(1)},0)`); }
+      function bellTone(tone) { bellG.classList.remove('is-warn', 'is-ok'); if (tone) bellG.classList.add('is-' + tone); }
+      function readout() {
+        alarmVal.textContent = S.alarm == null ? 'NONE' : (S.alarm <= 0 ? 'NOW' : `+${Math.round(S.alarm)}s`);
+      }
+
+      function renderStations() {
+        STATIONS.forEach((s) => {
+          const e = stEls[s.k];
+          const t = S.rows[s.k];
+          const running = slotEls.some((sl) => sl.chit && sl.chit.k === s.k);
+          e.due.textContent = running ? 'ROW RUNNING…' : (t == null ? 'NO PENDING ROW' : `NEXT ROW ${t < 0 ? 'OVERDUE' : fmt(t)}`);
+          e.pillTxt.textContent = t == null ? '+ ROW' : 'CLEAR';
+          e.g.classList.toggle('is-hot', t != null);
+        });
+      }
+
+      function renderTimer() {
+        hgBig.classList.remove('is-warn');
+        if (!S.ram) {
+          timerTxt.textContent = 'GONE · evicted with RAM';
+          timerSub.textContent = 'the alarm is the only wake-up left';
+        } else if (S.timerKey) {
+          const s = STATIONS.find((q) => q.k === S.timerKey);
+          timerTxt.textContent = `ARMED → ${s.abbr} ${fmt(S.rows[S.timerKey])}`;
+          timerSub.textContent = 'fires alarm() before the bell can';
+        } else {
+          timerTxt.textContent = 'IDLE · nothing due < 15s';
+          timerSub.textContent = 'covers rows due before the alarm';
+        }
+        Object.keys(S.tickets).forEach(placeTicket);
+      }
+
+      function earliest() {
+        let best = null;
+        for (const k in S.rows) if (S.rows[k] != null && (best == null || S.rows[k] < S.rows[best])) best = k;
+        return best;
+      }
+
+      // Reconcile: alarm = max(earliest pending row, now + 15s); early timer covers rows due inside the floor.
+      function reconcile(ms, done) {
+        const k = earliest();
+        const min = k == null ? null : S.rows[k];
+        S.alarm = min == null ? null : Math.max(min, FLOOR_S);
+        S.timerKey = S.ram && min != null && min < FLOOR_S ? k : null;
+        readout();
+        renderTimer();
+        renderStations();
+        const from = S.bellX, to = S.alarm == null ? S.bellX : snap8(X(S.alarm));
+        if (!ms || Math.abs(to - from) < 0.5) { setBellX(to); if (done) done(min); return min; }
+        tween(ms, (e) => setBellX(from + (to - from) * e), () => { if (done) done(min); });
+        return min;
+      }
+
+      // Time passes: every ticket and the bell slide toward NOW together.
+      function passTime(dt, ms, done) {
+        const start = Object.assign({}, S.rows);
+        const a0 = S.alarm;
+        tween(ms, (e) => {
+          const d = dt * e;
+          S.sliding = e < 1;   // glide smoothly, then settle onto the grid
+          for (const k in start) if (start[k] != null && S.rows[k] != null) { S.rows[k] = start[k] - d; placeTicket(k); }
+          if (a0 != null) { S.alarm = a0 - d; setBellX(S.sliding ? X(S.alarm) : snap8(X(S.alarm))); readout(); }
+          S.sliding = false;
+          if (S.timerKey) renderTimer();
+          renderStations();
+        }, done);
+      }
+
+      function ring(done) {
+        bellWaves.setAttribute('opacity', '1');
+        const my = gen;
+        tween(320, (e, r) => {
+          const a = Math.sin(r * Math.PI * 5) * 14 * (1 - r);
+          bellBody.setAttribute('transform', `rotate(${a.toFixed(2)} 0 50)`);
+          bellWaves.setAttribute('opacity', String(1 - r * 0.7));
+        }, () => {
+          if (my !== gen) return;
+          bellBody.removeAttribute('transform');
+          bellWaves.setAttribute('opacity', '0');
+          if (done) done();
+        });
+      }
+
+      function freeSlot() { return slotEls.findIndex((s) => !s.chit); }
+
+      function putChit(i, k, label, tone) {
+        const sl = slotEls[i];
+        if (sl.chit) sl.chit.g.remove();
+        const g = el('g', { class: 'sc-chit' + (tone ? ' is-' + tone : '') }, permitsG);
+        el('rect', { x: sl.x + 2, y: SLOT_Y + 4, width: SLOT_W - 4, height: 20, rx: 2, class: 'sc-chit-box' }, g);
+        el('text', { x: sl.x + SLOT_W / 2, y: SLOT_Y + 14.5, class: 'sc-chit-txt' }, g, label);
+        sl.chit = { g, k, label };
+        sl.prog.setAttribute('width', '0');
+        sl.prog.classList.remove('is-warn');
+        renderStations();
+      }
+      function clearSlot(i) {
+        const sl = slotEls[i];
+        if (sl.chit) sl.chit.g.remove();
+        sl.chit = null;
+        sl.prog.setAttribute('width', '0');
+        renderStations();
+      }
+      function chitTone(i, tone) {
+        const c = slotEls[i].chit;
+        if (!c) return;
+        c.g.classList.remove('is-warn', 'is-ok');
+        if (tone) c.g.classList.add('is-' + tone);
+      }
+      function cook(i, ms, done, fromFrac) {
+        const sl = slotEls[i];
+        const f0 = fromFrac || 0;
+        tween(ms, (e) => sl.prog.setAttribute('width', String((SLOT_W - 8) * (f0 + (1 - f0) * e))), done);
+      }
+
+      // Due ticket drops from NOW down the chute into a permit slot.
+      // Fanout runs every target in parallel and each target takes its own permit
+      // (#runTarget → engine.acquirePermit()), so a message can occupy one slot per due target.
+      const FAN_TARGETS = 3;
+      function drop(k, done) {
+        const s = STATIONS.find((q) => q.k === k);
+        const fromX = snap8(X(S.rows[k] == null ? 0 : S.rows[k]));
+        delete S.rows[k];
+        removeTicket(k, true);
+        if (S.timerKey === k) S.timerKey = null;
+        renderTimer();
+        renderStations();
+        const n = k === 'fan' ? FAN_TARGETS : 1;
+        const slots = [];
+        for (let j = 0; j < n; j++) {
+          const sl = slotEls.findIndex((q, i) => !q.chit && !slots.includes(i));
+          if (sl >= 0) slots.push(sl);
+        }
+        let landed = 0;
+        slots.forEach((slot, j) => {
+          const tx = slotCx(slot);
+          const label = n > 1 ? `FAN·${j + 1}` : s.abbr;
+          bp.glideCapsule(svg, [[fromX, TK_TOP + 20], [NOW_X, TK_TOP + 20], [NOW_X, DROP_Y], [tx, DROP_Y], [tx, SLOT_Y + 14]], {
+            label, duration: 400, delay: j * 150,
+            onDone: () => {
+              putChit(slot, k, label);
+              if (++landed === slots.length && done) done(slots[0], slots);
+            },
+          });
+        });
+      }
+
+      // A new row's ticket rides the TX feed from its table onto the rail.
+      function feedTicket(k, due, done) {
+        const s = STATIONS.find((q) => q.k === k);
+        const y = stEls[k].y + 24;
+        S.rows[k] = due;
+        renderStations();
+        bp.glideCapsule(svg, [[200, y], [224, y], [224, RAIL_Y], [snap8(X(due)), RAIL_Y]], {
+          label: `${s.abbr} ${fmt(due)}`, duration: 340,
+          onDone: () => {
+            placeTicket(k);
+            const tk = S.tickets[k];
+            if (tk) { tk.g.classList.add('is-new'); later(500, () => tk.g.classList.remove('is-new')); }
+            if (done) done();
+          },
+        });
+      }
+
+      function setWall(frac, label, tone) {
+        wallFill.setAttribute('width', String(416 * Math.max(0, Math.min(1, frac))));
+        wallFill.setAttribute('class', 'sc-wall-fill' + (tone ? ' is-' + tone : ''));
+        wallTxt.textContent = label;
+      }
+
+      function setRam(alive) {
+        S.ram = alive;
+        ramG.classList.toggle('evicted', !alive);
+        ramTitle.textContent = alive ? 'LIVE ISOLATE · RAM · WIPED ON EVICTION' : 'EVICTED · RAM GONE (timers, queue, permits)';
+      }
+
+      // Instantly lay out a scenario's starting state.
+      function setState(rows, opts) {
+        cancelAll();
+        const o = opts || {};
+        Object.keys(S.tickets).forEach((k) => removeTicket(k, false));
+        slotEls.forEach((_, i) => clearSlot(i));
+        S.rows = {};
+        for (const k in rows) if (rows[k] != null) S.rows[k] = rows[k];
+        setRam(true);
+        bellTone(null);
+        booksG.classList.remove('is-survived');
+        bellG.classList.remove('is-survived');
+        bellBody.removeAttribute('transform');
+        bellWaves.setAttribute('opacity', '0');
+        setWall(0, 'NOT RUNNING');
+        queueTxt.textContent = '0 waiting · permits free';
+        Object.keys(S.rows).forEach(placeTicket);
+        reconcile(0);
+        if (o.alarm !== undefined) { S.alarm = o.alarm; S.timerKey = null; renderTimer(); setBellX(X(o.alarm)); readout(); }
+        phase(0);
+      }
+      const BASE = { ops: 25, obx: 48 };
+
+      // ---------- station clicks: add / clear a row, reconcile in the same TX ----------
+      function toggleStation(k) {
+        const s = STATIONS.find((q) => q.k === k);
+        cancelAll();
+        bellBody.removeAttribute('transform');
+        bellWaves.setAttribute('opacity', '0');
+        const prevAlarm = S.alarm;
+        if (S.rows[k] != null) {
+          delete S.rows[k];
+          removeTicket(k, true);
+          phase(1);
+          reconcile(420, () => {
+            status(S.alarm == null
+              ? `<strong>${s.name} ROW CLEARED:</strong> no pending rows in any table, so the alarm is deleted. Nothing will wake this object.`
+              : `<strong>${s.name} ROW CLEARED:</strong> same TX re-reads every table; the bell moves to the next ticket at <strong>+${Math.round(S.alarm)}s</strong>.`);
+          });
+          return;
+        }
+        let due = s.def;
+        const taken = Object.values(S.rows).filter((v) => v != null);
+        while (taken.some((v) => Math.abs(v - due) < 7) && due < MAX_S) due += 7;
+        due = Math.min(due, MAX_S - 2);
+        phase(1);
+        status(`<strong>TX:</strong> ${s.name} writes a row due <strong>${fmt(due)}</strong> into <code>${s.table}</code>; the same transaction reconciles the one alarm.`);
+        feedTicket(k, due, () => {
+          reconcile(420, (min) => {
+            const moved = prevAlarm == null || Math.abs(S.alarm - prevAlarm) > 0.5;
+            if (min < FLOOR_S) {
+              phase(2);
+              status(`<strong>FLOORED AT +15s:</strong> ${s.name} is due ${fmt(due)}, but a new alarm is set at least 15s out here. An <strong>early timer</strong> in RAM fires it on time.`);
+            } else {
+              status(moved
+                ? `<strong>BELL MOVED:</strong> ${s.name}'s row is now the earliest, so the alarm slides to <strong>+${Math.round(S.alarm)}s</strong>.`
+                : `<strong>BELL STAYED:</strong> ${s.name}'s row is later than the front ticket, so the alarm doesn't move.`);
+            }
+          });
+        });
+      }
+
+      // ---------- scenarios ----------
+      const scenarios = {
+        'sc-early'() {
+          setState(BASE);
+          phase(1);
+          status('<strong>TX:</strong> Named Alarms writes a row due in <strong>+3s</strong>. The same transaction reconciles the one alarm.');
+          feedTicket('alm', 3, () => {
+            reconcile(320, () => {
+              phase(2);
+              badge(520, 'FLOOR: +15s, NOT +3s', 'warn', 1200);
+              status('<strong>BELL HITS THE 15s FLOOR:</strong> the alarm parks at <strong>+15s</strong>, so an <strong>early timer</strong> in RAM is armed for the +3s ticket.');
+              later(260, () => passTime(3, 520, () => {
+                phase(3);
+                status('<strong>EARLY TIMER FIRES:</strong> it starts a scheduler pass at +3s without waiting for the bell. The ticket drops to the pass and takes a permit.');
+                drop('alm', (slot) => cook(slot, 260, () => {
+                  chitTone(slot, 'ok');
+                  later(140, () => {
+                    clearSlot(slot);
+                    phase(1);
+                    reconcile(320, () => status(`<strong>DONE ✓, RECONCILED:</strong> the row settled. The earliest ticket is OPS, so the bell slides to <strong>+${Math.round(S.alarm)}s</strong>.`));
+                  });
+                }));
+              }));
+            });
+          });
+        },
+        'sc-reconcile'() {
+          setState(BASE);
+          phase(1);
+          status('<strong>TX:</strong> Fanout writes deliveries due <strong>+18s</strong>, earlier than the front ticket (+25s).');
+          feedTicket('fan', 18, () => {
+            reconcile(240, () => {
+              badge(560, 'EARLIER ROW → BELL MOVES', 'ok', 1000);
+              status('<strong>BELL MOVED:</strong> earliest row is now +18s. Next, Named Alarms adds a row due <strong>+34s</strong>.');
+              later(120, () => feedTicket('alm', 34, () => {
+                reconcile(120, () => {
+                  badge(560, 'LATER ROW → BELL STAYS', 'ink', 900);
+                  status('<strong>BELL STAYED:</strong> +34s is later than +18s. The alarm only ever tracks the earliest ticket.');
+                  later(120, () => passTime(18, 380, () => {
+                    phase(2);
+                    status('<strong>RING:</strong> the alarm fires. <code>alarm()</code> runs the due rows of <em>every</em> table.');
+                    ring(() => {
+                      phase(3);
+                      drop('fan', (slot, slots) => {
+                        badge(560, `1 FANOUT ROW → ${slots.length} TARGETS → ${slots.length} PERMITS`, 'ink', 1100);
+                        status(`<strong>RING:</strong> Fanout runs each target in parallel, and <em>each target takes its own permit</em>: one message with multiple delivery rows, <strong>${slots.length} of 10 permits</strong>.`);
+                        let left = slots.length;
+                        slots.forEach((sl, j) => cook(sl, 180 + j * 40, () => {
+                          chitTone(sl, 'ok');
+                          if (--left > 0) return;
+                        later(160, () => {
+                          slots.forEach(clearSlot);
+                          phase(1);
+                          reconcile(280, () => status(`<strong>DONE ✓, RECONCILED:</strong> OPS is next at ${fmt(S.rows.ops)}, inside the floor, so the bell parks at <strong>+15s</strong> and an early timer covers OPS.`));
+                        });
+                        }));
+                      });
+                    });
+                  }));
+                });
+              }));
+            });
+          });
+        },
+        'sc-evict'() {
+          setState({ ops: 25, alm: 5, obx: 48 });
+          putChit(0, 'eager', 'EAGER');
+          putChit(1, 'eager', 'EAGER');
+          slotEls[0].prog.setAttribute('width', '18');
+          slotEls[1].prog.setAttribute('width', '10');
+          phase(2);
+          status('<strong>LIVE:</strong> an early timer covers the +5s ALARM row, and two eager handlers hold permits. Then the object is evicted…');
+          later(450, () => {
+            setRam(false);
+            S.timerKey = null;
+            slotEls.forEach((_, i) => clearSlot(i));
+            renderTimer();
+            booksG.classList.add('is-survived');
+            bellG.classList.add('is-survived');
+            bellTone('ok');
+            badge(520, 'EVICTED · RAM WIPED', 'warn', 1300);
+            badge(740, 'ROWS + ALARM SURVIVE', 'ok', 1300);
+            status('<strong>EVICTED:</strong> the early timer, queue and permits are gone. The SQLite rows and the alarm are durable, so the bell is still armed at +15s.');
+            later(540, () => passTime(15, 640, () => {
+              setRam(true);
+              booksG.classList.remove('is-survived');
+              bellG.classList.remove('is-survived');
+              bellTone(null);
+              phase(3);
+              status('<strong>BELL WAKES A NEW ISOLATE:</strong> <code>alarm()</code> reads every table. The +5s row runs <strong>10s late, but it runs</strong>.');
+              ring(() => drop('alm', (slot) => cook(slot, 220, () => {
+                chitTone(slot, 'ok');
+                later(100, () => {
+                  clearSlot(slot);
+                  phase(1);
+                  reconcile(280, () => status('<strong>RECOVERED ✓:</strong> the row settled and the alarm is reconciled from SQLite. No scheduler table. In-flight effects could repeat.'));
+                });
+              })));
+            }));
+          });
+        },
+        'sc-handoff'() {
+          setState({ obx: 48 }, { alarm: 0 });
+          putChit(0, 'ops', 'OPS');
+          phase(3);
+          setWall(0, 'RUNNING · OPS export');
+          status('<strong>ALARM FIRED:</strong> an OPS export with a long attempt timeout takes permit 1. Watch the invocation\'s wall time: Cloudflare stops alarm handlers at 15 minutes.');
+          tween(700, (e) => { setWall(e * (14 / 15), `RUNNING · ${Math.round(e * 14)}m`); slotEls[0].prog.setAttribute('width', String((SLOT_W - 8) * e * 0.7)); }, () => {
+            setWall(14 / 15, '14m · HANDOFF', 'warn');
+            chitTone(0, 'warn');
+            phase(2, 'warn');
+            badge(560, '14m → HANDOFF', 'warn', 1100);
+            S.alarm = FLOOR_S;
+            readout();
+            const from = S.bellX;
+            tween(380, (e) => setBellX(from + (X(FLOOR_S) - from) * e));
+            status('<strong>HANDOFF AT 14m:</strong> the promise stays in RAM, a fallback alarm is armed at <strong>+15s</strong>, and this invocation returns before the limit.');
+            later(380, () => {
+              setWall(0, 'RETURNED · promise kept');
+              passTime(15, 440, () => {
+                ring(() => {
+                  status('<strong>NEXT ALARM ATTACHES:</strong> it finds the same promise still running and waits on it instead of starting OPS again.');
+                  bp.glideCapsule(svg, [[NOW_X, DROP_Y], [slotCx(0), DROP_Y], [slotCx(0), SLOT_Y - 2]], { label: 'ATTACH', duration: 380, tone: 'warn' });
+                  later(400, () => cook(0, 220, () => {
+                    chitTone(0, 'ok');
+                    setWall(0, 'DONE ✓ · ran once');
+                    later(100, () => {
+                      clearSlot(0);
+                      phase(1);
+                      reconcile(280, () => status(`<strong>FINISHED ONCE ✓:</strong> the export completed under a single promise. The bell moves to the next ticket at <strong>+${Math.round(S.alarm)}s</strong>.`));
+                    });
+                  }, 0.7));
+                });
+              });
+            });
+          });
+        },
+        'sc-fail'() {
+          setState({ ops: 0, obx: 48 }, { alarm: 0 });
+          phase(2);
+          status('<strong>ALARM FIRES:</strong> <code>alarm()</code> picks up the due OPS row. (A handler that throws does <em>not</em> fail the pass: it is recorded as an attempt and follows its retry policy.)');
+          ring(() => {
+            phase(3);
+            drop('ops', (slot) => cook(slot, 280, () => {
+              chitTone(slot, 'ok');
+              status('<strong>HANDLER OK ✓</strong>, then the engine&rsquo;s own storage write to reconcile the alarm throws&hellip;');
+              later(260, () => {
+                phase(2, 'warn');
+                bellTone('warn');
+                badge(520, 'STORAGE ERROR ✕', 'warn', 1000);
+                S.rows.ops = 0;
+                S.alarm = FLOOR_S;
+                readout();
+                const from = S.bellX;
+                tween(360, (e) => setBellX(from + (X(FLOOR_S) - from) * e));
+                hgBig.classList.add('is-warn');
+                timerTxt.textContent = 'RETRY PASS IN 1s';
+                timerSub.textContent = 'then 2s, 4s… capped at alarmMinDelayMs';
+                status('<strong>PASS FAILED (ENGINE ERROR):</strong> instead of throwing to the platform&rsquo;s limited retries, the scheduler arms a <strong>fallback alarm at alarmMinDelayMs (+15s)</strong> directly and schedules an in-RAM retry of the pass in 1s.');
+                later(620, () => {
+                  timerTxt.textContent = 'RETRY FIRING…';
+                  later(320, () => {
+                    delete S.rows.ops;
+                    bellTone(null);
+                    later(160, () => {
+                      clearSlot(slot);
+                      phase(1);
+                      reconcile(360, () => status(`<strong>RETRY SUCCEEDED ✓:</strong> the pass reconciles cleanly, the retry delay resets to 1s, and the bell moves from the fallback to the real earliest row at <strong>+${Math.round(S.alarm)}s</strong>.`));
+                    });
+                  });
+                });
+              });
+            }));
+          });
+        },
+      };
+
+      Object.keys(scenarios).forEach((id) => {
+        const b = $(id);
+        if (b) b.onclick = () => scenarios[id]();
+      });
+
+      setState(BASE);
+    };
+  </script>

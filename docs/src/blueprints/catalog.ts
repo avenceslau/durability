@@ -1,0 +1,67 @@
+export const blueprints = [
+  {
+    slug: 'operations',
+    title: 'Durability (Operations)',
+    figure: 1,
+    note: 'Generation numbers stand for opaque IDs. Memoized steps survive retries, not settlement. A timeout is terminal unless retryTimeouts is enabled. Fence external effects separately.',
+  },
+  { slug: 'alarms', title: 'DurabilityAlarms', figure: 11 },
+  {
+    slug: 'scheduler',
+    title: 'DurabilityScheduler',
+    figure: 2,
+    note: 'This example uses the default 15-second alarm floor and 14-minute handoff. A timer or running promise survives a handoff only while the instance stays alive.',
+  },
+  {
+    slug: 'fanout',
+    title: 'DurabilityFanout',
+    figure: 3,
+    note: 'This example allows five attempts per delivery and configures a dead-letter sink. Deduplication lasts only while a manifest remains. Settling the last target removes it.',
+  },
+  {
+    slug: 'log',
+    title: 'DurabilityLog',
+    figure: 4,
+    note: 'The lease example uses two parallel one-record batches. Acknowledgements apply to whole batches. Cold storage is optional; its write must succeed before the locator and hot deletion commit together.',
+  },
+  {
+    slug: 'routing',
+    title: 'DurabilityRouting',
+    figure: 5,
+    note: 'The four tracks show a warmed client, not a shard limit. Two independent draws can coincide. Here all samples are fresh and timing pressure is equal. Widening assumes at least a second since the last resize. Direct probes are simulation controls.',
+  },
+  {
+    slug: 'socket',
+    title: 'DurabilitySocket',
+    figure: 6,
+    note: 'This channel retains five events. A broadcast is a send attempt, not an acknowledgement. The application reloads a snapshot on resync. Runtime ping replies do not require a live object.',
+  },
+  { slug: 'client', title: 'DurabilitySocketClient', figure: 12 },
+  {
+    slug: 'outbox',
+    title: 'DurabilityOutbox',
+    figure: 7,
+    note: 'A generation guards local settlement. It cannot stop an older request reaching the sink late. This sink compares versions before applying each update. A failed publish can repeat.',
+  },
+  { slug: 'schedule', title: 'DurabilitySchedule', figure: 13 },
+  { slug: 'tracker', title: 'DurabilityTracker', figure: 14 },
+  {
+    slug: 'topology',
+    title: 'DurabilityTopology',
+    figure: 8,
+    note: 'Readers use the published copy here. A warm cache can reject older versions from the same coordinator, not guarantee global freshness. Repair assumes abandoned writes land within five minutes of timeout. Members must fence state updates.',
+  },
+  {
+    slug: 'semaphore',
+    title: 'DurabilitySemaphore',
+    figure: 9,
+    note: 'Each token represents a one-permit grant. The normal route combines grant delivery and a successful claim sync before work starts. Only unclaimed capacity expires. Release counts are per grant, not pool totals.',
+  },
+  { slug: 'semaphore-queue', title: 'DurabilitySemaphoreQueue', figure: 15 },
+  {
+    slug: 'tiered-cache',
+    title: 'Tiered cache',
+    figure: 10,
+    note: 'Example policy: 30 seconds fresh, stale up to 120 seconds, fallback on a thrown load error before 300 seconds. Coalescing is local, not global. The origin path assumes inner tiers also need a refresh. A failed location lookup can fall back to direct RPC.',
+  },
+];

@@ -1,0 +1,318 @@
+---
+const pins = [
+  { name: 'renew', key: 'K1', hour: 9, radius: 132 },
+  { name: 'sweep', key: 'S1', hour: 12, radius: 101 },
+  { name: 'expire', key: 'E1', hour: 15, radius: 70 },
+];
+
+const gears = [
+  { id: 'barrel', x: 159, y: 344, teeth: 30 },
+  { id: 'pinion', x: 205, y: 217, teeth: 24 },
+  { id: 'drum', x: 440, y: 263, teeth: 72 },
+];
+
+const ticks = Array.from({ length: 60 }, (_, index) => index);
+
+const spring = Array.from({ length: 361 }, (_, index) => {
+  const angle = index * Math.PI / 30;
+  const radius = 12 + index / 8;
+
+  return `${(radius * Math.cos(angle)).toFixed(1)},${(radius * Math.sin(angle)).toFixed(1)}`;
+});
+---
+<section class="detail-diagram-wrap" aria-label="DurabilityAlarms" data-autoplay-seq="move-renew,run-next,together,replace-running,evict">
+  <div class="plate">
+    <span class="margin-tl">FIG_011</span>
+    <span class="margin-tr">DURABILITY_ALARMS</span>
+    <div class="plate-head">
+      <div class="plate-head-top">
+        <div class="phase-strip">
+          <span class="phase-pill active">1 Set pin</span>
+          <span class="phase-pill">2 Trip bell</span>
+          <span class="phase-pill">3 Release pin</span>
+        </div>
+        <div class="autoplay-bar">
+          <span class="autoplay-step" data-autoplay-step></span>
+          <button class="btn ghost autoplay-btn" data-autoplay-toggle>Autoplay</button>
+        </div>
+      </div>
+      <span class="live-note" role="status">One pin per name, one bell for the whole object. The wheel turns counterclockwise. Move renew or run the clock to the next pin.</span>
+    </div>
+    <svg viewBox="-84 0 1160 508" data-grid="8" role="group" aria-labelledby="alarm-title alarm-summary">
+      <title id="alarm-title">Striking clock cutaway: three named reminders share one physical alarm</title>
+      <desc id="alarm-summary">renew at 09:00, sweep at 12:00, expire at 15:00. Next wake: 09:00 for renew.</desc>
+      <defs>
+        <pattern id="cobalt-hatch-fine" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <path d="M0 0V5" class="hd-fine" />
+        </pattern>
+        <g id="screw">
+          <circle r="7" class="hd-cavity" /><circle r="4.5" class="hd-part-hi" />
+          <path d="M-3 2L3 -2" class="hd-heavy" />
+        </g>
+        <g id="bearing">
+          <circle r="17" class="hd-hatch" /><circle r="13" class="hd-cavity" />
+          <circle r="10" class="hd-part-deep" /><use href="#screw" />
+        </g>
+        <path id="tooth" d="M-5.8 0L-4 -2L-3 -9L-2 -10H2L3 -9L4 -2L5.8 0" class="hd-part-hi" />
+      </defs>
+      <path d="M65 102L135 32H899L931 64V448L903 476H93L65 448Z" class="hd-hatch" />
+      <path d="M78 108L141 45H893L918 70V442L897 463H99L78 442Z" class="hd-housing" />
+      <path d="M90 114L147 57H885L906 78V434L889 451H107L90 434Z" class="hd-cavity" />
+      {[[97,119],[150,66],[884,77],[887,432],[108,432],[633,433],[299,433]].map(([x,y]) => <use href="#screw" x={x} y={y}/>)}
+      <path d="M189 444H244L289 399M614 99V81H709M615 418H649" class="hd-fine" />
+      <g text-anchor="middle">
+        {gears.map(({id,x,y,teeth}) => {
+          const radius = teeth * 2.5;
+          return <g transform={`translate(${x} ${y})`}>
+            <g class={`gear ${id}`}>
+              <circle r={radius-5} class="hd-part-hi" />
+              {Array.from({length: teeth}, (_, index) => <use href="#tooth" transform={`rotate(${index * 360 / teeth}) translate(0 ${5-radius})`} />)}
+              <circle r={radius-11} class="hd-hatch" />
+              <circle r={radius-15} class="hd-cavity" />
+              {id === 'barrel' && <polyline points={spring.join(' ')} class="hd-heavy" />}
+              {id === 'pinion' && [0,60,120,180,240,300].map(angle => <path transform={`rotate(${angle})`} d="M-8 -44L-5 -10H5L8 -44Z" class="hd-part-hi" />)}
+              {id === 'drum' && <>
+                {ticks.map(tick => <g transform={`rotate(${tick * 6})`}>
+                  <path d={tick % 5 === 0 ? 'M0 -165v8' : 'M0 -165v4'} class="hd-line" />
+                  {tick % 5 === 0 && <text y="-145" class="hour">{(8 + tick / 5) % 12 || 12}</text>}
+                </g>)}
+                {pins.map(({radius}) => <g>
+                  <circle r={radius+7} class="hd-part-deep" />
+                  <circle r={radius+3} class="hd-cavity" />
+                  <circle r={radius-3} class="hd-housing" />
+                  <circle r={radius-7} class="hd-cavity" />
+                </g>)}
+                <circle r="51" class="hd-hatch" />
+                <circle r="45" class="hd-part" />
+                <path d="M-33 0L-16.5 -29H16.5L33 0L16.5 29H-16.5Z" class="hd-part-hi" />
+              </>}
+            </g>
+            <use href="#bearing" />
+          </g>;
+        })}
+        <path d="M286 124A208 208 0 0 1 369 68" class="hd-heavy" />
+        <path d="M282 128L288 112L295 119Z" fill="var(--ink)" />
+        <path d="M193 216L211 146L266 110L271 116L224 162L216 227Z" class="hd-hatch" />
+        <use href="#bearing" x="205" y="217" />
+        <g class="trip">
+          <path d="M432 46H448V88L444 98V198H436V95L432 88Z" class="hd-part-hi" />
+          {pins.map(({radius}) => <path transform={`translate(440 ${263-radius})`} d="M-4 -5H9L14 0L9 5H-4Z" class="hd-hatch" />)}
+        </g>
+        <use href="#bearing" x="440" y="46" />
+        <g class="rod">
+          <rect x="435" y="63" width="243" height="8" rx="4" class="hd-part-deep" />
+          <use href="#screw" x="440" y="67" /><use href="#screw" x="672" y="67" />
+          <path d="M530 60h40v14h-40z" class="hd-hatch" />
+        </g>
+        {pins.map(({name,hour,radius}) => <g transform="translate(440 263)" data-name={name} data-hour={hour} class:list={{next:name==='renew'}} style={`--angle:${(hour-8)*30}deg`}>
+          <g class="marker">
+            <g transform={`translate(0 ${-radius})`}>
+              <g class:list={['tag', {'pn-clickable':name === 'renew'}]} role={name === 'renew' ? 'button' : undefined} tabindex={name === 'renew' ? '0' : undefined} aria-label={name === 'renew' ? 'Reposition the renewal pin' : undefined}>
+                <path d="M0 10V16" class="hd-heavy stem" />
+                <circle r="12" class="pin" />
+                <circle r="7" class="pin-head" />
+                <g class="ticket">
+                  <rect x="-42" y="15" width="84" height="30" rx="4" />
+                  <text y="27" class="pin-name">{name}</text>
+                  <text y="40" data-time>{String(hour).padStart(2,'0')}:00</text>
+                </g>
+              </g>
+            </g>
+          </g>
+        </g>)}
+        <g class="hammer">
+          <path d="M667 66L677 66L679 91L719 151L709 158L666 95Z" class="hd-part-hi" />
+          <circle cx="714" cy="154" r="13" class="hd-hatch" />
+          <circle cx="714" cy="154" r="8" class="hd-part-deep" />
+          <use href="#screw" x="672" y="67" />
+        </g>
+        <use href="#bearing" x="672" y="92" />
+        <g id="strike" class="pn-clickable" role="button" tabindex="0" aria-label="Advance to the next pin">
+          <path d="M797 58H849L839 68H807ZM816 68H830V89H816Z" class="hd-part-deep" />
+          <g class="bell">
+            <path d="M737 185Q754 170 754 137C754 50 892 50 892 137Q892 170 909 185Z" class="hd-part-hi" />
+            <path d="M748 185Q764 164 764 135C764 65 882 65 882 135Q882 164 898 185Z" class="hd-cavity" />
+            <path d="M757 146H889M755 153H891M777 169H869" class="hd-fine" />
+            <path d="M737 185H909V195H737Z" class="hd-hatch" />
+            <path d="M811 195a12 12 0 0 0 24 0" class="hd-part-deep" />
+            <text x="823" y="133" class="wake" data-wake>09:00</text>
+            <text x="823" y="165" data-source>NEXT · renew</text>
+          </g>
+          <path class="ring" d="M739 96q-15 14 -14 37M734 87q-21 16 -20 46M906 96q15 14 14 37M912 87q21 16 20 46" />
+        </g>
+        <path class="hd-bus" d="M823 208V212H645Q635 212 635 222V390" />
+        <path d="M901 250V420Q901 429 892 429H614L558 367" class="hd-bus to-drum" />
+        <path d="M560 378L558 367L569 369" class="hd-heavy" />
+        <text x="440" y="495" data-now>DAY 1 · 08:00</text>
+        <text x="760" y="444" data-result>3 pins set</text>
+        {pins.map(({name, key}, index) => <g data-release={name} transform={`translate(649 ${218 + 70 * index})`}>
+          <path d="M-14 32H0" class="hd-bus to-handler" />
+          <path d="M244 32H252" class="hd-bus to-drum" />
+          <rect width="244" height="65" rx="6" class="hd-hatch" />
+          <rect x="5" y="4" width="234" height="57" rx="3" class="hd-cavity" />
+          <text x="85" y="17" data-handler={name}>{name}() waiting</text>
+          <text x="198" y="17" data-key={name}>KEY {key}</text>
+          <g transform="translate(0 34)">
+            <path d="M11 -10H140M11 10H140" class="hd-bus" />
+            <path d="M149 -14H229V14H149V8H190V-8H149Z" class="hd-part-deep" />
+            <path d="M189 -8H222V8H189Z" class="hd-hatch" />
+            <path class="ward" d="M164 -8h10v8h-10Z" />
+            <use href="#screw" x="209" />
+            <g class="key">
+              <path d="M29 -6H91V2H104V-6H117V6H29Z" class="hd-part-hi" />
+              <circle cx="28" r="14" class="hd-part-hi" />
+              <circle cx="28" r="11" class="hd-cavity" />
+              <text x="28" y="4" data-copy>{key}</text>
+            </g>
+          </g>
+          <text x="92" y="57" data-lock>WAITING FOR BELL</text>
+        </g>)}
+      </g>
+      <g class="labels">
+        <path d="M-71 71H188L230 113H431M-71 206H112L176 133H302M-71 350H83M908 156H943V125H1060M905 320H942V326H1060" class="hd-fine" />
+        <text x="-71" y="64">TRIP LEVER</text><text x="-71" y="87" class="sub">FIRST PIN DUE</text>
+        <text x="-71" y="199">PIN WHEEL</text><text x="-71" y="222" class="sub">1 PIN / TRACK</text>
+        <text x="-71" y="343">SPRING</text><text x="-71" y="366" class="sub">TIME DRIVE</text>
+        <text x="952" y="118">ONE BELL</text><text x="952" y="142" class="sub">SETALARM()</text>
+        <text x="952" y="319">RELEASE</text><text x="952" y="343" class="sub">CHECK KEY</text>
+      </g>
+    </svg>
+    <div class="plate-controls">
+      <div class="ctrl-group">
+        <button class="btn" id="move-renew">Move renew</button>
+        <button class="btn" id="run-next">Run next</button>
+        <button class="btn" id="together">Two pins, one wake</button>
+        <button class="btn" id="replace-running">Replace while running</button>
+        <button class="btn warn" id="evict">Evict and retry</button>
+      </div>
+      <span class="live-note"><strong>Solid pin:</strong> pending · <strong>Hollow pin:</strong> idle · Actions run in order. Only Reset returns to day one.</span>
+    </div>
+  </div>
+  <noscript>
+    <p>Moving renew to 18:00 replaces its 09:00 pin. The same physical alarm now wakes for sweep at noon. Once sweep succeeds, its pin retracts and expire is next.</p>
+    <p>If renew and expire are both due at 09:00, a single wake can start both handlers when two permits are free. Each success removes only its own reminder.</p>
+    <p>If renew was running, its old generation cannot release the replacement. After eviction, an unfinished occurrence can run again with the same idempotency key.</p>
+  </noscript>
+</section>
+<script is:inline src="/blueprints/alarms.js"></script>
+<style>
+  text { font: 600 12px var(--font-mono); fill: var(--ink-strong); }
+  .labels text { font-size: 15px; letter-spacing: .06em; }
+  .labels .sub { font-size: 12px; fill: var(--meta); }
+  .hour { font-size: 11px; }
+  .gear, .marker, .tag, .key, .hammer, .trip, .bell { transform-box: view-box; transform-origin: 0 0; }
+  .gear, .marker, .tag {
+    transition: transform 1.05s cubic-bezier(.46, .04, .24, 1);
+  }
+  [data-now] { letter-spacing: .1em; }
+  .ticket, .stem { transition: transform .6s cubic-bezier(.5, 0, .25, 1); }
+  .pin, .pin-head, .ticket rect, .tag text, [data-lock] {
+    transition: fill .22s ease, stroke .22s ease;
+  }
+  .idle .pin-head { transform: scale(.72); }
+  .tag .pin-head {
+    transform-origin: center;
+    transform-box: fill-box;
+    transition: transform .34s cubic-bezier(.2, .9, .3, 1.45), fill .22s;
+  }
+  .drum { transform: rotate(var(--turn, 0deg)); }
+  .pinion { transform: rotate(calc(-3 * var(--turn, 0deg))); }
+  .barrel { transform: rotate(calc(2.4 * var(--turn, 0deg))); }
+  .marker { transform: rotate(var(--angle)); }
+  .tag { transform: rotate(calc(-1 * var(--angle))); }
+  .pin-head { fill: var(--ink); }
+  .pin, .ticket rect { fill: var(--paper-elev); stroke: var(--ink); stroke-width: 1.6; }
+  .above .stem { transform: scaleY(-1); }
+  .above .ticket { transform: translateY(-60px); }
+  .pn-clickable:hover .pin, #strike:hover .bell path { stroke-width: 2; }
+  [data-handler], [data-lock], [data-copy] { font-size: 11px; }
+  .pin-name { font-size: 13px; }
+  .idle .pin-head { fill: none; stroke: var(--meta); stroke-width: 1.5; }
+  .idle .pin, .idle .ticket rect { stroke: var(--meta); stroke-dasharray: 4 2; }
+  .idle text { fill: var(--meta); }
+  .next .pin-head { fill: var(--ok); }
+  .next .pin, .next .ticket rect { fill: var(--ok-tint); stroke: var(--ok); stroke-width: 2; }
+  .next text, .wake, .matched [data-lock], svg:has(.matched) [data-result] { fill: var(--ok); }
+  .wake { font-size: 23px; }
+  .ring { opacity: 0; stroke: var(--ok); stroke-width: 2; fill: none; }
+  .trip { transform-origin: 440px 46px; }
+  .hammer { transform-origin: 672px 92px; }
+  .bell { transform-origin: 823px 78px; }
+  .striking .trip { animation: trip .42s ease; }
+  .striking .rod { animation: pull .42s ease; }
+  .striking .hammer { animation: strike .48s ease; }
+  .striking .bell { animation: ring .85s .16s ease-out; }
+  .striking .ring { animation: sound .72s .16s ease-out; }
+  @keyframes trip {
+    38% { transform: rotate(8deg); }
+    74% { transform: rotate(-1.5deg); }
+  }
+  @keyframes pull {
+    38% { transform: translateX(-4px); }
+    74% { transform: translateX(.8px); }
+  }
+  @keyframes strike {
+    33% { transform: rotate(-12deg); }
+    64% { transform: rotate(4deg); }
+    84% { transform: rotate(-1.5deg); }
+  }
+  @keyframes ring {
+    10% { transform: rotate(-4deg); }
+    31% { transform: rotate(2.7deg); }
+    52% { transform: rotate(-1.5deg); }
+    73% { transform: rotate(.65deg); }
+    90% { transform: rotate(-.25deg); }
+  }
+  @keyframes sound {
+    10%, 40% { opacity: 1; }
+    100% { opacity: 0; transform: scaleX(1.14); }
+  }
+  .ring { transform-box: fill-box; transform-origin: center; }
+  .striking .loaded .to-handler, .matched .to-drum, svg:has(.matched) > g > .to-drum {
+    animation: transmit .48s .35s linear;
+  }
+  .striking .loaded .to-handler { animation-delay: .16s; }
+  @keyframes transmit {
+    0%, 80% { stroke: var(--ok); stroke-width: 2; }
+    100% { stroke-dashoffset: -45; }
+  }
+  .key {
+    opacity: 0;
+    transform: translateX(-10px);
+    transition: transform .38s ease-out, opacity .22s .14s;
+  }
+  .striking .loaded .key { transition-delay: .33s; }
+  .loaded .key { transform: translateX(0); }
+  .ward { fill: var(--ink); transition: transform .4s ease, fill .25s; }
+  .loaded .key, .matched .key, .blocked .key { opacity: 1; }
+  .matched .key {
+    transform: translateX(72px);
+    transition: transform .4s cubic-bezier(.48, .05, .35, 1.12);
+  }
+  .blocked .ward, .changed .ward { transform: translateX(-15px); }
+  .blocked .key {
+    transform: translateX(31px);
+    animation: rebound .46s ease-out;
+  }
+  @keyframes rebound {
+    0% { transform: translateX(0); }
+    45%, 100% { transform: translateX(31px); }
+    68% { transform: translateX(24px); }
+  }
+  .blocked [data-lock], svg:has(.blocked) [data-result], .blocked [data-key], .blocked .ward { fill: var(--warn); }
+  .evicted .key {
+    transform: translateY(15px) rotate(5deg);
+    transition: transform .32s ease-in, opacity .2s .08s;
+  }
+  .btn:disabled { opacity: .55; cursor: default; }
+  @media (max-width: 900px) {
+    .plate.has-svg-grid:not(.is-expanded) > :global(.expand-hint) {
+      position: static;
+      transform: none;
+      order: 1;
+      align-self: center;
+      margin-top: 12px;
+    }
+    .plate:not(.is-expanded) .live-note[role="status"] { min-height: 7.5em; }
+  }
+</style>
