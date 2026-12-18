@@ -31,10 +31,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const advanceTimers = async (ms = 0): Promise<void> => {
-  await vi.advanceTimersByTimeAsync(ms);
-};
-
 const clearInMemoryTimers = (): void => {
   const now = Date.now();
   vi.clearAllTimers();
@@ -97,7 +93,12 @@ const setup = (storage = new FakeStorage()) => {
       ...options,
     });
 
-  return { storage, scheduler, events, outbox };
+  return {
+    storage,
+    scheduler,
+    events,
+    outbox,
+  };
 };
 
 const received = (entry: QueuedOutboxEntry<Order>): Received => ({
@@ -105,6 +106,27 @@ const received = (entry: QueuedOutboxEntry<Order>): Received => ({
   value: entry.value,
   attempt: entry.attempt,
 });
+
+const stageTwoOrders = async (orders: DurabilityOutbox<Order>) => {
+  await orders.stage('first', { order: 'A' });
+  await orders.stage('second', { order: 'B' });
+};
+
+const rejectOrder =
+  (deliveries: Received[], refused: string) =>
+  (entry: QueuedOutboxEntry<Order>) => {
+    deliveries.push(received(entry));
+
+    if (entry.value.order === refused) {
+      throw new NonRetryableError('unknown order');
+    }
+  };
+
+const retriedHead = [
+  ['first', 1],
+  ['first', 2],
+  ['second', 1],
+];
 
 describe('DurabilityOutbox in queue mode', () => {
   it('delivers a channel’s entries one at a time, in the order they were staged', async () => {
@@ -119,20 +141,23 @@ describe('DurabilityOutbox in queue mode', () => {
       },
     });
 
-    await orders.stage('first', { order: 'A' });
-    await orders.stage('second', { order: 'B' });
-    await advanceTimers();
+    await stageTwoOrders(orders);
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(deliveries).toEqual([
-      { key: 'first', value: { order: 'A' }, attempt: 1 },
+      {
+        key: 'first',
+        value: { order: 'A' },
+        attempt: 1,
+      },
     ]);
 
     finish[0]?.resolve();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(deliveries.map((entry) => entry.key)).toEqual(['first', 'second']);
 
     finish[1]?.resolve();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(deliveries).toHaveLength(2);
   });
 
@@ -148,7 +173,7 @@ describe('DurabilityOutbox in queue mode', () => {
 
     expect(await orders.stage('order:7:0', { order: 'A' })).toBe(1);
     expect(orders.stageSync('order:8:0', { order: 'B' })).toBe(2);
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(deliveries.map((entry) => entry.key)).toEqual([
       'order:7:0',
@@ -174,20 +199,17 @@ describe('DurabilityOutbox in queue mode', () => {
       },
     });
 
-    await orders.stage('first', { order: 'A' });
-    await orders.stage('second', { order: 'B' });
-    await advanceTimers();
-    await advanceTimers(4_999);
+    await stageTwoOrders(orders);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(4_999);
     expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual([
       ['first', 1],
     ]);
 
-    await advanceTimers(1);
-    expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual([
-      ['first', 1],
-      ['first', 2],
-      ['second', 1],
-    ]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual(
+      retriedHead
+    );
   });
 
   it('keeps every staged value under its own key, however alike', async () => {
@@ -205,10 +227,18 @@ describe('DurabilityOutbox in queue mode', () => {
 
     expect(entryRows(storage).map((row) => row.position)).toEqual([1, 2]);
 
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(deliveries).toEqual([
-      { key: 'first', value: { order: 'A' }, attempt: 1 },
-      { key: 'second', value: { order: 'A' }, attempt: 1 },
+      {
+        key: 'first',
+        value: { order: 'A' },
+        attempt: 1,
+      },
+      {
+        key: 'second',
+        value: { order: 'A' },
+        attempt: 1,
+      },
     ]);
     expect(entryRows(storage)).toEqual([]);
   });
@@ -226,7 +256,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await first.stage('entry', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     clearInMemoryTimers();
 
     const second = setup(storage).outbox({
@@ -238,8 +268,16 @@ describe('DurabilityOutbox in queue mode', () => {
     await second.alarm();
 
     expect(deliveries).toEqual([
-      { key: 'entry', value: { order: 'A' }, attempt: 1 },
-      { key: 'entry', value: { order: 'A' }, attempt: 1 },
+      {
+        key: 'entry',
+        value: { order: 'A' },
+        attempt: 1,
+      },
+      {
+        key: 'entry',
+        value: { order: 'A' },
+        attempt: 1,
+      },
     ]);
     expect(entryRows(storage)).toEqual([]);
   });
@@ -260,16 +298,13 @@ describe('DurabilityOutbox in queue mode', () => {
       },
     });
 
-    await orders.stage('first', { order: 'A' });
-    await orders.stage('second', { order: 'B' });
-    await advanceTimers();
-    await advanceTimers(1_000);
+    await stageTwoOrders(orders);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual([
-      ['first', 1],
-      ['first', 2],
-      ['second', 1],
-    ]);
+    expect(deliveries.map(({ key, attempt }) => [key, attempt])).toEqual(
+      retriedHead
+    );
     expect(entryRows(storage)).toEqual([]);
     expect(
       events.filter(
@@ -292,18 +327,12 @@ describe('DurabilityOutbox in queue mode', () => {
     const deliveries: Received[] = [];
 
     const orders = outbox({
-      deliver: (entry) => {
-        deliveries.push(received(entry));
-
-        if (entry.value.order === 'A') {
-          throw new NonRetryableError('unknown order');
-        }
-      },
+      deliver: rejectOrder(deliveries, 'A'),
     });
 
     await orders.stage('a', { order: 'A' });
     await orders.stage('b', { order: 'B' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(deliveries.map(({ value, attempt }) => [value, attempt])).toEqual([
       [{ order: 'A' }, 1],
@@ -335,7 +364,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await orders.stage('a', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(
       events.find(
@@ -345,11 +374,11 @@ describe('DurabilityOutbox in queue mode', () => {
       )
     ).toMatchObject({ nextAttemptAt: Date.now() + 30_000 });
 
-    await advanceTimers(29_999);
+    await vi.advanceTimersByTimeAsync(29_999);
     await orders.alarm();
     expect(attempts).toEqual([1]);
 
-    await advanceTimers(1);
+    await vi.advanceTimersByTimeAsync(1);
     await orders.alarm();
     expect(attempts).toEqual([1, 2]);
     expect(entryRows(storage)).toEqual([]);
@@ -357,7 +386,7 @@ describe('DurabilityOutbox in queue mode', () => {
 
   it('aborts the signal of an attempt that times out and retries it', async () => {
     const { events, outbox } = setup();
-    const reasons: unknown[] = [];
+    let firstSignal: AbortSignal | undefined;
 
     const orders = outbox({
       attemptTimeoutMs: 1_000,
@@ -367,20 +396,20 @@ describe('DurabilityOutbox in queue mode', () => {
           return undefined;
         }
 
-        return new Promise<void>(() => {
-          signal.addEventListener('abort', () => reasons.push(signal.reason));
-        });
+        firstSignal = signal;
+
+        return new Promise<void>(() => undefined);
       },
     });
 
     await orders.stage('a', { order: 'A' });
-    await advanceTimers(999);
-    expect(reasons).toEqual([]);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(firstSignal?.aborted).toBe(false);
 
-    await advanceTimers(1);
-    expect(reasons).toEqual([expect.any(OutboxTimeoutError)]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(firstSignal?.reason).toBeInstanceOf(OutboxTimeoutError);
 
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(
       events.flatMap((event) =>
         event.type === 'attempt_settled' ? [event.outcome] : []
@@ -407,7 +436,7 @@ describe('DurabilityOutbox in queue mode', () => {
     await stuck.stage('s', { order: 'S' });
     await orders.stage('a', { order: 'A' });
     await orders.stage('b', { order: 'B' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(delivered).toEqual(['A', 'B']);
   });
@@ -477,11 +506,15 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await replace.stage('b', { order: 'B' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(published).toEqual(['b']);
     expect(entryRows(storage)).toMatchObject([
-      { channel: 'orders', entry_key: 'a', attempt: 0 },
+      {
+        channel: 'orders',
+        entry_key: 'a',
+        attempt: 0,
+      },
     ]);
   });
 
@@ -500,7 +533,7 @@ describe('DurabilityOutbox in queue mode', () => {
     vi.spyOn(storage, 'transactionSync').mockImplementationOnce(() => {
       throw new Error('storage unavailable');
     });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(attempts).toEqual([1]);
     expect(reports(errors, 'durability.outbox.settle_failed')).toBe(1);
@@ -509,11 +542,11 @@ describe('DurabilityOutbox in queue mode', () => {
     await orders.alarm();
     expect(storage.alarmAt).toBe(failedAt + 15_000);
 
-    await advanceTimers(14_999);
+    await vi.advanceTimersByTimeAsync(14_999);
     await orders.alarm();
     expect(attempts).toEqual([1]);
 
-    await advanceTimers(1);
+    await vi.advanceTimersByTimeAsync(1);
     await orders.alarm();
     expect(attempts).toEqual([1, 1]);
     expect(entryRows(storage)).toEqual([]);
@@ -541,19 +574,19 @@ describe('DurabilityOutbox in queue mode', () => {
     expect(written.total()).toBe(1);
 
     written.reset();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(calls).toBe(1);
     expect(written.total()).toBe(0);
 
     finish[0]?.resolve();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(written.total()).toBe(1);
 
     written.reset();
-    await advanceTimers(1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(calls).toBe(2);
     finish[1]?.resolve();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(written.total()).toBe(1);
     expect(entryRows(storage)).toEqual([]);
   });
@@ -567,7 +600,7 @@ describe('DurabilityOutbox in queue mode', () => {
     });
 
     await orders.stage('entry', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(events).toMatchObject([
       {
@@ -579,7 +612,11 @@ describe('DurabilityOutbox in queue mode', () => {
         type: 'registered',
         attempt: 0,
       },
-      { id: 'entry', type: 'attempt_started', attempt: 1 },
+      {
+        id: 'entry',
+        type: 'attempt_started',
+        attempt: 1,
+      },
       {
         id: 'entry',
         type: 'attempt_settled',
@@ -615,7 +652,7 @@ describe('DurabilityOutbox in queue mode', () => {
     expect(downgrade).toThrow('cannot_downgrade_pending_outbox_queue');
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'invoice' }]);
 
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(deliver).toHaveBeenCalledOnce();
     expect(downgrade().rolledBack).toContain(queueMigration);
   });
@@ -693,6 +730,15 @@ describe('DurabilityOutbox in queue mode', () => {
       create({ retries: { delay: 5 } })
     ).toThrow('retries.delay must be a function');
 
+    expect(() =>
+      // @ts-expect-error untyped callers can pass a non-function
+      create({ onDelivered: 'replies' })
+    ).toThrow('onDelivered must be a function');
+    expect(() =>
+      // @ts-expect-error untyped callers can pass a non-function
+      create({ channel: 'other', onDeadLettered: 1 })
+    ).toThrow('onDeadLettered must be a function');
+
     create({ channel: 'orders' });
     expect(() => create({ channel: 'orders' })).toThrow(
       'An outbox for channel "orders" is already attached to this scheduler'
@@ -718,20 +764,28 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
 
     await orders.stage('head', { order: 'H' });
     const position = await orders.stage('a', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     const written = countRowsWritten(storage);
 
     expect(await orders.stage('a', { order: 'changed' })).toBe(position);
     expect(orders.stageSync('a', { order: 'changed' })).toBe(position);
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(written.total()).toBe(0);
 
     head.resolve();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(deliveries).toEqual([
-      { key: 'head', value: { order: 'H' }, attempt: 1 },
-      { key: 'a', value: { order: 'A' }, attempt: 1 },
+      {
+        key: 'head',
+        value: { order: 'H' },
+        attempt: 1,
+      },
+      {
+        key: 'a',
+        value: { order: 'A' },
+        attempt: 1,
+      },
     ]);
     expect(registeredKeys(events)).toEqual(['head', 'a']);
   });
@@ -755,21 +809,21 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     });
 
     await orders.stage('a', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     const written = countRowsWritten(storage);
 
     expect(await orders.stage('a', { order: 'A' })).toBe(1);
     expect(written.total()).toBe(0);
 
     firstAttempt.resolve();
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     written.reset();
 
     expect(await orders.stage('a', { order: 'A' })).toBe(1);
     expect(written.total()).toBe(0);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'a', attempt: 1 }]);
 
-    await advanceTimers(5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
     expect(attempts).toEqual([1, 2]);
     expect(registeredKeys(events)).toEqual(['a']);
   });
@@ -780,26 +834,32 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     const deliveries: Received[] = [];
 
     const orders = outbox({
-      deliver: (entry) => {
-        deliveries.push(received(entry));
-
-        if (entry.value.order === 'refused') {
-          throw new NonRetryableError('unknown order');
-        }
-      },
+      deliver: rejectOrder(deliveries, 'refused'),
     });
 
     await orders.stage('a', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     await orders.stage('a', { order: 'refused' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     await orders.stage('a', { order: 'A again' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(deliveries).toEqual([
-      { key: 'a', value: { order: 'A' }, attempt: 1 },
-      { key: 'a', value: { order: 'refused' }, attempt: 1 },
-      { key: 'a', value: { order: 'A again' }, attempt: 1 },
+      {
+        key: 'a',
+        value: { order: 'A' },
+        attempt: 1,
+      },
+      {
+        key: 'a',
+        value: { order: 'refused' },
+        attempt: 1,
+      },
+      {
+        key: 'a',
+        value: { order: 'A again' },
+        attempt: 1,
+      },
     ]);
     expect(registeredKeys(events)).toEqual(['a', 'a', 'a']);
     expect(entryRows(storage)).toEqual([]);
@@ -837,12 +897,12 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
         throw new Error('order refused');
       })
     ).toThrow('order refused');
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
     expect(registeredKeys(events)).toEqual([]);
 
     orders.stageSync('a', { order: 'A' });
     orders.stageSync('a', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(registeredKeys(events)).toEqual(['a']);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'a', position: 1 }]);
@@ -865,7 +925,7 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
     ).toThrow('order refused');
 
     expect(orders.stageSync('a', { order: 'A' })).toBe(rolledBackPosition);
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     const registered = events.filter((event) => event.type === 'registered');
     expect(registered).toHaveLength(1);
@@ -883,94 +943,104 @@ describe('DurabilityOutbox.stageSync in queue mode', () => {
     storage.sql.exec('SELECT id FROM shipments').toArray();
 
   const fixture = () => {
-    const { storage, scheduler, events, outbox } = setup();
+    const queue = setup();
     const delivered: string[] = [];
 
-    const shipments = outbox({
+    const shipments = queue.outbox({
       deliver: (entry) => {
         delivered.push(entry.value.order);
       },
     });
 
-    storage.sql.exec(
+    queue.storage.sql.exec(
       'CREATE TABLE shipments (id TEXT PRIMARY KEY) WITHOUT ROWID'
     );
 
-    return { storage, scheduler, events, delivered, shipments };
+    return {
+      storage: queue.storage,
+      scheduler: queue.scheduler,
+      events: queue.events,
+      delivered,
+      shipments,
+    };
   };
 
   it('commits with the caller’s own write and starts delivery from memory', async () => {
-    const { storage, events, delivered, shipments } = fixture();
-    const written = countRowsWritten(storage);
-    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    const queue = fixture();
+    const written = countRowsWritten(queue.storage);
+    const setAlarm = vi.spyOn(queue.storage, 'setAlarm');
 
-    storage.transactionSync(() => {
-      storage.sql.exec("INSERT INTO shipments (id) VALUES ('S1')");
-      shipments.stageSync('s1', { order: 'S1' });
+    queue.storage.transactionSync(() => {
+      queue.storage.sql.exec("INSERT INTO shipments (id) VALUES ('S1')");
+      queue.shipments.stageSync('s1', { order: 'S1' });
     });
 
     expect(written.total()).toBe(2);
-    expect(shipmentRows(storage)).toEqual([{ id: 'S1' }]);
-    expect(entryRows(storage)).toMatchObject([{ entry_key: 's1' }]);
+    expect(shipmentRows(queue.storage)).toEqual([{ id: 'S1' }]);
+    expect(entryRows(queue.storage)).toMatchObject([{ entry_key: 's1' }]);
     expect(setAlarm).toHaveBeenCalledTimes(1);
 
-    await advanceTimers();
-    expect(delivered).toEqual(['S1']);
-    expect(events).toMatchObject([
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queue.delivered).toEqual(['S1']);
+    expect(queue.events).toMatchObject([
       { id: 's1', type: 'registered' },
       { id: 's1', type: 'attempt_started' },
-      { id: 's1', type: 'attempt_settled', outcome: 'completed' },
+      {
+        id: 's1',
+        type: 'attempt_settled',
+        outcome: 'completed',
+      },
     ]);
     expect(setAlarm).toHaveBeenCalledTimes(1);
-    expect(storage.alarmAt).toBeNull();
+    expect(queue.storage.alarmAt).toBeNull();
   });
 
   it('leaves no trace when the caller’s transaction rolls back', async () => {
-    const { storage, events, delivered, shipments } = fixture();
+    const queue = fixture();
 
     expect(() =>
-      storage.transactionSync(() => {
-        storage.sql.exec("INSERT INTO shipments (id) VALUES ('S1')");
-        shipments.stageSync('s1', { order: 'S1' });
+      queue.storage.transactionSync(() => {
+        queue.storage.sql.exec("INSERT INTO shipments (id) VALUES ('S1')");
+        queue.shipments.stageSync('s1', { order: 'S1' });
 
         throw new Error('shipment rejected');
       })
     ).toThrow('shipment rejected');
 
-    expect(shipmentRows(storage)).toEqual([]);
-    expect(entryRows(storage)).toEqual([]);
-    expect(storage.alarmAt).toBeNull();
+    expect(shipmentRows(queue.storage)).toEqual([]);
+    expect(entryRows(queue.storage)).toEqual([]);
+    expect(queue.storage.alarmAt).toBeNull();
 
-    await advanceTimers();
-    expect(delivered).toEqual([]);
-    expect(events).toEqual([]);
-    expect(storage.alarmAt).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queue.delivered).toEqual([]);
+    expect(queue.events).toEqual([]);
+    expect(queue.storage.alarmAt).toBeNull();
   });
 
   it('joins a synchronous commit of another helper', async () => {
-    const { storage, scheduler, events, delivered, shipments } = fixture();
-    const engine = engineFor({ scheduler });
+    const queue = fixture();
+    const engine = engineFor({ scheduler: queue.scheduler });
 
     expect(() =>
       engine.commit(() => {
-        shipments.stageSync('s1', { order: 'S1' });
+        queue.shipments.stageSync('s1', { order: 'S1' });
 
         throw new Error('transition refused');
       })
     ).toThrow('transition refused');
 
-    engine.commit(() => shipments.stageSync('s2', { order: 'S2' }));
-    await advanceTimers();
+    engine.commit(() => queue.shipments.stageSync('s2', { order: 'S2' }));
+    await vi.advanceTimersByTimeAsync(0);
 
-    expect(delivered).toEqual(['S2']);
+    expect(queue.delivered).toEqual(['S2']);
     expect(
-      events.map((event) => [event.type, 'id' in event && event.id])
+      queue.events.map((event) => [event.type, 'id' in event && event.id])
     ).toEqual([
       ['registered', 's2'],
       ['attempt_started', 's2'],
       ['attempt_settled', 's2'],
     ]);
-    expect(entryRows(storage)).toEqual([]);
+    expect(entryRows(queue.storage)).toEqual([]);
   });
 });
 
@@ -1011,14 +1081,18 @@ describe('DurabilityOutbox replies in queue mode', () => {
       ...options,
     });
 
-    return { storage, deliveries, shipments };
+    return {
+      storage,
+      deliveries,
+      shipments,
+    };
   };
 
   it('commits the handler’s write with the deletion of the entry', async () => {
     const { storage, shipments } = fixture();
     await shipments.stage('entry', { order: 'A' });
     const written = countRowsWritten(storage);
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(written.total()).toBe(2);
     expect(replyRows(storage)).toEqual([{ id: 'entry', tracking: 'T-A' }]);
@@ -1046,18 +1120,26 @@ describe('DurabilityOutbox replies in queue mode', () => {
     });
 
     await shipments.stage('entry', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(replyRows(storage)).toEqual([]);
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'entry' }]);
     expect(reports(errors, 'durability.outbox.settle_failed')).toBe(1);
 
-    await advanceTimers(15_000);
+    await vi.advanceTimersByTimeAsync(15_000);
     await shipments.alarm();
 
     expect(deliveries).toEqual([
-      { key: 'entry', value: { order: 'A' }, attempt: 1 },
-      { key: 'entry', value: { order: 'A' }, attempt: 1 },
+      {
+        key: 'entry',
+        value: { order: 'A' },
+        attempt: 1,
+      },
+      {
+        key: 'entry',
+        value: { order: 'A' },
+        attempt: 1,
+      },
     ]);
     expect(replyRows(storage)).toEqual([{ id: 'entry', tracking: 'T-A' }]);
     expect(entryRows(storage)).toEqual([]);
@@ -1069,7 +1151,7 @@ describe('DurabilityOutbox replies in queue mode', () => {
     await shipments.stage('a', { order: 'A' });
     await shipments.stage('b', { order: 'B' });
     await shipments.stage('c', { order: 'C' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(replyRows(storage)).toEqual([
       { id: 'a', tracking: 'T-A' },
@@ -1081,20 +1163,26 @@ describe('DurabilityOutbox replies in queue mode', () => {
   it('delivers again and hands the reply over after an eviction before the settlement', async () => {
     const storage = new FakeStorage();
 
-    const first = fixture(
-      { deliver: () => new Promise<Reply>(() => undefined) },
-      storage
-    );
+    const deliver = vi.fn(() => new Promise<Reply>(() => undefined));
+    const first = fixture({ deliver }, storage);
 
     await first.shipments.stage('entry', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(deliver).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'entry', attempt: 1 })
+    );
     clearInMemoryTimers();
 
     const second = fixture({}, storage);
     await second.shipments.alarm();
 
     expect(second.deliveries).toEqual([
-      { key: 'entry', value: { order: 'A' }, attempt: 1 },
+      {
+        key: 'entry',
+        value: { order: 'A' },
+        attempt: 1,
+      },
     ]);
     expect(replyRows(storage)).toEqual([{ id: 'entry', tracking: 'T-A' }]);
   });
@@ -1118,7 +1206,7 @@ describe('DurabilityOutbox replies in queue mode', () => {
 
     await shipments.stage('first', { order: 'A' });
     await shipments.stage('second', { order: 'B' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(deadLetters).toEqual([
       ['first', { name: 'NonRetryableError', message: 'address unknown' }],
@@ -1135,7 +1223,7 @@ describe('DurabilityOutbox replies in queue mode', () => {
     });
 
     await shipments.stage('entry', { order: 'A' });
-    await advanceTimers();
+    await vi.advanceTimersByTimeAsync(0);
 
     expect(entryRows(storage)).toMatchObject([{ entry_key: 'entry' }]);
     expect(errors).toHaveBeenCalledWith(
@@ -1147,33 +1235,5 @@ describe('DurabilityOutbox replies in queue mode', () => {
         }),
       })
     );
-  });
-
-  it('rejects handlers that are not functions', () => {
-    const scheduler = new DurabilityScheduler({
-      context: contextFor(new FakeStorage()),
-    });
-
-    expect(
-      () =>
-        new DurabilityOutbox<Order>({
-          scheduler,
-          mode: 'queue',
-          deliver: () => undefined,
-          // @ts-expect-error untyped callers can pass a handler that is not a function
-          onDelivered: 'replies',
-        })
-    ).toThrow('onDelivered must be a function');
-    expect(
-      () =>
-        new DurabilityOutbox<Order>({
-          scheduler,
-          mode: 'queue',
-          channel: 'other',
-          deliver: () => undefined,
-          // @ts-expect-error untyped callers can pass a handler that is not a function
-          onDeadLettered: 1,
-        })
-    ).toThrow('onDeadLettered must be a function');
   });
 });
