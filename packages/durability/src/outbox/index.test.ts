@@ -705,29 +705,34 @@ describe('outbox rows written', () => {
     await measure('stage', async () => {
       await outbox.stage('a', 'one');
     });
-    await measure('claim', async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    await measure('retry', async () => {
-      gates[0]?.();
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    await measure('second claim', async () => {
-      await vi.advanceTimersByTimeAsync(1_000);
-    });
-    await measure('acknowledgement', async () => {
-      gates[1]?.();
-      await vi.advanceTimersByTimeAsync(0);
-    });
+
+    const measureAttempt = async (
+      claim: string,
+      settlement: string,
+      delay: number
+    ) => {
+      await measure(claim, async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+      await measure(settlement, async () => {
+        gates[gates.length - 1]!();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+
+    await measureAttempt('claim', 'retry', 0);
+    await measureAttempt('second claim', 'acknowledgement', 1_000);
 
     expect(gates).toHaveLength(2);
-    // The row, plus the version counter's row for a stage.
+    const outboxRow = 1;
+    const versionCounterRow = 1;
+
     expect(counts).toEqual({
-      stage: 2,
-      claim: 1,
-      retry: 1,
-      'second claim': 1,
-      acknowledgement: 1,
+      stage: outboxRow + versionCounterRow,
+      claim: outboxRow,
+      retry: outboxRow,
+      'second claim': outboxRow,
+      acknowledgement: outboxRow,
     });
   });
 
@@ -763,24 +768,33 @@ describe('outbox rows written', () => {
       applied: [migration],
       rolledBack: [],
     });
-    // Only the primary key, which is the table itself.
+
+    const entry = {
+      id: '["default","a"]',
+      channel: 'default',
+      entry_key: 'a',
+      version: 1,
+    };
+
     expect(indexes()).toMatchObject([{ origin: 'pk' }]);
-    expect(entries()).toEqual([
-      { id: '["default","a"]', channel: 'default', entry_key: 'a', version: 1 },
-    ]);
+    expect(
+      storage.sql
+        .exec(
+          "SELECT wr FROM pragma_table_list WHERE name = 'durability_outbox'"
+        )
+        .one()
+    ).toMatchObject({ wr: 1 });
+    expect(entries()).toEqual([entry]);
 
     expect(DurabilityOutbox.migrate(context, before)).toEqual({
       applied: [],
       rolledBack: [migration],
     });
-    // No query reads the created_at index, so the rollback leaves it out.
     expect(indexes().map((index) => index.name)).toEqual([
       'durability_outbox_due_idx',
       'durability_outbox_pending_idx',
       'sqlite_autoindex_durability_outbox_1',
     ]);
-    expect(entries()).toEqual([
-      { id: '["default","a"]', channel: 'default', entry_key: 'a', version: 1 },
-    ]);
+    expect(entries()).toEqual([entry]);
   });
 });
