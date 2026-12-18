@@ -165,14 +165,18 @@ export class Orchestrator extends DurableObject<Cloudflare.Env> {
   readonly socket = new DurabilitySocket({
     context: this.ctx,
     inbound: {
-      overview: () => this.overview(),
+      overview: { input: v.undefined(), handle: () => this.overview() },
       /** The parts of the overview that change with traffic, for polling. */
-      live: () => {
-        const overview = this.overview();
-        return {
-          partitions: overview.partitions,
-          limiters: overview.limiters,
-        };
+      live: {
+        input: v.undefined(),
+        handle: () => {
+          const overview = this.overview();
+
+          return {
+            partitions: overview.partitions,
+            limiters: overview.limiters,
+          };
+        },
       },
       putTarget: {
         input: v.object({
