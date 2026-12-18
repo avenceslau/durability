@@ -70,6 +70,28 @@ export function loadWranglerProject(
   return bindingProject(config, configPath, wrangler);
 }
 
+export function stubBindingNames(
+  bindings: NonNullable<
+    ReturnType<typeof unstable_convertConfigBindingsToStartWorkerBindings>
+  >
+): ReadonlySet<string> {
+  return new Set(
+    Object.entries(bindings).flatMap(([name, binding]) => {
+      if (!isObjectOrFunction(binding)) {
+        return [];
+      }
+
+      const { type }: Members<'type'> = binding;
+
+      return !isString(type) ||
+        unwrappedBindingTypes.has(type) ||
+        type.startsWith('unsafe_')
+        ? []
+        : [name];
+    })
+  );
+}
+
 export function bindingProject(
   config: BindingConfig,
   configPath: string,
@@ -90,21 +112,7 @@ export function bindingProject(
       durableObjectBindingNames: new Set(
         durableObjectBindings.map((binding) => binding.name)
       ),
-      stubBindingNames: new Set(
-        Object.entries(startWorkerBindings).flatMap(([name, binding]) => {
-          if (!isObjectOrFunction(binding)) {
-            return [];
-          }
-
-          const { type }: Members<'type'> = binding;
-
-          return !isString(type) ||
-            unwrappedBindingTypes.has(type) ||
-            type.startsWith('unsafe_')
-            ? []
-            : [name];
-        })
-      ),
+      stubBindingNames: stubBindingNames(startWorkerBindings),
       durableObjectClassNames: new Set([
         ...durableObjectBindings.flatMap((binding) =>
           binding.script_name === undefined ? [binding.class_name] : []

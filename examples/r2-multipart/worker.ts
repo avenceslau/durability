@@ -6,7 +6,7 @@ type Env = { ARTIFACTS: R2UploadBucket };
 
 const app = new Hono<{ Bindings: Env }>();
 
-app.notFound((c) => c.text('Not found', 404));
+app.notFound((context) => context.text('Not found', 404));
 
 export default class ArtifactService extends WorkerEntrypoint<Env> {
   /** Trusted callers must authorize ownership of uploadId before requesting a capability. */

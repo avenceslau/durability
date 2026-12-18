@@ -1,8 +1,9 @@
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { WorkerConfig } from '@cloudflare/vite-plugin';
 import { unstable_defaultWranglerConfig } from 'wrangler';
-import { configureBindings } from '../src/vite/bindings/config.js';
-import type { BindingTransform } from '../src/vite';
+import { configureBindings } from '../../src/vite/bindings/config.js';
+import type { BindingTransform } from '../../src/vite';
 
 const uploads: BindingTransform = {
   bindingType: 'r2_bucket',
@@ -168,7 +169,12 @@ describe('binding transform configuration', () => {
       },
     });
 
-    expect(configured.get('ARTIFACTS')?.className).toBeUndefined();
+    expect(configured.get('ARTIFACTS')).toStrictEqual({
+      name: 'ARTIFACTS',
+      bindingType: 'r2_bucket',
+      module: resolve('with-text.ts'),
+      factory: 'withText',
+    });
     expect(worker.exports).toEqual({});
     expect(worker.migrations).toEqual([
       { tag: 'v1', new_sqlite_classes: ['App'] },

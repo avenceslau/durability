@@ -6,7 +6,7 @@ import type {
   BindingTransformsPluginOptions,
   ConfiguredBindingTransform,
 } from './types.js';
-import { bindingProject } from '../wrangler.js';
+import { stubBindingNames } from '../wrangler.js';
 
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 
@@ -41,7 +41,6 @@ function bindingEntries(
   return entries;
 }
 
-/** Resolves extension modules and declares one independent state owner per binding. */
 export function configureBindings(
   config: WorkerConfig,
   transforms: BindingTransformsPluginOptions['bindings']
@@ -59,9 +58,7 @@ export function configureBindings(
     )
   );
 
-  const supported = bindingProject(config, config.configPath ?? '', {
-    unstable_convertConfigBindingsToStartWorkerBindings,
-  }).bindings.stubBindingNames;
+  const supported = stubBindingNames(bindings);
 
   for (const [name, transform] of bindingEntries(bindings, transforms)) {
     if (
@@ -97,95 +94,94 @@ export function configureBindings(
         : transform.module,
     };
 
-    if (transform.coordinator) {
-      const { coordinator } = transform;
+    configured.set(name, extension);
 
-      if (
-        !identifier.test(coordinator.export) ||
-        !identifier.test(coordinator.binding) ||
-        !coordinator.module
-      ) {
-        throw new Error(
-          `Binding transform ${name} has an invalid coordinator declaration`
-        );
-      }
-
-      const className = `DurabilityBinding_${name}`;
-      extension.className = className;
-      extension.coordinator = {
-        export: coordinator.export,
-        binding: coordinator.binding,
-        module: coordinator.module.startsWith('.')
-          ? resolve(root, coordinator.module).replace(
-              /\.([cm]?)tsx?$/u,
-              '.$1js'
-            )
-          : coordinator.module,
-      };
-
-      if (renameTargets.has(className)) {
-        throw new Error(
-          `Binding transform cannot adopt a rename into ${className}`
-        );
-      }
-
-      const declaration = config.exports[className];
-
-      if (
-        declaration &&
-        (declaration.type !== 'durable-object' ||
-          ('state' in declaration &&
-            declaration.state !== undefined &&
-            declaration.state !== 'created') ||
-          !('storage' in declaration) ||
-          declaration.storage !== 'sqlite' ||
-          ('container' in declaration && declaration.container !== undefined))
-      ) {
-        throw new Error(
-          `Binding transform cannot replace incompatible export ${className}`
-        );
-      }
-
-      let created = false;
-
-      for (const migration of config.migrations ?? []) {
-        if (
-          migration.new_classes?.includes(className) ||
-          migration.deleted_classes?.includes(className) ||
-          migration.renamed_classes?.some(
-            ({ from, to }) => from === className || to === className
-          ) ||
-          migration.transferred_classes?.some(({ to }) => to === className)
-        ) {
-          throw new Error(
-            `Binding transform requires an unchanged local SQLite ${className}; manage lifecycle changes explicitly`
-          );
-        }
-
-        if (migration.new_sqlite_classes?.includes(className)) {
-          if (created) {
-            throw new Error(`Multiple migrations create ${className}`);
-          }
-
-          created = true;
-        }
-      }
-
-      if ((config.migrations?.length ?? 0) > 0) {
-        if (!created) {
-          throw new Error(
-            `Add an explicit new_sqlite_classes migration for ${className} to the application's legacy migration history`
-          );
-        }
-      } else {
-        declarations[className] = declaration ?? {
-          type: 'durable-object',
-          storage: 'sqlite',
-        };
-      }
+    if (!transform.coordinator) {
+      continue;
     }
 
-    configured.set(name, extension);
+    const { coordinator } = transform;
+
+    if (
+      !identifier.test(coordinator.export) ||
+      !identifier.test(coordinator.binding) ||
+      !coordinator.module
+    ) {
+      throw new Error(
+        `Binding transform ${name} has an invalid coordinator declaration`
+      );
+    }
+
+    const className = `DurabilityBinding_${name}`;
+    extension.className = className;
+    extension.coordinator = {
+      export: coordinator.export,
+      binding: coordinator.binding,
+      module: coordinator.module.startsWith('.')
+        ? resolve(root, coordinator.module).replace(/\.([cm]?)tsx?$/u, '.$1js')
+        : coordinator.module,
+    };
+
+    if (renameTargets.has(className)) {
+      throw new Error(
+        `Binding transform cannot adopt a rename into ${className}`
+      );
+    }
+
+    const declaration = config.exports[className];
+
+    if (
+      declaration &&
+      (declaration.type !== 'durable-object' ||
+        ('state' in declaration &&
+          declaration.state !== undefined &&
+          declaration.state !== 'created') ||
+        !('storage' in declaration) ||
+        declaration.storage !== 'sqlite' ||
+        ('container' in declaration && declaration.container !== undefined))
+    ) {
+      throw new Error(
+        `Binding transform cannot replace incompatible export ${className}`
+      );
+    }
+
+    let created = false;
+
+    for (const migration of config.migrations ?? []) {
+      if (
+        migration.new_classes?.includes(className) ||
+        migration.deleted_classes?.includes(className) ||
+        migration.renamed_classes?.some(
+          ({ from, to }) => from === className || to === className
+        ) ||
+        migration.transferred_classes?.some(({ to }) => to === className)
+      ) {
+        throw new Error(
+          `Binding transform requires an unchanged local SQLite ${className}; manage lifecycle changes explicitly`
+        );
+      }
+
+      if (!migration.new_sqlite_classes?.includes(className)) {
+        continue;
+      }
+
+      if (created) {
+        throw new Error(`Multiple migrations create ${className}`);
+      }
+
+      created = true;
+    }
+
+    if (!config.migrations?.length) {
+      declarations[className] = declaration ?? {
+        type: 'durable-object',
+        storage: 'sqlite',
+      };
+    } else if (!created) {
+      throw new Error(
+        `Add an explicit new_sqlite_classes migration for ${className} to the application's legacy migration history`
+      );
+    }
   }
 
   config.exports = declarations;

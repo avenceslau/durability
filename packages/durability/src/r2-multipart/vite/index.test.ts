@@ -2,8 +2,11 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { createBuilder, createServer } from 'vite';
-import { doTransforms } from '@durability/transforms/vite';
+import { createBuilder, createServer, type InlineConfig } from 'vite';
+import {
+  doTransforms,
+  type BindingTransformsPluginOptions,
+} from '@durability/transforms/vite';
 import { r2Uploads } from './index.js';
 import ts from 'typescript';
 
@@ -46,34 +49,84 @@ async function fixture(
   await writeFile(configPath, JSON.stringify(config));
   await writeFile(join(root, 'worker.ts'), source);
 
-  return { root, configPath, source, config };
-}
+  const vite = {
+    root,
+    configFile: false,
+    logLevel: 'silent',
+  } as const;
 
-describe('R2 upload binding transform', () => {
-  it('generates coordinator wiring and augmented binding types without editing the application', async () => {
-    const { root, configPath, source, config } = await fixture();
+  const buildOptions = () => ({
+    ...vite,
+    plugins: [
+      doTransforms({
+        wrangler: configPath,
+        bindings: { ARTIFACTS: r2Uploads },
+        cloudflare: { remoteBindings: false, persistState: false },
+      }),
+    ],
+  });
 
-    const builder = await createBuilder({
-      root,
-      configFile: false,
-      logLevel: 'silent',
+  async function request(
+    bindings: BindingTransformsPluginOptions['bindings'],
+    auxiliaryWorkers: { configPath: string }[] = []
+  ) {
+    const server = await createServer({
+      ...vite,
+      server: { host: '127.0.0.1', port: 0 },
       plugins: [
         doTransforms({
           wrangler: configPath,
-          bindings: { ARTIFACTS: r2Uploads },
-          cloudflare: { remoteBindings: false, persistState: false },
+          bindings,
+          cloudflare: {
+            remoteBindings: false,
+            persistState: false,
+            inspectorPort: false,
+            auxiliaryWorkers,
+          },
         }),
       ],
     });
 
-    await builder.buildApp();
-    const files = await readdir(join(root, 'dist'), { recursive: true });
-    const generatedPath = files.find((path) => path.endsWith('wrangler.json'));
-    expect(generatedPath).toBeDefined();
+    try {
+      await server.listen();
+      const address = server.resolvedUrls?.local[0];
+      expect(address).toBeDefined();
+      const response = await fetch(address!);
+      expect(response.status).toBe(200);
 
-    const generated = JSON.parse(
-      await readFile(join(root, 'dist', generatedPath!), 'utf8')
-    );
+      return await response.json();
+    } finally {
+      await server.close();
+    }
+  }
+
+  return {
+    root,
+    configPath,
+    source,
+    config,
+    buildOptions,
+    request,
+  };
+}
+
+async function buildWorker(options: InlineConfig & { root: string }) {
+  const builder = await createBuilder(options);
+  await builder.buildApp();
+  const files = await readdir(join(options.root, 'dist'), { recursive: true });
+  const generatedPath = files.find((path) => path.endsWith('wrangler.json'));
+  expect(generatedPath).toBeDefined();
+
+  return JSON.parse(
+    await readFile(join(options.root, 'dist', generatedPath!), 'utf8')
+  );
+}
+
+describe('R2 upload binding transform', () => {
+  it('generates coordinator wiring and augmented binding types without editing the application', async () => {
+    const worker = await fixture();
+    const { root, configPath, source, config } = worker;
+    const generated = await buildWorker(worker.buildOptions());
 
     expect(generated.r2_buckets).toEqual(config.r2_buckets);
     expect(generated.exports.DurabilityBinding_ARTIFACTS).toEqual({
@@ -138,20 +191,8 @@ describe('R2 upload binding transform', () => {
     'export const DurabilityBinding_ARTIFACTS = {}; export default {};',
     'const custom = {}; export { custom as DurabilityBinding_ARTIFACTS }; export default {};',
   ])('rejects a conflicting application export', async (source) => {
-    const { root, configPath } = await fixture(source);
-
-    const builder = await createBuilder({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      plugins: [
-        doTransforms({
-          wrangler: configPath,
-          bindings: { ARTIFACTS: r2Uploads },
-          cloudflare: { remoteBindings: false },
-        }),
-      ],
-    });
+    const worker = await fixture(source);
+    const builder = await createBuilder(worker.buildOptions());
 
     await expect(builder.buildApp()).rejects.toThrow(
       'conflicts with a generated binding coordinator'
@@ -159,27 +200,23 @@ describe('R2 upload binding transform', () => {
   });
 
   it('rejects installing the transforms plugin twice', async () => {
-    const { root, configPath } = await fixture();
+    const worker = await fixture();
+    const options = worker.buildOptions();
 
     await expect(
       createBuilder({
-        root,
-        configFile: false,
-        logLevel: 'silent',
+        ...options,
         plugins: [
-          doTransforms({
-            wrangler: configPath,
-            bindings: { ARTIFACTS: r2Uploads },
-            cloudflare: { remoteBindings: false },
-          }),
-          doTransforms({ wrangler: configPath, types: false }),
+          ...options.plugins,
+          doTransforms({ wrangler: worker.configPath, types: false }),
         ],
       })
     ).rejects.toThrow('use doTransforms once');
   });
 
   it('preserves the selected environment bucket rather than adding a second bucket', async () => {
-    const { root, configPath, config } = await fixture();
+    const worker = await fixture();
+    const { root, configPath, config } = worker;
 
     const production = {
       ...config,
@@ -201,28 +238,10 @@ describe('R2 upload binding transform', () => {
     const previousEnvironment = process.env['CLOUDFLARE_ENV'];
 
     try {
-      const builder = await createBuilder({
-        root,
-        configFile: false,
+      const generated = await buildWorker({
+        ...worker.buildOptions(),
         mode: 'production',
-        logLevel: 'silent',
-        plugins: [
-          doTransforms({
-            wrangler: configPath,
-            bindings: { ARTIFACTS: r2Uploads },
-            cloudflare: { remoteBindings: false },
-          }),
-        ],
       });
-
-      await builder.buildApp();
-      const files = await readdir(join(root, 'dist'), { recursive: true });
-      const output = files.find((path) => path.endsWith('wrangler.json'));
-      expect(output).toBeDefined();
-
-      const generated = JSON.parse(
-        await readFile(join(root, 'dist', output!), 'utf8')
-      );
 
       expect(generated.name).toBe('upload-production');
       expect(generated.r2_buckets).toEqual(
@@ -241,7 +260,7 @@ describe('R2 upload binding transform', () => {
   });
 
   it('isolates upload IDs by bucket and preserves native methods, aliases, and caller transforms', async () => {
-    const { root, configPath } = await fixture(`
+    const { request } = await fixture(`
       import { timeout } from '@durability/transforms';
       export default {
         async fetch(request, env) {
@@ -267,44 +286,19 @@ describe('R2 upload binding transform', () => {
       };
     `);
 
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      server: { host: '127.0.0.1', port: 0 },
-      plugins: [
-        doTransforms({
-          wrangler: configPath,
-          bindings: [r2Uploads],
-          cloudflare: {
-            remoteBindings: false,
-            persistState: false,
-            inspectorPort: false,
-          },
-        }),
-      ],
+    expect(await request([r2Uploads])).toEqual({
+      first: [7, 8],
+      second: [9, 10],
+      ordinary: 'native methods still work',
     });
-
-    try {
-      await server.listen();
-      const address = server.resolvedUrls?.local[0];
-      expect(address).toBeDefined();
-      const response = await fetch(address!);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({
-        first: [7, 8],
-        second: [9, 10],
-        ordinary: 'native methods still work',
-      });
-    } finally {
-      await server.close();
-    }
   }, 30_000);
 
   it('does not apply an entry Worker transform to an auxiliary Worker bucket with the same name', async () => {
-    const { root, configPath, config } = await fixture(`
+    const worker = await fixture(`
       export default { fetch(request, env) { return env.AUX.fetch(request); } };
     `);
+
+    const { root, configPath, config } = worker;
 
     await writeFile(
       configPath,
@@ -334,33 +328,12 @@ describe('R2 upload binding transform', () => {
     `
     );
 
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      server: { host: '127.0.0.1', port: 0 },
-      plugins: [
-        doTransforms({
-          wrangler: configPath,
-          bindings: [r2Uploads],
-          cloudflare: {
-            remoteBindings: false,
-            persistState: false,
-            inspectorPort: false,
-            auxiliaryWorkers: [{ configPath: auxiliaryPath }],
-          },
-        }),
-      ],
-    });
+    const outcome = await worker.request(
+      [r2Uploads],
+      [{ configPath: auxiliaryPath }]
+    );
 
-    try {
-      await server.listen();
-      const response = await fetch(server.resolvedUrls!.local[0]!);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ extended: false });
-    } finally {
-      await server.close();
-    }
+    expect(outcome).toEqual({ extended: false });
   }, 30_000);
 
   it('passes an initialized upload capability through a private WorkerEntrypoint', async () => {
@@ -368,17 +341,21 @@ describe('R2 upload binding transform', () => {
       new URL('../../../../../examples/r2-multipart/worker.ts', import.meta.url)
     );
 
-    const { root, configPath, config } = await fixture(`
+    const worker = await fixture(`
       export { default as ArtifactService } from ${JSON.stringify(example)};
       export default { async fetch(request, env) {
         const response = await env.CALLER.fetch(request);
+        const result = await response.json();
         const file = await env.ARTIFACTS.get('staging/rpc-upload');
         return Response.json({
-          result: await response.json(),
+          result,
+          matchesStoredEtag: result.receipt.etag === file.etag,
           bytes: [...new Uint8Array(await file.arrayBuffer())],
         });
       } };
     `);
+
+    const { root, configPath, config } = worker;
 
     await writeFile(
       configPath,
@@ -423,50 +400,28 @@ describe('R2 upload binding transform', () => {
     `
     );
 
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      server: { host: '127.0.0.1', port: 0 },
-      plugins: [
-        doTransforms({
-          wrangler: configPath,
-          bindings: { ARTIFACTS: r2Uploads },
-          cloudflare: {
-            remoteBindings: false,
-            persistState: false,
-            inspectorPort: false,
-            auxiliaryWorkers: [{ configPath: callerPath }],
-          },
-        }),
-      ],
-    });
+    const outcome = await worker.request({ ARTIFACTS: r2Uploads }, [
+      { configPath: callerPath },
+    ]);
 
-    try {
-      await server.listen();
-      const response = await fetch(server.resolvedUrls!.local[0]!);
-      expect(response.status).toBe(200);
-      const outcome = await response.json();
-      expect(outcome).toMatchObject({
-        result: {
-          initial: 'uploading',
-          receipt: {
-            key: 'staging/rpc-upload',
-            size: 2,
-            etag: expect.any(String),
-          },
-          sameEtag: true,
-          hasBucket: false,
+    expect(outcome).toMatchObject({
+      result: {
+        initial: 'uploading',
+        receipt: {
+          key: 'staging/rpc-upload',
+          size: 2,
+          etag: expect.stringMatching(/.+/u),
         },
-        bytes: [5, 6],
-      });
-    } finally {
-      await server.close();
-    }
+        sameEtag: true,
+        hasBucket: false,
+      },
+      matchesStoredEtag: true,
+      bytes: [5, 6],
+    });
   }, 30_000);
 
   it('supports an application-defined transform without a coordinator', async () => {
-    const { root, configPath } = await fixture(`
+    const { root, request } = await fixture(`
       export default { async fetch(request, env) {
         await env.ARTIFACTS.put('text', 'custom extension');
         return Response.json([await env.ARTIFACTS.text('text'), await env.ARTIFACTS.text('missing')]);
@@ -486,37 +441,14 @@ describe('R2 upload binding transform', () => {
     `
     );
 
-    const server = await createServer({
-      root,
-      configFile: false,
-      logLevel: 'silent',
-      server: { host: '127.0.0.1', port: 0 },
-      plugins: [
-        doTransforms({
-          wrangler: configPath,
-          bindings: {
-            ARTIFACTS: {
-              bindingType: 'r2_bucket',
-              module: './text.ts',
-              factory: 'withText',
-            },
-          },
-          cloudflare: {
-            remoteBindings: false,
-            persistState: false,
-            inspectorPort: false,
-          },
-        }),
-      ],
+    const outcome = await request({
+      ARTIFACTS: {
+        bindingType: 'r2_bucket',
+        module: './text.ts',
+        factory: 'withText',
+      },
     });
 
-    try {
-      await server.listen();
-      const response = await fetch(server.resolvedUrls!.local[0]!);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual(['custom extension', null]);
-    } finally {
-      await server.close();
-    }
+    expect(outcome).toEqual(['custom extension', null]);
   }, 30_000);
 });

@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { createBindingStub, extendBinding, timeout } from '../src';
+import { createBindingStub, extendBinding, timeout } from '../../src';
 
 class Storage {
   #content = new Map<string, string>();
