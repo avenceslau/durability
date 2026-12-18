@@ -661,7 +661,12 @@ describe('outbox stageSync', () => {
       'CREATE TABLE subscriptions (id TEXT PRIMARY KEY) WITHOUT ROWID'
     );
 
-    return { storage, events, publish, outbox };
+    return {
+      storage,
+      events,
+      publish,
+      outbox,
+    };
   };
 
   const subscriptionRows = (storage: FakeStorage) =>
@@ -671,43 +676,51 @@ describe('outbox stageSync', () => {
     storage.sql.exec('SELECT entry_key FROM durability_outbox').toArray();
 
   it('commits with the caller’s own write and starts publishing from memory', async () => {
-    const { storage, events, publish, outbox } = fixture();
-    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    const subscription = fixture();
+    const setAlarm = vi.spyOn(subscription.storage, 'setAlarm');
 
-    const version = storage.transactionSync(() => {
-      storage.sql.exec("INSERT INTO subscriptions (id) VALUES ('s1')");
+    const version = subscription.storage.transactionSync(() => {
+      subscription.storage.sql.exec(
+        "INSERT INTO subscriptions (id) VALUES ('s1')"
+      );
 
-      return outbox.stageSync('s1', 'active');
+      return subscription.outbox.stageSync('s1', 'active');
     });
 
-    expect(subscriptionRows(storage)).toEqual([{ id: 's1' }]);
-    expect(outboxKeys(storage)).toEqual([{ entry_key: 's1' }]);
+    expect(subscriptionRows(subscription.storage)).toEqual([{ id: 's1' }]);
+    expect(outboxKeys(subscription.storage)).toEqual([{ entry_key: 's1' }]);
     expect(setAlarm).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(0);
-    expect(published(publish.mock.calls[0]![0])).toEqual([
-      { key: 's1', version, value: 'active' },
+    expect(published(subscription.publish.mock.calls[0]![0])).toEqual([
+      {
+        key: 's1',
+        version,
+        value: 'active',
+      },
     ]);
     expect(
-      events.map((event) =>
+      subscription.events.map((event) =>
         event.type === 'attempt_settled' ? event.outcome : event.type
       )
     ).toEqual(['registered', 'attempt_started', 'completed']);
-    expect(storage.alarmAt).toBeNull();
+    expect(subscription.storage.alarmAt).toBeNull();
   });
 
   it('reports only the committed stage when a rolled-back one had the same version, key, value and time', async () => {
     const { storage, events, outbox } = fixture();
+    let rolledBackVersion: number | undefined;
 
     expect(() =>
       storage.transactionSync(() => {
-        outbox.stageSync('s1', 'active');
+        rolledBackVersion = outbox.stageSync('s1', 'active');
 
         throw new Error('renewal refused');
       })
     ).toThrow('renewal refused');
 
     const version = outbox.stageSync('s1', 'active');
+    expect(version).toBe(rolledBackVersion);
     await vi.advanceTimersByTimeAsync(0);
 
     const registered = events.filter((event) => event.type === 'registered');
@@ -720,27 +733,30 @@ describe('outbox stageSync', () => {
   });
 
   it('leaves no trace when the caller’s transaction rolls back', async () => {
-    const { storage, events, publish, outbox } = fixture();
+    const subscription = fixture();
 
     expect(() =>
-      storage.transactionSync(() => {
-        storage.sql.exec("INSERT INTO subscriptions (id) VALUES ('s1')");
-        outbox.stageSync('s1', 'active');
+      subscription.storage.transactionSync(() => {
+        subscription.storage.sql.exec(
+          "INSERT INTO subscriptions (id) VALUES ('s1')"
+        );
+        subscription.outbox.stageSync('s1', 'active');
 
         throw new Error('renewal refused');
       })
     ).toThrow('renewal refused');
 
-    expect(subscriptionRows(storage)).toEqual([]);
-    expect(outboxKeys(storage)).toEqual([]);
-    expect(storage.alarmAt).toBeNull();
+    expect(subscriptionRows(subscription.storage)).toEqual([]);
+    expect(outboxKeys(subscription.storage)).toEqual([]);
+    expect(subscription.storage.alarmAt).toBeNull();
 
     await vi.advanceTimersByTimeAsync(0);
-    expect(publish).not.toHaveBeenCalled();
-    expect(events).toEqual([]);
-    expect(storage.alarmAt).toBeNull();
+    expect(subscription.publish).not.toHaveBeenCalled();
+    expect(subscription.events).toEqual([]);
+    expect(subscription.storage.alarmAt).toBeNull();
 
-    expect(outbox.stageSync('s1', 'active')).toBe(1);
+    const versionAfterRollback = subscription.outbox.stageSync('s1', 'active');
+    expect(versionAfterRollback).toBe(1);
   });
 });
 
@@ -774,29 +790,34 @@ describe('outbox rows written', () => {
     await measure('stage', async () => {
       await outbox.stage('a', 'one');
     });
-    await measure('claim', async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    await measure('retry', async () => {
-      gates[0]?.();
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    await measure('second claim', async () => {
-      await vi.advanceTimersByTimeAsync(1_000);
-    });
-    await measure('acknowledgement', async () => {
-      gates[1]?.();
-      await vi.advanceTimersByTimeAsync(0);
-    });
+
+    const measureAttempt = async (
+      claim: string,
+      settlement: string,
+      delay: number
+    ) => {
+      await measure(claim, async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+      await measure(settlement, async () => {
+        gates[gates.length - 1]!();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+
+    await measureAttempt('claim', 'retry', 0);
+    await measureAttempt('second claim', 'acknowledgement', 1_000);
 
     expect(gates).toHaveLength(2);
-    // The row, plus the version counter's row for a stage.
+    const outboxRow = 1;
+    const versionCounterRow = 1;
+
     expect(counts).toEqual({
-      stage: 2,
-      claim: 1,
-      retry: 1,
-      'second claim': 1,
-      acknowledgement: 1,
+      stage: outboxRow + versionCounterRow,
+      claim: outboxRow,
+      retry: outboxRow,
+      'second claim': outboxRow,
+      acknowledgement: outboxRow,
     });
   });
 
@@ -832,24 +853,33 @@ describe('outbox rows written', () => {
       applied: [migration],
       rolledBack: [],
     });
-    // Only the primary key, which is the table itself.
+
+    const entry = {
+      id: '["default","a"]',
+      channel: 'default',
+      entry_key: 'a',
+      version: 1,
+    };
+
     expect(indexes()).toMatchObject([{ origin: 'pk' }]);
-    expect(entries()).toEqual([
-      { id: '["default","a"]', channel: 'default', entry_key: 'a', version: 1 },
-    ]);
+    expect(
+      storage.sql
+        .exec(
+          "SELECT wr FROM pragma_table_list WHERE name = 'durability_outbox'"
+        )
+        .one()
+    ).toMatchObject({ wr: 1 });
+    expect(entries()).toEqual([entry]);
 
     expect(DurabilityOutbox.migrate(context, before)).toEqual({
       applied: [],
       rolledBack: [migration],
     });
-    // No query reads the created_at index, so the rollback leaves it out.
     expect(indexes().map((index) => index.name)).toEqual([
       'durability_outbox_due_idx',
       'durability_outbox_pending_idx',
       'sqlite_autoindex_durability_outbox_1',
     ]);
-    expect(entries()).toEqual([
-      { id: '["default","a"]', channel: 'default', entry_key: 'a', version: 1 },
-    ]);
+    expect(entries()).toEqual([entry]);
   });
 });
