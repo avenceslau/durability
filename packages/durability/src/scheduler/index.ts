@@ -306,12 +306,7 @@ const decideRetry = <Result>(
   }
 };
 
-/**
- * Shared machinery behind {@link DurabilityScheduler}: transactions, the physical
- * alarm, the concurrency pool, and the attempt lifecycle. Package-internal.
- */
 export class Engine {
-  readonly sql: SqlStorage;
   /** Holds the timeouts of every helper on the object behind one native timer. */
   readonly timer = new SharedTimer();
   private context: DurabilityContext;
@@ -359,8 +354,13 @@ export class Engine {
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
     this.context = context;
     this.storage = traceStorage(context.storage);
-    this.sql = this.storage.sql;
     this.configure(options);
+  }
+
+  get sql(): SqlStorage {
+    this.assertNotDestroyed();
+
+    return this.storage.sql;
   }
 
   /**
@@ -676,7 +676,6 @@ export class Engine {
     this.migrated.add(capability);
   }
 
-  /** Runs synchronous writes atomically without touching the physical alarm. */
   transactionSync<T>(write: (sql: SqlStorage) => T): T {
     this.assertNotDestroyed();
 
@@ -689,13 +688,6 @@ export class Engine {
     }
   }
 
-  /**
-   * Deletes everything the object stores, with its alarm, and refuses further
-   * use of this instance. No new handler starts once this is called. It waits
-   * up to `waitMs` for participants to stop and for running attempts to
-   * settle, aborts the attempts still running after that, and then deletes
-   * regardless: an attempt that settles later finds its tables gone.
-   */
   destroy(waitMs = defaultDestroyWaitMs): Promise<void> {
     assertPositiveInteger('waitMs', waitMs);
     this.destroying ??= this.deleteEverything(waitMs);
@@ -743,10 +735,6 @@ export class Engine {
     await Promise.all([storageDeleted, alarmDeleted]);
   }
 
-  /**
-   * Runs the writes and reconciles the physical alarm in one storage
-   * transaction, then publishes the in-memory timer only after commit.
-   */
   async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {
     this.assertNotDestroyed();
 
@@ -757,19 +745,7 @@ export class Engine {
       return value;
     });
 
-    this.openTransactions.add(committed);
-    let result: T;
-
-    try {
-      result = await committed;
-    } catch (error) {
-      // The rollback may have undone an alarm write made before the failure.
-      this.knownAlarm = undefined;
-      throw error;
-    } finally {
-      this.openTransactions.delete(committed);
-    }
-
+    const result = await this.trackTransaction(committed);
     this.refreshEarlyAlarm();
 
     return result;
@@ -911,6 +887,19 @@ export class Engine {
 
     this.knownAlarmCheck = check;
     this.waitUntil(check, onError);
+  }
+
+  private trackTransaction<T>(committed: Promise<T>): Promise<T> {
+    this.openTransactions.add(committed);
+    const settled = () => this.openTransactions.delete(committed);
+
+    void committed.then(settled, () => {
+      // A rollback may have undone the physical alarm write.
+      this.knownAlarm = undefined;
+      settled();
+    });
+
+    return committed;
   }
 
   private trackActive(table: string, key: string): void {
@@ -1088,7 +1077,6 @@ export class Engine {
     this.scheduleEarlyAlarm(this.earliestPending().timer);
   }
 
-  /** Coalesces refreshes without dropping requests arriving after the pending-work read. */
   scheduleNextAlarm(): Promise<void> {
     if (this.destroyed) {
       return Promise.resolve();
@@ -1266,11 +1254,6 @@ export class Engine {
     );
   }
 
-  /**
-   * Runs due work and re-arms the physical alarm. A failure that would
-   * otherwise propagate to the platform is turned into a retry of our own,
-   * because the platform drops an alarm after a few failed deliveries.
-   */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
     if (this.destroying) {
       return;
@@ -1288,10 +1271,18 @@ export class Engine {
       );
     }
 
+    if (this.destroying) {
+      return;
+    }
+
     try {
       await this.runAlarm(info);
       this.failedRuns = 0;
     } catch (error) {
+      if (this.destroying) {
+        return;
+      }
+
       // Throwing lets the platform retry, but it gives up after a few failures
       // and drops the alarm, stranding pending work. Keeping our own alarm
       // armed turns the failure into a retry we control instead.
@@ -1406,6 +1397,10 @@ export class Engine {
       this.activeAlarms -= 1;
     }
 
+    if (this.destroying) {
+      return;
+    }
+
     if (result === handoff) {
       await this.armForHandoff(Date.now());
 
@@ -1416,6 +1411,10 @@ export class Engine {
   }
 
   private async armFallbackAlarm(): Promise<boolean> {
+    if (this.destroying) {
+      return false;
+    }
+
     try {
       await this.writeAlarm(Date.now() + this.alarmMinDelayMs);
 
@@ -1425,33 +1424,20 @@ export class Engine {
     }
   }
 
-  private async armForHandoff(timestamp: number): Promise<void> {
-    try {
-      await this.storage.transaction(async (physicalAlarm) => {
-        const currentAlarm = await physicalAlarm.getAlarm();
-        const target = Math.max(timestamp, Date.now() + this.alarmMinDelayMs);
-        this.knownAlarm = currentAlarm;
+  private armForHandoff(timestamp: number): Promise<void> {
+    const committed = this.storage.transaction(async (physicalAlarm) => {
+      const currentAlarm = await physicalAlarm.getAlarm();
+      const target = Math.max(timestamp, Date.now() + this.alarmMinDelayMs);
+      this.knownAlarm = currentAlarm;
 
-        if (currentAlarm === null || currentAlarm > target) {
-          await this.writeAlarm(target, physicalAlarm);
-        }
-      });
-    } catch (error) {
-      // A write made inside the failed transaction is rolled back, and a
-      // failed read or write says nothing about the alarm.
-      this.knownAlarm = undefined;
-      throw error;
-    }
+      if (currentAlarm === null || currentAlarm > target) {
+        await this.writeAlarm(target, physicalAlarm);
+      }
+    });
+
+    return this.trackTransaction(committed);
   }
 
-  /**
-   * Registers the execution in its active map synchronously, then claims and
-   * runs one attempt in the background. The returned promise settles when the
-   * attempt's outcome has been persisted. The key leaves the active map and
-   * its permit is released then too, whether or not a timed-out handler has
-   * settled: nothing can stop a handler, and one that never settles would
-   * otherwise keep its retry from ever starting.
-   */
   startExecution<Result>(
     spec: ExecutionSpec<Result>,
     eagerPermit?: () => void
@@ -1481,6 +1467,10 @@ export class Engine {
 
     const execution = (async (): Promise<void> => {
       releasePermit ??= await this.acquirePermit();
+
+      if (this.destroying) {
+        return;
+      }
 
       // An alarm pass lists due rows before it has permits for them, so by now
       // this row may have failed and been rescheduled by another execution.
@@ -1516,12 +1506,11 @@ export class Engine {
       let cancelTimeout: (() => void) | undefined;
 
       try {
-        const handlerResult = Promise.resolve().then(() =>
-          spec.invoke(attempt, controller.signal)
-        );
+        await Promise.resolve();
 
-        // After a timeout nothing awaits the handler, which may still reject.
-        void handlerResult.catch(() => undefined);
+        if (this.destroying) {
+          return;
+        }
 
         const timeoutResult = new Promise<never>((_resolve, reject) => {
           cancelTimeout = this.timer.schedule(() => {
@@ -1530,6 +1519,13 @@ export class Engine {
             reject(error);
           }, policy.attemptTimeoutMs);
         });
+
+        const handlerResult = Promise.resolve(
+          spec.invoke(attempt, controller.signal)
+        );
+
+        // After a timeout nothing awaits the handler, which may still reject.
+        void handlerResult.catch(() => undefined);
 
         const result = await Promise.race([handlerResult, timeoutResult]);
 
@@ -1571,6 +1567,7 @@ export class Engine {
         cancelTimeout?.();
       }
     })().finally(() => {
+      // Waiting for a timed-out handler that never settles would block its retry.
       releasePermit?.();
       settleActive();
     });

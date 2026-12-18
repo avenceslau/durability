@@ -205,7 +205,7 @@ it('allows another refresh after a coalesced transaction fails', async () => {
   expect(getAlarm).toHaveBeenCalledTimes(2);
 });
 
-it('reconciles a channel attached while an earlier refresh is committing', async () => {
+it('coalesces concurrent alarm refreshes but reads pending work again if requested after the first read', async () => {
   vi.useFakeTimers();
   const storage = new FakeStorage();
   const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
@@ -273,6 +273,7 @@ it('reconciles a channel attached while an earlier refresh is committing', async
   });
   await vi.advanceTimersByTimeAsync(0);
   expect(refresh).toHaveBeenCalledTimes(2);
+  expect(refresh.mock.results[1]?.value).toBe(refreshing);
   release();
   await refreshing;
 

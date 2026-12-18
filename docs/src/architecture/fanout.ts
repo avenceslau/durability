@@ -419,12 +419,12 @@ export const walkthrough = validateWalkthrough({
           id: 'deliver',
           title: 'Call each target outside the transaction',
           description:
-            'Fanout builds one message per claimed row, each with its own ack(), retry(), and deadLetter(), and calls the target under attemptTimeoutMs (30 seconds here). The email callback forwards the batch to EmailConsumer, which posts each email with its message ID as the idempotency key. The archive target’s own pass writes each message to R2 and acks it automatically.',
+            'Fanout builds one message per claimed row, each with its own ack(), retry(), and deadLetter(), and calls the target under attemptTimeoutMs (30 seconds here). The email callback forwards the batch to EmailConsumer, which posts each email with its message ID as the idempotency key. The archive target’s own pass writes each message to R2, then acknowledges the batch’s successful writes in one transaction.',
           stage: ['consumer', 'api', 'r2', '-consumer->object', 'flow:run'],
           source: sourceFocus(
             deliver,
             'await this.#deadline(async () => {',
-            'await message.ack();'
+            'stored.push(state);'
           ),
           durable:
             'The delivery rows stay pending while the requests are in flight.',

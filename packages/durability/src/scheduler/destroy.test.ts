@@ -3,10 +3,12 @@ import {
   Durability,
   DurabilityAlarms,
   DurabilityDestroyedError,
+  DurabilityLog,
   DurabilityScheduler,
   type DurableCall,
 } from '../index';
 import { DurabilityOutbox } from '../experimental';
+import { engineFor } from './index';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 beforeEach(() => {
@@ -27,7 +29,10 @@ const tables = (storage: FakeStorage): string[] =>
     .toArray()
     .map((row) => row.name);
 
-const setup = (work: (call: DurableCall<null>) => Promise<void>) => {
+const setup = (
+  work: (call: DurableCall<null>) => Promise<void>,
+  cleanup = async () => undefined
+) => {
   const storage = new FakeStorage();
 
   const scheduler = new DurabilityScheduler({
@@ -39,82 +44,233 @@ const setup = (work: (call: DurableCall<null>) => Promise<void>) => {
 
   const alarms = new DurabilityAlarms({
     scheduler,
-    handlers: { cleanup: async () => undefined },
+    handlers: { cleanup },
   });
 
-  return { storage, scheduler, durability, alarms };
+  return {
+    storage,
+    scheduler,
+    durability,
+    alarms,
+  };
+};
+
+const pendingWork = () => {
+  let finish!: () => void;
+
+  const promise = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+
+  return { promise, finish };
+};
+
+const expectDestroyToWait = async (
+  scheduler: DurabilityScheduler,
+  storage: FakeStorage,
+  table: string,
+  finish: () => void
+) => {
+  const destroyed = vi.fn();
+  const destroying = scheduler.destroy().finally(destroyed);
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(destroyed).not.toHaveBeenCalled();
+  expect(tables(storage)).toContain(table);
+
+  finish();
+  await destroying;
 };
 
 describe('DurabilityScheduler.destroy', () => {
   it('waits for a running attempt, then deletes the storage and the alarm', async () => {
-    let finish: (() => void) | undefined;
+    const work = pendingWork();
     const started: string[] = [];
 
-    const { storage, scheduler, durability, alarms } = setup(({ id }) => {
+    const fixture = setup(({ id }) => {
       started.push(id);
 
-      return new Promise<void>((resolve) => {
-        finish = resolve;
+      return work.promise;
+    });
+
+    await fixture.durability.work({ id: 'first', payload: null });
+    await fixture.durability.work({ id: 'second', payload: null });
+    await fixture.alarms.cleanup(Date.now() + 60_000);
+    expect(started).toEqual(['first']);
+    expect(fixture.storage.alarmAt).not.toBeNull();
+
+    await expectDestroyToWait(
+      fixture.scheduler,
+      fixture.storage,
+      'durability_calls',
+      work.finish
+    );
+    expect(started).toEqual(['first']);
+    expect(tables(fixture.storage)).toEqual([]);
+    expect(fixture.storage.alarmAt).toBeNull();
+  });
+
+  it('skips a named alarm waiting for a permit when destruction begins', async () => {
+    const { promise, finish } = pendingWork();
+    const cleanup = vi.fn(async () => undefined);
+    const { scheduler, durability, alarms } = setup(() => promise, cleanup);
+
+    await durability.work({ id: 'first', payload: null });
+    await alarms.cleanup(Date.now());
+    const alarm = scheduler.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(cleanup).not.toHaveBeenCalled();
+
+    const destroying = scheduler.destroy();
+    finish();
+    await Promise.all([alarm, destroying]);
+    expect(cleanup).not.toHaveBeenCalled();
+  });
+
+  it('startExecution resolves without registering work during destruction', async () => {
+    const { scheduler, durability } = setup(async () => undefined);
+    const engine = engineFor({ scheduler });
+    const start = vi.spyOn(engine, 'startExecution');
+    await durability.work({ id: 'first', payload: null });
+
+    const [spec] = start.mock.calls[0]!;
+    const active = new Map();
+    const destroying = scheduler.destroy();
+    const execution = engine.startExecution({ ...spec, active });
+
+    expect(active.size).toBe(0);
+    await expect(execution).resolves.toBeUndefined();
+    await destroying;
+  });
+
+  it.each(['failure', 'handoff'])(
+    'does not set an alarm after destruction on %s',
+    async (outcome) => {
+      const storage = new FakeStorage();
+
+      const scheduler = new DurabilityScheduler({
+        context: contextFor(storage),
+        alarmHandoffMs: 100,
       });
+
+      const work = pendingWork();
+
+      engineFor({ scheduler }).register({
+        table: { name: 'work', key: 'id' },
+        nextPendingAt: () => undefined,
+        runDue: async () => {
+          await work.promise;
+          throw new Error('late failure');
+        },
+      });
+
+      const alarm = scheduler.alarm();
+      await scheduler.destroy();
+
+      if (outcome === 'handoff') {
+        await vi.advanceTimersByTimeAsync(100);
+      }
+
+      work.finish();
+      await alarm;
+      expect(storage.alarmAt).toBeNull();
+    }
+  );
+
+  it('drains a handoff transaction before deleting storage', async () => {
+    const storage = new FakeStorage();
+    const commit = pendingWork();
+    storage.transactionCommitBarrier = commit.promise;
+
+    const scheduler = new DurabilityScheduler({
+      context: contextFor(storage),
+      alarmHandoffMs: 100,
+    });
+
+    const work = pendingWork();
+    engineFor({ scheduler }).register({
+      table: { name: 'work', key: 'id' },
+      nextPendingAt: () => undefined,
+      runDue: () => work.promise,
+    });
+
+    const alarm = scheduler.alarm();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(storage.alarmAt).not.toBeNull();
+
+    const destroying = scheduler.destroy({ waitMs: 1 });
+    await vi.advanceTimersByTimeAsync(2);
+    expect(storage.alarmAt).not.toBeNull();
+
+    commit.finish();
+    work.finish();
+    await Promise.all([alarm, destroying]);
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('skips invocation when destruction begins during attempt_started', async () => {
+    const scheduler = new DurabilityScheduler({
+      context: contextFor(new FakeStorage()),
+    });
+
+    const work = vi.fn(async () => undefined);
+    let destroying: Promise<void> | undefined;
+
+    const durability = new Durability({
+      scheduler,
+      handlers: { work },
+      onLifecycleEvent(event) {
+        if (event.type === 'attempt_started') {
+          destroying = scheduler.destroy();
+        }
+      },
     });
 
     await durability.work({ id: 'first', payload: null });
-    await durability.work({ id: 'second', payload: null });
-    await alarms.cleanup(Date.now() + 60_000);
-    expect(started).toEqual(['first']);
-    expect(storage.alarmAt).not.toBeNull();
-
-    let destroyed = false;
-
-    const destroying = scheduler.destroy().then(() => {
-      destroyed = true;
-    });
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(destroyed).toBe(false);
-    expect(tables(storage)).toContain('durability_calls');
-
-    finish?.();
+    expect(destroying).toBeDefined();
     await destroying;
+    expect(work).not.toHaveBeenCalled();
+  });
 
-    // The attempt waiting for the permit never started.
-    expect(started).toEqual(['first']);
-    expect(tables(storage)).toEqual([]);
-    expect(storage.alarmAt).toBeNull();
+  it('rejects direct log writes after destruction', async () => {
+    const { scheduler } = setup(async () => undefined);
+    const log = new DurabilityLog({ scheduler });
+    await scheduler.destroy();
+
+    await expect(log.commit('consumer', 1)).rejects.toBeInstanceOf(
+      DurabilityDestroyedError
+    );
   });
 
   it('refuses further use of the instance', async () => {
-    const { storage, scheduler, durability, alarms } = setup(
-      async () => undefined
-    );
+    const fixture = setup(async () => undefined);
 
-    await scheduler.destroy();
+    await fixture.scheduler.destroy();
 
     await expect(
-      durability.work({ id: 'late', payload: null })
+      fixture.durability.work({ id: 'late', payload: null })
     ).rejects.toBeInstanceOf(DurabilityDestroyedError);
-    await expect(alarms.cleanup(Date.now())).rejects.toBeInstanceOf(
+    await expect(fixture.alarms.cleanup(Date.now())).rejects.toBeInstanceOf(
       DurabilityDestroyedError
     );
-    await expect(scheduler.alarm()).resolves.toBeUndefined();
-    expect(tables(storage)).toEqual([]);
-    expect(storage.alarmAt).toBeNull();
+    await expect(fixture.scheduler.alarm()).resolves.toBeUndefined();
+    expect(tables(fixture.storage)).toEqual([]);
+    expect(fixture.storage.alarmAt).toBeNull();
   });
 
   it('aborts an attempt still running after the wait and deletes anyway', async () => {
-    let aborted: unknown;
+    let signal: AbortSignal | undefined;
 
-    const { storage, scheduler, durability } = setup(
-      ({ signal }) =>
-        new Promise<void>(() => {
-          signal.addEventListener('abort', () => {
-            aborted = signal.reason;
-          });
-        })
-    );
+    const { storage, scheduler, durability } = setup((call) => {
+      signal = call.signal;
+
+      return new Promise<void>(() => undefined);
+    });
 
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await durability.work({ id: 'stuck', payload: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal?.aborted).toBe(false);
 
     const destroying = scheduler.destroy({ waitMs: 5_000 });
     await vi.advanceTimersByTimeAsync(4_999);
@@ -123,7 +279,7 @@ describe('DurabilityScheduler.destroy', () => {
     await vi.advanceTimersByTimeAsync(1);
     await destroying;
 
-    expect(aborted).toBeInstanceOf(DurabilityDestroyedError);
+    expect(signal?.reason).toBeInstanceOf(DurabilityDestroyedError);
     expect(tables(storage)).toEqual([]);
   });
 
@@ -132,7 +288,7 @@ describe('DurabilityScheduler.destroy', () => {
 
     const first = scheduler.destroy();
 
-    await expect(scheduler.destroy()).resolves.toBeUndefined();
+    expect(scheduler.destroy()).toBe(first);
     await first;
   });
 });
@@ -146,7 +302,7 @@ describe('DurabilityScheduler.destroy with an outbox', () => {
       .spyOn(console, 'error')
       .mockImplementation(() => undefined);
 
-    let finish: (() => void) | undefined;
+    const work = pendingWork();
     const published: string[][] = [];
 
     const outbox = new DurabilityOutbox<string>({
@@ -154,9 +310,7 @@ describe('DurabilityScheduler.destroy with an outbox', () => {
       publish: (entries) => {
         published.push(entries.map((entry) => entry.key));
 
-        return new Promise<void>((resolve) => {
-          finish = resolve;
-        });
+        return work.promise;
       },
     });
 
@@ -164,18 +318,12 @@ describe('DurabilityScheduler.destroy with an outbox', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(published).toEqual([['invoice-1']]);
 
-    let destroyed = false;
-
-    const destroying = scheduler.destroy().finally(() => {
-      destroyed = true;
-    });
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(destroyed).toBe(false);
-    expect(tables(storage)).toContain('durability_outbox');
-
-    finish?.();
-    await destroying;
+    await expectDestroyToWait(
+      scheduler,
+      storage,
+      'durability_outbox',
+      work.finish
+    );
 
     expect(published).toEqual([['invoice-1']]);
     expect(tables(storage)).toEqual([]);
