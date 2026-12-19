@@ -158,24 +158,61 @@ describe('semaphore queue', () => {
   });
 
   it('rotates grant reports past 200 outstanding grants in one group', async () => {
-    const { queue, requests, admitted } = fixture({
+    const { queue, requests, admitted, holderFor } = fixture({
       limit: 203,
       roundWaitMs: 1,
       roundPeriodMs: 10,
     });
 
-    for (const item of groupedItems(0, 203)) {
+    const holder = holderFor('pool');
+    const handleRequest = holder.handle.bind(holder);
+    const issued: string[] = [];
+
+    // The holder issues one grant per demand entry. Split the two setup batches
+    // into single permits without replaying every earlier report per item.
+    vi.spyOn(holder, 'handle').mockImplementation(async (message) => {
+      if (message.type !== 'request') {
+        return handleRequest(message);
+      }
+
+      const demand = message.demand.flatMap((entry) =>
+        Array.from({ length: entry.count }, () => ({ ...entry, count: 1 }))
+      );
+
+      const reply = await handleRequest({ ...message, demand });
+
+      if (reply.type === 'grant') {
+        issued.push(...reply.grants.map(({ grantId }) => grantId));
+      }
+
+      return reply;
+    });
+
+    const items = groupedItems(0, 203).map((item) => ({
+      ...item,
+      group: 'same',
+    }));
+
+    for (const count of [100, 100, 1, 1, 1]) {
       // eslint-disable-next-line no-await-in-loop
-      await queue.enqueue([{ ...item, group: 'same' }]);
+      await queue.enqueue(items.splice(0, count));
       // eslint-disable-next-line no-await-in-loop
       await settle(20);
     }
 
     expect(admitted).toHaveLength(203);
-    expect(Math.max(...requests.map(({ grants }) => grants.length))).toBe(200);
+    expect(issued).toHaveLength(203);
+    expect(new Set(issued).size).toBe(203);
+    expect(requests.map(({ grants }) => grants.length)).toEqual([
+      0, 100, 200, 200, 2,
+    ]);
+
     const reports = requests.slice(-2).flatMap(({ grants }) => grants);
-    expect(new Set(reports.map(({ grantId }) => grantId)).size).toBe(202);
-  }, 20_000);
+    const reported = new Set(reports.map(({ grantId }) => grantId));
+
+    expect(reported.size).toBe(202);
+    expect(reported).toEqual(new Set(issued.slice(0, 202)));
+  });
 
   it('rotates lease reports past 200 and settles the last draw', async () => {
     const { queue, requests, admitted, holderFor } = fixture({
