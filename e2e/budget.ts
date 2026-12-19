@@ -1,5 +1,6 @@
 import * as v from 'valibot';
 
+const httpOk = 200;
 const billingTimeoutMs = 10_000;
 
 const cents = v.pipe(v.number(), v.safeInteger(), v.minValue(1));
@@ -46,7 +47,7 @@ export async function checkBudget(
     }
   );
 
-  if (response.status !== 200) {
+  if (response.status !== httpOk) {
     throw new Error('Cannot read spend policies');
   }
 

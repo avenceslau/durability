@@ -14,51 +14,87 @@ async function setup(context: TestContext) {
 
 const args = ['getting-started'];
 
-for (const outcome of ['success', 'partial', 'interrupt', 'blocked']) {
-  test(`lifecycle: ${outcome}`, async (context) => {
-    const directory = await setup(context);
-    const stop = new AbortController();
-    const actions: string[] = [];
-    const stages = new Set<string>();
+async function deployment(
+  context: TestContext,
+  deploy: () => void,
+  signal: AbortSignal
+) {
+  const directory = await setup(context);
+  const actions: string[] = [];
+  const stages = new Set<string>();
 
-    const execution = run(
+  try {
+    await run(
       args,
       'account',
       directory,
-      async () => {
-        if (outcome === 'blocked') {
-          throw new Error('budget');
-        }
-      },
+      async () => {},
       async (action, stage) => {
         stages.add(stage);
         actions.push(action);
 
-        if (action === 'deploy' && outcome === 'partial') {
-          throw new Error('deploy');
-        }
-
-        if (action === 'deploy' && outcome === 'interrupt') {
-          stop.abort();
+        if (action === 'deploy') {
+          deploy();
         }
       },
-      stop.signal
+      signal
     );
-
-    if (outcome === 'success') {
-      await execution;
-    } else {
-      await assert.rejects(execution);
-    }
-
-    assert.deepEqual(
-      actions,
-      outcome === 'blocked' ? [] : ['deploy', 'destroy']
-    );
-    assert.equal(stages.size, outcome === 'blocked' ? 0 : 1);
+  } finally {
+    assert.deepEqual(actions, ['deploy', 'destroy']);
+    assert.equal(stages.size, 1);
     assert.deepEqual(await readdir(directory), []);
-  });
+  }
 }
+
+test('destroys a successful deployment', async (context) => {
+  await deployment(context, () => {}, context.signal);
+});
+
+test('destroys a partial deployment', async (context) => {
+  await assert.rejects(
+    deployment(
+      context,
+      () => {
+        throw new Error('partial deployment');
+      },
+      context.signal
+    ),
+    /partial deployment/
+  );
+});
+
+test('destroys after interruption', async (context) => {
+  const stop = new AbortController();
+
+  await assert.rejects(
+    deployment(context, () => stop.abort(), stop.signal),
+    { name: 'AbortError' }
+  );
+});
+
+test('blocked preflight issues no commands', async (context) => {
+  const directory = await setup(context);
+  const actions: string[] = [];
+
+  await assert.rejects(
+    run(
+      args,
+      'account',
+      directory,
+      async () => {
+        throw new Error('budget');
+      },
+      async (action) => {
+        actions.push(action);
+      },
+      context.signal
+    ),
+    /budget/
+  );
+
+  assert.deepEqual(actions, []);
+  assert.deepEqual(await readdir(directory), []);
+});
 
 test('failed cleanup can only retry its own stage and account without billing', async (context) => {
   const directory = await setup(context);
@@ -100,7 +136,7 @@ test('failed cleanup can only retry its own stage and account without billing', 
     );
 
   await assert.rejects(cleanup('other', stage), /account/);
-  await assert.rejects(cleanup('account', '../other'));
+  await assert.rejects(cleanup('account', '../other'), /Invalid run arguments/);
   await cleanup('account', stage);
   await assert.rejects(cleanup('account', stage));
   assert.deepEqual(calls, [`destroy ${stage}`]);

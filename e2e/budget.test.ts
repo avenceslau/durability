@@ -41,7 +41,11 @@ test('unset or invalid limits never read billing', async () => {
 });
 
 test('one read for the deployment account verifies both blocks', async () => {
+  let reads = 0;
+
   await checkBudget(limits, account, 'test', async (url, options) => {
+    reads++;
+
     assert.equal(
       url,
       `https://api.cloudflare.com/client/v4/accounts/${account}/billing/spend-policies`
@@ -56,15 +60,29 @@ test('one read for the deployment account verifies both blocks', async () => {
       result: [workers, objects],
     });
   });
+
+  assert.equal(reads, 1);
 });
 
 test('only configured products need a matching block', async () => {
-  await checkBudget({ durableObjectsCents: 99 }, account, 'test', async () =>
-    Response.json({
+  let reads = 0;
+
+  const request = async () => {
+    reads++;
+
+    return Response.json({
       success: true,
       errors: [],
       result: [objects],
-    })
+    });
+  };
+
+  await checkBudget({ durableObjectsCents: 99 }, account, 'test', request);
+  assert.equal(reads, 1);
+
+  await assert.rejects(
+    checkBudget({ durableObjectsCents: 98 }, account, 'test', request),
+    /No verified durable_objects limit/
   );
 });
 

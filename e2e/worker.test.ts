@@ -46,10 +46,18 @@ test('protected example stores a word count in SQLite', async (context) => {
 });
 
 test('rejects a non-202 submission without polling', async () => {
+  const methods: string[] = [];
+
   await assert.rejects(
-    check('https://example.invalid', 'test', async () => new Response(null)),
+    check('https://example.invalid', 'test', async (_url, options) => {
+      methods.push(options?.method ?? 'GET');
+
+      return new Response(null);
+    }),
     /200 !== 202/
   );
+
+  assert.deepEqual(methods, ['POST']);
 });
 
 test('stops after twelve pending reads', { timeout: 3000 }, async (context) => {

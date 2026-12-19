@@ -5,7 +5,9 @@ import { run } from './lifecycle.ts';
 
 const commandTimeoutMs = 180_000;
 
-process.umask(0o077);
+const denyGroupAndOtherAccess = 0o077;
+
+process.umask(denyGroupAndOtherAccess);
 
 const stop = new AbortController();
 
