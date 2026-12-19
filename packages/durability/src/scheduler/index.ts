@@ -1583,8 +1583,9 @@ export class Engine {
         const timeoutResult = new Promise<never>((_resolve, reject) => {
           cancelTimeout = this.timer.schedule(() => {
             const error = spec.timeoutError();
-            controller.abort(error);
+            // An abort listener can synchronously resolve the handler promise.
             reject(error);
+            controller.abort(error);
           }, policy.attemptTimeoutMs);
         });
 
@@ -1644,12 +1645,9 @@ export class Engine {
 
       if (spec.active.get(key) === activeExecution) {
         spec.active.delete(key);
+        this.releaseActive(spec.table.name, activeKey(spec.table.channel, key));
       }
 
-      this.releaseActive(spec.table.name, activeKey(spec.table.channel, key));
-      // Re-arm the in-memory timer now that this key is eligible again, so work
-      // the timer skipped while it executed is picked up at its exact time.
-      // Best effort: if this alarm write is lost, the next alarm reconciles it.
       // oxlint-disable-next-line durability/no-deferred-storage-writes
       void this.scheduleNextAlarm().catch((error) =>
         reportFailure(
