@@ -1,20 +1,23 @@
 import { exponential } from '../../src/utils.ts';
 
-const initial = 3;
-const cap = 20;
+const initialDelayMs = 3;
+const maxDelayMs = 20;
+const maxAttempts = 6;
+
 let attempt = 1;
 let previous = 0;
-let delay = exponential(attempt, initial, cap);
+let delay = exponential(attempt, initialDelayMs, maxDelayMs);
 
 export const retry = () => {
-  if (attempt < 6) {
+  if (attempt < maxAttempts) {
     previous = delay;
     attempt += 1;
-    delay = exponential(attempt, initial, cap);
+    delay = exponential(attempt, initialDelayMs, maxDelayMs);
   }
 };
 
-export const monotonic = () => previous <= delay && delay <= cap;
+export const monotonic = () => previous <= delay && delay <= maxDelayMs;
 
 export const cappedGrowth = () =>
-  delay === (attempt === 1 ? initial : Math.min(previous * 2, cap));
+  delay ===
+  (attempt === 1 ? initialDelayMs : Math.min(previous * 2, maxDelayMs));

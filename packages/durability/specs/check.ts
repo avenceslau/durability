@@ -18,34 +18,34 @@ const timeoutMs = 120_000;
 function check(spec: string) {
   console.log(`Checking ${spec}`);
 
-  const result = spawnSync(process.execPath, [cli, spec, '-frame', '-noTE'], {
+  const checker = spawnSync(process.execPath, [cli, spec, '-frame', '-noTE'], {
     encoding: 'utf8',
     timeout: timeoutMs,
     killSignal: 'SIGKILL',
     stdio: ['ignore', 'pipe', 'inherit'],
   });
 
-  process.stdout.write(result.stdout ?? '');
+  process.stdout.write(checker.stdout ?? '');
 
-  if (result.error) {
-    throw result.error;
+  if (checker.error) {
+    throw checker.error;
   }
 
-  if (result.status !== 0) {
+  if (checker.status !== 0) {
     throw new Error(
-      `${spec}: checker failed (${result.signal ?? result.status})`
+      `${spec}: checker failed (${checker.signal ?? checker.status})`
     );
   }
 
   // TLA-ts also accepts ordinary scripts, including empty files, as successful runs.
-  if (!/^(INVARIANTS|PROPERTIES)\r?\n +\S/m.test(result.stdout)) {
+  if (!/^(INVARIANTS|PROPERTIES)\r?\n +\S/m.test(checker.stdout)) {
     throw new Error(
       `${spec}: no invariant or temporal property found in the frame`
     );
   }
 
   if (
-    !result.stdout.includes(
+    !checker.stdout.includes(
       'Model checking completed. No error has been found.'
     )
   ) {
