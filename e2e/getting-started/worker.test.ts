@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
-import { check } from './getting-started/check.ts';
+import { check } from './check.ts';
 
 test('protected example stores a word count in SQLite', async (context) => {
   const bundle = await build({
