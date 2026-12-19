@@ -444,4 +444,10 @@ export const durabilitySemaphoreQueueMigrations = [
       ON durability_semaphore_queue_leases (key, created_at);
     `,
   },
+  {
+    name: 'durability_0037_semaphore_queue_request_page',
+    up: `ALTER TABLE durability_semaphore_queue_keys
+         ADD COLUMN request_page INTEGER NOT NULL DEFAULT 0;`,
+    down: `ALTER TABLE durability_semaphore_queue_keys DROP COLUMN request_page;`,
+  },
 ] satisfies DurableMigrations;

@@ -27,10 +27,10 @@ import {
   type Engine,
   type SchedulerAttachment,
 } from '../scheduler/index.js';
+import { maxDemandEntries, maxGrantReports } from './protocol.js';
 import type {
   GrantReport,
   GrantResult,
-  LeaseGrant,
   LeaseReport,
   PermitGrant,
   PermitRequest,
@@ -54,7 +54,7 @@ const queueItemsTable: DurableTable = {
 };
 
 export type SemaphoreInput<Body> = {
-  /** Stable item ID; enqueueing a known ID again is a no-op. Defaults to random. */
+  /** Stable job ID, unique within this queue even after release. Defaults to random. */
   id?: string;
   /** Semaphore key: the name of the holder Durable Object, e.g. an account ID. */
   key: string;
@@ -181,6 +181,16 @@ const pairKey = (key: string, second: string): string =>
 const parsePairKey = (value: string): [string, string] =>
   JSON.parse(value) as [string, string];
 
+const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
+  if (entries.length <= limit) {
+    return entries;
+  }
+
+  const start = (page % Math.ceil(entries.length / limit)) * limit;
+
+  return entries.slice(start, start + limit);
+};
+
 const grantReport = (grant: QueueGrantRow): GrantReport => ({
   grantId: grant.grant_id,
   claimed: grant.claimed,
@@ -225,8 +235,11 @@ const renewal = (
   return { renew_at: now + renewMs, renew_ms: renewMs };
 };
 
+const withinDrawMargin = (expiresAt: number, now: number): boolean =>
+  expiresAt - leaseDrawMarginMs <= now;
+
 const drawable = (lease: QueueLeaseRow, now: number): boolean =>
-  lease.drawn < lease.permits && lease.expires_at - leaseDrawMarginMs > now;
+  lease.drawn < lease.permits && !withinDrawMargin(lease.expires_at, now);
 
 /**
  * A composable DO capability for the client side of {@link DurabilitySemaphore}:
@@ -575,7 +588,9 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       this.#renewLeases(now),
       ...keys
         .filter(({ key }) => !this.#requesting.has(key))
-        .map(({ key }) => this.#request(key)),
+        .map(({ key, request_page }) =>
+          this.#requestPermitsForQueuedItems(key, request_page)
+        ),
     ]);
   }
 
@@ -615,8 +630,10 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     return false;
   }
 
-  /** Asks the holder for permits covering this key's queued items. */
-  async #request(key: string): Promise<void> {
+  async #requestPermitsForQueuedItems(
+    key: string,
+    page: number
+  ): Promise<void> {
     this.#requesting.add(key);
 
     try {
@@ -649,10 +666,12 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       const message: PermitRequest = {
         type: 'request',
         ...this.#identity,
-        demand: [...demand].map(([group, entry]) => ({ group, ...entry })),
-        grants: grants.map(grantReport),
+        demand: requestPage([...demand], page, maxDemandEntries).map(
+          ([group, entry]) => ({ group, ...entry })
+        ),
+        grants: requestPage(grants, page, maxGrantReports).map(grantReport),
         // Version 2 makes old holders reject named queues before allocating leases.
-        leases: leases.map(leaseReport),
+        leases: requestPage(leases, page, maxGrantReports).map(leaseReport),
       };
 
       // While the holder holds the request for its round, the key must not
@@ -710,7 +729,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             });
           }
 
-          this.#applyLeaseGrants(key, grant.leases ?? []);
+          this.#applyLeaseGrants(key, grant);
           this.#claimLocally(key);
           this.#applyResults(key, grant.grantResults);
 
@@ -718,9 +737,17 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             this.#returnIdleLeases(key);
           }
 
-          const remaining = this.#refreshKey(key, grant.nextRequestAt);
+          this.#refreshKey(key, grant.nextRequestAt);
 
-          for (const group of new Set(remaining.map((item) => item.grp))) {
+          if (
+            demand.size > maxDemandEntries ||
+            grants.length > maxGrantReports ||
+            leases.length > maxGrantReports
+          ) {
+            txStore.advanceRequestPage(key);
+          }
+
+          for (const { group } of message.demand) {
             this.#blocked.delete(pairKey(key, group));
           }
 
@@ -884,65 +911,68 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     }
   }
 
-  /**
-   * Records leases the holder granted or refreshed; `expiresAt <= now`
-   * retires a lease, so it shrinks to what was drawn and is dropped once
-   * those items release.
-   */
-  #applyLeaseGrants(key: string, grants: LeaseGrant[]): void {
+  #applyLeaseGrants(
+    key: string,
+    response: PermitGrant | PermitSyncResult
+  ): void {
     const store = this.#store;
     const now = Date.now();
 
-    for (const grant of grants) {
+    for (const grant of response.leases ?? []) {
       const lease = store.getLease(grant.leaseId);
+      const stop = withinDrawMargin(grant.expiresAt, now);
 
-      if (grant.expiresAt <= now) {
-        if (!lease) {
+      if (!lease) {
+        // Syncs only echo reports; they cannot introduce a new lease.
+        if (response.type === 'synced' || grant.permits === 0) {
           continue;
         }
 
-        if (retiredLocally(lease, now)) {
-          // The holder settles a stopped lease by echoing it with nothing left
-          // counted; until then this client keeps reporting it.
-          if (grant.permits <= lease.released && !lease.confirmed) {
-            store.updateLease({ ...lease, confirmed: 1 });
-          }
+        const received: QueueLeaseRow = {
+          lease_id: grant.leaseId,
+          key,
+          grp: grant.group,
+          permits: stop ? 0 : grant.permits,
+          drawn: 0,
+          released: 0,
+          created_at: now,
+          expires_at: stop ? now : grant.expiresAt,
+          ...renewal(now, grant.expiresAt),
+          confirmed: 0,
+        };
 
-          continue;
+        store.insertLease(received);
+
+        if (stop) {
+          this.#stageLeaseReport(received);
         }
 
-        // The holder keeps counting the whole lease until this report says
-        // how much was drawn by the time drawing stopped.
+        continue;
+      }
+
+      if (retiredLocally(lease, now)) {
+        if (
+          grant.expiresAt <= now &&
+          grant.permits <= lease.released &&
+          !lease.confirmed
+        ) {
+          store.updateLease({ ...lease, confirmed: 1 });
+        }
+
+        continue;
+      }
+
+      if (stop) {
         const retired = { ...lease, permits: lease.drawn, expires_at: now };
         store.updateLease(retired);
         this.#stageLeaseReport(retired);
         continue;
       }
 
-      if (lease) {
-        // A refresh sent before this client retired the lease must not revive it.
-        if (!retiredLocally(lease, now)) {
-          store.updateLease({
-            ...lease,
-            expires_at: grant.expiresAt,
-            ...renewal(now, grant.expiresAt),
-          });
-        }
-
-        continue;
-      }
-
-      store.insertLease({
-        lease_id: grant.leaseId,
-        key,
-        grp: grant.group,
-        permits: grant.permits,
-        drawn: 0,
-        released: 0,
-        created_at: now,
+      store.updateLease({
+        ...lease,
         expires_at: grant.expiresAt,
         ...renewal(now, grant.expiresAt),
-        confirmed: 0,
       });
     }
   }
@@ -1043,13 +1073,13 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
    * Recomputes the key's queued count and remembers the holder's pacing even
    * while nothing is queued, so requeued items wait for `nextRequestAt`.
    */
-  #refreshKey(key: string, nextRequestAt?: number): QueueItemRow[] {
+  #refreshKey(key: string, nextRequestAt?: number): void {
     const store = this.#store;
     const queued = store.listItems(key, 'queued', demandScanLimit);
     const current = store.getKey(key);
 
     if (queued.length === 0 && !current && nextRequestAt === undefined) {
-      return queued;
+      return;
     }
 
     store.upsertKey({
@@ -1057,8 +1087,6 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       queued: queued.length,
       next_request_at: nextRequestAt ?? current?.next_request_at ?? Date.now(),
     });
-
-    return queued;
   }
 
   #stageReport(grant: QueueGrantRow): void {
@@ -1166,7 +1194,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
         await this.#engine.transaction(() => {
           this.#applyResults(key, synced.grantResults);
-          this.#applyLeaseGrants(key, synced.leases ?? []);
+          this.#applyLeaseGrants(key, synced);
 
           if (synced.contended) {
             this.#returnIdleLeases(key);

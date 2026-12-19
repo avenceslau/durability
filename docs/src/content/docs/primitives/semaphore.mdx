@@ -7,7 +7,7 @@ Import `DurabilitySemaphore` from `durability/experimental/semaphore`. Experimen
 
 ## When should you use it?
 
-Use `DurabilitySemaphore` inside a holder Durable Object when many client Durable Objects must share **one concurrency limit** — such as an account's maximum concurrent jobs, with optional per-workflow ceilings — and admit the oldest queued work across all clients first.
+Use `DurabilitySemaphore` inside a holder Durable Object when many client Durable Objects must share **one concurrency limit** — such as an account's maximum concurrent jobs, with optional per-workflow ceilings — and prioritize the oldest demand reported in each round.
 
 Choose `DurabilitySemaphore` when:
 
@@ -87,7 +87,7 @@ Enforcing a shared concurrency ceiling across independent Durable Objects withou
 - **Idempotent cumulative accounting:** clients report `claimed` and `released` as monotonic high-water marks clamped to each grant, so duplicate, delayed, or reordered reports never free capacity twice.
 - **Fair batched allocation:** requests arriving within a round allocate together in `oldestAt` order, respecting both the pool `limit` and per-group `groupLimit`.
 - **Automatic reclaim of unclaimed grants:** permits not claimed within `grantTimeoutMs` (default 10 seconds) are reclaimed on the holder's alarm.
-- **Live ceilings without disrupting running work:** lowering `limit` or `groupLimit` stops new admissions until usage drops below the new cap.
+- **Live ceilings without disrupting running work:** lowering a limit does not cancel existing permits. The holder stops allocating new permits when the applicable ceiling is full.
 
 **Where those guarantees stop:**
 
@@ -130,13 +130,23 @@ new DurabilitySemaphore({
 });
 ```
 
-- **`strict`** — grants allocate first, then leases from whatever is left; a live lease's footprint (permits not yet released) is reserved from the same pool. Total never exceeds the limit.
-- **`under`** — a reserve inside the limit is kept for leases; grants use at most `limit - reserve`, never exceeding the limit while giving leases guaranteed headroom. The reserve never takes the last permit: with a reserve at or above the limit (including after lowering the limit), grants keep one so excluded groups and non-lease clients still make progress.
-- **`over`** — leases come from a separate budget above the limit; the effective ceiling is `limit + extra`.
+- **`strict`** — grants and leases share the limit. Grants allocate first.
+- **`under`** — leases reserve part of the limit. The reserve leaves at least one grant permit when the limit is positive.
+- **`over`** — grants can use the limit and leases can use the extra allowance. The combined ceiling is `limit + extra`.
 
-Leases are issued only to clients that report `leases` (the queue always does), to groups without their own limit unless `limitedGroups: 'withinGroupLimit'`, and only to a client holding no undrawn permits for that group. A group's limit counts its grants and the footprint of its leases together in every provisioning mode, including retired leases not yet confirmed, so a leased group never admits past its limit. Each round shares the remaining lease budget equally among candidates, oldest demand first, up to `permitsPerLease` (with fewer permits than candidates, the oldest get one each).
+Absolute `reserve` and `extra` amounts must be non-negative safe integers. Fractional ratios are allowed: the holder multiplies by the current limit and rounds down. The result and the combined ceiling must be safe integers.
 
-When a round leaves demand unserved, the holder marks replies `contended`, and each client returns the undrawn permits of leases in groups where it has nothing queued so idle leases do not starve other clients. Reports (`drawn`, `released` high-water marks) heartbeat a lease, and the queue reports a lease with permits in use at half its lifetime; a lease unreported for `ttlMs` is retired rather than forgotten so potentially running work stays counted until the client confirms what it drew and released. A report for an unknown lease is answered retired and its live footprint charged against that round (without charging a group limit, since the report does not name a group). Drawn permits are one-shot on the client: releasing returns footprint to the holder without making the permit drawable again. Lowering a group's eligibility or the limit retires leases on the next round; retired leases stop drawing immediately and stay counted in full until confirmed.
+For local draws, choose `ttlMs` comfortably above 30 seconds plus delivery time. The queue stops drawing 30 seconds before expiry and returns unused permits if a lease arrives inside that margin, even on first delivery. Shorter lifetimes still work for direct protocol clients, but queues must rely on grants.
+
+When the limit falls, existing grants and leases can temporarily exceed their new shares. The excess reduces what the other side can receive. For example, if the limit drops from three to two while two grants are outstanding, the holder cannot issue a new lease even if its reserve is unused. A client may still draw from a previously issued lease; those permits already count toward the ceiling.
+
+If an older deployment persisted fractional counts, changing the configuration alone cannot repair those rows. Stop new submissions, back up storage, and reconcile outstanding work with the clients. Only after every old client has stopped drawing and all work is accounted for and finished, move to a fresh pool and queue channel. Never round stored counts down or discard potentially live permits.
+
+Removing the `leases` option stops new leases, not accounting for existing ones. The holder counts their unreleased permits against both pool and group limits and answers the next report with a retirement notice. Keep the original clients reporting until they confirm how many permits they drew and release the rest. A silent client can leave capacity reserved indefinitely.
+
+Leases are issued only to clients that report `leases` (the queue always does), to groups without their own limit unless `limitedGroups: 'withinGroupLimit'`, and only when the round has no report of undrawn permits for that client and group. A group's limit counts its grants and the footprint of its leases together in every provisioning mode, including retired leases not yet confirmed, so the holder issues no new permits to a group at or above its limit. Each round shares the remaining lease budget equally among candidates, oldest demand first, up to `permitsPerLease` (with fewer permits than candidates, the oldest get one each).
+
+When a round leaves demand unserved, the holder marks replies `contended`, and each client returns the undrawn permits of leases in groups where it has nothing queued so idle leases do not starve other clients. Reports (`drawn`, `released` high-water marks) heartbeat a lease, and the queue reports a lease with permits in use at half its lifetime; a lease unreported for `ttlMs` is retired rather than forgotten so potentially running work stays counted until the client confirms what it drew and released. A report for an unknown lease is answered retired. While leasing is enabled, its reported live footprint, capped at `permitsPerLease`, is charged against that round (without charging a group limit, since the report does not name a group). Drawn permits are one-shot on the client: releasing returns footprint to the holder without making the permit drawable again. The holder retires ineligible leases and can retire reported headroom after a limit reduction. Clients stop drawing when notified; the full footprint stays charged until confirmed.
 
 ## Related
 

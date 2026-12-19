@@ -411,9 +411,23 @@ export class QueueStore {
     );
   }
 
-  listDueKeys(now: number): QueueKeyRow[] {
+  advanceRequestPage(key: string): void {
+    this.sql.exec(
+      `UPDATE durability_semaphore_queue_keys SET request_page = request_page + 1
+       WHERE channel = ? AND key = ?`,
+      this.channel,
+      key
+    );
+  }
+
+  listDueKeys(now: number) {
     return v.parse(
-      v.array(queueKeyRowSchema),
+      v.array(
+        v.object({
+          ...queueKeyRowSchema.entries,
+          request_page: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
+        })
+      ),
       this.sql
         .exec(
           `SELECT * FROM durability_semaphore_queue_keys

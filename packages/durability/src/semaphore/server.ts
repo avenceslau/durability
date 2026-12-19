@@ -8,6 +8,7 @@ import {
 } from '../migrations.js';
 import { assertPositiveInteger } from '../policy.js';
 import { isFunction, isNumber } from '../predicates.js';
+import { grantRoom, leaseCapacity } from './capacity.js';
 import {
   allocateLeases,
   applyLeaseReports,
@@ -107,7 +108,7 @@ export type DurabilitySemaphoreConfig = SchedulerAttachment & {
   roundPeriodMs?: number;
   /** Granted permits a client never claims are reclaimed after this. Defaults to 10 seconds. */
   grantTimeoutMs?: number;
-  /** Omit to disable leases: clients then admit only through confirmed grants. */
+  /** Omit to stop issuing leases. Existing permits stay charged until clients settle them. */
   leases?: SemaphoreLeaseOptions;
   onLifecycleEvent?: (event: DurabilitySemaphoreEvent) => void | Promise<void>;
 };
@@ -264,6 +265,10 @@ export class DurabilitySemaphoreServer {
     this.#grantTimeoutMs = config.grantTimeoutMs ?? 10_000;
     this.#leases = config.leases && resolveLeasePolicy(config.leases);
 
+    if (this.#leases && isNumber(limit)) {
+      budgets(this.#leases.provisioning, limit);
+    }
+
     for (const [name, value] of [
       ['roundWaitMs', this.#roundWaitMs],
       ['roundPeriodMs', this.#roundPeriodMs],
@@ -376,20 +381,13 @@ export class DurabilitySemaphoreServer {
       limit,
       granted,
       leased,
-      available: this.#grantRoom(limit, granted, leased),
+      available: grantRoom(
+        budgets(this.#leases?.provisioning, limit),
+        granted,
+        leased
+      ),
       groups,
     };
-  }
-
-  /** Permits grants may still receive, given the provisioning mode. */
-  #grantRoom(limit: number, granted: number, leased: number): number {
-    if (!this.#leases) {
-      return Math.max(0, limit - granted);
-    }
-
-    const budget = budgets(this.#leases.provisioning, limit);
-
-    return Math.max(0, budget.grants - granted - (budget.shared ? leased : 0));
   }
 
   // Rounds never overlap: a request arriving mid-round joins the next one,
@@ -511,7 +509,6 @@ export class DurabilitySemaphoreServer {
     }
   }
 
-  /** One round: apply reports, reclaim, then hand out permits in arrival order. */
   #allocate(
     pending: Pending[],
     limit: number,
@@ -533,7 +530,7 @@ export class DurabilitySemaphoreServer {
 
       const leases: LeaseGrant[] = [];
 
-      if (this.#leases && entry.request.leases) {
+      if (entry.request.leases?.length) {
         const outcome = applyLeaseReports(
           store,
           this.#leases,
@@ -563,10 +560,7 @@ export class DurabilitySemaphoreServer {
       used.set(grant.grp, (used.get(grant.grp) ?? 0) + count);
     }
 
-    // In strict mode live lease footprint is reserved from the same pool as grants.
-    const budget = this.#leases
-      ? budgets(this.#leases.provisioning, limit)
-      : { grants: limit, leases: 0, shared: false };
+    const budget = budgets(this.#leases?.provisioning, limit);
 
     let leased = 0;
     // A group's limit counts its live lease footprint in every mode, retired
@@ -574,18 +568,16 @@ export class DurabilitySemaphoreServer {
     // which the lease pass reads as grants only.
     const leasedByGroup = new Map<string, number>();
 
-    if (this.#leases) {
-      for (const lease of store.listLeases()) {
-        const footprint = leaseFootprint(lease);
-        leased += footprint;
-        leasedByGroup.set(
-          lease.grp,
-          (leasedByGroup.get(lease.grp) ?? 0) + footprint
-        );
-      }
+    for (const lease of store.listLeases()) {
+      const footprint = leaseFootprint(lease);
+      leased += footprint;
+      leasedByGroup.set(
+        lease.grp,
+        (leasedByGroup.get(lease.grp) ?? 0) + footprint
+      );
     }
 
-    let remaining = budget.grants - total - (budget.shared ? leased : 0);
+    let remaining = grantRoom(budget, total, leased + unknownDebt);
 
     const demands = pending
       .flatMap((entry) =>
@@ -604,6 +596,7 @@ export class DurabilitySemaphoreServer {
 
     let requested = 0;
     let granted = 0;
+    let poolBlocked = false;
 
     for (const demand of demands) {
       requested += demand.count;
@@ -656,10 +649,9 @@ export class DurabilitySemaphoreServer {
 
       if (give < demand.count) {
         // The group gate is checked first so attribution names the tighter one.
-        allocation.blocked.push({
-          group: demand.group,
-          reason: groupRemaining - give <= 0 ? 'group_limit' : 'limit',
-        });
+        const reason = groupRemaining - give <= 0 ? 'group_limit' : 'limit';
+        poolBlocked ||= reason === 'limit';
+        allocation.blocked.push({ group: demand.group, reason });
       }
     }
 
@@ -677,10 +669,7 @@ export class DurabilitySemaphoreServer {
             }))
       );
 
-      // The allocator nets out live footprint itself; hand it gross capacity.
-      const leaseBudget = budget.shared
-        ? Math.max(0, limit - total - granted)
-        : budget.leases;
+      const leaseBudget = leaseCapacity(budget, total + granted);
 
       const outcome = allocateLeases(store, this.#leases, {
         budget: leaseBudget,
@@ -694,13 +683,9 @@ export class DurabilitySemaphoreServer {
 
       leased = outcome.footprint;
       leaseEvents = outcome.events;
-      // Returned headroom helps grants only when they share the limit with leases.
       contended =
         outcome.unserved ||
-        (budget.shared &&
-          [...allocations.values()].some((allocation) =>
-            allocation.blocked.some(({ reason }) => reason === 'limit')
-          ));
+        (poolBlocked && (budget.shared || leased > budget.leases));
 
       for (const [entry, allocation] of allocations) {
         // One echo per lease; the allocator's view (e.g. retired) supersedes the report's.
@@ -716,9 +701,7 @@ export class DurabilitySemaphoreServer {
         allocation.leases = [...byLease.values()];
       }
 
-      if (budget.shared) {
-        remaining = limit - total - granted - leased;
-      }
+      remaining = grantRoom(budget, total + granted, leased + unknownDebt);
     }
 
     const groups = new Map(
@@ -745,7 +728,7 @@ export class DurabilitySemaphoreServer {
         limit,
         granted: total + granted,
         leased,
-        available: Math.max(0, remaining),
+        available: remaining,
         groups,
       },
     };
@@ -766,7 +749,7 @@ export class DurabilitySemaphoreServer {
       );
 
       const leaseOutcome =
-        this.#leases && message.leases
+        message.leases && (this.#leases || message.leases.length > 0)
           ? applyLeaseReports(store, this.#leases, client, message.leases, now)
           : undefined;
 
