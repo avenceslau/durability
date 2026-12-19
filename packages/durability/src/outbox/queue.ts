@@ -423,7 +423,8 @@ export class QueueMode<Value, Reply> {
         throw new DurabilityDestroyedError();
       }
 
-      return this.#settings.deliver(entry);
+      // Settlement needs the original attempt and key even if deliver edits its argument.
+      return this.#settings.deliver({ ...entry });
     });
 
     // After a timeout nothing awaits the delivery, which may still reject.

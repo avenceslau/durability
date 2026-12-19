@@ -348,6 +348,91 @@ describe('DurabilityOutbox in queue mode', () => {
     });
   });
 
+  it('rounds a fractional retry floor up and lets the queue drain', async () => {
+    const { storage, outbox } = setup();
+    const attempts: Array<[string, number]> = [];
+    const dead = vi.fn();
+
+    const orders = outbox({
+      retries: { maxAttempts: 2, delay: () => 0 },
+      deliver: ({ key, attempt }) => {
+        attempts.push([key, attempt]);
+
+        if (key === 'first') {
+          throw new RetryAfterError('busy', 1.25);
+        }
+      },
+      onDeadLettered: dead,
+    });
+
+    await stageTwoOrders(orders);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toEqual([['first', 1]]);
+    expect(entryRows(storage)).toMatchObject([{ attempt: 1 }, { attempt: 0 }]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toEqual(retriedHead);
+    expect(dead).toHaveBeenCalledOnce();
+    expect(entryRows(storage)).toEqual([]);
+  });
+
+  it.each([
+    { delay: -1, floor: 90_000, expected: 90_000 },
+    { delay: 0, floor: 2 ** 31, expected: 2 ** 31 - 1 },
+  ])(
+    'schedules a retry floor of $floor with policy $delay',
+    async ({ delay, floor, expected }) => {
+      const { events, outbox } = setup();
+
+      const orders = outbox({
+        retries: { delay: () => delay },
+        deliver: () => {
+          throw new RetryAfterError('busy', floor);
+        },
+      });
+
+      await orders.stage('a', { order: 'A' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'attempt_settled',
+          outcome: 'retry_scheduled',
+          nextAttemptAt: Date.now() + expected,
+        })
+      );
+    }
+  );
+
+  it('settles with the stored attempt even if deliver edits its entry', async () => {
+    const { events, outbox } = setup();
+    const attempts: number[] = [];
+    const dead = vi.fn();
+
+    const orders = outbox({
+      retries: { maxAttempts: 2, delay: () => 1 },
+      deliver: (entry) => {
+        attempts.push(entry.attempt);
+        entry.attempt = 5;
+        throw new Error('busy');
+      },
+      onDeadLettered: dead,
+    });
+
+    await orders.stage('a', { order: 'A' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toEqual([1, 2]);
+    expect(dead).toHaveBeenCalledWith(
+      expect.objectContaining({ attempt: 2 }),
+      expect.objectContaining({ message: 'busy' })
+    );
+    expect(
+      events.filter((event) => event.type === 'attempt_settled')
+    ).toMatchObject([
+      { attempt: 1, outcome: 'retry_scheduled' },
+      { attempt: 2, outcome: 'failed' },
+    ]);
+  });
+
   it('waits at least the retry-after delay of the error', async () => {
     const { storage, events, outbox } = setup();
     const attempts: number[] = [];

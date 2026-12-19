@@ -112,7 +112,7 @@ const retryDelay = sourceExcerpt(
   'retry-delay',
   'Never strand an entry',
   'const retryDelayOf =',
-  '    return retryPolicyFallbackMs;\n  };'
+  '    return Math.min(Math.max(delay, Math.ceil(atLeastMs)), maxDelayMs);\n  };'
 );
 
 const deadline = sourceExcerpt(
@@ -728,8 +728,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             retryDelay,
-            'const delay = Math.round(policy(attempt));',
-            'return retryPolicyFallbackMs;'
+            'const requested = Math.round(policy(attempt));',
+            'return Math.min(Math.max(delay, Math.ceil(atLeastMs)), maxDelayMs);'
           ),
           durable: 'The next attempt time chosen here.',
           volatile: 'Nothing.',
