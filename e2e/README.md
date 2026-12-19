@@ -19,7 +19,7 @@ pnpm e2e getting-started
 
 This creates `durability-<stage>` on workers.dev with previews off, a 50 ms CPU limit per invocation and a temporary bearer secret. One POST must return 202 and its unique ID; at most 12 GETs check the stored three-word result within 30 seconds. No POST retries: DNS or route propagation can fail a run. Unauthorized traffic can still incur Worker charges. Alchemy output is suppressed; a failed assertion fails deploy.
 
-Destroy runs even after a failed deploy. On interruption let the current CLI finish (three-minute timeout per command) and wait for cleanup. If interrupted again or destroy fails, **keep this checkout** and run the printed `pnpm e2e destroy <stage>` with the same account after the original process stops. Only a recorded run can be retried. Keep ignored `e2e/.alchemy/` and `e2e/.runs/` private: local state can contain secrets. A hard kill or failure before state is written can leave resources; verify the exact Worker and namespace with the account owner. Never adopt or bulk-delete.
+Destroy runs even after a failed deploy. On interruption let the current CLI finish (each command times out after three minutes, then gets ten seconds to exit before forced termination) and wait for cleanup. If interrupted again or destroy fails, **keep this checkout** and run the printed `pnpm e2e destroy <stage>` with the same account after the original process stops. Only a recorded run can be retried. Keep ignored `e2e/.alchemy/` and `e2e/.runs/` private: local state can contain secrets. A hard kill or failure before state is written can leave resources; verify the exact Worker and namespace with the account owner. Never adopt or bulk-delete.
 
 ## Optional spending guard
 
