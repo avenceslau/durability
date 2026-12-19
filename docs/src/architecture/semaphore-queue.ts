@@ -72,7 +72,7 @@ const runDue = sourceExcerpt(
   'run-due',
   'Run due work from the alarm',
   '  async #runDue(now: number): Promise<void> {',
-  '        .map(({ key }) => this.#request(key)),\n    ]);\n  }'
+  '        .map(({ key, request_page }) => this.#request(key, request_page)),\n    ]);\n  }'
 );
 
 const request = sourceExcerpt(
@@ -80,7 +80,7 @@ const request = sourceExcerpt(
   queueFile,
   'request',
   'Ask the holder for permits',
-  '  async #request(key: string): Promise<void> {',
+  '  async #request(key: string, page: number): Promise<void> {',
   '        throw error;\n      }'
 );
 
@@ -116,8 +116,8 @@ const applyLeaseGrants = sourceExcerpt(
   queueFile,
   'apply-lease-grants',
   'Store leases from the holder',
-  '  #applyLeaseGrants(key: string, grants: LeaseGrant[]): void {',
-  '        confirmed: 0,\n      });\n    }\n  }'
+  '  #applyLeaseGrants(',
+  '        ...renewal(now, grant.expiresAt),\n      });\n    }\n  }'
 );
 
 const renewLeases = sourceExcerpt(
@@ -449,7 +449,7 @@ export const walkthrough = validateWalkthrough({
           id: 'request',
           title: 'Ask the holder for permits',
           description:
-            'When the key is due, the queue builds demand per group from its oldest queued items and attaches cumulative reports. It first moves the key’s next request time to a deadline attemptTimeoutMs away, then calls the holder, which answers when its round runs.',
+            'When the key is due, the queue rotates through groups in its oldest 200 queued items and attaches bounded pages of cumulative reports. It first moves the key’s next request time to a deadline attemptTimeoutMs away, then calls the holder, which answers when its round runs.',
           stage: ['holder', 'holder-object', 'focus:holder'],
           source: sourceFocus(
             request,
@@ -637,7 +637,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runDue,
             'const keys = this.#store.listDueKeys(now);',
-            '.map(({ key }) => this.#request(key))'
+            '.map(({ key, request_page }) => this.#request(key, request_page))'
           ),
           durable: 'Rows are read; requests write as before.',
           volatile: 'The new requests.',
@@ -700,12 +700,12 @@ export const walkthrough = validateWalkthrough({
           id: 'store',
           title: 'Store a lease from the holder',
           description:
-            'A reply can carry a lease: permits this object may draw without asking. The queue stores it with the holder’s expiry and a renewal time at half the remaining lifetime.',
+            'A reply can carry a lease: permits this object may draw without asking. The queue schedules renewal halfway to expiry. If 30 seconds or less remain, it stops drawing and reports retirement instead.',
           stage: ['*', 'focus:holder'],
           source: sourceFocus(
             applyLeaseGrants,
-            'store.insertLease({',
-            'confirmed: 0,'
+            'const received: QueueLeaseRow = {',
+            'this.#stageLeaseReport(received);'
           ),
           durable: 'This object’s lease row.',
           volatile: 'Nothing.',

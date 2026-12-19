@@ -26,7 +26,7 @@ export type SemaphoreLeaseOptions = {
   provisioning: SemaphoreProvisioning;
   /** Permits per lease. Defaults to 64. */
   permitsPerLease?: number;
-  /** A lease not reported for this long is swept. Defaults to 30 minutes. */
+  /** Unreported leases retire after this time. Queues need over 30 seconds to draw. Defaults to 30 minutes. */
   ttlMs?: number;
   /** Groups that may receive new leases in one round, oldest demand first. Defaults to 100. */
   maxGroups?: number;
