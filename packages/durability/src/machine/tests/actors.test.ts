@@ -846,7 +846,11 @@ describe('an actor whose event cannot be applied at once', () => {
       id: 'watch',
       schemas: {
         context: types<{ changes: number }>(),
-        events: { CHANGED: types<{}>(), POKE: types<{}>() },
+        events: {
+          CHANGED: types<{}>(),
+          POKE: types<{}>(),
+          RESTART: types<{}>(),
+        },
       },
       context: { changes: 0 },
       initial: 'watching',
@@ -868,6 +872,7 @@ describe('an actor whose event cannot be applied at once', () => {
 
               return { context: { changes: context.changes + 1 } };
             },
+            RESTART: { target: 'watching', reenter: true },
             POKE: (_, enqueue) => {
               enqueue(() => {
                 runs[runs.length - 1]?.({ type: 'CHANGED' });
@@ -945,6 +950,27 @@ describe('an actor whose event cannot be applied at once', () => {
     expect(machine.snapshot?.context.changes).toBe(0);
   });
 
+  it('drops queued and late callback events across re-entry before cleanup', async () => {
+    const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
+
+    const machine = new DurabilityMachine({
+      context: contextFor(new FakeStorage()),
+      machine: watchMachine(runs, () => false),
+    });
+
+    machine.start();
+    await flush();
+    machine.send({ type: 'POKE' });
+    machine.send({ type: 'RESTART' });
+    runs[0]!({ type: 'CHANGED' });
+    await flush();
+
+    expect(runs).toHaveLength(2);
+    expect(machine.snapshot?.context.changes).toBe(0);
+    runs[1]!({ type: 'CHANGED' });
+    expect(machine.snapshot?.context.changes).toBe(1);
+  });
+
   it('does not deliver a callback event to a replacement under the same key', async () => {
     const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
 
@@ -960,6 +986,7 @@ describe('an actor whose event cannot be applied at once', () => {
     instance.send({ type: 'POKE' });
     instance.delete();
     instance.start();
+    runs[0]!({ type: 'CHANGED' });
     await flush();
 
     expect(runs).toHaveLength(2);

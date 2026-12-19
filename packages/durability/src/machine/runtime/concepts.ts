@@ -1,4 +1,5 @@
 import type {
+  AnyActor,
   AnyMachineSnapshot,
   AnyStateMachine,
   EventObject,
@@ -54,6 +55,14 @@ export type ActorEffect = DurableEffect<
   StartExecutableEffect | StopExecutableEffect | SendToExecutableEffect
 >;
 
+export type ActorEvent = {
+  kind: 'actorEvent';
+  target: LoadedInstance;
+  execution: MachineExecution;
+  source: AnyActor | undefined;
+  event: EventObject;
+};
+
 export type AfterCommitTask =
   | { kind: 'emit'; event: MachineEventDetail }
   | {
@@ -62,12 +71,7 @@ export type AfterCommitTask =
       next: AnyMachineSnapshot;
       eventType: string | undefined;
     }
-  | {
-      kind: 'actorEvent';
-      target: LoadedInstance;
-      execution: MachineExecution | undefined;
-      event: EventObject;
-    }
+  | ActorEvent
   | { kind: 'actorEffect'; effect: ActorEffect }
   /** Stops the child actors of a snapshot that was deleted. */
   | { kind: 'stopActors'; snapshot: AnyMachineSnapshot }

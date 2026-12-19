@@ -1,6 +1,6 @@
 import type { EventObject } from 'xstate';
 import * as v from 'valibot';
-import { MachineUnsupportedError, reportFailure } from '../../errors.js';
+import { reportFailure } from '../../errors.js';
 import type { MachineModules } from './concepts.js';
 import {
   dueTimers,
@@ -15,21 +15,13 @@ const timerKeySchema = v.looseObject({});
 /**
  * Fires one due timer: XState takes the firing as an event, with the key and
  * the occurrence the timer was scheduled under, and decides whether it still
- * stands. The commit of that step deletes the timer's row either way.
+ * stands. A firing from a previous start is ignored before that step.
  */
 const fireTimer = (
-  { instances, transitions, emit, options }: MachineModules,
+  { instances, transitions, emit }: MachineModules,
   row: TimerRow
 ): void => {
   const instance = instances.load(row.machine);
-
-  // Child actors run in memory and set their timers there, so every stored
-  // timer is one of the machine itself.
-  if (row.source !== instance.execution?.rootAddress) {
-    throw new MachineUnsupportedError(
-      `The timer ${row.timer} of machine "${options.machine.id}" was set by the actor "${row.source}", which is not the machine`
-    );
-  }
 
   const firing: EventObject & { occurrence?: number } = {
     type: 'xstate.timer',

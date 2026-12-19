@@ -281,7 +281,7 @@ const deliverActorEvent = sourceExcerpt(
   machineFile,
   'deliver-actor-event',
   'Apply what a child actor sent',
-  '  #deliverActorEvent(instance: LoadedInstance, event: EventObject): void {',
+  '  #deliverActorEvent(delivery: ActorEvent): void {',
   '    this.#actors.resolveIfNoActorsAreRunning();\n  }'
 );
 
@@ -1337,8 +1337,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:live'],
           source: sourceFocus(
             createExecution,
-            'enqueueRootEvent: (_source, event) => {',
-            'host.deliverActorEvent(event);'
+            'enqueueRootEvent: (source, event) => {',
+            'host.deliverActorEvent(source, event);'
           ),
           durable: 'Nothing until the commit.',
           volatile: 'The verdict.',
@@ -1352,7 +1352,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             deliverActorEvent,
-            "transitions.apply(instance, event, 'helper');"
+            'transitions.apply(instance, event, delivery);'
           ),
           durable:
             'The final snapshot, no timer row, and the archive entry; live_work 0.',

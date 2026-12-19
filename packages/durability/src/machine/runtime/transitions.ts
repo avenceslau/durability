@@ -3,22 +3,28 @@ import * as v from 'valibot';
 import {
   MachineNotStartedError,
   MachineTransitionInProgressError,
+  MachineUnsupportedError,
   reportFailure,
   serializeError,
 } from '../../errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type { Committer } from './commit.js';
-import type { AfterCommitTask, LoadedInstance } from './concepts.js';
+import type {
+  ActorEvent,
+  AfterCommitTask,
+  LoadedInstance,
+} from './concepts.js';
 import { publicKey, type Instances } from '../persistence/instances.js';
 import type { EmitEvent } from '../lifecycle.js';
 import type { MachineOptions } from '../options.js';
+import { isCurrentSender } from './sender.js';
 import type { TimerRow } from '../persistence/store.js';
 
 /**
  * Who brought an event: the application, through `send()`, or the helper
- * itself, for a timer that is due or for what a child actor sent.
+ * itself, or a child actor whose identity must still match at delivery.
  */
-export type EventOrigin = 'application' | 'helper';
+export type EventOrigin = 'application' | 'helper' | ActorEvent;
 
 const actorEventSchema = v.looseObject({ actorId: v.string() });
 
@@ -59,13 +65,8 @@ export class Transitions {
     this.#options.inspect?.(event);
   }
 
-  deferActorEvent(target: LoadedInstance, event: EventObject): void {
-    this.#afterCommit.push({
-      kind: 'actorEvent',
-      target,
-      execution: target.execution,
-      event,
-    });
+  deferActorEvent(delivery: ActorEvent): void {
+    this.#afterCommit.push(delivery);
   }
 
   start(instance: LoadedInstance, input: unknown): void {
@@ -110,6 +111,33 @@ export class Transitions {
         throw new MachineNotStartedError(publicKey(instance.key));
       }
 
+      return false;
+    }
+
+    if (firedTimer !== undefined) {
+      // A previous firing in the batch can replace this instance. XState
+      // starts counting occurrences from zero on each new start.
+      if (firedTimer.start_id !== instance.startId) {
+        return false;
+      }
+
+      if (firedTimer.source !== execution.rootAddress) {
+        throw new MachineUnsupportedError(
+          `The timer ${firedTimer.timer} of machine "${this.#options.machine.id}" was set by the actor "${firedTimer.source}", which is not the machine`
+        );
+      }
+    }
+
+    if (
+      origin !== 'application' &&
+      origin !== 'helper' &&
+      (origin.execution !== execution ||
+        !isCurrentSender(
+          origin.source,
+          execution.rootAddress,
+          previous.children
+        ))
+    ) {
       return false;
     }
 

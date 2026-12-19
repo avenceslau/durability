@@ -1,4 +1,5 @@
 import type {
+  AnyActor,
   AnyStateMachine,
   EventObject,
   InspectionEvent,
@@ -10,7 +11,7 @@ import type { MachineExecution } from './concepts.js';
 
 export type ExecutionHost = {
   initialTransitionIndex: number;
-  deliverActorEvent(event: EventObject): void;
+  deliverActorEvent(source: AnyActor | undefined, event: EventObject): void;
   scheduleTimer(
     sourceActorAddress: string,
     timer: TimerKey,
@@ -47,8 +48,8 @@ export const createExecution = (
       cancelTimer: (source, timer) => {
         host.cancelTimer(source.address, timer);
       },
-      enqueueRootEvent: (_source, event) => {
-        host.deliverActorEvent(event);
+      enqueueRootEvent: (source, event) => {
+        host.deliverActorEvent(source, event);
       },
       runStep: () => {
         throw new MachineUnsupportedError(
