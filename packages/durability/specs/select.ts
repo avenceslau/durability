@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
+import * as v from 'valibot';
 
 const repository = resolve(import.meta.dirname, '../../..');
 const specs = 'packages/durability/specs';
@@ -24,12 +25,42 @@ type Manifest = {
   publishConfig: { exports: Record<string, Record<string, string>> };
 };
 
-function readManifest(revision: string): Manifest {
-  const contents = execFileSync('git', ['show', `${revision}:${manifest}`], {
+function readManifest<T>(revision: string, file: string): T {
+  const contents = execFileSync('git', ['show', `${revision}:${file}`], {
     encoding: 'utf8',
   });
 
   return JSON.parse(contents);
+}
+
+type RootManifest = { scripts: Record<string, string> };
+
+const sharedScript =
+  /^(pnpm:|(pre|post)?(spec|install|prepare|publish|build|dependencies)(:|$))/;
+
+export function onlyAddsUnrelatedScripts(
+  before: RootManifest,
+  after: RootManifest
+) {
+  if (!v.is(v.record(v.string(), v.string()), after.scripts)) {
+    return false;
+  }
+
+  const scripts = { ...after.scripts };
+
+  for (const name of Object.keys(scripts)) {
+    if (Object.hasOwn(before.scripts, name)) {
+      continue;
+    }
+
+    if (sharedScript.test(name)) {
+      return false;
+    }
+
+    delete scripts[name];
+  }
+
+  return JSON.stringify(before) === JSON.stringify({ ...after, scripts });
 }
 
 function addedExports(before: Manifest, after: Manifest) {
@@ -253,13 +284,23 @@ if (import.meta.main) {
     { encoding: 'utf8' }
   );
 
-  const files = diff.split('\0').filter(Boolean);
+  const files = new Set(diff.split('\0').filter(Boolean));
+
+  if (
+    files.has('package.json') &&
+    onlyAddsUnrelatedScripts(
+      readManifest(ancestor, 'package.json'),
+      readManifest(head, 'package.json')
+    )
+  ) {
+    files.delete('package.json');
+  }
 
   const areas = affectedAreas(
-    files,
+    [...files],
     repository,
-    files.includes(manifest)
-      ? [readManifest(ancestor), readManifest(head)]
+    files.has(manifest)
+      ? [readManifest(ancestor, manifest), readManifest(head, manifest)]
       : undefined
   );
 

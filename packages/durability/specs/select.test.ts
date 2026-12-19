@@ -8,7 +8,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
-import { affectedAreas } from './select.ts';
+import { affectedAreas, onlyAddsUnrelatedScripts } from './select.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'spec-areas-'));
 const specs = 'packages/durability/specs';
@@ -90,6 +90,33 @@ test.each([
   [`${specs}/select.test.ts`, []],
 ])('selects affected areas for %s', (file, expected) => {
   expect(affectedAreas([file], root)).toEqual(expected);
+});
+
+const rootManifest = { scripts: { spec: 'node check.ts' } };
+
+test.each([
+  ['preview:local', true],
+  ['spec', false],
+  ['prespec', false],
+  ['postinstall', false],
+  ['prepare', false],
+  ['pnpm:devPreinstall', false],
+  ['prebuild', false],
+])('classifies root script changes for %s', (name, unrelated) => {
+  const after = {
+    scripts: { ...rootManifest.scripts, [name]: 'node task.ts' },
+  };
+
+  expect(onlyAddsUnrelatedScripts(rootManifest, after)).toBe(unrelated);
+});
+
+test('does not hide dependency changes alongside new root scripts', () => {
+  const after = {
+    scripts: { ...rootManifest.scripts, preview: 'node preview.ts' },
+    devDependencies: { typescript: '6.0.3' },
+  };
+
+  expect(onlyAddsUnrelatedScripts(rootManifest, after)).toBe(false);
 });
 
 test('ignores version bumps and unused exact subpaths in both export maps', () => {
