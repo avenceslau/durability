@@ -761,7 +761,7 @@ export class DurabilityFanout<Body = unknown> {
 
       close();
 
-      if (!invocationFailed && target.ackOnReturn) {
+      if (target.deliver && target.ackOnReturn && !invocationFailed) {
         this.#ackUnsettled(states, startedAt);
       }
 

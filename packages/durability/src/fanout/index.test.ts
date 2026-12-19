@@ -856,6 +856,30 @@ describe('fanout', () => {
     expect((await fanout.load()).outbound.pendingDeliveries).toBe(2);
   });
 
+  it('never auto-acks a rejected storage write when JavaScript supplies ackOnReturn', async () => {
+    const archive = {
+      storage: async () => {
+        throw new Error('archive unavailable');
+      },
+    };
+
+    Object.assign(archive, { ackOnReturn: true });
+    const { fanout, sink } = fixture({ archive });
+    await fanout.enqueue({ id: 'job', body: 'payload' });
+    await fanout.alarm();
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(1);
+
+    vi.advanceTimersByTime(1_000);
+    await fanout.alarm();
+    expect([...sink.entries.values()]).toMatchObject([
+      {
+        messageId: 'job',
+        attempts: 2,
+        failure: { error: { message: 'archive unavailable' } },
+      },
+    ]);
+  });
+
   it('holds first deliveries for batchDelayMs so nearby messages share one batch', async () => {
     vi.setSystemTime(1_800_000_000_001);
     const batches: string[][] = [];
