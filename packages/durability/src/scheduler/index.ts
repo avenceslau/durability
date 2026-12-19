@@ -335,6 +335,7 @@ export class Engine {
   private activeAlarms = 0;
   private failedRuns = 0;
   private knownAlarm: number | null | undefined;
+  private alarmWrites = 0;
   private checkingAlarm = false;
   private alarmCheckRequested = false;
   private commitDepth = 0;
@@ -845,6 +846,7 @@ export class Engine {
     change: number | 'delete',
     via: PhysicalAlarm = this.storage
   ): Promise<void> {
+    this.alarmWrites += 1;
     this.knownAlarm = change === 'delete' ? null : change;
 
     try {
@@ -900,21 +902,36 @@ export class Engine {
     const check = Promise.resolve()
       .then(async () => {
         this.alarmCheckRequested = false;
+        const writes = this.alarmWrites;
         const alarm = await this.storage.getAlarm();
 
-        if (this.destroying || this.alarmCheckRequested) {
+        if (
+          this.destroying ||
+          this.alarmCheckRequested ||
+          writes !== this.alarmWrites
+        ) {
           return;
         }
 
-        // A rollback can change the earliest timer without changing the
-        // physical alarm: several deadlines can share its minimum delay.
-        if (alarm === this.knownAlarm || this.activeAlarms > 0) {
+        if (this.activeAlarms > 0) {
           this.refreshEarlyAlarm();
 
           return;
         }
 
+        // Two caller rollbacks can leave storage and the cache agreeing on
+        // null even though a commit between them left a pending row.
         this.knownAlarm = alarm;
+        const pending = this.earliestPending();
+
+        if (
+          this.alarmChange(alarm, pending.physical, Date.now()) === undefined
+        ) {
+          this.scheduleEarlyAlarm(pending.timer);
+
+          return;
+        }
+
         await this.scheduleNextAlarm();
       })
       .catch(onError)
@@ -1059,9 +1076,20 @@ export class Engine {
   private async reconcilePhysicalAlarm(
     physicalAlarm: PhysicalAlarm
   ): Promise<void> {
+    // A synchronous commit can change both the rows and the alarm during
+    // getAlarm. Read the rows only once the alarm snapshot is current.
+    let writes: number;
+    let current: number | null;
+
+    do {
+      writes = this.alarmWrites;
+      // eslint-disable-next-line no-await-in-loop
+      current = await physicalAlarm.getAlarm();
+    } while (writes !== this.alarmWrites);
+
+    this.knownAlarm = current;
     const next = this.earliestPending().physical;
-    this.knownAlarm = await physicalAlarm.getAlarm();
-    const change = this.alarmChange(this.knownAlarm, next, Date.now());
+    const change = this.alarmChange(current, next, Date.now());
 
     if (change !== undefined) {
       await this.writeAlarm(change, physicalAlarm);
