@@ -30,6 +30,8 @@ jobs:
             command: pnpm build && pnpm --filter durability-docs test
           - name: Typecheck
             command: pnpm typecheck
+          - name: Formal specifications
+            command: pnpm spec
           - name: Test
             command: pnpm test --filter=!durability-docs
           # Publint only needs the published packages, not the docs site.
