@@ -55,6 +55,15 @@ const ids = (storage: FakeStorage): number[] =>
     .toArray()
     .map((row) => row.id);
 
+function rollBack(storage: FakeStorage, write: () => void): void {
+  expect(() =>
+    storage.transactionSync(() => {
+      write();
+      throw new Error('caller failed');
+    })
+  ).toThrow('caller failed');
+}
+
 describe('Engine.commit', () => {
   it('arms the alarm in the synchronous block that writes the row', () => {
     const { storage, engine } = setupCustomWorkScheduler();
@@ -137,12 +146,9 @@ describe('Engine.commit', () => {
     // Attaching a helper reconciles once; let that pass before the rollback.
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        add(engine, 1, start + minute);
-        throw new Error('caller failed');
-      })
-    ).toThrow('caller failed');
+    rollBack(storage, () => {
+      add(engine, 1, start + minute);
+    });
 
     expect(ids(storage)).toEqual([]);
     expect(storage.alarmAt).toBeNull();
@@ -169,12 +175,9 @@ describe('Engine.commit', () => {
     });
     expect(storage.alarmAt).toBeNull();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        add(engine, 1, start + minute);
-        throw new Error('caller failed');
-      })
-    ).toThrow('caller failed');
+    rollBack(storage, () => {
+      add(engine, 1, start + minute);
+    });
 
     add(engine, 2, start + minute);
     await flush();
@@ -244,21 +247,15 @@ describe('Engine.commit', () => {
       await flush();
       const due = start + delay;
 
-      expect(() =>
-        storage.transactionSync(() => {
-          add(engine, 1, due);
-          throw new Error('undo insert');
-        })
-      ).toThrow('undo insert');
+      rollBack(storage, () => {
+        add(engine, 1, due);
+      });
       add(engine, 2, due);
-      expect(() =>
-        storage.transactionSync(() => {
-          engine.commit((sql) => {
-            sql.exec('DELETE FROM custom_work WHERE id = 2');
-          });
-          throw new Error('undo delete');
-        })
-      ).toThrow('undo delete');
+      rollBack(storage, () => {
+        engine.commit((sql) => {
+          sql.exec('DELETE FROM custom_work WHERE id = 2');
+        });
+      });
       await flush();
 
       expect(ids(storage)).toEqual(existing ? [2, 3] : [2]);
@@ -277,14 +274,11 @@ describe('Engine.commit', () => {
     add(engine, 2, start + 2_000);
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        engine.commit((sql) => {
-          sql.exec('DELETE FROM custom_work WHERE id = 1');
-        });
-        throw new Error('caller failed');
-      })
-    ).toThrow('caller failed');
+    rollBack(storage, () => {
+      engine.commit((sql) => {
+        sql.exec('DELETE FROM custom_work WHERE id = 1');
+      });
+    });
 
     expect(storage.alarmAt).toBe(start + 15_000);
     await vi.advanceTimersByTimeAsync(1_000);

@@ -69,10 +69,7 @@ export class SharedTimer {
         // callback must not stay behind and run later.
         this.#remove(entry);
 
-        if (this.#heap.length > 0) {
-          this.#restoreNativeTimer();
-        }
-
+        this.#restoreNativeTimer();
         throw error;
       }
     }
@@ -161,11 +158,6 @@ export class SharedTimer {
       earliest = this.#heap[0];
     }
 
-    // Set before the callbacks run, and by clearing the native timer that is
-    // firing: workerd counts it as pending until this function returns, and a
-    // callback could take the last one the runtime allows. Clearing one and
-    // setting one cannot fail at that limit, so the entries still in the heap
-    // always keep a native timer.
     this.#restoreNativeTimer();
 
     for (const entry of due) {

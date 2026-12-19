@@ -148,17 +148,30 @@ describe('SharedTimer', () => {
     expect(inner).toHaveBeenCalledOnce();
   });
 
-  it('sets the next native timer before running the due callbacks', () => {
+  it('rearms before callbacks when workerd counts the firing timer against the limit', () => {
     const timer = new SharedTimer();
-    let nativeTimersDuringCallback = 0;
-    timer.schedule(() => {
-      nativeTimersDuringCallback = vi.getTimerCount();
-    }, 10);
-    timer.schedule(() => undefined, 20);
+    const first = vi.fn(() => vi.getTimerCount());
+    const second = vi.fn();
+    const native = vi.spyOn(globalThis, 'setTimeout');
+    timer.schedule(first, 10);
+    timer.schedule(second, 20);
+    const firing = native.mock.results[0]?.value;
+    const cleared = vi.spyOn(globalThis, 'clearTimeout');
+
+    native.mockImplementationOnce((callback, delay) => {
+      if (!cleared.mock.calls.some(([handle]) => handle === firing)) {
+        throw new Error('timer quota exhausted');
+      }
+
+      return setTimeout(callback, delay);
+    });
 
     vi.advanceTimersByTime(10);
-
-    expect(nativeTimersDuringCallback).toBe(1);
+    expect(first).toHaveBeenCalledOnce();
+    expect(first).toHaveReturnedWith(1);
+    expect(cleared).toHaveBeenCalledWith(firing);
+    vi.advanceTimersByTime(10);
+    expect(second).toHaveBeenCalledOnce();
   });
 
   it('skips a callback cancelled by one due at the same time', () => {
