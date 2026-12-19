@@ -1,4 +1,4 @@
-import type { EventObject, InspectionEvent, TimerKey } from 'xstate';
+import type { InspectionEvent, TimerKey } from 'xstate';
 import {
   DurabilityDestroyedError,
   MachineSnapshotError,
@@ -6,6 +6,7 @@ import {
 } from '../../errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type {
+  ActorEvent,
   AfterCommitTask,
   LoadedInstance,
   MachineExecution,
@@ -36,7 +37,7 @@ const stopsActors = (task: AfterCommitTask): boolean =>
 
 type InstanceHooks = {
   performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
-  deliverActorEvent: (instance: LoadedInstance, event: EventObject) => void;
+  deliverActorEvent: (delivery: ActorEvent) => void;
   scheduleTimer: (
     sourceActorAddress: string,
     timer: TimerKey,
@@ -112,15 +113,23 @@ export class Instances {
   ): MachineExecution {
     const hooks = this.#hooks;
 
-    return createExecution(this.#options.machine, {
+    const execution: MachineExecution = createExecution(this.#options.machine, {
       initialTransitionIndex: transitionIndex,
-      deliverActorEvent: (event) => {
-        hooks.deliverActorEvent(instance, event);
+      deliverActorEvent: (source, event) => {
+        hooks.deliverActorEvent({
+          kind: 'actorEvent',
+          target: instance,
+          execution,
+          source,
+          event,
+        });
       },
       scheduleTimer: hooks.scheduleTimer,
       cancelTimer: hooks.cancelTimer,
       inspect: hooks.inspect,
     });
+
+    return execution;
   }
 
   keysWithLiveWork(): ReadonlySet<string> {

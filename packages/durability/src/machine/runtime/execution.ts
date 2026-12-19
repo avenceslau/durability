@@ -1,4 +1,5 @@
 import type {
+  AnyActor,
   AnyStateMachine,
   EventObject,
   InspectionEvent,
@@ -10,7 +11,7 @@ import type { MachineExecution } from './concepts.js';
 
 export type ExecutionHost = {
   initialTransitionIndex: number;
-  deliverActorEvent(event: EventObject): void;
+  deliverActorEvent(source: AnyActor | undefined, event: EventObject): void;
   scheduleTimer(
     sourceActorAddress: string,
     timer: TimerKey,
@@ -47,9 +48,7 @@ export const createExecution = (
       cancelTimer: (source, timer) => {
         host.cancelTimer(source.address, timer);
       },
-      enqueueRootEvent: (_source, event) => {
-        host.deliverActorEvent(event);
-      },
+      enqueueRootEvent: host.deliverActorEvent,
       runStep: () => {
         throw new MachineUnsupportedError(
           'A child actor of a durable machine runs in memory, so its steps are not recorded; stage a message in an outbox for work that must not repeat'

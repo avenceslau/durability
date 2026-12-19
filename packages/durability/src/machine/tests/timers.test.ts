@@ -731,6 +731,57 @@ describe('a delayed send to the machine itself', () => {
 });
 
 describe('two timers due on the same wake', () => {
+  it('does not fire a listed deadline on a new instance under the same key', async () => {
+    const storage = new FakeStorage();
+
+    const context = contextFor(storage);
+
+    const lease = createMachine({
+      id: 'lease',
+      initial: 'held',
+      states: {
+        held: { after: { 1_000: { target: 'expired' } } },
+        expired: { type: 'final' },
+      },
+    });
+
+    const neighbor = new DurabilityMachine({
+      context,
+      machine: lease,
+      channel: 'other',
+    });
+
+    const machine = new DurabilityMachine({
+      context,
+      machine: lease,
+      onLifecycleEvent(event) {
+        if (event.type === 'timer_fired' && event.key === 'first') {
+          const second = machine.instance('second');
+          second.delete();
+          second.start();
+        }
+      },
+    });
+
+    neighbor.instance('second').start();
+    machine.instance('first').start();
+    const second = machine.instance('second');
+    second.start();
+    vi.setSystemTime(start + 1_000);
+    await machine.alarm();
+
+    expect(neighbor.instance('second').snapshot?.status).toBe('done');
+    expect(machine.instance('first').snapshot?.status).toBe('done');
+    expect(second.snapshot?.value).toBe('held');
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { machine: 'second', due_at: start + 2_000 },
+    ]);
+
+    vi.setSystemTime(start + 2_000);
+    await machine.alarm();
+    expect(second.snapshot?.value).toBe('expired');
+  });
+
   it('keeps a timer that the one fired before it scheduled again', async () => {
     const storage = new FakeStorage();
 
