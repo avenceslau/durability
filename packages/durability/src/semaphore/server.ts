@@ -265,6 +265,10 @@ export class DurabilitySemaphoreServer {
     this.#grantTimeoutMs = config.grantTimeoutMs ?? 10_000;
     this.#leases = config.leases && resolveLeasePolicy(config.leases);
 
+    if (this.#leases && isNumber(limit)) {
+      budgets(this.#leases.provisioning, limit);
+    }
+
     for (const [name, value] of [
       ['roundWaitMs', this.#roundWaitMs],
       ['roundPeriodMs', this.#roundPeriodMs],

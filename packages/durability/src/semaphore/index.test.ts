@@ -106,6 +106,15 @@ describe('semaphore', () => {
     expect(() => fixture({ leases: { provisioning } })).toThrow(/safe integer/);
   });
 
+  it.each<SemaphoreProvisioning>([
+    { mode: 'under', reserve: { ratio: Number.MAX_VALUE } },
+    { mode: 'over', extra: Number.MAX_SAFE_INTEGER },
+  ])('rejects unsafe static budgets at construction: %j', (provisioning) => {
+    expect(() => fixture({ limit: 2, leases: { provisioning } })).toThrow(
+      /safe integer/
+    );
+  });
+
   it.each([Number.MAX_SAFE_INTEGER, { ratio: Number.MAX_VALUE }])(
     'rejects unsafe combined capacity for extra %j before allocation',
     async (extra) => {
@@ -115,6 +124,16 @@ describe('semaphore', () => {
       });
 
       await expect(semaphore.usage()).rejects.toThrow(/safe integer/);
+
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await expect(
+        Promise.all([
+          semaphore.handle(
+            leasing('a', [{ group: 'g', count: 2, oldestAt: 1 }])
+          ),
+          vi.advanceTimersByTimeAsync(1_000),
+        ])
+      ).rejects.toThrow(/safe integer/);
     }
   );
 
