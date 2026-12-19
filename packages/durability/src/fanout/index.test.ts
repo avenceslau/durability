@@ -132,6 +132,9 @@ describe('fanout', () => {
     await expect(
       recreated.enqueue({ id: 'same', body: 'payload' })
     ).resolves.toMatchObject({ success: true });
+    await expect(
+      recreated.enqueue({ id: 'same', body: 'payload' }, { targets: ['slow'] })
+    ).resolves.toMatchObject({ success: false });
     await recreated.alarm();
     expect(delivered).toEqual(['same']);
     expect((await recreated.load()).outbound.pendingDeliveries).toBe(1);
@@ -295,6 +298,51 @@ describe('fanout', () => {
         attempts: 1,
       }),
     ]);
+    expect((await recovered.load()).outbound.pendingDeliveries).toBe(0);
+  });
+
+  it('recovers an interrupted last attempt and replays only the pending DLQ write', async () => {
+    const deliver = vi.fn(() => new Promise<void>(() => undefined));
+    const { config } = fixture({ consumer: { deliver } });
+    const writes: StoredMessage<string>[] = [];
+
+    const restart = () =>
+      new DurabilityFanout({
+        ...config,
+        attemptTimeoutMs: 25,
+        retries: { maxAttempts: 1 },
+        dlq: async (entry) => {
+          writes.push(entry);
+
+          if (writes.length === 1) {
+            await new Promise<void>(() => undefined);
+          }
+        },
+      });
+
+    const start = Date.now();
+    await restart().enqueue({ id: 'job', body: 'old' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(deliver).toHaveBeenCalledOnce();
+    vi.clearAllTimers();
+    vi.setSystemTime(start + 25);
+
+    const recovering = restart();
+    void recovering.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({
+      messageId: 'job',
+      attempts: 1,
+      failure: { reason: 'exhausted' },
+    });
+    vi.clearAllTimers();
+    vi.setSystemTime(start + 25 + 60_000);
+
+    const recovered = restart();
+    await recovered.alarm();
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(writes).toEqual([writes[0], writes[0]]);
     expect((await recovered.load()).outbound.pendingDeliveries).toBe(0);
   });
 
