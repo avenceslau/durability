@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
 import { checkBudget } from './budget/budget.ts';
 import { run } from './lifecycle/lifecycle.ts';
 
-const commandTimeoutMs = 180_000;
+import { waitForCommand } from './lifecycle/command.ts';
 
 const denyGroupAndOtherAccess = 0o077;
 
@@ -57,7 +56,6 @@ async function main() {
         {
           detached: true,
           stdio: 'ignore',
-          timeout: commandTimeoutMs,
           env: {
             PATH: process.env.PATH,
             HOME: process.env.HOME,
@@ -71,11 +69,11 @@ async function main() {
         }
       );
 
-      const [code] = await once(child, 'close');
-
-      if (code !== 0) {
+      try {
+        await waitForCommand(child);
+      } catch (error) {
         console.error(`Alchemy ${action} failed or timed out.`);
-        throw new Error('Alchemy failure');
+        throw error;
       }
     },
     stop.signal
