@@ -199,11 +199,11 @@ type Claim = { row: DeliveryRow; message: FanoutMessageRow };
 
 type Settlement = {
   claim: Claim;
-  closed: boolean;
   finished?: boolean;
   completed?: boolean;
   outcome?: 'ack' | 'retry' | 'deadLetter';
   pending?: Promise<void>;
+  storageError?: SerializedError;
 };
 
 const infrastructureRetryMs = 60_000;
@@ -688,14 +688,12 @@ export class DurabilityFanout<Body = unknown> {
     const startedAt = Date.now();
     const finish = this.#routing.begin('outbound');
 
-    const states: Settlement[] = claims.map((claim) => ({
-      claim,
-      closed: false,
-    }));
+    const batch = { closed: false };
+    const states: Settlement[] = claims.map((claim) => ({ claim }));
 
     const deliveries = states.map((state) => ({
       state,
-      message: this.#message(state, policy, startedAt),
+      message: this.#message(state, policy, startedAt, batch),
     }));
 
     for (const claim of claims) {
@@ -713,78 +711,85 @@ export class DurabilityFanout<Body = unknown> {
 
     const stored: Settlement[] = [];
 
-    try {
-      await this.#deadline(async () => {
-        let invocationFailed = false;
-        let invocationError: unknown;
+    const close = () => {
+      batch.closed = true;
+    };
 
+    const invoke = async () => {
+      let invocationFailed = false;
+      let invocationError: unknown;
+
+      if (target.deliver) {
         try {
-          if (target.deliver) {
-            await target.deliver(deliveries.map(({ message }) => message));
-          } else {
-            const writes = await Promise.allSettled(
-              deliveries.map(async ({ state, message }) => {
-                await target.storage({
-                  id: message.deliveryId,
-                  messageId: message.id,
-                  target: message.target,
-                  body: message.body,
-                  enqueuedAt: message.enqueuedAt,
-                  storedAt: Date.now(),
-                  attempts: message.attempt,
-                });
-                stored.push(state);
-              })
-            );
-
-            const rejected = writes.find(
-              (write) => write.status === 'rejected'
-            );
-
-            if (rejected?.status === 'rejected') {
-              throw rejected.reason;
-            }
-          }
+          await target.deliver(deliveries.map(({ message }) => message));
         } catch (error) {
           invocationFailed = true;
           invocationError = error;
         }
+      } else {
+        await Promise.all(
+          deliveries.map(async ({ state, message }) => {
+            try {
+              await target.storage({
+                id: message.deliveryId,
+                messageId: message.id,
+                target: message.target,
+                body: message.body,
+                enqueuedAt: message.enqueuedAt,
+                storedAt: Date.now(),
+                attempts: message.attempt,
+              });
+            } catch (error) {
+              if (!batch.closed) {
+                state.storageError = serializeError(error);
+              }
 
-        for (const state of states) {
-          state.closed = true;
-        }
+              return;
+            }
 
-        if (!invocationFailed && target.ackOnReturn) {
-          this.#ackUnsettled(states, startedAt);
-        }
-
-        this.#ackUnsettled(stored, startedAt);
-
-        // A callback failure must not bypass already-started settlements.
-        // The outer deadline still bounds a hung storage or RPC operation.
-        const settlements = await Promise.allSettled(
-          states.map((state) => state.pending)
+            if (!batch.closed) {
+              stored.push(state);
+            }
+          })
         );
+      }
 
-        if (invocationFailed) {
-          throw invocationError;
-        }
+      // A timed-out callback can return while a sibling's DLQ write is pending.
+      if (batch.closed) {
+        return;
+      }
 
-        const rejected = settlements.find(
-          (settlement) => settlement.status === 'rejected'
-        );
+      close();
 
-        if (rejected?.status === 'rejected') {
-          throw rejected.reason;
-        }
-      }, policy.attemptTimeoutMs);
+      if (target.deliver && target.ackOnReturn && !invocationFailed) {
+        this.#ackUnsettled(states, startedAt);
+      }
+
+      this.#ackUnsettled(stored, startedAt);
+
+      const settlements = await Promise.allSettled(
+        states.map((state) => state.pending)
+      );
+
+      if (invocationFailed) {
+        throw invocationError;
+      }
+
+      const rejected = settlements.find(
+        (settlement) => settlement.status === 'rejected'
+      );
+
+      if (rejected?.status === 'rejected') {
+        throw rejected.reason;
+      }
+    };
+
+    try {
+      await this.#deadline(invoke, policy.attemptTimeoutMs, close);
     } catch (error) {
       failure = serializeError(error);
     } finally {
-      for (const state of states) {
-        state.closed = true;
-      }
-
+      close();
       finish();
     }
 
@@ -843,7 +848,13 @@ export class DurabilityFanout<Body = unknown> {
 
       state.outcome = 'retry';
       // eslint-disable-next-line no-await-in-loop
-      await this.#retry(state.claim, policy, undefined, failure, startedAt);
+      await this.#retry(
+        state.claim,
+        policy,
+        undefined,
+        state.storageError ?? failure,
+        startedAt
+      );
     }
   }
 
@@ -900,7 +911,8 @@ export class DurabilityFanout<Body = unknown> {
   #message(
     state: Settlement,
     policy: AttemptPolicy,
-    startedAt: number
+    startedAt: number,
+    batch: { closed: boolean }
   ): DurabilityFanoutMessage<Body> {
     const { row, message } = state.claim;
 
@@ -913,7 +925,7 @@ export class DurabilityFanout<Body = unknown> {
       outcome: NonNullable<Settlement['outcome']>,
       action: () => Promise<void>
     ): Promise<void> => {
-      if (state.closed || state.outcome !== undefined) {
+      if (batch.closed || state.outcome !== undefined) {
         return Promise.reject(
           new FanoutSettlementError(message.id, state.outcome)
         );
@@ -1258,12 +1270,17 @@ export class DurabilityFanout<Body = unknown> {
 
   #deadline<Result>(
     run: () => Promise<Result>,
-    timeoutMs: number
+    timeoutMs: number,
+    onTimeout?: () => void
   ): Promise<Result> {
     return this.#engine.timer.withTimeout(
       Promise.resolve().then(run),
       timeoutMs,
-      () => new FanoutTimeoutError(timeoutMs)
+      () => {
+        onTimeout?.();
+
+        return new FanoutTimeoutError(timeoutMs);
+      }
     );
   }
 }

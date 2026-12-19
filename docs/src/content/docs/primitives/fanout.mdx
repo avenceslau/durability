@@ -152,7 +152,7 @@ targets: {
 batchDelayMs: 100,
 ```
 
-Await settlement calls. Storage targets acknowledge successful writes in one transaction per batch. Failed writes retry independently of consumer targets. Writes must be idempotent by the supplied delivery identity.
+Await settlement calls. Storage targets acknowledge successful writes in one transaction per batch. When one write hangs, Fanout still acknowledges writes that succeeded before the timeout. Each rejected write keeps its own error for retries and dead-letter handoff. A late completion cannot acknowledge a timed-out delivery. Writes must be idempotent by the supplied delivery identity.
 
 ## Channels
 
