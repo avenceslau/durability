@@ -27,6 +27,7 @@ import {
   type Engine,
   type SchedulerAttachment,
 } from '../scheduler/index.js';
+import { maxDemandEntries, maxGrantReports } from './protocol.js';
 import type {
   GrantReport,
   GrantResult,
@@ -180,6 +181,17 @@ const pairKey = (key: string, second: string): string =>
 // SAFETY: callers pass only outbox keys this queue staged, all built by pairKey.
 const parsePairKey = (value: string): [string, string] =>
   JSON.parse(value) as [string, string];
+
+// Each array rotates independently; reports also travel through the durable outbox.
+const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
+  if (entries.length <= limit) {
+    return entries;
+  }
+
+  const start = (page % Math.ceil(entries.length / limit)) * limit;
+
+  return entries.slice(start, start + limit);
+};
 
 const grantReport = (grant: QueueGrantRow): GrantReport => ({
   grantId: grant.grant_id,
@@ -575,7 +587,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       this.#renewLeases(now),
       ...keys
         .filter(({ key }) => !this.#requesting.has(key))
-        .map(({ key }) => this.#request(key)),
+        .map(({ key, request_page }) => this.#request(key, request_page)),
     ]);
   }
 
@@ -616,7 +628,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   }
 
   /** Asks the holder for permits covering this key's queued items. */
-  async #request(key: string): Promise<void> {
+  async #request(key: string, page: number): Promise<void> {
     this.#requesting.add(key);
 
     try {
@@ -649,10 +661,12 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       const message: PermitRequest = {
         type: 'request',
         ...this.#identity,
-        demand: [...demand].map(([group, entry]) => ({ group, ...entry })),
-        grants: grants.map(grantReport),
+        demand: requestPage([...demand], page, maxDemandEntries).map(
+          ([group, entry]) => ({ group, ...entry })
+        ),
+        grants: requestPage(grants, page, maxGrantReports).map(grantReport),
         // Version 2 makes old holders reject named queues before allocating leases.
-        leases: leases.map(leaseReport),
+        leases: requestPage(leases, page, maxGrantReports).map(leaseReport),
       };
 
       // While the holder holds the request for its round, the key must not
@@ -718,9 +732,17 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             this.#returnIdleLeases(key);
           }
 
-          const remaining = this.#refreshKey(key, grant.nextRequestAt);
+          this.#refreshKey(key, grant.nextRequestAt);
 
-          for (const group of new Set(remaining.map((item) => item.grp))) {
+          if (
+            demand.size > maxDemandEntries ||
+            grants.length > maxGrantReports ||
+            leases.length > maxGrantReports
+          ) {
+            txStore.advanceRequestPage(key);
+          }
+
+          for (const { group } of message.demand) {
             this.#blocked.delete(pairKey(key, group));
           }
 

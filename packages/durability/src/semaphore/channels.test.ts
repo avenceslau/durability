@@ -1115,7 +1115,10 @@ describe('semaphore channel migrations', () => {
     }
 
     expect(revert()).toMatchObject({
-      rolledBack: ['durability_0021_semaphore_queue_channels'],
+      rolledBack: [
+        'durability_0037_semaphore_queue_request_page',
+        'durability_0021_semaphore_queue_channels',
+      ],
     });
     expect(
       storage.sql

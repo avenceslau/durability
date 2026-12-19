@@ -15,6 +15,7 @@ import {
   permitGrantSchema,
   permitSyncResultSchema,
   type PermitGrant,
+  type PermitRequest,
   type PermitSync,
 } from './protocol';
 import { FakeStorage } from '../test-fakes';
@@ -77,6 +78,7 @@ describe('semaphore queue', () => {
       return server;
     };
 
+    const requests: PermitRequest[] = [];
     const calls = { request: 0, sync: 0 };
     const admitted: AdmittedItem<string>[] = [];
     const events: DurabilitySemaphoreQueueEvent[] = [];
@@ -89,6 +91,7 @@ describe('semaphore queue', () => {
       server: {
         request: async (key, message) => {
           calls.request += 1;
+          requests.push(message);
 
           return v.parse(
             permitGrantSchema,
@@ -118,11 +121,87 @@ describe('semaphore queue', () => {
       scheduler,
       queue: queued,
       holderFor,
+      requests,
       calls,
       admitted,
       events,
     };
   };
+
+  const groupedItems = (start: number, count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const id = String(start + index).padStart(3, '0');
+
+      return { id, key: 'pool', group: id, body: id };
+    });
+
+  it('reaches group 101 even when the first demand page stays blocked', async () => {
+    const { queue, requests, admitted } = fixture({
+      groupLimit: (group) => (group === '100' ? 1 : 0),
+    });
+
+    await queue.enqueue(groupedItems(0, 101));
+    await settle(5_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100, 1]);
+    expect(admitted.map(({ id }) => id)).toEqual(['100']);
+  });
+
+  it('rotates grant reports past 200 outstanding grants in one group', async () => {
+    const { queue, requests, admitted } = fixture({
+      limit: 203,
+      roundWaitMs: 1,
+      roundPeriodMs: 10,
+    });
+
+    for (const item of groupedItems(0, 203)) {
+      // eslint-disable-next-line no-await-in-loop
+      await queue.enqueue([{ ...item, group: 'same' }]);
+      // eslint-disable-next-line no-await-in-loop
+      await settle(20);
+    }
+
+    expect(admitted).toHaveLength(203);
+    expect(Math.max(...requests.map(({ grants }) => grants.length))).toBe(200);
+    const reports = requests.slice(-2).flatMap(({ grants }) => grants);
+    expect(new Set(reports.map(({ grantId }) => grantId)).size).toBeGreaterThan(
+      200
+    );
+  }, 20_000);
+
+  it('rotates lease reports past 200 and settles the last draw', async () => {
+    const { queue, requests, admitted, holderFor } = fixture({
+      limit: 221,
+      leases: {
+        provisioning: { mode: 'under', reserve: 220 },
+        permitsPerLease: 1,
+      },
+    });
+
+    await queue.enqueue(groupedItems(0, 100));
+    await settle(4_000);
+    await queue.enqueue(groupedItems(100, 100));
+    await settle(4_000);
+    await queue.enqueue(groupedItems(200, 1));
+    await settle(4_000);
+    await queue.enqueue(groupedItems(201, 1));
+    await settle(4_000);
+    await queue.enqueue(groupedItems(202, 1));
+    await settle(4_000);
+
+    expect(admitted).toHaveLength(203);
+    expect(Math.max(...requests.map(({ leases }) => leases?.length ?? 0))).toBe(
+      200
+    );
+    const reports = requests.slice(-2).flatMap(({ leases }) => leases ?? []);
+    expect(new Set(reports.map(({ leaseId }) => leaseId)).size).toBeGreaterThan(
+      200
+    );
+
+    await queue.release('202');
+    await settle();
+    expect((await holderFor('pool').usage()).leased).toBe(202);
+  });
 
   it('keeps requesting queued permits while admission is slow without spinning', async () => {
     const { queue, scheduler, calls } = fixture(
