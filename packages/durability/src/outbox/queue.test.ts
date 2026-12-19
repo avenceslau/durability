@@ -835,6 +835,23 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
   const registeredKeys = (events: DurabilityLifecycleEvent[]): string[] =>
     events.flatMap((event) => (event.type === 'registered' ? [event.id] : []));
 
+  const rollBackOrder = (
+    storage: FakeStorage,
+    orders: DurabilityOutbox<Order>
+  ) => {
+    let position: number | undefined;
+
+    expect(() =>
+      storage.transactionSync(() => {
+        position = orders.stageSync('a', { order: 'A' });
+
+        throw new Error('order refused');
+      })
+    ).toThrow('order refused');
+
+    return position;
+  };
+
   it('keeps the first insertion when a getter stages the same key', async () => {
     const { events, outbox, storage } = setup();
     const delivered: string[] = [];
@@ -871,13 +888,7 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
 
     const position = orders.stageSync('a', {
       get order() {
-        expect(() =>
-          storage.transactionSync(() => {
-            orders.stageSync('a', { order: 'rolled back' });
-
-            throw new Error('rollback');
-          })
-        ).toThrow('rollback');
+        rollBackOrder(storage, orders);
 
         return 'outer';
       },
@@ -1046,13 +1057,7 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
       deliver: () => new Promise<void>(() => undefined),
     });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        orders.stageSync('a', { order: 'A' });
-
-        throw new Error('order refused');
-      })
-    ).toThrow('order refused');
+    rollBackOrder(storage, orders);
     await vi.advanceTimersByTimeAsync(0);
     expect(registeredKeys(events)).toEqual([]);
 
@@ -1066,19 +1071,12 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
 
   it('announces only the committed stage when a rolled-back one had the same position, key, value and time', async () => {
     const { storage, events, outbox } = setup();
-    let rolledBackPosition: number | undefined;
 
     const orders = outbox({
       deliver: () => new Promise<void>(() => undefined),
     });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        rolledBackPosition = orders.stageSync('a', { order: 'A' });
-
-        throw new Error('order refused');
-      })
-    ).toThrow('order refused');
+    const rolledBackPosition = rollBackOrder(storage, orders);
 
     expect(orders.stageSync('a', { order: 'A' })).toBe(rolledBackPosition);
     await vi.advanceTimersByTimeAsync(0);
