@@ -20,6 +20,8 @@ type Overrides = Partial<
     | 'onOutcome'
     | 'maxConcurrentRuns'
     | 'runTimeoutMs'
+    | 'onLifecycleEvent'
+    | 'outcomeTimeoutMs'
     | 'outcomeRetries'
   >
 > & { context?: ReturnType<typeof contextFor> };
@@ -101,6 +103,16 @@ const gatedRuns = () => {
   return { run, release };
 };
 
+const deferred = () => {
+  let resolve!: () => void;
+
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+
+  return { promise, resolve };
+};
+
 const isSettled = (promise: Promise<unknown>) => {
   let settled = false;
   void promise.finally(() => {
@@ -141,6 +153,126 @@ describe('DurabilitySchedule', () => {
     expect(await schedule.set({ expression: '5000', version: 2 })).toBe(false);
     expect(schedule.get()?.expression).toBe('1000');
     expect(storage.alarmAt).toBe(11_500);
+  });
+
+  it('does not replay an acknowledged tick when a new version increases jitter', async () => {
+    start();
+    const { schedule, storage, outcomes } = setup();
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    await schedule.alarm();
+    expect(outcomes).toHaveLength(1);
+    expect(runRows(storage)).toEqual([]);
+
+    await schedule.cancel(2);
+    await schedule.set({ expression: '1000', version: 3, jitterMs: 500 });
+    const restarted = setup({}, storage);
+    await restarted.schedule.reschedule();
+    vi.setSystemTime(11_500);
+    await restarted.schedule.alarm();
+    expect(restarted.outcomes).toEqual([]);
+    expect(restarted.schedule.get()?.nextAt).toBe(12_000);
+  });
+
+  it('rejects unsafe jittered deadlines before committing a version', async () => {
+    start();
+
+    const { schedule } = setup({
+      nextOccurrence: () => Number.MAX_SAFE_INTEGER,
+    });
+
+    await expect(
+      schedule.set({ expression: 'far', version: 1, jitterMs: 1 })
+    ).rejects.toThrow(RangeError);
+    expect(schedule.get()).toBeUndefined();
+  });
+
+  it('starts queued runs before a newly due tick on recovery', async () => {
+    start();
+    const { run } = gatedRuns();
+    const first = setup({ run, maxConcurrentRuns: 1 });
+    await first.schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    void first.schedule.alarm();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(runRows(first.storage)).toEqual([
+      { scheduled_time: 11_000, state: 'running', attempt: 0 },
+      { scheduled_time: 12_000, state: 'queued', attempt: 0 },
+    ]);
+
+    vi.setSystemTime(13_000);
+    const starts: number[] = [];
+
+    const restarted = setup(
+      {
+        maxConcurrentRuns: 1,
+        run: ({ scheduledTime }) => {
+          starts.push(scheduledTime);
+        },
+      },
+      first.storage
+    );
+
+    await restarted.schedule.alarm();
+    expect(starts).toEqual([12_000, 13_000]);
+  });
+
+  it('keeps lifecycle edits out of the first outcome and its durable retry', async () => {
+    start();
+
+    const onOutcome = vi
+      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .mockRejectedValueOnce(new Error('retry'));
+
+    const editedMessages: string[] = [];
+
+    const { schedule } = setup({
+      run: () => {
+        throw new Error('original');
+      },
+      onLifecycleEvent: (event) => {
+        if (event.type === 'settled' && event.error) {
+          event.error.message = 'edited';
+          editedMessages.push(event.error.message);
+        }
+      },
+      onOutcome,
+      outcomeRetries: { delay: () => 0 },
+    });
+
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    await schedule.alarm();
+    await schedule.alarm();
+    expect(editedMessages).toEqual(['edited']);
+    expect(onOutcome.mock.calls.map(([, outcome]) => outcome)).toEqual([
+      { status: 'errored', error: { name: 'Error', message: 'original' } },
+      { status: 'errored', error: { name: 'Error', message: 'original' } },
+    ]);
+  });
+
+  it('arms an outcome retry before the next tick while the timed-out run still holds its slot', async () => {
+    start();
+    const { run, release } = gatedRuns();
+
+    const { schedule, storage } = setup({
+      run,
+      runTimeoutMs: 100,
+      onOutcome: vi
+        .fn<DurabilityScheduleConfig['onOutcome']>()
+        .mockRejectedValueOnce(new Error('retry')),
+      outcomeRetries: { delay: () => 2_000 },
+    });
+
+    await schedule.set({ expression: '10000', version: 1 });
+    vi.setSystemTime(20_000);
+    const pass = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(storage.alarmAt).toBe(22_100);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(runRows(storage)).toEqual([]);
+    release(20_000);
+    await pass;
   });
 
   it('runs a tick once, reports it, and keeps nothing afterwards', async () => {
@@ -446,6 +578,104 @@ describe('DurabilitySchedule', () => {
         },
       ],
     ]);
+    expect(runRows(storage)).toEqual([]);
+  });
+
+  it('does not deliver an outcome while its transaction is still pending', async () => {
+    start();
+    const { run, release } = gatedRuns();
+    const { schedule, storage, outcomes } = setup({ run });
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    const pass = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+
+    const commit = deferred();
+    storage.transactionCommitBarrier = commit.promise;
+    release(11_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(outcomes).toEqual([]);
+
+    commit.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    release(12_000);
+    await pass;
+    expect(outcomes.map(([delivery]) => delivery.scheduledTime)).toEqual([
+      11_000, 12_000,
+    ]);
+  });
+
+  it.each(['acknowledgement', 'retry'])(
+    'redelivers after a rolled-back %s while the timed-out handler is still running',
+    async (operation) => {
+      start();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const storage = new FakeStorage();
+      const { run, release } = gatedRuns();
+
+      const onOutcome = vi
+        .fn<DurabilityScheduleConfig['onOutcome']>()
+        .mockImplementationOnce(() => {
+          vi.spyOn(storage, 'getAlarm').mockRejectedValueOnce(
+            new Error('rollback')
+          );
+
+          if (operation === 'retry') {
+            throw new Error('sink failed');
+          }
+        });
+
+      const { schedule } = setup(
+        {
+          run,
+          onOutcome,
+          runTimeoutMs: 100,
+          maxConcurrentRuns: 1,
+        },
+        storage
+      );
+
+      await schedule.set({ expression: '1000', version: 1 });
+      vi.setSystemTime(11_000);
+      const pass = schedule.alarm();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(
+        onOutcome.mock.calls.map(([delivery]) => delivery.attempt)
+      ).toEqual([1, 1]);
+      expect(runRows(storage)).toEqual([]);
+      expect(run).toHaveBeenCalledTimes(1);
+      release(11_000);
+      await pass;
+    }
+  );
+
+  it('ignores a late acknowledgement after an outcome timeout', async () => {
+    start();
+    const first = deferred();
+
+    const onOutcome = vi
+      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .mockReturnValueOnce(first.promise);
+
+    const { schedule, storage } = setup({
+      onOutcome,
+      outcomeTimeoutMs: 100,
+      outcomeRetries: { delay: () => 500 },
+    });
+
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    const pass = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(100);
+    await pass;
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runRows(storage)).toEqual([
+      { scheduled_time: 11_000, state: 'complete', attempt: 1 },
+    ]);
+    vi.setSystemTime(11_600);
+    await schedule.alarm();
+    expect(onOutcome.mock.calls.map(([run]) => run.attempt)).toEqual([1, 2]);
     expect(runRows(storage)).toEqual([]);
   });
 
@@ -793,6 +1023,7 @@ describe('DurabilitySchedule', () => {
     ).toEqual({
       applied: [],
       rolledBack: [
+        'durability_0038_schedule_start_after',
         'durability_0018_schedule_channels',
         'durability_0014_add_schedule_jitter',
       ],
@@ -1488,7 +1719,10 @@ describe('DurabilitySchedule channels', () => {
       )
     ).toEqual({
       applied: [],
-      rolledBack: ['durability_0018_schedule_channels'],
+      rolledBack: [
+        'durability_0038_schedule_start_after',
+        'durability_0018_schedule_channels',
+      ],
     });
     expect(
       storage.sql.exec('SELECT * FROM durability_schedule').toArray()
