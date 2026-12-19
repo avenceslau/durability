@@ -4,15 +4,18 @@ type Outcome = 'complete' | 'timeout' | 'interrupted';
 
 type Row = 'running' | 'recording' | 'pending' | 'acknowledged' | 'exhausted';
 
+const nextTickAt = 3;
+const maxAttempts = 2;
+
 let row: Row = 'running';
 let slot: 'running' | 'settled' | 'free' = 'running';
 let outcome: Outcome = 'complete';
 let first: Outcome | undefined = undefined;
 let delivering = 0;
 let failures = 0;
-let retryDue = true;
-let wake = 3;
-let premature = false;
+let isRetryDue = true;
+let wake = nextTickAt;
+let deliveredTooEarly = false;
 let late = 0;
 let retryDeadline = 0;
 
@@ -29,15 +32,15 @@ function deliver() {
     return;
   }
 
-  premature = row !== 'pending' || !retryDue;
+  deliveredTooEarly = row !== 'pending' || !isRetryDue;
   delivering = failures + 1;
   first ??= outcome;
 }
 
-export function record(result: 'complete' | 'timeout') {
+export function record(runOutcome: 'complete' | 'timeout') {
   if (row === 'running') {
     row = 'recording';
-    outcome = result;
+    outcome = runOutcome;
   }
 }
 
@@ -62,7 +65,7 @@ export function alarm() {
     return;
   }
 
-  if (retryDue && !held()) {
+  if (isRetryDue && !held()) {
     deliver();
   }
 }
@@ -78,22 +81,22 @@ export function loseInstance() {
   }
 }
 
-export function fail(timeout: boolean, retryAt: 1 | 4) {
+export function fail(didTimeOut: boolean, retryAt: 1 | 4) {
   if (delivering === 0) {
     return;
   }
 
-  if (timeout) {
+  if (didTimeOut) {
     late = delivering;
   }
 
   failures = delivering;
-  retryDue = false;
+  isRetryDue = false;
 
-  if (failures === 2) {
+  if (failures === maxAttempts) {
     row = 'exhausted';
   } else {
-    wake = held() ? 3 : Math.min(3, retryAt);
+    wake = held() ? nextTickAt : Math.min(nextTickAt, retryAt);
     retryDeadline = retryAt;
   }
 
@@ -106,7 +109,7 @@ export function rollbackDelivery() {
 
 export function retryTime() {
   if (row === 'pending') {
-    retryDue = true;
+    isRetryDue = true;
   }
 }
 
@@ -124,11 +127,11 @@ export function acknowledge(attempt: 1 | 2) {
 }
 
 export function committedBeforeDelivery() {
-  return !premature && (first === undefined || first === outcome);
+  return !deliveredTooEarly && (first === undefined || first === outcome);
 }
 
 export function wakeBeforeRetry() {
-  return row !== 'pending' || retryDue || wake <= retryDeadline;
+  return row !== 'pending' || isRetryDue || wake <= retryDeadline;
 }
 
 export function redeliveryAvailableWhileHandlerRuns() {
@@ -141,11 +144,11 @@ export function redeliveryAvailableWhileHandlerRuns() {
 
 export function retryBudget() {
   return (
-    (row === 'exhausted') === (failures === 2) &&
+    (row === 'exhausted') === (failures === maxAttempts) &&
     (delivering === 0 ||
       (row === 'pending' &&
-        retryDue &&
+        isRetryDue &&
         delivering === failures + 1 &&
-        delivering <= 2))
+        delivering <= maxAttempts))
   );
 }

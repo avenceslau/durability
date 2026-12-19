@@ -1,5 +1,7 @@
 import { nextTick } from '../../src/schedule/cursor.ts';
 
+const lastClockTime = 4;
+
 let now = 0;
 let version = 0;
 let cancelled = 0;
@@ -52,7 +54,7 @@ export function cancel(request: 1 | 2) {
 }
 
 export function advanceClock() {
-  if (now < 4) {
+  if (now < lastClockTime) {
     now += 1;
   }
 }

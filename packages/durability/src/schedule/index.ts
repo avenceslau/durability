@@ -74,11 +74,11 @@ const dueRowSchema = v.object({
   due_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
-const timedRowSchema = v.object({
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  scheduled_time: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
+const timedRowSchema = v.pick(runRowSchema, [
+  'attempt',
+  'scheduled_time',
+  'next_at',
+]);
 
 const serializedErrorSchema = v.object({
   name: v.string(),
@@ -740,7 +740,6 @@ export class DurabilitySchedule {
     }
   }
 
-  /** The next time the loop has timed work: a tick or an outcome retry. */
   #nextWakeAt(): number | undefined {
     const sql = this.#engine.sql;
 

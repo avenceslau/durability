@@ -224,6 +224,8 @@ describe('DurabilitySchedule', () => {
       .fn<DurabilityScheduleConfig['onOutcome']>()
       .mockRejectedValueOnce(new Error('retry'));
 
+    const editedMessages: string[] = [];
+
     const { schedule } = setup({
       run: () => {
         throw new Error('original');
@@ -231,6 +233,7 @@ describe('DurabilitySchedule', () => {
       onLifecycleEvent: (event) => {
         if (event.type === 'settled' && event.error) {
           event.error.message = 'edited';
+          editedMessages.push(event.error.message);
         }
       },
       onOutcome,
@@ -241,6 +244,7 @@ describe('DurabilitySchedule', () => {
     vi.setSystemTime(11_000);
     await schedule.alarm();
     await schedule.alarm();
+    expect(editedMessages).toEqual(['edited']);
     expect(onOutcome.mock.calls.map(([, outcome]) => outcome)).toEqual([
       { status: 'errored', error: { name: 'Error', message: 'original' } },
       { status: 'errored', error: { name: 'Error', message: 'original' } },

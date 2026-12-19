@@ -1,5 +1,7 @@
 type State = 'queued' | 'running' | 'complete' | 'timeout' | 'interrupted';
 
+const maxTicks = 3;
+
 let limit = 0;
 let rows: State[] = [];
 let handlers: number[] = [];
@@ -18,7 +20,7 @@ export function configure(slots: 1 | 2) {
 }
 
 export function recordTick() {
-  if (limit === 0 || rows.length === 3) {
+  if (limit === 0 || rows.length === maxTicks) {
     return;
   }
 

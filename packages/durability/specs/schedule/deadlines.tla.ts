@@ -1,35 +1,37 @@
 import { nextTick } from '../../src/schedule/cursor.ts';
 
+const now = 4;
+
 const answers = {
-  same: 4,
-  past: 3,
+  same: now,
+  past: now - 1,
   fraction: 5.5,
   last: Number.MAX_SAFE_INTEGER,
   none: undefined,
-  next: 5,
+  next: now + 1,
 };
 
-let result: keyof typeof answers = 'none';
+let selectedAnswer: keyof typeof answers = 'none';
 let jitter = 0;
 
 export function calculate(
   answer: 'same' | 'past' | 'fraction' | 'last' | 'none' | 'next',
   offset: 0 | 1 | 2
 ) {
-  result = answer;
+  selectedAnswer = answer;
   jitter = offset;
 }
 
 export function onlySafeFutureTicks() {
   const expected =
-    result === 'none' ||
-    result === 'next' ||
-    (result === 'last' && jitter === 0);
+    selectedAnswer === 'none' ||
+    selectedAnswer === 'next' ||
+    (selectedAnswer === 'last' && jitter === 0);
 
   try {
-    const tick = nextTick(() => answers[result], 'tick', 4, jitter);
+    const tick = nextTick(() => answers[selectedAnswer], 'tick', now, jitter);
 
-    return expected && tick === answers[result];
+    return expected && tick === answers[selectedAnswer];
   } catch (error) {
     return !expected && error instanceof RangeError;
   }
