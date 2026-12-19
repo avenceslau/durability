@@ -575,6 +575,122 @@ describe('fanout', () => {
     expect((await fanout.load()).outbound.pendingDeliveries).toBe(0);
   });
 
+  it('does not auto-ack a late return during the first timeout handoff', async () => {
+    const handoffs: string[] = [];
+
+    const fanout = new DurabilityFanout({
+      context: contextFor(new FakeStorage()),
+      attemptTimeoutMs: 25,
+      retries: { maxAttempts: 1 },
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: () => new Promise((resolve) => setTimeout(resolve, 30)),
+        },
+      },
+      dlq: async (entry) => {
+        handoffs.push(entry.messageId);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'first', body: 'a' },
+      { id: 'second', body: 'b' },
+    ]);
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(25);
+    expect(handoffs).toEqual(['first']);
+    await vi.advanceTimersByTimeAsync(20);
+    await running;
+    expect(handoffs).toEqual(['first', 'second']);
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(0);
+  });
+
+  it.each([false, true])(
+    'retains each storage failure on exhaustion (hung sibling: %s)',
+    async (hung) => {
+      const { config, sink } = fixture({
+        archive: {
+          storage: async ({ messageId }) => {
+            if (messageId === 'hung') {
+              return new Promise<void>(() => undefined);
+            }
+
+            throw new Error(messageId);
+          },
+        },
+      });
+
+      const fanout = new DurabilityFanout({
+        ...config,
+        attemptTimeoutMs: 25,
+        retries: { maxAttempts: 1 },
+      });
+
+      const ids = hung ? ['one', 'two', 'hung'] : ['one', 'two'];
+      await fanout.enqueue(ids.map((id) => ({ id, body: id })));
+      const running = fanout.alarm();
+      await vi.advanceTimersByTimeAsync(25);
+      await running;
+      expect(
+        [...sink.entries.values()].map((entry) => entry.failure?.error)
+      ).toEqual([
+        { name: 'Error', message: 'one' },
+        { name: 'Error', message: 'two' },
+        ...(hung
+          ? [
+              {
+                name: 'FanoutTimeoutError',
+                message: 'Fanout delivery timed out after 25ms',
+              },
+            ]
+          : []),
+      ]);
+    }
+  );
+
+  it('ignores a storage completion after reclaim and renews identity on key reuse', async () => {
+    const writes: StoredMessage<string>[] = [];
+    const complete: Array<() => void> = [];
+
+    const { config } = fixture({
+      archive: {
+        storage: (entry) => {
+          writes.push(entry);
+
+          if (entry.body === 'new') {
+            return Promise.resolve();
+          }
+
+          return new Promise<void>((resolve) => {
+            complete.push(resolve);
+          });
+        },
+      },
+    });
+
+    const fanout = new DurabilityFanout({ ...config, attemptTimeoutMs: 25 });
+    await fanout.enqueue({ id: 'same', body: 'old' });
+    await vi.advanceTimersByTimeAsync(1_025);
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes.map((entry) => entry.attempts)).toEqual([1, 2]);
+    complete[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await fanout.load()).outbound.pendingDeliveries).toBe(1);
+    complete[1]!();
+    await running;
+
+    await expect(
+      fanout.enqueue({ id: 'same', body: 'new' })
+    ).resolves.toMatchObject({ success: true });
+    await fanout.alarm();
+    expect(writes[1]?.id).toBe(writes[0]?.id);
+    expect(writes[2]?.id).not.toBe(writes[0]?.id);
+    expect(writes[2]?.body).toBe('new');
+  });
+
   it('ends the pass at the attempt deadline while a storage acknowledgement is still pending', async () => {
     const { storage, config } = fixture({
       archive: { storage: async () => undefined },
