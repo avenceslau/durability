@@ -155,6 +155,39 @@ describe('log', () => {
     });
   });
 
+  it('rejects malformed channel and consumer names before they alias SQLite keys', async () => {
+    const { log, storage } = fixture();
+    expect(
+      () =>
+        new DurabilityLog({
+          context: contextFor(storage),
+          channel: '\ud800',
+        })
+    ).toThrow(/Unicode/);
+    await expect(log.commit('\ud800', 1)).rejects.toThrow(/Unicode/);
+    expect(await log.cursor('\ufffd')).toBeUndefined();
+  });
+
+  it('never reserves two offsets for keys SQLite encodes identically', async () => {
+    const { log } = fixture();
+    const result = await log.append([
+      { deduplicationKey: '\ud800', body: 'a' },
+      { deduplicationKey: '\ufffd', body: 'b' },
+    ]);
+
+    expect(result).toMatchObject({ success: false });
+    expect((await log.read({ from: 0 })).records).toHaveLength(0);
+    expect(await offsetsOf(log, ['next'])).toEqual([0]);
+  });
+
+  it('rejects an unsafe cursor before it can break reads and load', async () => {
+    const { log } = fixture();
+    await log.commit('search', 1);
+    await expect(log.commit('search', 2 ** 53)).rejects.toThrow();
+    expect(await log.cursor('search')).toBe(1);
+    await log.load();
+  });
+
   it('rejects definite input errors without throwing', async () => {
     const { log } = fixture({ maxBatchSize: 2 });
     expect(await log.append([])).toMatchObject({
@@ -1198,6 +1231,20 @@ describe('log', () => {
         "SELECT total_bytes FROM durability_log_seq WHERE channel = 'default'"
       )
       .one()['total_bytes'];
+
+  it('rolls back the batch, parts, bytes and offsets on a late insert failure', async () => {
+    const { log, storage } = fixture();
+    storage.sql
+      .exec(`CREATE TRIGGER reject_second BEFORE INSERT ON durability_log_records
+      WHEN NEW."offset" = 1 BEGIN SELECT RAISE(ABORT, 'late failure'); END`);
+    await expect(offsetsOf(log, [threePartPayload, 'last'])).rejects.toThrow(
+      'late failure'
+    );
+    expect(partRows(storage)).toEqual([]);
+    expect(recordParts(storage)).toEqual([]);
+    expect(await offsetsOf(log, ['next'])).toEqual([0]);
+    expect(heldBytes(storage)).toBe(payloadBytes('next'));
+  });
 
   it('round-trips a payload larger than one row through read and lease', async () => {
     const { log, storage } = fixture({ leases: {} });

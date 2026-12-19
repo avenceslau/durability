@@ -49,6 +49,25 @@ describe('durable log', () => {
     });
   });
 
+  it('rejects malformed keys before allocating offsets or parts', async () => {
+    const stub = objectFor(crypto.randomUUID());
+    const body = { topic: 'a', value: 1 };
+    const result = await stub.append([
+      { deduplicationKey: '\ud800', body },
+      { deduplicationKey: '\ud801', body },
+    ]);
+
+    expect({
+      result,
+      bounds: await stub.bounds(),
+      page: await stub.read(0),
+    }).toMatchObject({
+      result: { success: false },
+      bounds: { nextOffset: 0 },
+      page: { records: [] },
+    });
+  });
+
   it('flushes to R2 beyond retention and rehydrates a late reader', async () => {
     const stub = objectFor(crypto.randomUUID());
     await stub.append(

@@ -248,8 +248,7 @@ const appendRecords = (
     sql.exec(
       `INSERT INTO durability_log_records
          (channel, "offset", dedup_key, payload, parts, bytes, appended_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(channel, dedup_key) DO NOTHING`,
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       channel,
       offset,
       dedupKey,
@@ -1008,6 +1007,7 @@ export class DurabilityLog<Body = unknown> {
       'DurabilityLog',
       config.channel ?? defaultChannel
     );
+    assertUnicode(this.#channel);
     this.#maxBatchSize = config.maxBatchSize ?? 100;
     assertPositiveInteger('maxBatchSize', this.#maxBatchSize);
 
@@ -1106,11 +1106,14 @@ export class DurabilityLog<Body = unknown> {
             );
           }
 
+          const key = input.deduplicationKey ?? crypto.randomUUID();
+          assertUnicode(key);
+
           const payload = serialize(input.body);
           const bytes = utf8Bytes(this.#encoder, payload);
 
           return {
-            dedup_key: input.deduplicationKey ?? crypto.randomUUID(),
+            dedup_key: key,
             parts: splitPayload(this.#encoder, payload, bytes),
             bytes,
           };
@@ -1236,13 +1239,17 @@ export class DurabilityLog<Body = unknown> {
 
   /** Undefined until the consumer commits, so callers choose their own start. */
   async cursor(consumer: string): Promise<number | undefined> {
+    assertUnicode(consumer);
     return readCursor(this.#engine.sql, this.#channel, consumer);
   }
 
   /** Records progress. Regressions are ignored, so a late commit cannot rewind. */
   async commit(consumer: string, offset: number): Promise<void> {
-    if (!Number.isInteger(offset) || offset < 0) {
-      throw new LogAppendError('Commit offset must be a non-negative integer');
+    assertUnicode(consumer);
+    if (!Number.isSafeInteger(offset) || offset < 0) {
+      throw new LogAppendError(
+        'Commit offset must be a non-negative safe integer'
+      );
     }
 
     commitCursor(this.#engine.sql, this.#channel, consumer, offset, Date.now());
@@ -1552,6 +1559,7 @@ export class DurabilityLog<Body = unknown> {
     assertByteBudget(options.maxBytes);
 
     assertConsumer(consumer);
+    assertUnicode(consumer);
     const sql = this.#engine.sql;
 
     // A claim fails only when another call took the next range or a free slot
@@ -1727,6 +1735,7 @@ export class DurabilityLog<Body = unknown> {
   /** In-flight and settled-but-uncommitted ranges, for operators and tests. */
   async leases(consumer: string): Promise<LogLeaseRow[]> {
     this.#requireLeases();
+    assertUnicode(consumer);
 
     return v.parse(
       v.array(logLeaseRowSchema),
@@ -1747,6 +1756,7 @@ export class DurabilityLog<Body = unknown> {
     batchId: string,
     state: 'acked' | 'pending' | 'skipped'
   ): void {
+    assertUnicode(consumer);
     // Pending ranges are immediately claimable, so their expiry is in the past.
     const settled = settleLease(
       this.#engine.sql,
@@ -1922,6 +1932,13 @@ export class DurabilityLog<Body = unknown> {
 }
 
 traceMethods(DurabilityLog.prototype, 'DurabilityLog');
+
+// SQLite text bindings cannot round-trip lone UTF-16 surrogates.
+const assertUnicode = (key: string): void => {
+  if (/[\uD800-\uDFFF]/u.test(key)) {
+    throw new LogAppendError('Log identifiers must be well-formed Unicode');
+  }
+};
 
 const assertConsumer = (consumer: string): void => {
   if (!isNonEmptyString(consumer)) {
