@@ -53,17 +53,17 @@ describe('durable log', () => {
     const stub = objectFor(crypto.randomUUID());
     const body = { topic: 'a', value: 1 };
 
-    const result = await stub.append([
+    const rejectedBatch = await stub.append([
       { deduplicationKey: '\ud800', body },
       { deduplicationKey: '\ud801', body },
     ]);
 
     expect({
-      result,
+      rejectedBatch,
       bounds: await stub.bounds(),
       page: await stub.read(0),
     }).toMatchObject({
-      result: { success: false },
+      rejectedBatch: { success: false },
       bounds: { nextOffset: 0 },
       page: { records: [] },
     });

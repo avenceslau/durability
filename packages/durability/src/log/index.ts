@@ -773,28 +773,6 @@ const claimExpired = (
       .toArray()[0]
   );
 
-/** Ranges still held, so parallelism can be bounded per consumer. */
-const countHeld = (
-  sql: SqlStorage,
-  channel: string,
-  consumer: string,
-  now: number
-): number =>
-  v.parse(
-    countRowSchema,
-    sql
-      .exec(
-        `SELECT COUNT(*) AS count FROM durability_log_leases
-         WHERE channel = ?
-           AND consumer = ?
-           AND state = 'active' AND expires_at > ?`,
-        channel,
-        consumer,
-        now
-      )
-      .toArray()[0]
-  ).count;
-
 const settleLease = (
   sql: SqlStorage,
   channel: string,
@@ -991,16 +969,6 @@ export type DurabilityLogConfig<Body = unknown> = SchedulerAttachment & {
  */
 export const maxLogBytes = 1_073_741_824;
 
-/**
- * A composable DO capability: an append-only record log addressed by offset,
- * read by pulling consumers that own their cursors. Share a scheduler with
- * operations, alarms, and fanout on the same object.
- *
- * Unlike fanout, records are retained rather than deleted on acknowledgement,
- * so a consumer can rewind or a new one can start from the beginning. Records
- * leave only through `trim` and `discardBefore`, and a consumer that falls
- * behind reads a `LogTruncatedError` rather than silently skipping records.
- */
 export class DurabilityLog<Body = unknown> {
   readonly #engine: Engine;
   readonly #channel: string;
@@ -1153,11 +1121,6 @@ export class DurabilityLog<Body = unknown> {
     }
   }
 
-  /**
-   * Reads forward from an offset. Offsets already flushed are rehydrated from
-   * cold storage, so a lagging consumer keeps reading instead of failing; only
-   * offsets below everything readable raise `LogTruncatedError`.
-   */
   async read(options: LogReadOptions): Promise<LogPage<Body>> {
     const limit = options.limit ?? this.#maxBatchSize;
     assertPositiveInteger('limit', limit);
@@ -1552,20 +1515,6 @@ export class DurabilityLog<Body = unknown> {
       .toArray().length;
   }
 
-  /**
-   * Claims the next unleased range for a consumer, or redelivers one whose
-   * holder nacked or let its lease expire. Returns undefined when nothing is
-   * available, either because the consumer is at `maxParallelism` or because
-   * the log has no unleased records.
-   *
-   * Two workers sharing a consumer name never receive the same offsets: the
-   * range is recorded durably before the records are returned, and a
-   * redelivery rewrites the batch id so the previous holder can no longer
-   * settle it.
-   *
-   * `maxBytes` bounds a new range only: a redelivered range keeps the offsets
-   * it was first leased with.
-   */
   async lease(
     consumer: string,
     limit?: number,
@@ -1584,9 +1533,7 @@ export class DurabilityLog<Body = unknown> {
     for (let attempt = 0; attempt <= this.#maxParallelism; attempt += 1) {
       const now = Date.now();
 
-      if (
-        countHeld(sql, this.#channel, consumer, now) >= this.#maxParallelism
-      ) {
+      if (this.#atCapacity(sql, consumer, now)) {
         return undefined;
       }
 
@@ -1631,8 +1578,7 @@ export class DurabilityLog<Body = unknown> {
         const changed =
           readAllocation(transaction, this.#channel, consumer) !== allocated ||
           readCursor(transaction, this.#channel, consumer) !== committed ||
-          countHeld(transaction, this.#channel, consumer, claimedAt) >=
-            this.#maxParallelism;
+          this.#atCapacity(transaction, consumer, claimedAt);
 
         if (changed) {
           return false;
@@ -1669,6 +1615,25 @@ export class DurabilityLog<Body = unknown> {
     return undefined;
   }
 
+  #atCapacity(sql: SqlStorage, consumer: string, now: number): boolean {
+    const held = v.parse(
+      countRowSchema,
+      sql
+        .exec(
+          `SELECT COUNT(*) AS count FROM durability_log_leases
+           WHERE channel = ?
+             AND consumer = ?
+             AND state = 'active' AND expires_at > ?`,
+          this.#channel,
+          consumer,
+          now
+        )
+        .toArray()[0]
+    );
+
+    return held.count >= this.#maxParallelism;
+  }
+
   async #redeliver(
     leases: LogLeaseOptions,
     consumer: string,
@@ -1678,7 +1643,7 @@ export class DurabilityLog<Body = unknown> {
     let records: LogRecord<Body>[] | LogTruncatedError;
 
     try {
-      records = await this.#between(reclaimed);
+      records = await this.#readLeasedRange(reclaimed);
     } catch (error) {
       const released = settleLease(
         sql,
@@ -1708,28 +1673,25 @@ export class DurabilityLog<Body = unknown> {
     // delivery, and time spent fetching records is not processing time.
     const now = Date.now();
 
-    if (
-      reclaimed.expires_at <= now &&
-      countHeld(sql, this.#channel, consumer, now) >= this.#maxParallelism
-    ) {
+    if (reclaimed.expires_at <= now && this.#atCapacity(sql, consumer, now)) {
       return undefined;
     }
 
     const expiresAt = now + this.#leaseMs;
 
-    const renewed = sql
+    const [renewed] = sql
       .exec(
         `UPDATE durability_log_leases
          SET attempt = attempt + 1, expires_at = ?
          WHERE channel = ? AND batch_id = ? AND state = 'active'
-         RETURNING batch_id`,
+         RETURNING attempt`,
         expiresAt,
         this.#channel,
         reclaimed.batch_id
       )
       .toArray();
 
-    if (renewed.length === 0) {
+    if (!renewed) {
       return undefined;
     }
 
@@ -1739,7 +1701,7 @@ export class DurabilityLog<Body = unknown> {
       records,
       firstOffset: reclaimed.first_offset,
       lastOffset: reclaimed.last_offset,
-      attempt: reclaimed.attempt + 1,
+      attempt: v.parse(logLeaseRowSchema.entries.attempt, renewed['attempt']),
       expiresAt,
     };
 
@@ -1757,7 +1719,7 @@ export class DurabilityLog<Body = unknown> {
     // A skipped range counts as settled, so the cursor moves past it as for an ack.
     this.#engine.transactionSync(() => {
       this.#settle(consumer, reclaimed.batch_id, 'skipped');
-      this.#advance(consumer);
+      this.#advanceCursorPastSettledAndDiscardedRanges(consumer);
     });
 
     try {
@@ -1782,7 +1744,7 @@ export class DurabilityLog<Body = unknown> {
     this.#requireLeases();
     this.#engine.transactionSync(() => {
       this.#settle(consumer, batchId, 'acked');
-      this.#advance(consumer);
+      this.#advanceCursorPastSettledAndDiscardedRanges(consumer);
     });
   }
 
@@ -1792,7 +1754,6 @@ export class DurabilityLog<Body = unknown> {
     this.#settle(consumer, batchId, 'pending');
   }
 
-  /** In-flight and settled-but-uncommitted ranges, for operators and tests. */
   async leases(consumer: string): Promise<LogLeaseRow[]> {
     this.#requireLeases();
     assertUnicode(consumer);
@@ -1867,14 +1828,13 @@ export class DurabilityLog<Body = unknown> {
         });
       }
 
-      this.#advance(lease.consumer);
+      this.#advanceCursorPastSettledAndDiscardedRanges(lease.consumer);
 
       return true;
     });
   }
 
-  /** Commits the unbroken run of settled ranges starting at the cursor. */
-  #advance(consumer: string): void {
+  #advanceCursorPastSettledAndDiscardedRanges(consumer: string): void {
     const sql = this.#engine.sql;
 
     // Offsets below the retained window are gone for everyone; a cursor
@@ -1927,8 +1887,7 @@ export class DurabilityLog<Body = unknown> {
     deleteSettledBefore(sql, this.#channel, consumer, cursor);
   }
 
-  /** Reads a stored range, rehydrating it when retention already flushed it. */
-  async #between(
+  async #readLeasedRange(
     lease: LogLeaseRow
   ): Promise<LogRecord<Body>[] | LogTruncatedError> {
     const records: LogRecord<Body>[] = [];

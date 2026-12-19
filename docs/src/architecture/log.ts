@@ -769,7 +769,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             settle,
             "this.#settle(consumer, batchId, 'acked');",
-            'this.#advance(consumer);'
+            'this.#advanceCursorPastSettledAndDiscardedRanges(consumer);'
           ),
           durable: 'The cursor advances and settled lease rows are deleted.',
           volatile: 'Nothing.',

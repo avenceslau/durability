@@ -5,7 +5,12 @@ import {
   LogTruncatedError,
   maxLogBytes,
 } from '../index';
-import type { LogColdStorage, LogRecord, LogSegment } from './index';
+import type {
+  LogColdStorage,
+  LogLeaseOptions,
+  LogRecord,
+  LogSegment,
+} from './index';
 import { durabilityLogLeaseMigrations } from './migrations';
 import { migrateCapability } from '../migrations';
 import { serialize } from '../serialization';
@@ -171,12 +176,12 @@ describe('log', () => {
   it('never reserves two offsets for keys SQLite encodes identically', async () => {
     const { log } = fixture();
 
-    const result = await log.append([
+    const rejectedBatch = await log.append([
       { deduplicationKey: '\ud800', body: 'a' },
       { deduplicationKey: '\ufffd', body: 'b' },
     ]);
 
-    expect(result).toMatchObject({ success: false });
+    expect(rejectedBatch).toMatchObject({ success: false });
     expect((await log.read({ from: 0 })).records).toHaveLength(0);
     expect(await offsetsOf(log, ['next'])).toEqual([0]);
   });
@@ -357,11 +362,29 @@ describe('log', () => {
     expect((await log.read({ from: 1 })).records[0]?.body).toBe('b');
   });
 
-  it('reports the next retained segment after a discard gap and advances across it', async () => {
+  const logWithColdHead = async (leases: LogLeaseOptions = {}) => {
     const cold = coldStore();
-    const { log } = fixture({ cold, retention: { maxRecords: 1 }, leases: {} });
+    const { log } = fixture({ cold, retention: { maxRecords: 1 }, leases });
     await offsetsOf(log, ['a', 'b']);
     await log.trim();
+
+    return { log, cold };
+  };
+
+  const partiallyFlushedRetry = async (maxRecords: number) => {
+    const cold = coldStore();
+    const options = { cold, retention: { maxRecords }, leases: {} };
+    const { log, storage } = fixture(options);
+    await offsetsOf(log, ['a', 'b', 'c']);
+    const first = defined(await log.lease('search'));
+    await log.nack('search', first.batchId);
+    await log.trim();
+
+    return { log, cold, storage, options };
+  };
+
+  it('reports the next retained segment after a discard gap and advances across it', async () => {
+    const { log } = await logWithColdHead();
     await log.discardBefore(2);
     await offsetsOf(log, ['c', 'd']);
     await log.trim();
@@ -379,13 +402,7 @@ describe('log', () => {
   });
 
   it('redelivers both retained sides of a discard gap without exceeding parallelism', async () => {
-    const cold = coldStore();
-    const options = { cold, retention: { maxRecords: 2 }, leases: {} };
-    const { log, storage } = fixture(options);
-    await offsetsOf(log, ['a', 'b', 'c']);
-    const first = defined(await log.lease('search'));
-    await log.nack('search', first.batchId);
-    await log.trim();
+    const { log, storage, options } = await partiallyFlushedRetry(2);
     await log.discardBefore(2);
 
     await expect(log.lease('search')).rejects.toThrow(LogTruncatedError);
@@ -406,12 +423,7 @@ describe('log', () => {
   });
 
   it('refreshes the hot boundary while redelivering across a concurrent flush', async () => {
-    const cold = coldStore();
-    const { log } = fixture({ cold, retention: { maxRecords: 2 }, leases: {} });
-    await offsetsOf(log, ['a', 'b', 'c']);
-    const first = defined(await log.lease('search'));
-    await log.nack('search', first.batchId);
-    await log.trim();
+    const { log } = await partiallyFlushedRetry(2);
     await offsetsOf(log, ['d']);
     const flushing = log.trim();
     const retry = log.lease('search');
@@ -422,16 +434,7 @@ describe('log', () => {
   });
 
   it('does not return a superseded lease after a slow cold read', async () => {
-    const cold = coldStore();
-
-    const { log } = fixture({
-      cold,
-      retention: { maxRecords: 1 },
-      leases: { leaseMs: 100 },
-    });
-
-    await offsetsOf(log, ['a', 'b']);
-    await log.trim();
+    const { log } = await logWithColdHead({ leaseMs: 100 });
     const initial = log.lease('search');
     vi.advanceTimersByTime(101);
     const first = defined(await initial);
@@ -450,16 +453,7 @@ describe('log', () => {
   });
 
   it('backs off when a superseded cold read fails after replacement', async () => {
-    const cold = coldStore();
-
-    const { log } = fixture({
-      cold,
-      retention: { maxRecords: 1 },
-      leases: { leaseMs: 100 },
-    });
-
-    await offsetsOf(log, ['a', 'b']);
-    await log.trim();
+    const { log, cold } = await logWithColdHead({ leaseMs: 100 });
     const first = defined(await log.lease('search'));
     await log.nack('search', first.batchId);
 
@@ -519,22 +513,14 @@ describe('log', () => {
   });
 
   it('does not allocate below a cursor committed while a cold read was pending', async () => {
-    const cold = coldStore();
-    const { log } = fixture({ cold, retention: { maxRecords: 1 }, leases: {} });
-    await offsetsOf(log, ['a', 'b']);
-    await log.trim();
+    const { log } = await logWithColdHead();
     const reading = log.lease('search');
     await log.commit('search', 1);
     expect((await reading)?.firstOffset).toBe(1);
   });
 
   it('never acknowledges a short cold segment as a complete range', async () => {
-    const cold = coldStore();
-    const { log } = fixture({ cold, retention: { maxRecords: 1 }, leases: {} });
-    await offsetsOf(log, ['a', 'b', 'c']);
-    const first = defined(await log.lease('search'));
-    await log.nack('search', first.batchId);
-    await log.trim();
+    const { log, cold } = await partiallyFlushedRetry(1);
     const records = defined(cold.segments.get('segment-0'));
     vi.spyOn(cold, 'read').mockResolvedValueOnce(records.slice(1));
     await expect(log.lease('search')).rejects.toThrow(LogTruncatedError);
@@ -557,16 +543,11 @@ describe('log', () => {
   });
 
   it('does not count a failed cold read as another processing attempt', async () => {
-    const cold = coldStore();
-
-    const { log } = fixture({
-      cold,
-      retention: { maxRecords: 1 },
-      leases: { maxAttempts: 2, onPoison: vi.fn() },
+    const { log, cold } = await logWithColdHead({
+      maxAttempts: 2,
+      onPoison: vi.fn(),
     });
 
-    await offsetsOf(log, ['a', 'b']);
-    await log.trim();
     const first = defined(await log.lease('search'));
     await log.nack('search', first.batchId);
     vi.spyOn(cold, 'read').mockRejectedValueOnce(new Error('offline'));
