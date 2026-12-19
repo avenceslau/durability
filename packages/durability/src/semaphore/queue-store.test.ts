@@ -206,7 +206,9 @@ describe('queue storage', () => {
     expect(store.nextPendingAt({ unnotified: true, notified: false })).toBe(50);
     expect(side.nextPendingAt({ unnotified: true, notified: false })).toBe(10);
     expect(store.listDueKeys(20)).toEqual([]);
-    expect(side.listDueKeys(20)).toHaveLength(1);
+    side.advanceRequestPage('account');
+    expect(side.listDueKeys(20)).toMatchObject([{ request_page: 1 }]);
+    expect(store.listDueKeys(50)).toMatchObject([{ request_page: 0 }]);
 
     side.removeItem('same');
     side.removeGrant('g');

@@ -135,6 +135,16 @@ describe('semaphore queue', () => {
       return { id, key: 'pool', group: id, body: id };
     });
 
+  it('drains 101 demand groups without cancelling any items', async () => {
+    const { queue, requests, admitted } = fixture({ limit: 101 });
+
+    await queue.enqueue(groupedItems(0, 101));
+    await settle(5_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100, 1]);
+    expect(new Set(admitted.map(({ id }) => id)).size).toBe(101);
+  });
+
   it('reaches group 101 even when the first demand page stays blocked', async () => {
     const { queue, requests, admitted } = fixture({
       groupLimit: (group) => (group === '100' ? 1 : 0),
@@ -394,8 +404,10 @@ describe('semaphore queue', () => {
       grantTimeoutMs: 45_000,
       leases: { provisioning: { mode: 'strict' }, ttlMs: 31_000 },
     });
+
     const holder = holderFor('pool');
     const handle = holder.handle.bind(holder);
+
     vi.spyOn(holder, 'handle').mockImplementationOnce(async (message) => {
       const grant = await handle(message);
       await new Promise((resolve) => setTimeout(resolve, 32_000));

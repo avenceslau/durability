@@ -54,7 +54,7 @@ const queueItemsTable: DurableTable = {
 };
 
 export type SemaphoreInput<Body> = {
-  /** Stable item ID; enqueueing a known ID again is a no-op. Defaults to random. */
+  /** Stable job ID, unique within this queue even after release. Defaults to random. */
   id?: string;
   /** Semaphore key: the name of the holder Durable Object, e.g. an account ID. */
   key: string;
@@ -1068,13 +1068,13 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
    * Recomputes the key's queued count and remembers the holder's pacing even
    * while nothing is queued, so requeued items wait for `nextRequestAt`.
    */
-  #refreshKey(key: string, nextRequestAt?: number): QueueItemRow[] {
+  #refreshKey(key: string, nextRequestAt?: number): void {
     const store = this.#store;
     const queued = store.listItems(key, 'queued', demandScanLimit);
     const current = store.getKey(key);
 
     if (queued.length === 0 && !current && nextRequestAt === undefined) {
-      return queued;
+      return;
     }
 
     store.upsertKey({
@@ -1082,8 +1082,6 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       queued: queued.length,
       next_request_at: nextRequestAt ?? current?.next_request_at ?? Date.now(),
     });
-
-    return queued;
   }
 
   #stageReport(grant: QueueGrantRow): void {
