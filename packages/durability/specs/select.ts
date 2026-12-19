@@ -1,24 +1,74 @@
 import { execFileSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
-import { basename, dirname, relative, resolve } from 'node:path';
+import { basename, dirname, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 
 const repository = resolve(import.meta.dirname, '../../..');
 const specs = 'packages/durability/specs';
 const source = 'packages/durability/src';
+const manifest = 'packages/durability/package.json';
 
 const shared = new Set([
   '.github/workflows/ci.yaml',
   'package.json',
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
-  'packages/durability/package.json',
+  manifest,
   'packages/durability/tsconfig.json',
   `${specs}/tsconfig.json`,
 ]);
 
+type Manifest = {
+  version: string;
+  exports: Record<string, string>;
+  publishConfig: { exports: Record<string, Record<string, string>> };
+};
+
+function readManifest(revision: string): Manifest {
+  const contents = execFileSync('git', ['show', `${revision}:${manifest}`], {
+    encoding: 'utf8',
+  });
+
+  return JSON.parse(contents);
+}
+
+function addedExports(before: Manifest, after: Manifest) {
+  const additions = new Set<string>();
+  const remaining = structuredClone(after);
+  remaining.version = before.version;
+
+  for (const [previous, current] of [
+    [before.exports, remaining.exports],
+    [before.publishConfig.exports, remaining.publishConfig.exports],
+  ] as const) {
+    for (const key of Object.keys(current)) {
+      if (Object.hasOwn(previous, key)) {
+        continue;
+      }
+
+      if (!key.startsWith('./') || key.includes('*')) {
+        return;
+      }
+
+      additions.add(key.replace(/^\./, 'durability'));
+      delete current[key];
+    }
+  }
+
+  // Preserve condition order: reordering an existing export can change resolution.
+  return JSON.stringify(before) === JSON.stringify(remaining)
+    ? additions
+    : undefined;
+}
+
+function gitPath(path: string) {
+  return path.replaceAll(sep, '/');
+}
+
 export function models(root = repository) {
-  const files = globSync(`${specs}/*/*.tla.ts`, { cwd: root }).sort();
+  const files = globSync(`${specs}/*/*.tla.ts`, { cwd: root })
+    .map(gitPath)
+    .sort();
 
   if (!files.length) {
     throw new Error('No formal specifications found');
@@ -69,13 +119,13 @@ function* imports(root: string, file: string) {
       throw new Error(`Cannot resolve ${fileName} from ${file}`);
     }
 
-    const dependency = relative(root, resolvedModule.resolvedFileName);
+    const dependency = gitPath(relative(root, resolvedModule.resolvedFileName));
 
     if (
       !dependency.startsWith('..') &&
       !dependency.split('/').includes('node_modules')
     ) {
-      yield dependency;
+      yield { fileName, dependency };
     }
   }
 }
@@ -86,10 +136,23 @@ const implementations = new Map([
   ['operations', ['operations', 'alarms', 'memoize']],
 ]);
 
-export function affectedAreas(files: string[], root = repository) {
+export function affectedAreas(
+  files: string[],
+  root = repository,
+  manifests?: [Manifest, Manifest]
+) {
   const areas = models(root);
   const changed = new Set(files);
-  const dependencies = new Map<string, string[]>();
+  const additions = manifests && addedExports(...manifests);
+
+  if (additions) {
+    changed.delete(manifest);
+  }
+
+  const dependencies = new Map<
+    string,
+    { fileName: string; dependency: string }[]
+  >();
 
   function affected(roots: string[]) {
     const reachable = new Set(roots);
@@ -108,8 +171,12 @@ export function affectedAreas(files: string[], root = repository) {
       const paths = dependencies.get(file) ?? [...imports(root, file)];
       dependencies.set(file, paths);
 
-      for (const path of paths) {
-        reachable.add(path);
+      for (const { fileName, dependency } of paths) {
+        if (additions?.has(fileName)) {
+          return true;
+        }
+
+        reachable.add(dependency);
       }
     }
 
@@ -143,7 +210,9 @@ export function affectedAreas(files: string[], root = repository) {
     const sources = owners.flatMap((owner) =>
       globSync(owner.endsWith('.ts') ? owner : `${owner}/**/*.ts`, {
         cwd: root,
-      }).filter(production)
+      })
+        .map(gitPath)
+        .filter(production)
     );
 
     if (!sources.length) {
@@ -173,13 +242,26 @@ if (import.meta.main) {
     throw new Error('Expected base and head revisions');
   }
 
+  const ancestor = execFileSync('git', ['merge-base', base, head], {
+    encoding: 'utf8',
+  }).trim();
+
   // Treat renames as deletion plus addition so both owners are considered.
   const diff = execFileSync(
     'git',
-    ['diff', '--name-only', '--no-renames', '-z', `${base}...${head}`, '--'],
+    ['diff', '--name-only', '--no-renames', '-z', ancestor, head, '--'],
     { encoding: 'utf8' }
   );
 
-  const areas = affectedAreas(diff.split('\0').filter(Boolean));
+  const files = diff.split('\0').filter(Boolean);
+
+  const areas = affectedAreas(
+    files,
+    repository,
+    files.includes(manifest)
+      ? [readManifest(ancestor), readManifest(head)]
+      : undefined
+  );
+
   console.log(`areas=${JSON.stringify(areas)}`);
 }
