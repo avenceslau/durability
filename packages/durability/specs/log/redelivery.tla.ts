@@ -1,3 +1,5 @@
+const leasedRecordCount = 3;
+
 let hot = 1;
 let from = 0;
 let reading = false;
@@ -11,7 +13,7 @@ export function readCold() {
 }
 
 export function flush() {
-  if (hot < 3) {
+  if (hot < leasedRecordCount) {
     hot++;
   }
 }
@@ -25,14 +27,14 @@ export function resume() {
   records.push(from);
   from++;
 
-  if (from === 3) {
+  if (from === leasedRecordCount) {
     delivered = true;
   }
 }
 
 export function readHot() {
   if (from >= hot && !delivered && !reading) {
-    for (let offset = hot; offset < 3; offset++) {
+    for (let offset = hot; offset < leasedRecordCount; offset++) {
       records.push(offset);
     }
 
@@ -43,6 +45,7 @@ export function readHot() {
 export function wholeRange() {
   return (
     !delivered ||
-    (records.length === 3 && records.every((offset, index) => offset === index))
+    (records.length === leasedRecordCount &&
+      records.every((offset, index) => offset === index))
   );
 }

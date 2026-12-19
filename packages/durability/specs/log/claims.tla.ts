@@ -6,7 +6,7 @@ let returned: number[] = [];
 let fenced = false;
 
 export function claim() {
-  if (owner < 2 && (owner === 0 || expired)) {
+  if (owner < reading.length && (owner === 0 || expired)) {
     if (reading[0]) {
       fenced = true;
     }
@@ -23,7 +23,7 @@ export function expire() {
   }
 }
 
-export function finish(batch: 1 | 2, success: boolean) {
+export function finish(batch: 1 | 2, readSucceeded: boolean) {
   if (!reading[batch - 1]) {
     return;
   }
@@ -34,7 +34,7 @@ export function finish(batch: 1 | 2, success: boolean) {
     return;
   }
 
-  if (!success) {
+  if (!readSucceeded) {
     expired = true;
 
     return;

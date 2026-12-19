@@ -1,4 +1,7 @@
-let end = 2;
+const initialRecordCount = 2;
+const maxRecordCount = 4;
+
+let end = initialRecordCount;
 let hot = 0;
 let pending = 0;
 let writing = 0;
@@ -8,7 +11,7 @@ let discarded = false;
 let changed = false;
 
 export function append() {
-  if (end < 4) {
+  if (end < maxRecordCount) {
     end++;
   }
 }
