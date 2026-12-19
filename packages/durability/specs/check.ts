@@ -1,12 +1,49 @@
 import { spawnSync } from 'node:child_process';
-import { globSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
+import { models } from './select.ts';
 
-const pattern = 'packages/durability/specs/*/*.tla.ts';
-const specs = globSync(pattern).sort();
+const areas = models();
+const [, , ...requested] = process.argv;
+const selected = requested.length ? new Set(requested) : areas.keys();
 
-if (specs.length === 0) {
-  throw new Error(`No formal specifications found matching ${pattern}`);
+const specs = [...selected].flatMap((area) => {
+  const files = areas.get(area);
+
+  if (!files) {
+    throw new Error(`Unknown specification area: ${area}`);
+  }
+
+  return files;
+});
+
+const config = ts.getParsedCommandLineOfConfigFile(
+  'packages/durability/specs/tsconfig.json',
+  {},
+  {
+    ...ts.sys,
+    onUnRecoverableConfigFileDiagnostic(diagnostic) {
+      throw new Error(
+        ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')
+      );
+    },
+  }
+);
+
+if (!config) {
+  throw new Error('Cannot read specification tsconfig');
+}
+
+const program = ts.createProgram(
+  [import.meta.filename, ...specs],
+  config.options
+);
+
+const diagnostics = [...config.errors, ...ts.getPreEmitDiagnostics(program)];
+
+if (diagnostics.length) {
+  const host = ts.createCompilerHost(config.options);
+  throw new Error(ts.formatDiagnostics(diagnostics, host));
 }
 
 const cli = fileURLToPath(

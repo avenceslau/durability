@@ -6,14 +6,52 @@ Use Node.js 22.23.4 or newer to include the docs site, and the pnpm version decl
 
 ```sh
 pnpm install
-pnpm check
+```
+
+## Validation
+
+Run checks individually from the repository root. Package validation reads the built packages.
+
+```sh
+pnpm format:check
+pnpm lint
+pnpm build
+pnpm typecheck
+pnpm pack:check
+```
+
+Each test suite has its own CI check. The required `Test` status summarizes their results without rerunning tests.
+
+```sh
+pnpm --filter durability test:unit
+pnpm --filter durability test:workers
+pnpm --filter durability test:machine
+pnpm --filter @durability/lint test
+pnpm --filter @durability/transforms test
+pnpm --filter @durability/tanstack-db test
+pnpm --filter durability-examples test
+```
+
+Both docs suites read the built site. If you haven't run the root build, build just the site first. Only the browser suite needs Chromium.
+
+```sh
+pnpm --filter durability-docs build
+pnpm --filter durability-docs test
+pnpm --filter durability-docs exec playwright install chromium
+pnpm --filter durability-docs test:browser
 ```
 
 ## Formal specifications
 
 Add bounded TLA-ts models under `packages/durability/specs/<area>/*.tla.ts`. Import production helpers with explicit `.ts` extensions. Export actions and at least one invariant or temporal property. Keep inputs finite and include boundary cases; see the [retry model](./packages/durability/specs/retries/exponential.tla.ts).
 
-Run `pnpm spec` from the root. Both `pnpm check` and CI on every pull request and main push typecheck and verify all models, regardless of changed paths. Each model has two minutes. Inspect the printed frame and counterexample on failure.
+On pull requests, Format compares the PR head with its merge base with the target branch, including for stacked PRs. Renames count at both paths. Each affected area runs in a separate `Formal specifications` check. Pushes to `main` and PRs with no affected areas start no model checker.
+
+The [selector](./packages/durability/specs/select.ts) starts from each area's models and `src/<area>/` implementation. It follows static TypeScript imports and re-exports, including type imports, `.js` references to `.ts` files and workspace sources. This includes shared dependencies such as the scheduler. For protocols that don't match the directory convention, update `implementations`: retries covers `src/utils.ts`, and operations also covers alarms and memoize. Computed imports and protocol relationships not expressed by imports need explicit ownership. Add selector regressions to `specs/select.test.ts` (part of the unit suite).
+
+Changes to shared checking code, CI, compiler configuration or the lockfile conservatively select all areas. Missing implementations and unresolved local imports fail selection. Docs, examples, tests and unrelated packages don't select models on their own.
+
+For explicit local investigation, run `pnpm spec retries` or pass several area names separated by spaces. `pnpm spec` with no arguments checks every area. Selected models are typechecked before verification. Each model has two minutes. Inspect the printed frame and counterexample on failure.
 
 ## Documentation
 
