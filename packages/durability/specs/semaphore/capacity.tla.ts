@@ -1,4 +1,4 @@
-import { grantRoom, leaseCapacity } from '../src/semaphore/capacity.ts';
+import { grantRoom, leaseCapacity } from '../../src/semaphore/capacity.ts';
 
 type Count = 0 | 1 | 2 | 3;
 
