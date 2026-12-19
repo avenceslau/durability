@@ -509,7 +509,6 @@ export class DurabilitySemaphoreServer {
     }
   }
 
-  /** One round: apply reports, reclaim, then hand out permits in arrival order. */
   #allocate(
     pending: Pending[],
     limit: number,
@@ -597,6 +596,7 @@ export class DurabilitySemaphoreServer {
 
     let requested = 0;
     let granted = 0;
+    let poolBlocked = false;
 
     for (const demand of demands) {
       requested += demand.count;
@@ -649,10 +649,9 @@ export class DurabilitySemaphoreServer {
 
       if (give < demand.count) {
         // The group gate is checked first so attribution names the tighter one.
-        allocation.blocked.push({
-          group: demand.group,
-          reason: groupRemaining - give <= 0 ? 'group_limit' : 'limit',
-        });
+        const reason = groupRemaining - give <= 0 ? 'group_limit' : 'limit';
+        poolBlocked ||= reason === 'limit';
+        allocation.blocked.push({ group: demand.group, reason });
       }
     }
 
@@ -686,10 +685,7 @@ export class DurabilitySemaphoreServer {
       leaseEvents = outcome.events;
       contended =
         outcome.unserved ||
-        ((budget.shared || leased > budget.leases) &&
-          [...allocations.values()].some((allocation) =>
-            allocation.blocked.some(({ reason }) => reason === 'limit')
-          ));
+        (poolBlocked && (budget.shared || leased > budget.leases));
 
       for (const [entry, allocation] of allocations) {
         // One echo per lease; the allocator's view (e.g. retired) supersedes the report's.

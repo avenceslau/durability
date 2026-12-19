@@ -478,6 +478,22 @@ describe('semaphore', () => {
       expect(second!.leases).toBeUndefined();
     });
 
+    it('under: preserves one grant permit even when the reserve exceeds the limit', async () => {
+      const { round } = fixture({
+        limit: 2,
+        leases: { provisioning: { mode: 'under', reserve: 3 } },
+      });
+
+      const [reply] = await round(
+        leasing('a', [{ group: 'g', count: 2, oldestAt: 1 }])
+      );
+
+      expect(given(reply!)).toEqual([{ group: 'g', permits: 1 }]);
+      expect(leased(reply!)).toEqual([
+        { group: 'g', permits: 1, retired: false },
+      ]);
+    });
+
     it('under: a reserve inside the limit is kept for leases', async () => {
       const { semaphore, round } = fixture({
         limit: 10,

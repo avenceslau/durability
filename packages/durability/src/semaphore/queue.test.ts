@@ -174,9 +174,7 @@ describe('semaphore queue', () => {
     expect(admitted).toHaveLength(203);
     expect(Math.max(...requests.map(({ grants }) => grants.length))).toBe(200);
     const reports = requests.slice(-2).flatMap(({ grants }) => grants);
-    expect(new Set(reports.map(({ grantId }) => grantId)).size).toBeGreaterThan(
-      200
-    );
+    expect(new Set(reports.map(({ grantId }) => grantId)).size).toBe(202);
   }, 20_000);
 
   it('rotates lease reports past 200 and settles the last draw', async () => {
@@ -188,25 +186,22 @@ describe('semaphore queue', () => {
       },
     });
 
-    await queue.enqueue(groupedItems(0, 100));
-    await settle(4_000);
-    await queue.enqueue(groupedItems(100, 100));
-    await settle(4_000);
-    await queue.enqueue(groupedItems(200, 1));
-    await settle(4_000);
-    await queue.enqueue(groupedItems(201, 1));
-    await settle(4_000);
-    await queue.enqueue(groupedItems(202, 1));
-    await settle(4_000);
+    let start = 0;
+
+    for (const count of [100, 100, 1, 1, 1]) {
+      // eslint-disable-next-line no-await-in-loop
+      await queue.enqueue(groupedItems(start, count));
+      // eslint-disable-next-line no-await-in-loop
+      await settle(4_000);
+      start += count;
+    }
 
     expect(admitted).toHaveLength(203);
     expect(Math.max(...requests.map(({ leases }) => leases?.length ?? 0))).toBe(
       200
     );
     const reports = requests.slice(-2).flatMap(({ leases }) => leases ?? []);
-    expect(new Set(reports.map(({ leaseId }) => leaseId)).size).toBeGreaterThan(
-      200
-    );
+    expect(new Set(reports.map(({ leaseId }) => leaseId)).size).toBe(202);
 
     await queue.release('202');
     await settle();
@@ -406,10 +401,10 @@ describe('semaphore queue', () => {
     });
 
     const holder = holderFor('pool');
-    const handle = holder.handle.bind(holder);
+    const handleBeforeDelay = holder.handle.bind(holder);
 
     vi.spyOn(holder, 'handle').mockImplementationOnce(async (message) => {
-      const grant = await handle(message);
+      const grant = await handleBeforeDelay(message);
       await new Promise((resolve) => setTimeout(resolve, 32_000));
 
       return grant;
@@ -731,6 +726,41 @@ describe('semaphore queue', () => {
       released: 0,
       retired: true,
     });
+  });
+
+  it('lateRefreshDoesNotReviveRetiredLease', async () => {
+    const lease = {
+      leaseId: 'stopped',
+      group: '',
+      permits: 2,
+      expiresAt: Date.now() + 31_000,
+    };
+
+    const { queue, admitted } = scripted({
+      request: async () => ({
+        ...grantOf('unused', 0),
+        grants: [],
+        leases: [lease],
+      }),
+      sync: async () => {
+        const expiresAt = Date.now() + 120_000;
+        await new Promise((resolve) => setTimeout(resolve, 32_000));
+
+        return {
+          type: 'synced',
+          v: 1,
+          grantResults: [],
+          leases: [{ ...lease, expiresAt }],
+        };
+      },
+    });
+
+    await queue.enqueue([{ id: 'a', key: 'pool', body: 'A' }]);
+    await settle(33_000);
+    await queue.enqueue([{ id: 'b', key: 'pool', body: 'B' }]);
+
+    expect(admitted.map(({ id }) => id)).toEqual(['a']);
+    expect(await queue.status('b')).toMatchObject({ state: 'queued' });
   });
 
   it('returns idle lease headroom when the holder is contended, and stops drawing from it', async () => {

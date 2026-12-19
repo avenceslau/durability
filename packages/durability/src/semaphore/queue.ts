@@ -181,7 +181,6 @@ const pairKey = (key: string, second: string): string =>
 const parsePairKey = (value: string): [string, string] =>
   JSON.parse(value) as [string, string];
 
-// Each array rotates independently; reports also travel through the durable outbox.
 const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
   if (entries.length <= limit) {
     return entries;
@@ -236,8 +235,11 @@ const renewal = (
   return { renew_at: now + renewMs, renew_ms: renewMs };
 };
 
+const withinDrawMargin = (expiresAt: number, now: number): boolean =>
+  expiresAt - leaseDrawMarginMs <= now;
+
 const drawable = (lease: QueueLeaseRow, now: number): boolean =>
-  lease.drawn < lease.permits && lease.expires_at - leaseDrawMarginMs > now;
+  lease.drawn < lease.permits && !withinDrawMargin(lease.expires_at, now);
 
 /**
  * A composable DO capability for the client side of {@link DurabilitySemaphore}:
@@ -586,7 +588,9 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       this.#renewLeases(now),
       ...keys
         .filter(({ key }) => !this.#requesting.has(key))
-        .map(({ key, request_page }) => this.#request(key, request_page)),
+        .map(({ key, request_page }) =>
+          this.#requestPermitsForQueuedItems(key, request_page)
+        ),
     ]);
   }
 
@@ -626,8 +630,10 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     return false;
   }
 
-  /** Asks the holder for permits covering this key's queued items. */
-  async #request(key: string, page: number): Promise<void> {
+  async #requestPermitsForQueuedItems(
+    key: string,
+    page: number
+  ): Promise<void> {
     this.#requesting.add(key);
 
     try {
@@ -914,7 +920,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
     for (const grant of response.leases ?? []) {
       const lease = store.getLease(grant.leaseId);
-      const stop = grant.expiresAt - leaseDrawMarginMs <= now;
+      const stop = withinDrawMargin(grant.expiresAt, now);
 
       if (!lease) {
         // Syncs only echo reports; they cannot introduce a new lease.
@@ -944,7 +950,6 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
         continue;
       }
 
-      // Late refreshes must never revive a stopped lease.
       if (retiredLocally(lease, now)) {
         if (
           grant.expiresAt <= now &&

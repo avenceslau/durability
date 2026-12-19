@@ -13,8 +13,8 @@ import type { HolderStore, LeaseRow } from './store.js';
  *
  * - `over`: leases draw from a separate budget above the limit, so the
  *   ceiling is `limit + extra` (the original gatekeeper behaviour).
- * - `under`: a slice of the limit is reserved for leases; grants may use at
- *   most `limit - reserve`. Outstanding permits still count after a decrease.
+ * - `under`: reserve part of the limit for leases, leaving at least one
+ *   grant permit when the limit is positive. Outstanding permits still count.
  * - `strict`: grants and live lease footprint share the limit, grants first.
  */
 export type SemaphoreProvisioning =
@@ -131,7 +131,6 @@ const scaled = (amount: number | { ratio: number }, limit: number): number => {
   return count;
 };
 
-/** Permits grants may use, and permits leases may hold, for one limit. */
 export const budgets = (
   provisioning: SemaphoreProvisioning | undefined,
   limit: number
@@ -195,12 +194,6 @@ export type LeaseReportOutcome = {
   drawn: Map<string, number>;
 };
 
-/**
- * Applies one client's lease reports: heartbeats live leases, advances the
- * release high-water mark, retires leases the holder forgot or that expired,
- * and charges their reported live footprint so a forgotten lease cannot
- * over-admit for the rest of this round.
- */
 export const applyLeaseReports = (
   store: HolderStore,
   policy: LeasePolicy | undefined,

@@ -72,7 +72,7 @@ const runDue = sourceExcerpt(
   'run-due',
   'Run due work from the alarm',
   '  async #runDue(now: number): Promise<void> {',
-  '        .map(({ key, request_page }) => this.#request(key, request_page)),\n    ]);\n  }'
+  '          this.#requestPermitsForQueuedItems(key, request_page)\n        ),\n    ]);\n  }'
 );
 
 const request = sourceExcerpt(
@@ -80,7 +80,7 @@ const request = sourceExcerpt(
   queueFile,
   'request',
   'Ask the holder for permits',
-  '  async #request(key: string, page: number): Promise<void> {',
+  '  async #requestPermitsForQueuedItems(',
   '        throw error;\n      }'
 );
 
@@ -637,7 +637,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runDue,
             'const keys = this.#store.listDueKeys(now);',
-            '.map(({ key, request_page }) => this.#request(key, request_page))'
+            'this.#requestPermitsForQueuedItems(key, request_page)'
           ),
           durable: 'Rows are read; requests write as before.',
           volatile: 'The new requests.',
