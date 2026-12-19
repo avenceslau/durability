@@ -125,11 +125,18 @@ it('rejects invalid IDs, cursors and filters before connecting', () => {
 });
 
 it.each([
-  Response.json({ id: '../other' }),
-  new Response(null, { status: 403 }),
-])('rejects an invalid create response', async (response) => {
+  {
+    response: Response.json({ id: '../other' }),
+    message: 'Invalid workflow instance ID',
+  },
+  {
+    response: new Response(null, { status: 403 }),
+    message: 'Workflow creation failed (403)',
+  },
+])('rejects creation with $message', async ({ response, message }) => {
   vi.stubGlobal('fetch', async () => response);
+
   await expect(videos.create({ params: { videoId: 'v42' } })).rejects.toThrow(
-    /Invalid workflow instance ID|Workflow creation failed \(403\)/
+    message
   );
 });

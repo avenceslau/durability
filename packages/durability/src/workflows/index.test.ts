@@ -153,42 +153,47 @@ it('never falls back to the initial cursor on a malformed Last-Event-ID', () => 
   expect(workflowEvents(request, mockInstance(), { project }).status).toBe(400);
 });
 
-it.each(['abort', 'cancel'])(
-  'disposes immediately on %s during next()',
-  async (action) => {
-    const instance = mockInstance();
-    const pending = deferred<SubscriptionRead>();
-    const started = deferred<void>();
-    instance.next.mockImplementation(() => {
-      started.resolve();
+it.each([
+  {
+    name: 'abort',
+    disconnect: (abort: AbortController) => abort.abort(),
+  },
+  {
+    name: 'cancel',
+    disconnect: (
+      _abort: AbortController,
+      reader: ReadableStreamDefaultReader<Uint8Array>
+    ) => reader.cancel(),
+  },
+])('disposes immediately on $name during next()', async ({ disconnect }) => {
+  const instance = mockInstance();
+  const pending = deferred<SubscriptionRead>();
+  const started = deferred<void>();
+  instance.next.mockImplementation(() => {
+    started.resolve();
 
-      return pending.promise;
-    });
-    const abort = new AbortController();
-    const request = new Request(endpoint, { signal: abort.signal });
-    const projection = vi.fn(project);
+    return pending.promise;
+  });
+  const abort = new AbortController();
+  const request = new Request(endpoint, { signal: abort.signal });
+  const projection = vi.fn(project);
 
-    const reader = workflowEvents(request, instance, {
-      project: projection,
-    }).body!.getReader();
+  const reader = workflowEvents(request, instance, {
+    project: projection,
+  }).body!.getReader();
 
-    const read = reader.read();
-    await started.promise;
+  const read = reader.read();
+  await started.promise;
 
-    if (action === 'cancel') {
-      await reader.cancel();
-    } else {
-      abort.abort();
-    }
+  await disconnect(abort, reader);
 
-    expect(instance.dispose).toHaveBeenCalledTimes(1);
-    expect((await read).done).toBe(true);
-    pending.resolve({ done: false, value: retained });
-    await pending.promise;
-    expect(projection).not.toHaveBeenCalled();
-    expect(instance.dispose).toHaveBeenCalledTimes(1);
-  }
-);
+  expect(instance.dispose).toHaveBeenCalledTimes(1);
+  expect((await read).done).toBe(true);
+  pending.resolve({ done: false, value: retained });
+  await pending.promise;
+  expect(projection).not.toHaveBeenCalled();
+  expect(instance.dispose).toHaveBeenCalledTimes(1);
+});
 
 it('writes idle comments only on demand without overlapping RPC reads', async () => {
   vi.useFakeTimers();
@@ -266,26 +271,34 @@ it('does not expose subscription failures as public events', async () => {
   expect(instance.next).not.toHaveBeenCalled();
 });
 
-it.each(['next', 'project'])(
-  'releases the RPC resource if %s fails',
-  async (stage) => {
-    const instance = mockInstance();
+it('disposes without projecting when next() fails', async () => {
+  const instance = mockInstance();
+  instance.next.mockRejectedValue(new Error('private'));
+  const projection = vi.fn(project);
 
-    if (stage === 'next') {
-      instance.next.mockRejectedValue(new Error('private'));
-    } else {
-      instance.next.mockResolvedValue({ done: false, value: retained });
-    }
+  const response = workflowEvents(new Request(endpoint), instance, {
+    project: projection,
+  });
 
-    const response = workflowEvents(new Request(endpoint), instance, {
-      project() {
-        throw new Error('private');
-      },
-    });
+  await expect(response.text()).rejects.toThrow('Workflow observation failed');
+  expect(instance.next).toHaveBeenCalledOnce();
+  expect(projection).not.toHaveBeenCalled();
+  expect(instance.dispose).toHaveBeenCalledOnce();
+});
 
-    await expect(response.text()).rejects.toThrow(
-      'Workflow observation failed'
-    );
-    expect(instance.dispose).toHaveBeenCalledTimes(1);
-  }
-);
+it('disposes when projecting a retained event fails', async () => {
+  const instance = mockInstance();
+  instance.next.mockResolvedValueOnce({ done: false, value: retained });
+
+  const projection = vi.fn(() => {
+    throw new Error('private');
+  });
+
+  const response = workflowEvents(new Request(endpoint), instance, {
+    project: projection,
+  });
+
+  await expect(response.text()).rejects.toThrow('Workflow observation failed');
+  expect(projection).toHaveBeenCalledWith(retained);
+  expect(instance.dispose).toHaveBeenCalledOnce();
+});
