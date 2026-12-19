@@ -366,6 +366,57 @@ describe('semaphore queue', () => {
     expect(calls.request).toBe(2);
   });
 
+  it.each([5_000, 30_000])(
+    'returns unusable %i ms leases so grants can serve the group',
+    async (ttlMs) => {
+      const { queue, admitted, holderFor } = fixture({
+        groupLimit: () => 1,
+        leases: {
+          provisioning: { mode: 'under', reserve: 1 },
+          limitedGroups: 'withinGroupLimit',
+          ttlMs,
+        },
+      });
+
+      await queue.enqueue(groupedItems(0, 2));
+      await settle(2_000);
+      expect(admitted.map(({ id }) => id)).toEqual(['000']);
+      await queue.release('000');
+      await settle(8_000);
+
+      expect(admitted.map(({ via }) => via)).toEqual(['grant', 'grant']);
+      expect((await holderFor('pool').usage()).leased).toBe(0);
+    }
+  );
+
+  it('returns an idle lease received after expiry without losing grant capacity', async () => {
+    const { queue, holderFor, admitted } = fixture({
+      grantTimeoutMs: 45_000,
+      leases: { provisioning: { mode: 'strict' }, ttlMs: 31_000 },
+    });
+    const holder = holderFor('pool');
+    const handle = holder.handle.bind(holder);
+    vi.spyOn(holder, 'handle').mockImplementationOnce(async (message) => {
+      const grant = await handle(message);
+      await new Promise((resolve) => setTimeout(resolve, 32_000));
+
+      return grant;
+    });
+
+    await queue.enqueue(groupedItems(0, 1));
+    await settle(34_000);
+    expect(admitted.map(({ id }) => id)).toEqual(['000']);
+    await queue.release('000');
+    await settle(65_000);
+    await queue.alarm();
+    await settle();
+
+    expect(await holder.usage()).toMatchObject({ leased: 0, available: 2 });
+    await queue.enqueue(groupedItems(1, 2));
+    await settle(2_000);
+    expect(admitted).toHaveLength(3);
+  });
+
   it('draws from leases locally and keeps drawn permits one-shot', async () => {
     const { queue, holderFor, admitted, calls } = fixture({
       limit: 2,

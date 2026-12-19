@@ -31,7 +31,6 @@ import { maxDemandEntries, maxGrantReports } from './protocol.js';
 import type {
   GrantReport,
   GrantResult,
-  LeaseGrant,
   LeaseReport,
   PermitGrant,
   PermitRequest,
@@ -724,7 +723,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             });
           }
 
-          this.#applyLeaseGrants(key, grant.leases ?? []);
+          this.#applyLeaseGrants(key, grant);
           this.#claimLocally(key);
           this.#applyResults(key, grant.grantResults);
 
@@ -906,65 +905,69 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     }
   }
 
-  /**
-   * Records leases the holder granted or refreshed; `expiresAt <= now`
-   * retires a lease, so it shrinks to what was drawn and is dropped once
-   * those items release.
-   */
-  #applyLeaseGrants(key: string, grants: LeaseGrant[]): void {
+  #applyLeaseGrants(
+    key: string,
+    response: PermitGrant | PermitSyncResult
+  ): void {
     const store = this.#store;
     const now = Date.now();
 
-    for (const grant of grants) {
+    for (const grant of response.leases ?? []) {
       const lease = store.getLease(grant.leaseId);
+      const stop = grant.expiresAt - leaseDrawMarginMs <= now;
 
-      if (grant.expiresAt <= now) {
-        if (!lease) {
+      if (!lease) {
+        // Syncs only echo reports; they cannot introduce a new lease.
+        if (response.type === 'synced' || grant.permits === 0) {
           continue;
         }
 
-        if (retiredLocally(lease, now)) {
-          // The holder settles a stopped lease by echoing it with nothing left
-          // counted; until then this client keeps reporting it.
-          if (grant.permits <= lease.released && !lease.confirmed) {
-            store.updateLease({ ...lease, confirmed: 1 });
-          }
+        const received: QueueLeaseRow = {
+          lease_id: grant.leaseId,
+          key,
+          grp: grant.group,
+          permits: stop ? 0 : grant.permits,
+          drawn: 0,
+          released: 0,
+          created_at: now,
+          expires_at: stop ? now : grant.expiresAt,
+          ...renewal(now, grant.expiresAt),
+          confirmed: 0,
+        };
 
-          continue;
+        store.insertLease(received);
+
+        if (stop) {
+          this.#stageLeaseReport(received);
         }
 
-        // The holder keeps counting the whole lease until this report says
-        // how much was drawn by the time drawing stopped.
+        continue;
+      }
+
+      // Late refreshes must never revive a stopped lease.
+      if (retiredLocally(lease, now)) {
+        if (
+          grant.expiresAt <= now &&
+          grant.permits <= lease.released &&
+          !lease.confirmed
+        ) {
+          store.updateLease({ ...lease, confirmed: 1 });
+        }
+
+        continue;
+      }
+
+      if (stop) {
         const retired = { ...lease, permits: lease.drawn, expires_at: now };
         store.updateLease(retired);
         this.#stageLeaseReport(retired);
         continue;
       }
 
-      if (lease) {
-        // A refresh sent before this client retired the lease must not revive it.
-        if (!retiredLocally(lease, now)) {
-          store.updateLease({
-            ...lease,
-            expires_at: grant.expiresAt,
-            ...renewal(now, grant.expiresAt),
-          });
-        }
-
-        continue;
-      }
-
-      store.insertLease({
-        lease_id: grant.leaseId,
-        key,
-        grp: grant.group,
-        permits: grant.permits,
-        drawn: 0,
-        released: 0,
-        created_at: now,
+      store.updateLease({
+        ...lease,
         expires_at: grant.expiresAt,
         ...renewal(now, grant.expiresAt),
-        confirmed: 0,
       });
     }
   }
@@ -1188,7 +1191,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
         await this.#engine.transaction(() => {
           this.#applyResults(key, synced.grantResults);
-          this.#applyLeaseGrants(key, synced.leases ?? []);
+          this.#applyLeaseGrants(key, synced);
 
           if (synced.contended) {
             this.#returnIdleLeases(key);
