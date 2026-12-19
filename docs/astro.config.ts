@@ -122,6 +122,7 @@ const nimbusConfig = defineNimbusConfig({
           'reference/tracing',
           'reference/load-envelope',
           'reference/experimental-options',
+          'reference/workflow-events',
           'reference/migrating-v3',
           'reference/tanstack-db',
         ],
