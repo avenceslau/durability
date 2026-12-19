@@ -228,6 +228,53 @@ describe('SharedTimer', () => {
     expect(callback).not.toHaveBeenCalled();
   });
 
+  it('restores the previous deadline if setting an earlier timeout fails', () => {
+    const timer = new SharedTimer();
+    const previous = vi.fn();
+    const earlier = vi.fn();
+    timer.schedule(previous, 100);
+    vi.advanceTimersByTime(40);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw new Error('timer unavailable');
+    });
+
+    expect(() => timer.schedule(earlier, 10)).toThrow('timer unavailable');
+    expect(timer.pendingCount).toBe(1);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(59);
+    expect(previous).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(previous).toHaveBeenCalledOnce();
+    expect(earlier).not.toHaveBeenCalled();
+  });
+
+  it('keeps pending callbacks recoverable if restoring the native timer also fails', () => {
+    const timer = new SharedTimer();
+    const previous = vi.fn();
+    timer.schedule(previous, 100);
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(globalThis, 'setTimeout')
+      .mockImplementationOnce(() => {
+        throw new Error('replacement failed');
+      })
+      .mockImplementationOnce(() => {
+        throw new Error('restore failed');
+      });
+
+    expect(() => timer.schedule(() => {}, 10)).toThrow('replacement failed');
+    expect(reported).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'durability.timer.set_failed',
+        pendingCount: 1,
+      })
+    );
+    expect(vi.getTimerCount()).toBe(0);
+    timer.schedule(() => {}, 200);
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(100);
+    expect(previous).toHaveBeenCalledOnce();
+  });
+
   it('sets the native timer again after it could not be set between runs', () => {
     const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
     const timer = new SharedTimer();

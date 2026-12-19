@@ -68,6 +68,11 @@ export class SharedTimer {
         // The caller gets the error instead of a cancel function, so the
         // callback must not stay behind and run later.
         this.#remove(entry);
+
+        if (this.#heap.length > 0) {
+          this.#restoreNativeTimer();
+        }
+
         throw error;
       }
     }
@@ -129,6 +134,18 @@ export class SharedTimer {
     );
   }
 
+  #restoreNativeTimer(): void {
+    try {
+      this.#setNativeTimer();
+    } catch (error) {
+      reportFailure(
+        'durability.timer.set_failed',
+        { pendingCount: this.#heap.length },
+        error
+      );
+    }
+  }
+
   #runDue(wakeAt: number): void {
     // setTimeout drops the fraction of a delay, so it can fire just before the
     // clock reaches `wakeAt`. Counting that as reached runs the callback now
@@ -149,15 +166,7 @@ export class SharedTimer {
     // callback could take the last one the runtime allows. Clearing one and
     // setting one cannot fail at that limit, so the entries still in the heap
     // always keep a native timer.
-    try {
-      this.#setNativeTimer();
-    } catch (error) {
-      reportFailure(
-        'durability.timer.set_failed',
-        { pendingCount: this.#heap.length },
-        error
-      );
-    }
+    this.#restoreNativeTimer();
 
     for (const entry of due) {
       try {
