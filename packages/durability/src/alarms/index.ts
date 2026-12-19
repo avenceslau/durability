@@ -5,6 +5,7 @@ import {
   DurableAttemptsExhaustedError,
   isErrorInstance,
   NonRetryableError,
+  reportFailure,
 } from '../errors.js';
 import {
   createLifecycleHooks,
@@ -232,7 +233,7 @@ export type DurabilityAlarmEvent =
 export type DurableNamedAlarm = ((scheduledTime: number) => Promise<void>) & {
   /**
    * Experimental. Deletes the alarm's pending occurrence and reconciles the
-   * physical alarm, then aborts a running attempt of it. That attempt can no
+   * physical alarm, then aborts only that occurrence’s attempt. It can no
    * longer retry when it settles, but calling the scheduling method again,
    * including from that handler, schedules a new occurrence. Resolves whether
    * a pending occurrence was deleted.
@@ -698,43 +699,54 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       return undefined;
     }
 
-    const period = periodFor(recurring.periods, this.#activity?.());
+    try {
+      const period = periodFor(recurring.periods, this.#activity?.());
 
-    return period === undefined ? undefined : nextRunAt(period, now);
+      return period === undefined ? undefined : nextRunAt(period, now);
+    } catch (error) {
+      // Throwing from settlement would retry a handler that already succeeded.
+      reportFailure(
+        'durability.alarm.recurrence_failed',
+        { channel: this.#channel, name },
+        error
+      );
+
+      return undefined;
+    }
   }
 
   async #cancel(name: string): Promise<boolean> {
-    const key = name;
-
-    const cancelled = await this.#engine.transaction((sql) => {
-      const removed =
-        sql
-          .exec(
-            `DELETE FROM durability_alarms
-             WHERE channel = ? AND name = ? AND status = 'pending'
-             RETURNING name`,
-            this.#channel,
-            key
-          )
-          .toArray().length > 0;
+    const generation = await this.#engine.transaction((sql) => {
+      const [removed] = sql
+        .exec<{ generation_id: string }>(
+          `DELETE FROM durability_alarms
+           WHERE channel = ? AND name = ? AND status = 'pending'
+           RETURNING generation_id`,
+          this.#channel,
+          name
+        )
+        .toArray();
 
       if (removed) {
-        deleteMemos(sql, this.#table, key);
+        deleteMemos(sql, this.#table, name);
       }
 
-      return removed;
+      return removed?.generation_id;
     });
 
-    if (!cancelled) {
+    if (generation === undefined) {
       return false;
     }
 
-    // Every settlement write is conditional on the deleted row, so a running
-    // attempt can no longer retry; abort it as purging does.
-    this.#active
-      .get(key)
-      ?.controller?.abort(new Error(`Durable alarm "${name}" was cancelled`));
-    this.#engine.notify(this.#table, key);
+    const running = this.#active.get(name);
+
+    if (running?.generation === generation) {
+      running.controller?.abort(
+        new Error(`Durable alarm "${name}" was cancelled`)
+      );
+    }
+
+    this.#engine.notify(this.#table, name);
 
     return true;
   }
