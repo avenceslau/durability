@@ -20,8 +20,9 @@ import {
  * instead of running the callback again. A callback that throws persists
  * nothing and runs again on the next call with that key.
  *
- * Calls with the same key return the same result, within one attempt and
- * across attempts. A call for a key whose callback is still running rejects,
+ * The current attempt can reuse results saved by earlier attempts. Once a
+ * retry starts, calls from the previous attempt reject even for saved keys.
+ * A call for a key whose callback is still running rejects,
  * including one made from that callback. Results are deleted when the
  * operation, alarm occurrence, or fanout delivery settles.
  *
@@ -156,15 +157,14 @@ export const createMemoize = (
         .toArray()[0]
     );
 
+    if (lookup.owned === 0) {
+      throw supersededError(key);
+    }
+
     if (lookup.result !== null) {
       // SAFETY: only save() writes memos, with the result of the callback
       // memoized under this key, which has type T on every attempt.
       return deserialize(lookup.result) as T;
-    }
-
-    // A rescheduled or purged attempt must not start side effects it can never record.
-    if (lookup.owned === 0) {
-      throw supersededError(key);
     }
 
     // Waiting on the running call would deadlock a callback that memoizes its own key.
