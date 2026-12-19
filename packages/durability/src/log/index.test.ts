@@ -449,6 +449,36 @@ describe('log', () => {
     expect(await log.cursor('search')).toBe(1);
   });
 
+  it('backs off when a superseded cold read fails after replacement', async () => {
+    const cold = coldStore();
+
+    const { log } = fixture({
+      cold,
+      retention: { maxRecords: 1 },
+      leases: { leaseMs: 100 },
+    });
+
+    await offsetsOf(log, ['a', 'b']);
+    await log.trim();
+    const first = defined(await log.lease('search'));
+    await log.nack('search', first.batchId);
+
+    let fail!: (error: Error) => void;
+
+    const delayed = new Promise<LogRecord<string>[]>((_, reject) => {
+      fail = reject;
+    });
+
+    vi.spyOn(cold, 'read').mockReturnValueOnce(delayed);
+    const slow = log.lease('search');
+    vi.advanceTimersByTime(101);
+    const current = defined(await log.lease('search'));
+    fail(new Error('offline'));
+    await expect(slow).resolves.toBeUndefined();
+    await log.ack('search', current.batchId);
+    expect(await log.cursor('search')).toBe(1);
+  });
+
   it('does not renew an expired read when split ranges filled both slots', async () => {
     const cold = coldStore();
 

@@ -358,8 +358,8 @@ const readRecords = (
   });
 };
 
-// A hot discard can leave a gap between two cold segments. Ignore segments
-// entirely before the requested offset when finding where reading can resume.
+// A discard can leave a gap. Only the nearest preceding segment can cover
+// the request; otherwise resume at its successor.
 const readBounds = (sql: SqlStorage, channel: string, from = 0): LogBounds => {
   const row = v.parse(
     boundsRowSchema,
@@ -369,7 +369,12 @@ const readBounds = (sql: SqlStorage, channel: string, from = 0): LogBounds => {
            (SELECT MIN("offset") FROM durability_log_records
             WHERE channel = ?1) AS hot,
            (SELECT MIN(first_offset) FROM durability_log_segments
-            WHERE channel = ?1 AND last_offset >= ?2) AS cold,
+            WHERE channel = ?1 AND last_offset >= ?2
+              AND first_offset >= COALESCE(
+                (SELECT MAX(first_offset) FROM durability_log_segments
+                 WHERE channel = ?1 AND first_offset <= ?2),
+                ?2
+              )) AS cold,
            COALESCE(
              (SELECT next_offset FROM durability_log_seq WHERE channel = ?1),
              0
@@ -1670,12 +1675,12 @@ export class DurabilityLog<Body = unknown> {
     reclaimed: LogLeaseRow
   ): Promise<LogLease<Body> | undefined> {
     const sql = this.#engine.sql;
-    let records: LogRecord<Body>[];
+    let records: LogRecord<Body>[] | LogTruncatedError;
 
     try {
       records = await this.#between(reclaimed);
     } catch (error) {
-      settleLease(
+      const released = settleLease(
         sql,
         this.#channel,
         consumer,
@@ -1683,7 +1688,20 @@ export class DurabilityLog<Body = unknown> {
         'pending',
         0
       );
+
+      if (!released) {
+        return undefined;
+      }
+
       throw error;
+    }
+
+    if (records instanceof LogTruncatedError) {
+      if (this.#dropTrimmed(reclaimed, records)) {
+        throw records;
+      }
+
+      return undefined;
     }
 
     // Reading can outlive the claim. Only the current holder may count a
@@ -1817,12 +1835,8 @@ export class DurabilityLog<Body = unknown> {
     throw new LogLeaseError(batchId);
   }
 
-  #dropTrimmed(
-    lease: LogLeaseRow,
-    missing: number,
-    nextRetained: number
-  ): void {
-    this.#engine.transactionSync((sql) => {
+  #dropTrimmed(lease: LogLeaseRow, gap: LogTruncatedError): boolean {
+    return this.#engine.transactionSync((sql) => {
       const removed = sql
         .exec(
           `DELETE FROM durability_log_leases
@@ -1834,10 +1848,16 @@ export class DurabilityLog<Body = unknown> {
         .toArray();
 
       if (removed.length === 0) {
-        return;
+        return false;
       }
 
-      for (const range of retainedRanges(lease, missing, nextRetained)) {
+      const ranges = retainedRanges(
+        lease,
+        gap.requestedOffset,
+        gap.oldestOffset
+      );
+
+      for (const range of ranges) {
         insertLease(sql, this.#channel, {
           ...lease,
           ...range,
@@ -1848,6 +1868,8 @@ export class DurabilityLog<Body = unknown> {
       }
 
       this.#advance(lease.consumer);
+
+      return true;
     });
   }
 
@@ -1906,7 +1928,9 @@ export class DurabilityLog<Body = unknown> {
   }
 
   /** Reads a stored range, rehydrating it when retention already flushed it. */
-  async #between(lease: LogLeaseRow): Promise<LogRecord<Body>[]> {
+  async #between(
+    lease: LogLeaseRow
+  ): Promise<LogRecord<Body>[] | LogTruncatedError> {
     const records: LogRecord<Body>[] = [];
     let from = lease.first_offset;
 
@@ -1915,8 +1939,9 @@ export class DurabilityLog<Body = unknown> {
       const bounds = readBounds(this.#engine.sql, this.#channel, from);
 
       if (from < bounds.oldestOffset) {
-        this.#dropTrimmed(lease, from, bounds.oldestOffset);
-        throw new LogTruncatedError(from, bounds.oldestOffset);
+        // Only a gap in the local index justifies dropping offsets. A failed
+        // external read throws instead and leaves the entire range retryable.
+        return new LogTruncatedError(from, bounds.oldestOffset);
       }
 
       const remaining = lease.last_offset - from + 1;
