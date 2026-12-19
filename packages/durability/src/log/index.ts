@@ -16,6 +16,7 @@ import {
   durabilityLogLeaseMigrations,
   durabilityLogMigrations,
 } from './migrations.js';
+import { retainedRanges } from './ranges.js';
 import { migrateCapability } from '../migrations.js';
 import { assertPositiveInteger } from '../policy.js';
 import { isNonEmptyString } from '../predicates.js';
@@ -357,7 +358,9 @@ const readRecords = (
   });
 };
 
-const readBounds = (sql: SqlStorage, channel: string): LogBounds => {
+// A hot discard can leave a gap between two cold segments. Ignore segments
+// entirely before the requested offset when finding where reading can resume.
+const readBounds = (sql: SqlStorage, channel: string, from = 0): LogBounds => {
   const row = v.parse(
     boundsRowSchema,
     sql
@@ -366,12 +369,13 @@ const readBounds = (sql: SqlStorage, channel: string): LogBounds => {
            (SELECT MIN("offset") FROM durability_log_records
             WHERE channel = ?1) AS hot,
            (SELECT MIN(first_offset) FROM durability_log_segments
-            WHERE channel = ?1) AS cold,
+            WHERE channel = ?1 AND last_offset >= ?2) AS cold,
            COALESCE(
              (SELECT next_offset FROM durability_log_seq WHERE channel = ?1),
              0
            ) AS next_offset`,
-        channel
+        channel,
+        from
       )
       .toArray()[0]
   );
@@ -527,6 +531,9 @@ const discardBelow = (
     held.bytes,
     channel
   );
+
+  // A write already in flight must not publish the discarded prefix.
+  clearPendingFlush(sql, channel);
 
   return held.count;
 };
@@ -741,8 +748,7 @@ const claimExpired = (
     sql
       .exec(
         `UPDATE durability_log_leases
-         SET batch_id = ?1, state = 'active', attempt = attempt + 1,
-             expires_at = ?2
+         SET batch_id = ?1, state = 'active', expires_at = ?2
          WHERE channel = ?3 AND batch_id = (
            SELECT batch_id FROM durability_log_leases
            WHERE channel = ?3
@@ -776,7 +782,7 @@ const countHeld = (
         `SELECT COUNT(*) AS count FROM durability_log_leases
          WHERE channel = ?
            AND consumer = ?
-           AND (state = 'pending' OR (state = 'active' AND expires_at > ?))`,
+           AND state = 'active' AND expires_at > ?`,
         channel,
         consumer,
         now
@@ -1156,7 +1162,7 @@ export class DurabilityLog<Body = unknown> {
       throw new LogAppendError('Read offset must be a non-negative integer');
     }
 
-    const bounds = readBounds(this.#engine.sql, this.#channel);
+    const bounds = readBounds(this.#engine.sql, this.#channel, options.from);
 
     if (options.from < bounds.oldestOffset) {
       throw new LogTruncatedError(options.from, bounds.oldestOffset);
@@ -1190,7 +1196,6 @@ export class DurabilityLog<Body = unknown> {
   async #rehydrate(
     from: number,
     limit: number,
-    bounds: LogBounds,
     maxBytes?: number
   ): Promise<LogRecord<Body>[]> {
     const segment = findSegment(this.#engine.sql, this.#channel, from);
@@ -1199,15 +1204,21 @@ export class DurabilityLog<Body = unknown> {
       ? await this.#cold?.read(segment.locator)
       : undefined;
 
-    if (!records) {
-      // The index outlived the data, so the offset is unreadable after all.
-      throw new LogTruncatedError(from, Math.max(from + 1, bounds.hotOffset));
-    }
-
     const page = records
-      .filter((record) => record.offset >= from)
+      ?.filter((record) => record.offset >= from)
       .sort((left, right) => left.offset - right.offset)
       .slice(0, limit);
+
+    if (
+      !segment ||
+      !page ||
+      page.length !== Math.min(limit, segment.last_offset - from + 1) ||
+      page.some((record, index) => record.offset !== from + index)
+    ) {
+      const after = segment ? segment.last_offset + 1 : from;
+      const bounds = readBounds(this.#engine.sql, this.#channel, after);
+      throw new LogTruncatedError(from, Math.max(after, bounds.oldestOffset));
+    }
 
     if (maxBytes === undefined) {
       return page;
@@ -1240,12 +1251,14 @@ export class DurabilityLog<Body = unknown> {
   /** Undefined until the consumer commits, so callers choose their own start. */
   async cursor(consumer: string): Promise<number | undefined> {
     assertUnicode(consumer);
+
     return readCursor(this.#engine.sql, this.#channel, consumer);
   }
 
   /** Records progress. Regressions are ignored, so a late commit cannot rewind. */
   async commit(consumer: string, offset: number): Promise<void> {
     assertUnicode(consumer);
+
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new LogAppendError(
         'Commit offset must be a non-negative safe integer'
@@ -1562,12 +1575,15 @@ export class DurabilityLog<Body = unknown> {
     assertUnicode(consumer);
     const sql = this.#engine.sql;
 
-    // A claim fails only when another call took the next range or a free slot
-    // during the read, so after maxParallelism failures the consumer is full
-    // unless a range settled meanwhile, and undefined is the same back-off
-    // signal either way.
+    // Bound retries if other pollers keep changing the selection during reads.
     for (let attempt = 0; attempt <= this.#maxParallelism; attempt += 1) {
       const now = Date.now();
+
+      if (
+        countHeld(sql, this.#channel, consumer, now) >= this.#maxParallelism
+      ) {
+        return undefined;
+      }
 
       const reclaimed = claimExpired(
         sql,
@@ -1582,21 +1598,11 @@ export class DurabilityLog<Body = unknown> {
         return this.#redeliver(leases, consumer, reclaimed);
       }
 
-      if (
-        countHeld(sql, this.#channel, consumer, now) >= this.#maxParallelism
-      ) {
-        return undefined;
-      }
-
-      const bounds = readBounds(sql, this.#channel);
       const committed = readCursor(sql, this.#channel, consumer);
       const allocated = readAllocation(sql, this.#channel, consumer);
-
-      const from = Math.max(
-        bounds.oldestOffset,
-        committed ?? 0,
-        allocated ?? 0
-      );
+      const start = Math.max(committed ?? 0, allocated ?? 0);
+      const bounds = readBounds(sql, this.#channel, start);
+      const from = Math.max(bounds.oldestOffset, start);
 
       // eslint-disable-next-line no-await-in-loop
       const records = await this.#readFrom(
@@ -1613,14 +1619,14 @@ export class DurabilityLog<Body = unknown> {
       const first = records[0]!.offset;
       const last = records[records.length - 1]!.offset;
       const batchId = crypto.randomUUID();
-      const expiresAt = now + this.#leaseMs;
+      const claimedAt = Date.now();
+      const expiresAt = claimedAt + this.#leaseMs;
 
       const claimed = this.#engine.transactionSync((transaction) => {
-        // The read yields, so another call may have taken these offsets or
-        // the last free slot meanwhile.
         const changed =
           readAllocation(transaction, this.#channel, consumer) !== allocated ||
-          countHeld(transaction, this.#channel, consumer, now) >=
+          readCursor(transaction, this.#channel, consumer) !== committed ||
+          countHeld(transaction, this.#channel, consumer, claimedAt) >=
             this.#maxParallelism;
 
         if (changed) {
@@ -1635,7 +1641,7 @@ export class DurabilityLog<Body = unknown> {
           state: 'active',
           attempt: 1,
           expires_at: expiresAt,
-          created_at: now,
+          created_at: claimedAt,
         });
         setAllocation(transaction, this.#channel, consumer, last + 1);
 
@@ -1663,30 +1669,66 @@ export class DurabilityLog<Body = unknown> {
     consumer: string,
     reclaimed: LogLeaseRow
   ): Promise<LogLease<Body> | undefined> {
-    const { oldestOffset } = readBounds(this.#engine.sql, this.#channel);
+    const sql = this.#engine.sql;
+    let records: LogRecord<Body>[];
 
-    if (reclaimed.first_offset < oldestOffset) {
-      this.#dropTrimmed(consumer, reclaimed, oldestOffset);
-      throw new LogTruncatedError(reclaimed.first_offset, oldestOffset);
+    try {
+      records = await this.#between(reclaimed);
+    } catch (error) {
+      settleLease(
+        sql,
+        this.#channel,
+        consumer,
+        reclaimed.batch_id,
+        'pending',
+        0
+      );
+      throw error;
     }
 
-    const poisoned =
-      leases.maxAttempts !== undefined &&
-      leases.onPoison !== undefined &&
-      reclaimed.attempt > leases.maxAttempts;
+    // Reading can outlive the claim. Only the current holder may count a
+    // delivery, and time spent fetching records is not processing time.
+    const now = Date.now();
+
+    if (
+      reclaimed.expires_at <= now &&
+      countHeld(sql, this.#channel, consumer, now) >= this.#maxParallelism
+    ) {
+      return undefined;
+    }
+
+    const expiresAt = now + this.#leaseMs;
+
+    const renewed = sql
+      .exec(
+        `UPDATE durability_log_leases
+         SET attempt = attempt + 1, expires_at = ?
+         WHERE channel = ? AND batch_id = ? AND state = 'active'
+         RETURNING batch_id`,
+        expiresAt,
+        this.#channel,
+        reclaimed.batch_id
+      )
+      .toArray();
+
+    if (renewed.length === 0) {
+      return undefined;
+    }
 
     const lease = {
       batchId: reclaimed.batch_id,
       consumer,
-      records: await this.#between(
-        reclaimed.first_offset,
-        reclaimed.last_offset
-      ),
+      records,
       firstOffset: reclaimed.first_offset,
       lastOffset: reclaimed.last_offset,
-      attempt: reclaimed.attempt,
-      expiresAt: reclaimed.expires_at,
+      attempt: reclaimed.attempt + 1,
+      expiresAt,
     };
+
+    const poisoned =
+      leases.maxAttempts !== undefined &&
+      leases.onPoison !== undefined &&
+      lease.attempt > leases.maxAttempts;
 
     if (!poisoned) {
       return lease;
@@ -1757,6 +1799,7 @@ export class DurabilityLog<Body = unknown> {
     state: 'acked' | 'pending' | 'skipped'
   ): void {
     assertUnicode(consumer);
+
     // Pending ranges are immediately claimable, so their expiry is in the past.
     const settled = settleLease(
       this.#engine.sql,
@@ -1774,39 +1817,37 @@ export class DurabilityLog<Body = unknown> {
     throw new LogLeaseError(batchId);
   }
 
-  /**
-   * Retention trimmed some or all of a range before it was redelivered. Those
-   * offsets are gone for every consumer, so they leave the range: a range
-   * wholly below the window is deleted, one straddling it keeps its retained
-   * tail and is pending again. The failed claim is not counted as a
-   * delivery attempt.
-   */
   #dropTrimmed(
-    consumer: string,
     lease: LogLeaseRow,
-    oldestOffset: number
+    missing: number,
+    nextRetained: number
   ): void {
     this.#engine.transactionSync((sql) => {
-      if (lease.last_offset < oldestOffset) {
-        sql.exec(
+      const removed = sql
+        .exec(
           `DELETE FROM durability_log_leases
-           WHERE channel = ? AND batch_id = ?`,
+           WHERE channel = ? AND batch_id = ? AND state = 'active'
+           RETURNING batch_id`,
           this.#channel,
           lease.batch_id
-        );
-      } else {
-        sql.exec(
-          `UPDATE durability_log_leases
-           SET first_offset = ?, state = 'pending', attempt = attempt - 1,
-               expires_at = 0
-           WHERE channel = ? AND batch_id = ?`,
-          oldestOffset,
-          this.#channel,
-          lease.batch_id
-        );
+        )
+        .toArray();
+
+      if (removed.length === 0) {
+        return;
       }
 
-      this.#advance(consumer);
+      for (const range of retainedRanges(lease, missing, nextRetained)) {
+        insertLease(sql, this.#channel, {
+          ...lease,
+          ...range,
+          batch_id: crypto.randomUUID(),
+          state: 'pending',
+          expires_at: 0,
+        });
+      }
+
+      this.#advance(lease.consumer);
     });
   }
 
@@ -1837,6 +1878,11 @@ export class DurabilityLog<Body = unknown> {
       page = candidates.length === this.#maxBatchSize;
 
       for (const row of candidates) {
+        if (row.first_offset > cursor) {
+          const bounds = readBounds(sql, this.#channel, cursor);
+          cursor = Math.max(cursor, bounds.oldestOffset);
+        }
+
         const contiguous = row.first_offset <= cursor;
         const done = row.state === 'acked' || row.state === 'skipped';
 
@@ -1860,24 +1906,29 @@ export class DurabilityLog<Body = unknown> {
   }
 
   /** Reads a stored range, rehydrating it when retention already flushed it. */
-  async #between(first: number, last: number): Promise<LogRecord<Body>[]> {
-    const bounds = readBounds(this.#engine.sql, this.#channel);
-    // One read stops at the end of a cold segment, and a range redelivered
-    // after a flush can span several segments and the hot window.
+  async #between(lease: LogLeaseRow): Promise<LogRecord<Body>[]> {
     const records: LogRecord<Body>[] = [];
-    let from = first;
+    let from = lease.first_offset;
 
-    while (from <= last) {
-      // eslint-disable-next-line no-await-in-loop
-      const page = await this.#readFrom(from, last - from + 1, bounds);
-      const inRange = page.filter((record) => record.offset <= last);
+    while (from <= lease.last_offset) {
+      // The next page may have moved to cold storage during the previous read.
+      const bounds = readBounds(this.#engine.sql, this.#channel, from);
 
-      if (inRange.length === 0) {
-        break;
+      if (from < bounds.oldestOffset) {
+        this.#dropTrimmed(lease, from, bounds.oldestOffset);
+        throw new LogTruncatedError(from, bounds.oldestOffset);
       }
 
-      records.push(...inRange);
-      from = inRange[inRange.length - 1]!.offset + 1;
+      const remaining = lease.last_offset - from + 1;
+      // eslint-disable-next-line no-await-in-loop
+      const page = await this.#readFrom(from, remaining, bounds);
+
+      if (page.length === 0 || page[0]!.offset !== from) {
+        throw new LogTruncatedError(from, bounds.hotOffset);
+      }
+
+      records.push(...page);
+      from += page.length;
     }
 
     return records;
@@ -1890,7 +1941,7 @@ export class DurabilityLog<Body = unknown> {
     maxBytes?: number
   ): Promise<LogRecord<Body>[]> {
     if (from < bounds.hotOffset && from < bounds.nextOffset) {
-      return this.#rehydrate(from, limit, bounds, maxBytes);
+      return this.#rehydrate(from, limit, maxBytes);
     }
 
     return readRecords(

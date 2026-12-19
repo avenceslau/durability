@@ -148,6 +148,10 @@ export class LogTestObject extends DurableObject<Env> {
     return this.log.cursor(consumer);
   }
 
+  discardBefore(offset: number) {
+    return this.log.discardBefore(offset);
+  }
+
   forgetColdBefore(offset: number) {
     return this.log.forgetColdBefore(offset);
   }

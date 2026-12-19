@@ -510,7 +510,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:producer'],
           source: sourceFocus(
             append,
-            'dedup_key: input.deduplicationKey ?? crypto.randomUUID(),'
+            'const key = input.deduplicationKey ?? crypto.randomUUID();'
           ),
           durable:
             'Deduplication lasts only while the original record is in the hot window.',
@@ -635,7 +635,7 @@ export const walkthrough = validateWalkthrough({
           id: 'index',
           title: 'Index, delete, and clear in one transaction',
           description:
-            'The locator goes into durability_log_segments, the hot records are deleted, and the recorded range is cleared in one transaction, so a crash leaves either the records hot with their range recorded or a readable segment. If an overlapping trim() already finished the range, the transaction changes nothing.',
+            'The locator goes into durability_log_segments, the hot records are deleted, and the recorded range is cleared in one transaction, so a crash leaves either the records hot with their range recorded or a readable segment. If an overlapping trim() finished the range or discardBefore() cancelled it, the transaction changes nothing.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
             trim,
@@ -701,8 +701,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:r2'],
           source: sourceFocus(
             rehydrate,
-            'if (!records) {',
-            'throw new LogTruncatedError(from, Math.max(from + 1, bounds.hotOffset));'
+            '!page ||',
+            'throw new LogTruncatedError(from, Math.max(after, bounds.oldestOffset));'
           ),
           durable: 'Index rows that point at deleted R2 objects.',
           volatile: 'The error returned to the poller.',
@@ -720,7 +720,7 @@ export const walkthrough = validateWalkthrough({
           id: 'lease',
           title: 'Record the range before returning it',
           description:
-            'lease() reads the consumer’s allocation and the records, then, in one transaction, checks that the allocation and the free slots are unchanged and writes an active lease row and the new allocation before returning them. The read yields, and a cold read awaits R2, so another call may lease those offsets meanwhile; the check catches that and the selection starts again from the new allocation.',
+            'lease() reads the consumer’s allocation and the records, then, in one transaction, checks the allocation, cursor and available slots again and writes an active lease row and the new allocation before returning them. The read yields, and a cold read awaits R2, so another call may lease those offsets meanwhile; the check catches that and the selection starts again from the new allocation.',
           stage: ['*', 'focus:sqlite'],
           source: sourceFocus(
             lease,
@@ -750,11 +750,11 @@ export const walkthrough = validateWalkthrough({
           id: 'reclaim',
           title: 'Redeliver under a fresh batch ID',
           description:
-            'After leaseMs, the next lease() for that consumer claims the expired range first, rewriting its batch ID and counting another attempt.',
+            'After leaseMs, the next lease() for that consumer claims the expired range first, rewriting its batch ID. Only a read that still owns the range after loading all its records counts as another delivery attempt.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
             claimExpired,
-            "SET batch_id = ?1, state = 'active', attempt = attempt + 1,"
+            "SET batch_id = ?1, state = 'active', expires_at = ?2"
           ),
           durable: 'The same range, a new batch ID, attempt 2.',
           volatile: 'The records read again for the new holder.',
