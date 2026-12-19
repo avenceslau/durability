@@ -63,6 +63,22 @@ it('posts params to the application, then opens a resumable EventSource', async 
   expect(source.close).toHaveBeenCalledOnce();
 });
 
+it('creates at the root and opens a same-origin instance path', async () => {
+  const fetch = vi.fn(async () => Response.json({ id: 'run-1' }));
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('EventSource', MockEventSource);
+
+  const instance = await workflow('/').create({ params: {} });
+  const stop = instance.subscribe(vi.fn());
+
+  expect(fetch).toHaveBeenCalledWith(
+    '/',
+    expect.objectContaining({ method: 'POST' })
+  );
+  expect(MockEventSource.current.url).toBe('/run-1/events');
+  stop();
+});
+
 it('stops observing an existing instance without another request', () => {
   const fetch = vi.fn();
   vi.stubGlobal('fetch', fetch);
