@@ -32,6 +32,8 @@
     "./socket": "./src/socket/index.ts",
     "./experimental/semaphore": "./src/semaphore/index.ts",
     "./utils": "./src/utils.ts",
+    "./experimental/workflows": "./src/workflows/index.ts",
+    "./experimental/workflows/client": "./src/workflows/client.ts",
     "./experimental/xstate": "./src/machine/index.ts"
   },
   "publishConfig": {
@@ -77,6 +79,14 @@
       "./utils": {
         "types": "./dist/utils.d.ts",
         "import": "./dist/utils.js"
+      },
+      "./experimental/workflows": {
+        "types": "./dist/workflows/index.d.ts",
+        "import": "./dist/workflows/index.js"
+      },
+      "./experimental/workflows/client": {
+        "types": "./dist/workflows/client.d.ts",
+        "import": "./dist/workflows/client.js"
       },
       "./experimental/xstate": {
         "types": "./dist/machine/index.d.ts",

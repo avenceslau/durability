@@ -643,6 +643,20 @@ export class Cron extends DurableObject<Env> {
 
 Construct each channel's schedule once per object instance, as with every helper. `DurabilitySchedule.migrate(this.ctx, null)` removes its schema.
 
+## Native Cloudflare Workflow events (experimental)
+
+Use `workflowEvents(request, instance, { project })` from `durability/experimental/workflows` in an authorized Worker route to project retained and live `WorkflowInstance.subscribe()` events onto an SSE stream. No separate Durable Object or changes to the Workflow are required.
+
+```ts
+import { workflow } from 'durability/experimental/workflows/client';
+
+const videos = workflow<{ videoId: string }>('/api/videos');
+const instance = await videos.create({ params: { videoId: 'v42' } });
+const stop = instance.subscribe((event) => console.log(event.type, event.data));
+```
+
+The app implements creation and checks ownership on every connection. `videos.get(id)` observes an existing run when you call `subscribe`; `stop()` never terminates it. See the [paired Worker and browser example](https://durability.shirei.dev/reference/workflow-events/) for projection, filtering, resumption and runtime prerequisites. Pin an exact version: these experimental subpaths can change in a minor release.
+
 ## Durable state machines (experimental)
 
 `DurabilityMachine` is exported from `durability/experimental/xstate` and may change in a minor release; pin an exact version when depending on it. It runs on [XState](https://stately.ai/docs/xstate) 6, which is in beta: `xstate@6.0.0-beta.8` is an optional peer dependency, pinned to that exact version because its API still moves between betas. Install it only when you use this entry point. The entry point also exports the `Machine*Error` classes named below.
