@@ -422,11 +422,11 @@ export const walkthrough = validateWalkthrough({
           id: 'earliest',
           title: 'The alarm serves the earliest row of any table',
           description:
-            'Reconciliation asks every attached table for its earliest pending time, across all of its channels, and sets the one alarm to the minimum, but no sooner than alarmMinDelayMs. Every helper on the object goes through this engine, so no other code moves the alarm.',
+            'The scheduler reads the alarm again if a write overlaps the read. It then checks the earliest pending time across all tables and channels, keeping an existing fallback within the minimum-delay window rather than pushing it later.',
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const next = this.earliestPending().physical;',
+            'current = await physicalAlarm.getAlarm();',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'One alarm time for both tables.',

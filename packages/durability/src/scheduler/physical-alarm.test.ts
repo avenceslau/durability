@@ -55,6 +55,15 @@ const ids = (storage: FakeStorage): number[] =>
     .toArray()
     .map((row) => row.id);
 
+function rollBack(storage: FakeStorage, write: () => void): void {
+  expect(() =>
+    storage.transactionSync(() => {
+      write();
+      throw new Error('caller failed');
+    })
+  ).toThrow('caller failed');
+}
+
 describe('Engine.commit', () => {
   it('arms the alarm in the synchronous block that writes the row', () => {
     const { storage, engine } = setupCustomWorkScheduler();
@@ -137,12 +146,9 @@ describe('Engine.commit', () => {
     // Attaching a helper reconciles once; let that pass before the rollback.
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        add(engine, 1, start + minute);
-        throw new Error('caller failed');
-      })
-    ).toThrow('caller failed');
+    rollBack(storage, () => {
+      add(engine, 1, start + minute);
+    });
 
     expect(ids(storage)).toEqual([]);
     expect(storage.alarmAt).toBeNull();
@@ -169,12 +175,9 @@ describe('Engine.commit', () => {
     });
     expect(storage.alarmAt).toBeNull();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        add(engine, 1, start + minute);
-        throw new Error('caller failed');
-      })
-    ).toThrow('caller failed');
+    rollBack(storage, () => {
+      add(engine, 1, start + minute);
+    });
 
     add(engine, 2, start + minute);
     await flush();
@@ -182,6 +185,84 @@ describe('Engine.commit', () => {
     expect(ids(storage)).toEqual([2]);
     expect(storage.alarmAt).toBe(start + minute);
   });
+
+  it.each([undefined, 3 * minute])(
+    'keeps an earlier commit when reconciliation was about to schedule %s',
+    async (later) => {
+      const { storage, engine } = setupCustomWorkScheduler();
+      add(engine, 1, start + 2 * minute);
+      await flush();
+      const setAlarm = vi.spyOn(storage, 'setAlarm');
+      const deleteAlarm = vi.spyOn(storage, 'deleteAlarm');
+
+      await engine.transaction((sql) => {
+        // Run after getAlarm takes its snapshot but before its await resumes.
+        queueMicrotask(() => add(engine, 2, start + minute));
+        sql.exec('DELETE FROM custom_work');
+
+        if (later !== undefined) {
+          sql.exec(
+            'INSERT INTO custom_work VALUES (?, ?, ?)',
+            'default',
+            3,
+            start + later
+          );
+        }
+      });
+      await flush();
+
+      expect(deleteAlarm).not.toHaveBeenCalled();
+      expect(setAlarm).toHaveBeenCalledExactlyOnceWith(start + minute);
+      expect(storage.alarmAt).toBe(start + minute);
+      expect(engine.timer.pendingCount).toBe(0);
+    }
+  );
+
+  it('does not push a new minimum-delay fallback later during an alarm read', async () => {
+    const { storage, engine } = setupCustomWorkScheduler();
+    await flush();
+    await engine.transaction(() => {
+      queueMicrotask(() => {
+        add(engine, 1, start + 5_000);
+        vi.setSystemTime(start + 1_000);
+      });
+    });
+    await flush();
+    expect(storage.alarmAt).toBe(start + 15_000);
+  });
+
+  it.each([
+    { delay: 1_000, existing: false },
+    { delay: minute, existing: false },
+    { delay: minute, existing: true },
+  ])(
+    'repairs the deadline between two caller rollbacks (delay $delay, existing alarm $existing)',
+    async ({ delay, existing }) => {
+      const { storage, engine } = setupCustomWorkScheduler();
+
+      if (existing) {
+        add(engine, 3, start + 2 * minute);
+      }
+
+      await flush();
+      const due = start + delay;
+
+      rollBack(storage, () => {
+        add(engine, 1, due);
+      });
+      add(engine, 2, due);
+      rollBack(storage, () => {
+        engine.commit((sql) => {
+          sql.exec('DELETE FROM custom_work WHERE id = 2');
+        });
+      });
+      await flush();
+
+      expect(ids(storage)).toEqual(existing ? [2, 3] : [2]);
+      expect(storage.alarmAt).toBe(Math.max(start + 15_000, due));
+      expect(engine.timer.pendingCount).toBe(delay < 15_000 ? 1 : 0);
+    }
+  );
 
   it('restores an earlier timer on rollback even when both rows share the same alarm', async () => {
     const runDue = vi.fn(async () => {
@@ -193,14 +274,11 @@ describe('Engine.commit', () => {
     add(engine, 2, start + 2_000);
     await flush();
 
-    expect(() =>
-      storage.transactionSync(() => {
-        engine.commit((sql) => {
-          sql.exec('DELETE FROM custom_work WHERE id = 1');
-        });
-        throw new Error('caller failed');
-      })
-    ).toThrow('caller failed');
+    rollBack(storage, () => {
+      engine.commit((sql) => {
+        sql.exec('DELETE FROM custom_work WHERE id = 1');
+      });
+    });
 
     expect(storage.alarmAt).toBe(start + 15_000);
     await vi.advanceTimersByTimeAsync(1_000);
