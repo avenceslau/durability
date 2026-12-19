@@ -93,7 +93,7 @@ export function workflow<Params>(baseUrl: string) {
   return {
     get,
     async create({ params }: { params: Params }) {
-      const response = await fetch(base, {
+      const response = await fetch(base || '/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ params }),
