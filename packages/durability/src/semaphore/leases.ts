@@ -109,6 +109,10 @@ export const resolveLeasePolicy = (
   if (amount !== undefined) {
     const value = isNumber(amount) ? amount : amount.ratio;
 
+    if (isNumber(amount) && !Number.isSafeInteger(amount)) {
+      throw new RangeError('absolute lease amounts must be safe integers');
+    }
+
     if (!Number.isFinite(value) || value < 0) {
       throw new RangeError('lease provisioning amounts must be non-negative');
     }
@@ -117,8 +121,15 @@ export const resolveLeasePolicy = (
   return policy;
 };
 
-const scaled = (amount: number | { ratio: number }, limit: number): number =>
-  isNumber(amount) ? amount : Math.floor(limit * amount.ratio);
+const scaled = (amount: number | { ratio: number }, limit: number): number => {
+  const count = isNumber(amount) ? amount : Math.floor(limit * amount.ratio);
+
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new RangeError('lease capacity must be a non-negative safe integer');
+  }
+
+  return count;
+};
 
 /** Permits grants may use, and permits leases may hold, for one limit. */
 export const budgets = (
@@ -130,9 +141,15 @@ export const budgets = (
   }
 
   if (provisioning.mode === 'over') {
+    const extra = scaled(provisioning.extra, limit);
+
+    if (!Number.isSafeInteger(limit + extra)) {
+      throw new RangeError('limit plus extra must be a safe integer');
+    }
+
     return {
       grants: limit,
-      leases: scaled(provisioning.extra, limit),
+      leases: extra,
       shared: false,
     };
   }

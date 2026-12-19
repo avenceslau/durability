@@ -97,6 +97,27 @@ describe('semaphore', () => {
     return { storage, scheduler, semaphore, events, round, grantOf };
   };
 
+  it.each<SemaphoreProvisioning>([
+    { mode: 'under', reserve: 0.5 },
+    { mode: 'over', extra: 0.5 },
+    { mode: 'under', reserve: 2 ** 53 },
+    { mode: 'over', extra: 2 ** 53 },
+  ])('rejects invalid absolute provisioning: %j', (provisioning) => {
+    expect(() => fixture({ leases: { provisioning } })).toThrow(/safe integer/);
+  });
+
+  it.each([Number.MAX_SAFE_INTEGER, { ratio: Number.MAX_VALUE }])(
+    'rejects unsafe combined capacity for extra %j before allocation',
+    async (extra) => {
+      const { semaphore } = fixture({
+        limit: () => 2,
+        leases: { provisioning: { mode: 'over', extra } },
+      });
+
+      await expect(semaphore.usage()).rejects.toThrow(/safe integer/);
+    }
+  );
+
   it('allocates one round in arrival order and attributes the limit', async () => {
     const { semaphore, round, events } = fixture();
     const start = Date.now();
