@@ -1648,9 +1648,6 @@ export class Engine {
         this.releaseActive(spec.table.name, activeKey(spec.table.channel, key));
       }
 
-      // Re-arm the in-memory timer now that this key is eligible again, so work
-      // the timer skipped while it executed is picked up at its exact time.
-      // Best effort: if this alarm write is lost, the next alarm reconciles it.
       // oxlint-disable-next-line durability/no-deferred-storage-writes
       void this.scheduleNextAlarm().catch((error) =>
         reportFailure(

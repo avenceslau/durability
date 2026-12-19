@@ -15,16 +15,13 @@ import {
 } from '../storage.js';
 
 /**
- * Runs `callback` once per key for a durable operation or named alarm
- * occurrence and persists its result, so a retried attempt returns the result
- * instead of running the callback again. A callback that throws persists
- * nothing and runs again on the next call with that key.
+ * Returns the saved result for `key`, or runs `callback` and saves its result.
+ * A retry can run the callback again if the previous attempt lost ownership
+ * before saving. Within one attempt, a second call for a running key rejects.
  *
- * The current attempt can reuse results saved by earlier attempts. Once a
- * retry starts, calls from the previous attempt reject even for saved keys.
- * A call for a key whose callback is still running rejects,
- * including one made from that callback. Results are deleted when the
- * operation, alarm occurrence, or fanout delivery settles.
+ * Once a retry starts, calls from the previous attempt reject even for saved
+ * keys. Results are deleted when the operation, alarm occurrence, or fanout
+ * delivery settles.
  *
  * At most {@link maxMemosPerRecord} keys and {@link maxMemoBytes} per result;
  * exceeding either fails the work with `DurableMemoLimitError`.

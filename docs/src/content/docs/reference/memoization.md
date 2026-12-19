@@ -5,7 +5,7 @@ description: Memoization for durable capabilities.
 
 ## Memoize
 
-A retried attempt runs the whole handler again. Wrap work that must not repeat in `memoize(key, callback)`, which operation handlers, named alarm handlers, and [fanout messages](/primitives/fanout/#independent-delivery) all receive. Once a key's callback succeeds, the current attempt and later retries can reuse its persisted result instead of running the callback:
+A retried attempt runs the whole handler again. To reuse saved results across attempts, wrap work in `memoize(key, callback)`, which operation handlers, named alarm handlers, and [fanout messages](/primitives/fanout/#independent-delivery) all receive. Once a result is saved, the current attempt and later retries can reuse it instead of running the callback:
 
 ```ts
 const deliver = async ({ payload, memoize }: DurableCall<Batch>) => {
@@ -24,7 +24,7 @@ const deliver = async ({ payload, memoize }: DurableCall<Batch>) => {
 
 Here a retry sends only to the targets that failed, and does not look them up again.
 
-- **Keys.** A key is a non-empty string that identifies one piece of work within the operation or alarm occurrence. Calling a key again returns its result, whether the call comes from a later attempt, later in the same attempt, or from inside another key's callback. A call for a key whose callback is still running rejects instead of waiting, including one made from that callback, which would otherwise wait on itself; await the first call instead.
+- **Keys.** A key is a non-empty string that identifies one piece of work within the operation or alarm occurrence. Within one attempt, a second call for a running key rejects instead of waiting, even inside that key's callback. A retry can run the callback again if the previous attempt lost ownership before saving its result.
 - **Results.** A callback that throws persists nothing; the next call with that key runs it again. Results must be JSON-serializable, and `memoize` returns the persisted form even on the first run, so a replay sees the same value. A result that cannot be serialized fails the work with `DurableMemoSerializationError` and no retry.
 - **Ownership.** Only the current attempt can read or save results. Once a retry starts, an alarm is rescheduled, or the record is purged, `memoize` calls from the previous attempt reject even for saved keys. A callback still running on that attempt rejects instead of writing its result.
 - **Limits.** One operation, alarm occurrence, or fanout delivery may memoize at most `maxMemosPerRecord` (1,000) keys, and each serialized result may be at most `maxMemoBytes` (1 MiB) of UTF-8. A call that would exceed either fails the work with `DurableMemoLimitError` and no retry; a key that would exceed the count is rejected before its callback runs.
