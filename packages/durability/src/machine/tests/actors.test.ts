@@ -950,13 +950,19 @@ describe('an actor whose event cannot be applied at once', () => {
     expect(machine.snapshot?.context.changes).toBe(0);
   });
 
-  it('drops queued and late callback events across re-entry before cleanup', async () => {
+  const createWatcher = () => {
     const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
 
     const machine = new DurabilityMachine({
       context: contextFor(new FakeStorage()),
       machine: watchMachine(runs, () => false),
     });
+
+    return { machine, runs };
+  };
+
+  it('drops queued and late callback events across re-entry before cleanup', async () => {
+    const { machine, runs } = createWatcher();
 
     machine.start();
     await flush();
@@ -972,12 +978,7 @@ describe('an actor whose event cannot be applied at once', () => {
   });
 
   it('does not deliver a callback event to a replacement under the same key', async () => {
-    const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
-
-    const machine = new DurabilityMachine({
-      context: contextFor(new FakeStorage()),
-      machine: watchMachine(runs, () => false),
-    });
+    const { machine, runs } = createWatcher();
 
     const instance = machine.instance('watch');
     instance.start();
@@ -994,13 +995,7 @@ describe('an actor whose event cannot be applied at once', () => {
   });
 
   it('applies an event an actor sends during a transition once the transition has ended', async () => {
-    const storage = new FakeStorage();
-    const runs: Array<(event: { type: 'CHANGED' }) => void> = [];
-
-    const machine = new DurabilityMachine({
-      context: contextFor(storage),
-      machine: watchMachine(runs, () => false),
-    });
+    const { machine } = createWatcher();
 
     machine.start();
     await flush();

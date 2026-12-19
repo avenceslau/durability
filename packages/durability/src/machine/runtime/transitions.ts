@@ -20,11 +20,19 @@ import type { MachineOptions } from '../options.js';
 import { isCurrentSender } from './sender.js';
 import type { TimerRow } from '../persistence/store.js';
 
-/**
- * Who brought an event: the application, through `send()`, or the helper
- * itself, or a child actor whose identity must still match at delivery.
- */
-export type EventOrigin = 'application' | 'helper' | ActorEvent;
+type Delivery =
+  | ActorEvent
+  | {
+      kind: 'application' | 'interrupted';
+      target: LoadedInstance;
+      event: EventObject;
+    }
+  | {
+      kind: 'timer';
+      target: LoadedInstance;
+      event: EventObject;
+      row: TimerRow;
+    };
 
 const actorEventSchema = v.looseObject({ actorId: v.string() });
 
@@ -96,23 +104,21 @@ export class Transitions {
     });
   }
 
-  apply(
-    instance: LoadedInstance,
-    event: EventObject,
-    origin: EventOrigin,
-    firedTimer?: TimerRow
-  ): boolean {
+  apply(input: Delivery): boolean {
+    const { target: instance } = input;
     this.#instances.sync(instance);
 
     const { execution, snapshot: previous } = instance;
 
     if (execution === undefined || previous === undefined) {
-      if (origin === 'application') {
+      if (input.kind === 'application') {
         throw new MachineNotStartedError(publicKey(instance.key));
       }
 
       return false;
     }
+
+    const firedTimer = input.kind === 'timer' ? input.row : undefined;
 
     if (firedTimer !== undefined) {
       // A previous firing in the batch can replace this instance. XState
@@ -129,11 +135,10 @@ export class Transitions {
     }
 
     if (
-      origin !== 'application' &&
-      origin !== 'helper' &&
-      (origin.execution !== execution ||
+      input.kind === 'actorEvent' &&
+      (input.execution !== execution ||
         !isCurrentSender(
-          origin.source,
+          input.source,
           execution.rootAddress,
           previous.children
         ))
@@ -142,6 +147,7 @@ export class Transitions {
     }
 
     return this.#inTransition(instance, () => {
+      let { event } = input;
       let computed = execution.transition(previous, event);
       const [afterTimer, timerEffects] = computed;
       const delivery = timerEffects[0]?.effect;
@@ -175,7 +181,7 @@ export class Transitions {
       // payload, which it reports as an effect.
       const accepted = !isUnhandled(previous, computed) && next !== previous;
 
-      if (!accepted && origin === 'application') {
+      if (!accepted && input.kind === 'application') {
         this.#emit(instance.key, {
           type: 'event_refused',
           event: event.type,

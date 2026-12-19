@@ -1,12 +1,16 @@
 import { isCurrentSender } from '../../src/machine/runtime/sender.ts';
 
+const replacementChild = 2;
+const restoredExecution = 2;
+const restoredChild = 3;
+
 let execution = 1;
 let child = 1;
 let running = 1;
 let queued = 0;
 let queuedExecution = 0;
 let stale = false;
-let lost = false;
+let currentReplyWasLost = false;
 
 export function enqueue(): void {
   if (running !== 0 && queued === 0) {
@@ -17,7 +21,7 @@ export function enqueue(): void {
 
 export function reenter(): void {
   if (child === 1) {
-    child = 2;
+    child = replacementChild;
   }
 }
 
@@ -31,9 +35,9 @@ export function confirm(): void {
 
 export function reload(): void {
   if (execution === 1 && child !== 0) {
-    execution = 2;
+    execution = restoredExecution;
     running = 0;
-    child = 3;
+    child = restoredChild;
   }
 }
 
@@ -42,12 +46,15 @@ export function deliver(): void {
     return;
   }
 
-  const first = { id: 'watch', address: 'root/watch' };
-  const second = { id: 'watch', address: 'root/watch' };
-  const restored = { id: 'watch', address: 'root/watch' };
-  const sender = queued === 1 ? first : queued === 2 ? second : restored;
-  const active = child === 1 ? first : child === 2 ? second : restored;
-  const children = { watch: child === 0 ? undefined : active };
+  const actors = [
+    undefined,
+    { id: 'watch', address: 'root/watch' },
+    { id: 'watch', address: 'root/watch' },
+    { id: 'watch', address: 'root/watch' },
+  ];
+
+  const sender = actors[queued];
+  const children = { watch: actors[child] };
 
   const accepted =
     queuedExecution === execution && isCurrentSender(sender, 'root', children);
@@ -57,7 +64,7 @@ export function deliver(): void {
   }
 
   if (!accepted && queued === child) {
-    lost = true;
+    currentReplyWasLost = true;
   }
 
   queued = 0;
@@ -68,5 +75,5 @@ export function noLateReply(): boolean {
 }
 
 export function currentReplyAccepted(): boolean {
-  return !lost;
+  return !currentReplyWasLost;
 }

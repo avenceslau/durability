@@ -128,7 +128,7 @@ const apply = sourceExcerpt(
   transitionsFile,
   'apply',
   'Apply one event',
-  '  apply(\n    instance: LoadedInstance,',
+  '  apply(input: Delivery): boolean {',
   '      return accepted;\n    });\n  }'
 );
 
@@ -1129,7 +1129,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             fireTimer,
-            "const accepted = transitions.apply(instance, firing, 'helper', row);"
+            'const accepted = transitions.apply({',
+            'row,'
           ),
           durable: 'Nothing until the commit.',
           volatile: 'The next snapshot, in expired.',
@@ -1297,7 +1298,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             restart,
-            "transitions.apply(instance, interruptedEvent(effect.id), 'helper');"
+            'transitions.apply({',
+            'event: interruptedEvent(effect.id),'
           ),
           durable: 'Unchanged, since the event is refused.',
           volatile: 'An actor_interrupted lifecycle event.',
@@ -1337,8 +1339,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:live'],
           source: sourceFocus(
             createExecution,
-            'enqueueRootEvent: (source, event) => {',
-            'host.deliverActorEvent(source, event);'
+            'enqueueRootEvent: host.deliverActorEvent,'
           ),
           durable: 'Nothing until the commit.',
           volatile: 'The verdict.',
@@ -1352,7 +1353,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:machine'],
           source: sourceFocus(
             deliverActorEvent,
-            'transitions.apply(instance, event, delivery);'
+            'transitions.apply(delivery);'
           ),
           durable:
             'The final snapshot, no timer row, and the archive entry; live_work 0.',

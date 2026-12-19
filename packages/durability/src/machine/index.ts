@@ -290,11 +290,11 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const instance = this.#modules.instances.load(key);
 
-    const accepted = this.#modules.transitions.apply(
-      instance,
-      parsed,
-      'application'
-    );
+    const accepted = this.#modules.transitions.apply({
+      kind: 'application',
+      target: instance,
+      event: parsed,
+    });
 
     return { accepted, snapshot: this.#started(instance) };
   }
@@ -310,7 +310,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     }
 
     try {
-      transitions.apply(instance, event, delivery);
+      transitions.apply(delivery);
     } catch (error) {
       reportFailure(
         'durability.machine.actor_event_failed',

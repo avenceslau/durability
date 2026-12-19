@@ -1,3 +1,5 @@
+const lastTick = 2;
+
 let now = 0;
 let start = 1;
 let occurrence = 1;
@@ -6,11 +8,11 @@ let listedStart = 0;
 let listedOccurrence = 0;
 let running = true;
 let interrupted = false;
-let early = false;
+let expiredEarly = false;
 let expiredRestart = false;
 
 export function tick(): void {
-  if (now < 2 && listedStart === 0) {
+  if (now < lastTick && listedStart === 0) {
     now += 1;
   }
 }
@@ -22,22 +24,24 @@ export function listDue(): void {
   }
 }
 
+function enter(): void {
+  occurrence += 1;
+  deadline = now + 1;
+  interrupted = false;
+  running = true;
+}
+
 export function reenter(): void {
   if (deadline !== 0 && occurrence === 1) {
-    occurrence = 2;
-    deadline = now + 1;
-    interrupted = false;
-    running = true;
+    enter();
   }
 }
 
 export function deleteAndStart(): void {
   if (start === 1) {
-    start = 2;
-    occurrence = 1;
-    deadline = now + 1;
-    interrupted = false;
-    running = true;
+    start += 1;
+    occurrence = 0;
+    enter();
   }
 }
 
@@ -55,7 +59,7 @@ export function fire(): void {
 
   if (listedStart === start && listedOccurrence === occurrence) {
     if (deadline > now) {
-      early = true;
+      expiredEarly = true;
     }
 
     deadline = 0;
@@ -68,14 +72,14 @@ export function fire(): void {
   listedOccurrence = 0;
 }
 
-export function recover(leaveOnInterruption: boolean): void {
+export function recover(shouldLeaveOnInterruption: boolean): void {
   if (!interrupted || deadline <= now) {
     return;
   }
 
   interrupted = false;
 
-  if (leaveOnInterruption) {
+  if (shouldLeaveOnInterruption) {
     deadline = 0;
     occurrence = 0;
 
@@ -87,7 +91,7 @@ export function recover(leaveOnInterruption: boolean): void {
 }
 
 export function noEarlyExpiry(): boolean {
-  return !early;
+  return !expiredEarly;
 }
 
 export function activeWorkMatchesDeadline(): boolean {

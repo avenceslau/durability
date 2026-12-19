@@ -2,8 +2,8 @@ let policy = 'unset';
 let storedDone = false;
 let cachedDone = false;
 let keyedDone = false;
-let queue = false;
-let replacement = false;
+let hasQueuedMessage = false;
+let hasReplacement = false;
 let destroyed = false;
 let discarded = false;
 let refused = false;
@@ -18,15 +18,15 @@ export function configure(
   }
 }
 
-export function finish(keyed: boolean, rollback: boolean): void {
+export function finish(keyed: boolean, rollsBack: boolean): void {
   if (destroyed || policy === 'unset') {
     return;
   }
 
   if (keyed) {
-    if (!keyedDone && !rollback) {
+    if (!keyedDone && !rollsBack) {
       keyedDone = true;
-      replacement = true;
+      hasReplacement = true;
     }
 
     return;
@@ -42,10 +42,10 @@ export function finish(keyed: boolean, rollback: boolean): void {
 
   cachedDone = true;
 
-  if (!rollback) {
+  if (!rollsBack) {
     finalCommits += 1;
     storedDone = true;
-    queue = true;
+    hasQueuedMessage = true;
   }
 }
 
@@ -55,11 +55,11 @@ export function evict(): void {
   }
 }
 
-export function delivered(replace: boolean): void {
-  if (replace) {
-    replacement = false;
+export function delivered(isReplaceMode: boolean): void {
+  if (isReplaceMode) {
+    hasReplacement = false;
   } else {
-    queue = false;
+    hasQueuedMessage = false;
   }
 }
 
@@ -69,7 +69,8 @@ export function alarm(): void {
   }
 
   const due =
-    storedDone && (policy === 'discardDeliveries' || (!queue && !replacement));
+    storedDone &&
+    (policy === 'discardDeliveries' || (!hasQueuedMessage && !hasReplacement));
 
   cachedDone = storedDone;
 
@@ -79,10 +80,10 @@ export function alarm(): void {
     return;
   }
 
-  if (policy === 'discardDeliveries' || !(queue || replacement)) {
-    discarded = queue || replacement;
-    queue = false;
-    replacement = false;
+  if (policy === 'discardDeliveries' || !(hasQueuedMessage || hasReplacement)) {
+    discarded = hasQueuedMessage || hasReplacement;
+    hasQueuedMessage = false;
+    hasReplacement = false;
     destroyed = true;
   }
 

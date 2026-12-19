@@ -2,7 +2,12 @@ type Slot = 0 | 1 | 2 | 3;
 
 type Counts = [number, number, number, number];
 
-const revisions: Counts = [0, 0, 0, 0];
+const maxAttempts = 3;
+const finalRevision = 2;
+const otherDefault = 2;
+const otherKeyed = 3;
+
+const expectedRevisionsByRequestedAddress: Counts = [0, 0, 0, 0];
 const snapshots: Counts = [0, 0, 0, 0];
 
 const timers: [boolean, boolean, boolean, boolean] = [
@@ -22,7 +27,7 @@ export function send(
   keyed: boolean,
   outcome: 'commit' | 'throw' | 'rollback'
 ): void {
-  if (attempts === 3) {
+  if (attempts === maxAttempts) {
     return;
   }
 
@@ -35,7 +40,7 @@ export function send(
   const previous = snapshots[slot];
   memory[slot] = previous;
 
-  if (previous === 2) {
+  if (previous === finalRevision) {
     return;
   }
 
@@ -56,16 +61,11 @@ export function send(
     return;
   }
 
-  // Independent expected history indexed by the requested address.
-  if (keyed && channel === 1) {
-    revisions[3] += 1;
-  } else if (keyed) {
-    revisions[1] += 1;
-  } else if (channel === 0) {
-    revisions[0] += 1;
-  } else {
-    revisions[2] += 1;
-  }
+  const expected = keyed
+    ? ([1, otherKeyed] as const)
+    : ([0, otherDefault] as const);
+
+  expectedRevisionsByRequestedAddress[expected[channel]] += 1;
 }
 
 export function confirm(slot: Slot): void {
@@ -77,7 +77,7 @@ export function confirm(slot: Slot): void {
 }
 
 function consistent(slot: Slot): boolean {
-  const committed = revisions[slot];
+  const committed = expectedRevisionsByRequestedAddress[slot];
 
   return (
     snapshots[slot] === committed &&
@@ -88,5 +88,10 @@ function consistent(slot: Slot): boolean {
 }
 
 export function atomicAndIsolated(): boolean {
-  return consistent(0) && consistent(1) && consistent(2) && consistent(3);
+  return (
+    consistent(0) &&
+    consistent(1) &&
+    consistent(otherDefault) &&
+    consistent(otherKeyed)
+  );
 }

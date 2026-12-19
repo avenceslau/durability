@@ -32,7 +32,12 @@ const fireTimer = (
     firing.occurrence = row.occurrence;
   }
 
-  const accepted = transitions.apply(instance, firing, 'helper', row);
+  const accepted = transitions.apply({
+    kind: 'timer',
+    target: instance,
+    event: firing,
+    row,
+  });
 
   emit(instance.key, { type: 'timer_fired', timer: row.timer, accepted });
 };
