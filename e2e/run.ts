@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { checkBudget } from './budget.ts';
-import { run } from './lifecycle.ts';
+import { checkBudget } from './budget/budget.ts';
+import { run } from './lifecycle/lifecycle.ts';
 
 const commandTimeoutMs = 180_000;
 
@@ -37,7 +37,7 @@ async function main() {
     async () => {
       console.log('Checking spend requirements');
 
-      const { limits } = await import('./limits.ts');
+      const { limits } = await import('./budget/limits.ts');
       await checkBudget(limits, account, token);
     },
     async (action, stage, fixture) => {

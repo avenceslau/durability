@@ -1,7 +1,7 @@
 import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
-import { fixtures } from './fixtures.ts';
+import { fixtures } from '../fixtures.ts';
 
 const stageBytes = 16;
 

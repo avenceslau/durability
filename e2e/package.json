@@ -4,7 +4,7 @@
   "type": "module",
   "packageManager": "pnpm@10.32.1",
   "scripts": {
-    "test": "node --experimental-strip-types --test *.test.ts",
+    "test": "node --experimental-strip-types --test */*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "../node_modules/.bin/oxlint -c ../.oxlintrc.json ."
   },
