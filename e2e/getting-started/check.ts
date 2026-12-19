@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import timers from 'node:timers/promises';
 import * as v from 'valibot';
 
+const httpAccepted = 202;
+const httpOk = 200;
+const expectedWords = 3;
 const maxPolls = 12;
 const pollIntervalMs = 1000;
 const deadlineMs = 30_000;
@@ -10,7 +13,7 @@ const outcome = v.union([
   v.object({ status: v.literal('pending') }),
   v.object({
     status: v.literal('completed'),
-    result: v.object({ words: v.literal(3) }),
+    result: v.object({ words: v.literal(expectedWords) }),
   }),
 ]);
 
@@ -33,17 +36,16 @@ export async function check(origin: string, token: string, request = fetch) {
     body: JSON.stringify({ text: 'one two three' }),
   });
 
-  assert.equal(accepted.status, 202);
+  assert.equal(accepted.status, httpAccepted);
   assert.deepEqual(await accepted.json(), { id });
 
-  // Each response determines whether another request is necessary.
   /* oxlint-disable no-await-in-loop */
   for (let attempt = 0; attempt < maxPolls; attempt++) {
     await timers.setTimeout(pollIntervalMs);
 
     const response = await request(url, options);
 
-    assert.equal(response.status, 200);
+    assert.equal(response.status, httpOk);
 
     const job = v.parse(outcome, await response.json());
 
