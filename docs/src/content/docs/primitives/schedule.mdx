@@ -7,12 +7,12 @@ Import `DurabilitySchedule` from `durability/experimental`. Experimental APIs ma
 
 ## When should you use it?
 
-Use `DurabilitySchedule` when a Durable Object owns a recurring cron-like schedule whose ticks may overlap, where every tick should run once under a bounded concurrency limit and deliver its outcome reliably without retaining finished-run history.
+Use `DurabilitySchedule` when a Durable Object owns a recurring cron-like schedule whose ticks may overlap, where each recorded tick should be attempted at most once under a bounded concurrency limit and deliver its outcome reliably without retaining finished-run history.
 
 Choose `DurabilitySchedule` when:
 
 - **Runs can overlap:** a slow run (say, 10 minutes) must not block the next tick (say, every minute).
-- **Each tick is attempted once** and reports `{ status: 'complete' }` or `{ status: 'errored' }` through a durably retried `onOutcome` callback, then disappears with no history table to purge.
+- **Each recorded tick is attempted at most once** and reports `{ status: 'complete' }` or `{ status: 'errored' }` through a durably retried `onOutcome` callback, then disappears with no history table to purge.
 - **Schedule updates and cancellations arrive out of order** and must be ordered by a monotonic `version` (with optional fixed jitter across many objects).
 
 Choose another primitive when:
@@ -80,21 +80,21 @@ Building a recurring scheduler by combining `DurabilityAlarms` ticks with `Durab
 - **One tick, one run without history retention:** advancing the tick cursor and creating the run commit together, so duplicated alarms cannot fire the same tick twice, and settled runs are deleted immediately after outcome delivery.
 - **Versioned updates and tombstones:** `set()` and `cancel()` enforce monotonic versions so stale RPCs cannot revert or revive a schedule.
 - **Overlap without blocking ticks:** runs execute under their own `maxConcurrentRuns` limit, and missed ticks collapse into one run for the earliest missed time rather than flooding the target.
-- **Durable outcome delivery:** outcomes persist before delivery and retry at least once up to `outcomeRetries.maxAttempts`.
+- **Durable outcome delivery:** outcomes persist before the first delivery. Delivery is at least once, with a finite retry budget.
 
 **Where those guarantees stop:**
 
 - **No built-in cron parser:** you supply a synchronous `nextOccurrence(expression, after)` function.
-- **Runs are never retried:** a run that throws, times out, or is interrupted by Durable Object eviction reports `errored` (with `ScheduledRunInterruptedError` after eviction) rather than running again — even though external effects from an interrupted run may already have happened.
-- **At-least-once outcomes, finite budget:** `onOutcome` may be called more than once (deduplicate by run identity), and after `outcomeRetries.maxAttempts` (default 10) the run is deleted and dead-lettered via lifecycle/error reporting.
+- **Runs are never retried:** a run that throws, times out, or is interrupted by Durable Object eviction reports `errored` (with `ScheduledRunInterruptedError` after eviction) rather than running again — even though eviction can happen before handler entry or after external effects.
+- **At-least-once outcomes, finite budget:** `onOutcome` may repeat even with the same attempt number if the object loses the acknowledgement. Deduplicate by run identity. After `outcomeRetries.maxAttempts` recorded failures (default 10) the run is deleted and dead-lettered via lifecycle/error reporting.
 - **No finished-run history:** once outcome delivery settles or exhausts, nothing about the run remains stored.
 
 ## Versions, jitter, cancel, and reschedule
 
-- **Versions.** `set({ expression, version })` stores the schedule and its next tick only when `version` is higher than the stored one, resolving `true` when it did. A lower version is ignored. The same version changes nothing but reconciles the physical alarm, so resending it repairs a lost alarm. The expression is opaque; `nextOccurrence(expression, after)` must return a safe integer strictly after `after`, or `undefined` to stop ticking. It must be synchronous; when its answers change, call `reschedule()`. `get()` returns `{ expression, version, jitterMs, nextAt }` (where `nextAt` is the next tick's nominal time) or `undefined` when no schedule is live.
+- **Versions.** `set({ expression, version })` stores the schedule and its next tick only when `version` is higher than the stored one, resolving `true` when it did. A lower version is ignored. The same version changes nothing but reconciles the physical alarm, so resending it repairs a lost alarm. The expression is opaque; `nextOccurrence(expression, after)` must return a safe integer strictly after `after`, or `undefined` to stop ticking. The sum of that time and the fixed jitter must also be a safe integer. The calculator must be synchronous; when its answers change, call `reschedule()`. `get()` returns `{ expression, version, jitterMs, nextAt }` (where `nextAt` is the next tick's nominal time) or `undefined` when no schedule is live.
 - **Jitter.** `set({ expression, version, jitterMs })` delays every tick by one fixed offset so many objects sharing an expression do not fire at once. `jitterMs` is a non-negative integer or `{ maxMs }` (picked uniformly in `[0, maxMs]` when the version is stored), defaulting to 0 and capped at 2^31 - 1 ms. Resending the same version keeps the offset; only a new version picks a new one. `scheduledTime` is the nominal time from `nextOccurrence`, and it fires at `dueAt = scheduledTime + jitterMs`. `idempotencyKey` derives from `scheduledTime`, and the next tick is always searched from nominal times so the offset never drifts. Keep `jitterMs` below the expression's interval; larger offsets are still allowed and fire every tick once in nominal order.
-- **Cancel.** `cancel(version?)` stops future ticks and resolves `true` when a schedule was live. Runs already due or running still finish and report. With a version, the cancel is ignored when the stored version is higher, and otherwise keeps a one-row tombstone so a delayed `set` of that version or lower cannot revive the schedule.
-- **Reschedule.** When `nextOccurrence` reads changing state (for example which ticks the object owns), call `reschedule()`. It asks `nextOccurrence` again and resolves `true` when the stored next tick changed, moving the alarm earlier or later in the same transaction. It searches from `now - jitterMs`, so a tick whose nominal time passed but whose `dueAt` has not is kept, while ticks whose `dueAt` already passed are skipped rather than collapsed into a catch-up run. A stored tick that is already due is left to the alarm (`reschedule()` resolves `false`, as it does when nothing changed or no schedule is live). Only the next tick changes — version, stored jitter, tombstones, queued/running runs, and outcome retries remain intact. No tick fires twice across a reschedule. Returning `undefined` stops ticking until a later `reschedule()` resumes it.
+- **Cancel.** `cancel(version?)` stops future ticks and resolves `true` when a schedule was live. Already recorded runs, including queued ones, still finish and report. With a version, the cancel is ignored when the stored version is higher, and otherwise keeps a one-row tombstone so a delayed `set` of that version or lower cannot revive the schedule.
+- **Reschedule.** When `nextOccurrence` reads changing state (for example which ticks the object owns), call `reschedule()`. It asks `nextOccurrence` again and resolves `true` when the stored next tick changed, moving the alarm earlier or later in the same transaction. It searches from `now - jitterMs`, but never before the time this version was set. Increasing jitter on a replacement cannot bring back an earlier version’s tick. Within this version, a tick whose nominal time passed but whose `dueAt` has not is kept, while ticks whose `dueAt` already passed are skipped rather than collapsed into a catch-up run. A stored tick that is already due is left to the alarm (`reschedule()` resolves `false`, as it does when nothing changed or no schedule is live). Only the next tick changes — version, stored jitter, tombstones, queued/running runs, and outcome retries remain intact. No tick fires twice across a reschedule. Returning `undefined` stops ticking until a later `reschedule()` resumes it.
 
 ## Ticks, runs, and interruptions
 
@@ -104,7 +104,7 @@ Building a recurring scheduler by combining `DurabilityAlarms` ticks with `Durab
 
 ## Outcomes and lifecycle events
 
-- **Outcomes.** `onOutcome(run, outcome)` receives `{ scheduledTime, dueAt, idempotencyKey, attempt }` and `{ status: 'complete' }` or `{ status: 'errored', error: { name, message } }`. Returning acknowledges it and deletes the run row. Throwing or exceeding `outcomeTimeoutMs` (default 60 seconds) retries with `outcomeRetries.delay(attempt)` (default jittered exponential capped at 5 minutes) up to `outcomeRetries.maxAttempts` (default 10). After the last attempt, the row is deleted, `durability.schedule.outcome_dead_lettered` is reported, and a `dead_lettered` lifecycle event is emitted.
+- **Outcomes.** `onOutcome(run, outcome)` receives `{ scheduledTime, dueAt, idempotencyKey, attempt }` and `{ status: 'complete' }` or `{ status: 'errored', error: { name, message } }`. Returning acknowledges it and deletes the run row. Throwing or exceeding `outcomeTimeoutMs` (default 60 seconds) retries with `outcomeRetries.delay(attempt)` (default jittered exponential capped at 5 minutes) up to `outcomeRetries.maxAttempts` (default 10). A timeout does not stop the callback; a late return cannot acknowledge a retry. After the last failure, the row is deleted, `durability.schedule.outcome_dead_lettered` is reported, and a `dead_lettered` lifecycle event is emitted.
 - **Lifecycle events.** `onLifecycleEvent` receives best-effort `scheduled_run` events keyed by `idempotencyKey`: `due` (with `queued`), `started`, `settled` (with `outcome`, `error`, and `durationMs`), `outcome_retry`, and `dead_lettered`.
 
 ## Channels

@@ -289,7 +289,7 @@ export const walkthrough = validateWalkthrough({
     },
     run: {
       description:
-        'Your work for one tick, started outside any storage transaction with the scheduled time, due time, idempotencyKey, and an AbortSignal for runTimeoutMs. It is attempted once.',
+        'Your work for one tick, started outside any storage transaction with the scheduled time, due time, idempotencyKey, and an AbortSignal for runTimeoutMs. It is attempted at most once.',
       href: '/primitives/schedule/',
       source: 'start',
     },
@@ -359,7 +359,7 @@ export const walkthrough = validateWalkthrough({
           id: 'set',
           title: 'Store a newer version of the schedule',
           description:
-            'set() writes the expression, a fixed jitter, and the first tick after now, but only when the version is higher than the stored one. The same version writes nothing, yet its transaction still repairs a lost alarm.',
+            'set() writes the version start time, expression, fixed jitter and first tick after now, but only when the version is higher than the stored one. The same version writes nothing, yet its transaction still repairs a lost alarm.',
           stage: ['caller', 'flow:configure'],
           source: sourceFocus(
             set,
@@ -404,7 +404,7 @@ export const walkthrough = validateWalkthrough({
           id: 'tick',
           title: 'Advance the cursor and insert the run together',
           description:
-            'One transaction moves the stored next tick forward and inserts the run, running if a slot is free and queued otherwise. A replayed alarm finds the cursor already moved; missed ticks collapse into one run.',
+            'One transaction moves the stored next tick forward and inserts the run, running only if a slot is free and no older tick is queued. A replayed alarm finds the cursor already moved; missed ticks collapse into one run.',
           stage: ['focus:runs-table'],
           source: sourceFocus(
             tick,
@@ -420,7 +420,7 @@ export const walkthrough = validateWalkthrough({
           id: 'run',
           title: 'Start the run outside the transaction',
           description:
-            'The run receives its idempotencyKey and a signal that aborts after runTimeoutMs. It is attempted once and never retried. Its slot is held until the handler itself settles, even after a timeout.',
+            'The run receives its idempotencyKey and a signal that aborts after runTimeoutMs. It is attempted at most once and never retried. Its slot is held until the handler itself settles, even after a timeout.',
           stage: ['run', 'target', 'flow:run'],
           source: sourceFocus(
             start,
@@ -488,11 +488,11 @@ export const walkthrough = validateWalkthrough({
           id: 'fallback',
           title: 'The next tick is the eviction fallback',
           description:
-            'While a run is held, it does not move the alarm; the next tick does. With no tick left, the held run’s time sets it instead, which the scheduler moves to no sooner than alarmMinDelayMs.',
+            'While a run is held, the next tick or an earlier pending retry sets the alarm. When only held work remains, the scheduler uses the held run’s time, no sooner than alarmMinDelayMs.',
           stage: ['focus:alarm'],
           source: sourceFocus(
             nextPending,
-            'if (pending.length > 0) {',
+            'if (isHeld(row, this.#active, this.#delivering)) {',
             'return held.length === 0 ? undefined : Math.min(...held);'
           ),
           durable: 'The alarm, at the next tick at the latest.',
@@ -533,7 +533,7 @@ export const walkthrough = validateWalkthrough({
           id: 'report',
           title: 'onOutcome reports the interruption',
           description:
-            'The pass delivers every persisted outcome that is due, so onOutcome receives the errored outcome.',
+            'The pass skips first deliveries still owned by active runs and delivers due, committed outcomes, so onOutcome receives the errored outcome.',
           stage: ['flow:outcome'],
           source: sourceFocus(
             deliverDue,
@@ -571,7 +571,7 @@ export const walkthrough = validateWalkthrough({
           id: 'retry',
           title: 'A failed delivery is retried later',
           description:
-            'If onOutcome throws or exceeds outcomeTimeoutMs, the delivery attempt and its retry time are stored in a transaction that also reconciles the alarm.',
+            'If onOutcome throws or exceeds outcomeTimeoutMs, the delivery attempt and its retry time are stored together. The retry counts toward the alarm even if the run still holds its slot.',
           stage: ['*', 'focus:on-outcome'],
           source: sourceFocus(
             failDelivery,
