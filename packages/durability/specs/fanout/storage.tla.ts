@@ -4,17 +4,17 @@ let closed = false;
 let firstResult = '';
 let secondResult = '';
 
-export function complete(firstWrite: boolean, success: boolean) {
+export function complete(isFirstWrite: boolean, writeSucceeded: boolean) {
   if (closed) {
     return;
   }
 
-  if (firstWrite && first === 'pending') {
-    first = success ? 'stored' : 'error A';
+  if (isFirstWrite && first === 'pending') {
+    first = writeSucceeded ? 'stored' : 'error A';
   }
 
-  if (!firstWrite && second === 'pending') {
-    second = success ? 'stored' : 'error B';
+  if (!isFirstWrite && second === 'pending') {
+    second = writeSucceeded ? 'stored' : 'error B';
   }
 }
 
@@ -31,12 +31,12 @@ export function settleBatch() {
     second === 'stored' ? 'ack' : second === 'error B' ? second : 'timeout';
 }
 
-function correctResult(write: string, result: string) {
+function correctResult(write: string, settlement: string) {
   if (write === 'stored') {
-    return result === 'ack';
+    return settlement === 'ack';
   }
 
-  return result === (write === 'pending' ? 'timeout' : write);
+  return settlement === (write === 'pending' ? 'timeout' : write);
 }
 
 export function independentResults() {

@@ -1,11 +1,14 @@
 import { isNonEmptyString } from '../../src/predicates.ts';
 
+const maxGenerations = 2;
+const configuredTargetCount = 2;
+
 let generation = 0;
-let payload = '';
+let manifestPayload = '';
 let recipients = '';
 let remaining = 0;
-let consumer = false;
-let archive = false;
+let consumerPending = false;
+let archivePending = false;
 let acceptedPayload = '';
 let acceptedTargets = '';
 let consumerDone = false;
@@ -25,7 +28,7 @@ export function enqueue(
 
   const active = remaining !== 0;
 
-  if (!active && generation === 2) {
+  if (!active && generation === maxGenerations) {
     return;
   }
 
@@ -40,7 +43,7 @@ export function enqueue(
   // The first entry has a fresh key. A conflict at the second rolls it back.
   prefixCommitted = true;
 
-  if (active && (payload !== body || recipients !== targets)) {
+  if (active && (manifestPayload !== body || recipients !== targets)) {
     prefixCommitted = false;
 
     return;
@@ -51,11 +54,11 @@ export function enqueue(
   }
 
   generation++;
-  payload = body;
+  manifestPayload = body;
   recipients = targets;
-  consumer = targets !== 'archive';
-  archive = targets !== 'consumer';
-  remaining = targets === 'both' ? 2 : 1;
+  consumerPending = targets !== 'archive';
+  archivePending = targets !== 'consumer';
+  remaining = targets === 'both' ? configuredTargetCount : 1;
 
   acceptedPayload = body;
   acceptedTargets = targets;
@@ -74,18 +77,18 @@ export function settle(target: 'consumer' | 'archive', owner: 1 | 2) {
   }
 
   if (target === 'consumer') {
-    if (!consumer) {
+    if (!consumerPending) {
       return;
     }
 
-    consumer = false;
+    consumerPending = false;
     consumerDone = true;
   } else {
-    if (!archive) {
+    if (!archivePending) {
       return;
     }
 
-    archive = false;
+    archivePending = false;
     archiveDone = true;
   }
 
@@ -93,7 +96,7 @@ export function settle(target: 'consumer' | 'archive', owner: 1 | 2) {
   remaining--;
 
   if (remaining === 0) {
-    payload = '';
+    manifestPayload = '';
     recipients = '';
   }
 }
@@ -103,24 +106,27 @@ export function atomicAcceptance() {
 }
 
 export function exactManifest() {
-  if (staleRelease || remaining !== (consumer ? 1 : 0) + (archive ? 1 : 0)) {
+  if (
+    staleRelease ||
+    remaining !== (consumerPending ? 1 : 0) + (archivePending ? 1 : 0)
+  ) {
     return false;
   }
 
   if (remaining === 0) {
-    return payload === '' && recipients === '';
+    return manifestPayload === '' && recipients === '';
   }
 
-  return payload === acceptedPayload && recipients === acceptedTargets;
+  return manifestPayload === acceptedPayload && recipients === acceptedTargets;
 }
 
 export function onlyOutstandingRecipients() {
   if (generation === 0) {
-    return !consumer && !archive;
+    return !consumerPending && !archivePending;
   }
 
   return (
-    consumer === (acceptedTargets !== 'archive' && !consumerDone) &&
-    archive === (acceptedTargets !== 'consumer' && !archiveDone)
+    consumerPending === (acceptedTargets !== 'archive' && !consumerDone) &&
+    archivePending === (acceptedTargets !== 'consumer' && !archiveDone)
   );
 }

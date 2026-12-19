@@ -1,28 +1,30 @@
+const maxAttempts = 2;
+
 let phase = 'delivery';
 let attempt = 0;
 let active = 0;
 let writing = false;
 let stored = false;
-let intent = false;
+let hasDeadLetterIntent = false;
 let awaitingRemoval = false;
 let acknowledged = false;
 let staleSettlement = false;
-let consumerAfterIntent = false;
+let deliveredAfterDeadLetter = false;
 
 export function runDue() {
   if (active !== 0 || writing || awaitingRemoval || phase === 'removed') {
     return;
   }
 
-  if (phase === 'dead_letter' || attempt >= 2) {
+  if (phase === 'dead_letter' || attempt >= maxAttempts) {
     phase = 'dead_letter';
-    intent = true;
+    hasDeadLetterIntent = true;
     writing = true;
 
     return;
   }
 
-  consumerAfterIntent = intent;
+  deliveredAfterDeadLetter = hasDeadLetterIntent;
   attempt++;
   active = attempt;
 }
@@ -44,9 +46,9 @@ export function settle(owner: 1 | 2, outcome: 'ack' | 'retry' | 'deadLetter') {
     return;
   }
 
-  intent = outcome === 'deadLetter' || attempt === 2;
+  hasDeadLetterIntent = outcome === 'deadLetter' || attempt === maxAttempts;
 
-  if (outcome === 'deadLetter' || attempt >= 2) {
+  if (outcome === 'deadLetter' || attempt >= maxAttempts) {
     phase = 'dead_letter';
     writing = true;
   }
@@ -58,14 +60,14 @@ export function crash() {
   awaitingRemoval = false;
 }
 
-export function finishWrite(success: boolean) {
+export function finishWrite(writeSucceeded: boolean) {
   if (!writing) {
     return;
   }
 
   writing = false;
 
-  if (success) {
+  if (writeSucceeded) {
     stored = true;
     awaitingRemoval = true;
   }
@@ -80,24 +82,24 @@ export function removeAfterWrite() {
 
 export function terminalIntentSurvives() {
   return (
-    (!writing || (intent && phase === 'dead_letter')) &&
-    !consumerAfterIntent &&
-    (!intent || phase !== 'delivery')
+    (!writing || (hasDeadLetterIntent && phase === 'dead_letter')) &&
+    !deliveredAfterDeadLetter &&
+    (!hasDeadLetterIntent || phase !== 'delivery')
   );
 }
 
 export function removalRequiresSuccess() {
   return (
     (phase !== 'removed' || acknowledged || stored) &&
-    (!acknowledged || (phase === 'removed' && !intent)) &&
-    (!stored || intent)
+    (!acknowledged || (phase === 'removed' && !hasDeadLetterIntent)) &&
+    (!stored || hasDeadLetterIntent)
   );
 }
 
 export function attemptsAreFenced() {
   return (
     !staleSettlement &&
-    attempt <= 2 &&
+    attempt <= maxAttempts &&
     (active === 0 || (active === attempt && phase === 'delivery'))
   );
 }

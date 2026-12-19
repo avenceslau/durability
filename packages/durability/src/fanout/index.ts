@@ -199,7 +199,6 @@ type Claim = { row: DeliveryRow; message: FanoutMessageRow };
 
 type Settlement = {
   claim: Claim;
-  closed: boolean;
   finished?: boolean;
   completed?: boolean;
   outcome?: 'ack' | 'retry' | 'deadLetter';
@@ -689,14 +688,12 @@ export class DurabilityFanout<Body = unknown> {
     const startedAt = Date.now();
     const finish = this.#routing.begin('outbound');
 
-    const states: Settlement[] = claims.map((claim) => ({
-      claim,
-      closed: false,
-    }));
+    const batch = { closed: false };
+    const states: Settlement[] = claims.map((claim) => ({ claim }));
 
     const deliveries = states.map((state) => ({
       state,
-      message: this.#message(state, policy, startedAt),
+      message: this.#message(state, policy, startedAt, batch),
     }));
 
     for (const claim of claims) {
@@ -715,52 +712,50 @@ export class DurabilityFanout<Body = unknown> {
     const stored: Settlement[] = [];
 
     const close = () => {
-      for (const state of states) {
-        state.closed = true;
-      }
+      batch.closed = true;
     };
 
     const invoke = async () => {
       let invocationFailed = false;
       let invocationError: unknown;
 
-      try {
-        if (target.deliver) {
+      if (target.deliver) {
+        try {
           await target.deliver(deliveries.map(({ message }) => message));
-        } else {
-          await Promise.all(
-            deliveries.map(async ({ state, message }) => {
-              try {
-                await target.storage({
-                  id: message.deliveryId,
-                  messageId: message.id,
-                  target: message.target,
-                  body: message.body,
-                  enqueuedAt: message.enqueuedAt,
-                  storedAt: Date.now(),
-                  attempts: message.attempt,
-                });
-              } catch (error) {
-                if (!state.closed) {
-                  state.storageError = serializeError(error);
-                }
-
-                return;
-              }
-
-              if (!state.closed) {
-                stored.push(state);
-              }
-            })
-          );
+        } catch (error) {
+          invocationFailed = true;
+          invocationError = error;
         }
-      } catch (error) {
-        invocationFailed = true;
-        invocationError = error;
+      } else {
+        await Promise.all(
+          deliveries.map(async ({ state, message }) => {
+            try {
+              await target.storage({
+                id: message.deliveryId,
+                messageId: message.id,
+                target: message.target,
+                body: message.body,
+                enqueuedAt: message.enqueuedAt,
+                storedAt: Date.now(),
+                attempts: message.attempt,
+              });
+            } catch (error) {
+              if (!batch.closed) {
+                state.storageError = serializeError(error);
+              }
+
+              return;
+            }
+
+            if (!batch.closed) {
+              stored.push(state);
+            }
+          })
+        );
       }
 
       // A timed-out callback can return while a sibling's DLQ write is pending.
-      if (states.some((state) => state.closed)) {
+      if (batch.closed) {
         return;
       }
 
@@ -772,8 +767,6 @@ export class DurabilityFanout<Body = unknown> {
 
       this.#ackUnsettled(stored, startedAt);
 
-      // A callback failure must not bypass already-started settlements.
-      // The outer deadline still bounds a hung storage or RPC operation.
       const settlements = await Promise.allSettled(
         states.map((state) => state.pending)
       );
@@ -918,7 +911,8 @@ export class DurabilityFanout<Body = unknown> {
   #message(
     state: Settlement,
     policy: AttemptPolicy,
-    startedAt: number
+    startedAt: number,
+    batch: { closed: boolean }
   ): DurabilityFanoutMessage<Body> {
     const { row, message } = state.claim;
 
@@ -931,7 +925,7 @@ export class DurabilityFanout<Body = unknown> {
       outcome: NonNullable<Settlement['outcome']>,
       action: () => Promise<void>
     ): Promise<void> => {
-      if (state.closed || state.outcome !== undefined) {
+      if (batch.closed || state.outcome !== undefined) {
         return Promise.reject(
           new FanoutSettlementError(message.id, state.outcome)
         );
