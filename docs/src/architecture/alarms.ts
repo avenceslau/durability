@@ -581,8 +581,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarms'],
           source: sourceFocus(
             cancel,
-            'const cancelled = await this.#engine.transaction((sql) => {',
-            'deleteMemos(sql, this.#table, key);'
+            'const generation = await this.#engine.transaction((sql) => {',
+            'deleteMemos(sql, this.#table, name);'
           ),
           durable:
             'The row is gone; the alarm moves to other pending work or is deleted.',
@@ -591,14 +591,14 @@ export const walkthrough = validateWalkthrough({
         },
         {
           id: 'abort',
-          title: 'A running attempt is only aborted',
+          title: 'Only the deleted occurrence is aborted',
           description:
-            'After the commit, cancel() aborts the running attempt’s signal. The handler must honour it; an effect already sent is not undone, and the handler can still call renew() and schedule a new occurrence.',
+            'After the commit, cancel() compares generations before aborting the signal. Cancelling a replacement leaves the earlier handler running. An abort cannot undo an effect already sent or prevent the handler from calling renew() again.',
           stage: ['focus:renew'],
           source: sourceFocus(
             cancel,
-            'this.#active',
-            '?.controller?.abort(new Error(`Durable alarm "${name}" was cancelled`));'
+            'const running = this.#active.get(name);',
+            'new Error(`Durable alarm "${name}" was cancelled`)'
           ),
           durable:
             'Settlement writes match no row, so the attempt cannot retry.',

@@ -51,7 +51,7 @@ describe('named alarm cancel', () => {
     expect(runs).toEqual([]);
   });
 
-  it('aborts a running handler and leaves nothing behind when it settles', async () => {
+  it.each([false, true])('cancel with replacement: %s', async (replace) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
     const storage = new FakeStorage();
@@ -83,8 +83,12 @@ describe('named alarm cancel', () => {
     await vi.advanceTimersByTimeAsync(100);
     await vi.waitFor(() => expect(runs).toEqual([first]));
 
+    if (replace) {
+      await alarms.tick(first + 1_000);
+    }
+
     await expect(alarms.tick.cancel()).resolves.toBe(true);
-    expect(aborted).toBe(true);
+    expect(aborted).toBe(!replace);
     releaseHandler?.();
     await Promise.all(background);
 

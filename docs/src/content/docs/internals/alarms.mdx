@@ -28,7 +28,7 @@ Scheduling transactionally upserts a fresh generation, resets its attempt counte
 
 **After eviction:** a pending occurrence can run again. Its `idempotencyKey` derives from its stored generation and stays stable across retries; the name and attempt number are not a substitute for that key. A replacement occurrence gets a new key.
 
-**Cancellation and lifetime:** success deletes the occurrence; no permanent result history remains. Failed rows remain until replacement or purge. Experimental `cancel()` deletes a pending occurrence and memos transactionally, then best-effort aborts a running attempt. It cannot undo an external effect or stop that handler from explicitly scheduling new work.
+**Cancellation and lifetime:** success deletes the occurrence; no permanent result history remains. Failed rows remain until replacement or purge. Experimental `cancel()` deletes a pending occurrence and memos transactionally, then best-effort aborts the active attempt only if its generation matches the deleted row. It cannot undo an external effect or stop that handler from explicitly scheduling new work.
 
 **Schema migrations:** `durability_0016_alarms_channel` moves existing alarms and their memoized results to `default` without changing their names, so their `idempotencyKey` values stay the same. Reverting it refuses to run while alarms on other channels exist; drain or purge those channels first.
 

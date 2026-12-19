@@ -3,7 +3,7 @@ import type { DurabilityAlarmMethodOptions } from '../policy.js';
 import { isFunction, isNumber, isObject } from '../predicates.js';
 import type { DurableAlarmInfo } from './index.js';
 
-/** Milliseconds until the next occurrence, or a function returning them, such as one adding jitter. */
+/** Positive finite milliseconds, rounded up before adding to the clock, or a function returning them. */
 export type AlarmPeriod = number | (() => number);
 
 /**
@@ -111,5 +111,13 @@ export const nextRunAt = (period: AlarmPeriod, now: number): number => {
   const delay = isFunction(period) ? period() : period;
   assertPeriod(delay);
 
-  return Math.ceil(now + delay);
+  const next = now + Math.ceil(delay);
+
+  if (!Number.isSafeInteger(next) || next < 0) {
+    throw new RangeError(
+      'every() next occurrence must be a non-negative safe integer'
+    );
+  }
+
+  return next;
 };
