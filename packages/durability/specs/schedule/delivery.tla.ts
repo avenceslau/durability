@@ -5,7 +5,7 @@ type Outcome = 'complete' | 'timeout' | 'interrupted';
 type Row = 'running' | 'recording' | 'pending' | 'acknowledged' | 'exhausted';
 
 let row: Row = 'running';
-let active = true;
+let slot: 'running' | 'settled' | 'free' = 'running';
 let outcome: Outcome = 'complete';
 let first: Outcome | undefined = undefined;
 let delivering = 0;
@@ -19,7 +19,7 @@ let retryDeadline = 0;
 function held() {
   return isHeld(
     { scheduled_time: 1, attempt: failures },
-    new Set(active ? [1] : []),
+    new Map(slot === 'free' ? [] : [[1, slot]]),
     new Map(delivering ? [[1, delivering]] : [])
   );
 }
@@ -47,13 +47,13 @@ export function commit() {
   }
 
   row = 'pending';
+  slot = outcome === 'timeout' ? 'settled' : 'free';
   deliver();
-  active = outcome === 'timeout';
 }
 
 export function handlerReturns() {
   if (row !== 'recording' && row !== 'running') {
-    active = false;
+    slot = 'free';
   }
 }
 
@@ -68,7 +68,7 @@ export function alarm() {
 }
 
 export function loseInstance() {
-  active = false;
+  slot = 'free';
   delivering = 0;
   late = 0;
 
@@ -100,6 +100,10 @@ export function fail(timeout: boolean, retryAt: 1 | 4) {
   delivering = 0;
 }
 
+export function rollbackDelivery() {
+  delivering = 0;
+}
+
 export function retryTime() {
   if (row === 'pending') {
     retryDue = true;
@@ -127,8 +131,8 @@ export function wakeBeforeRetry() {
   return row !== 'pending' || retryDue || wake <= retryDeadline;
 }
 
-export function retryAvailableWhileHandlerRuns() {
-  if (row !== 'pending' || failures === 0 || delivering !== 0) {
+export function redeliveryAvailableWhileHandlerRuns() {
+  if (row !== 'pending' || delivering !== 0) {
     return true;
   }
 

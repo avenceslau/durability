@@ -361,8 +361,8 @@ export class DurabilitySchedule {
   readonly #keyPrefix: string;
   readonly #keySuffix: string;
   readonly #emit: (event: DurabilityScheduleEvent) => void;
-  /** Runs holding a slot: marked running and not yet settled in this instance. */
-  readonly #active = new Set<number>();
+  /** A settled run holds its slot until the handler also returns. */
+  readonly #active = new Map<number, 'running' | 'settled'>();
   readonly #delivering = new Map<number, number>();
   /** The loop that keeps an alarm invocation open while work is in flight. */
   #loop: Promise<void> | undefined;
@@ -980,7 +980,7 @@ export class DurabilitySchedule {
         reserved = reserve;
 
         for (const time of reserve) {
-          this.#active.add(time);
+          this.#active.set(time, 'running');
         }
 
         return result;
@@ -1074,6 +1074,7 @@ export class DurabilitySchedule {
       return;
     }
 
+    this.#active.set(run.scheduledTime, 'settled');
     const entity = this.#entity(run.scheduledTime);
 
     const settled: Extract<DurabilityScheduleEvent, { type: 'settled' }> = {

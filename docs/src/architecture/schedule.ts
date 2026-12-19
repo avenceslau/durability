@@ -533,7 +533,7 @@ export const walkthrough = validateWalkthrough({
           id: 'report',
           title: 'onOutcome reports the interruption',
           description:
-            'The pass skips first deliveries still owned by active runs and delivers due, committed outcomes, so onOutcome receives the errored outcome.',
+            'The pass skips outcomes still being recorded and delivers due, committed outcomes, so onOutcome receives the errored outcome.',
           stage: ['flow:outcome'],
           source: sourceFocus(
             deliverDue,

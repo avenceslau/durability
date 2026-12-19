@@ -601,6 +601,50 @@ describe('DurabilitySchedule', () => {
     ]);
   });
 
+  it.each(['acknowledgement', 'retry'])(
+    'redelivers after a rolled-back %s while the timed-out handler is still running',
+    async (operation) => {
+      start();
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const storage = new FakeStorage();
+      const { run, release } = gatedRuns();
+
+      const onOutcome = vi
+        .fn<DurabilityScheduleConfig['onOutcome']>()
+        .mockImplementationOnce(() => {
+          vi.spyOn(storage, 'getAlarm').mockRejectedValueOnce(
+            new Error('rollback')
+          );
+
+          if (operation === 'retry') {
+            throw new Error('sink failed');
+          }
+        });
+
+      const { schedule } = setup(
+        {
+          run,
+          onOutcome,
+          runTimeoutMs: 100,
+          maxConcurrentRuns: 1,
+        },
+        storage
+      );
+
+      await schedule.set({ expression: '1000', version: 1 });
+      vi.setSystemTime(11_000);
+      const pass = schedule.alarm();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(
+        onOutcome.mock.calls.map(([delivery]) => delivery.attempt)
+      ).toEqual([1, 1]);
+      expect(runRows(storage)).toEqual([]);
+      expect(run).toHaveBeenCalledTimes(1);
+      release(11_000);
+      await pass;
+    }
+  );
+
   it('ignores a late acknowledgement after an outcome timeout', async () => {
     start();
     const first = deferred();
