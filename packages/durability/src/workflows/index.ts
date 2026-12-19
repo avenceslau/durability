@@ -81,7 +81,7 @@ export function workflowEvents<Event extends NativeEvent>(
   function stop() {
     stopped = true;
     clearTimeout(heartbeat);
-    signal.removeEventListener('abort', abort);
+    signal.removeEventListener('abort', close);
     const active = subscription;
     subscription = undefined;
     active?.[Symbol.dispose]();
@@ -89,7 +89,7 @@ export function workflowEvents<Event extends NativeEvent>(
 
   let controller: ReadableStreamDefaultController<Uint8Array>;
 
-  function abort() {
+  function close() {
     controller.close();
     stop();
   }
@@ -143,19 +143,17 @@ export function workflowEvents<Event extends NativeEvent>(
         return;
       }
 
-      clearTimeout(heartbeat);
-      heartbeat = undefined;
-      reading = false;
-
-      if (message) {
-        controller.enqueue(message);
+      if (message === null) {
+        controller.enqueue(encoder.encode('event: end\ndata: {}\n\n'));
+        close();
 
         return;
       }
 
-      controller.enqueue(encoder.encode('event: end\ndata: {}\n\n'));
-      controller.close();
-      stop();
+      clearTimeout(heartbeat);
+      heartbeat = undefined;
+      reading = false;
+      controller.enqueue(message);
     } catch {
       stop();
       controller.error(new Error('Workflow observation failed'));
@@ -168,12 +166,12 @@ export function workflowEvents<Event extends NativeEvent>(
         controller = stream;
 
         if (signal.aborted) {
-          abort();
+          close();
 
           return;
         }
 
-        signal.addEventListener('abort', abort);
+        signal.addEventListener('abort', close);
       },
       pull() {
         // Idle sockets may not report a disconnect until the next write.
