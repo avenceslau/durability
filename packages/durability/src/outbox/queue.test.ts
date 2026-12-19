@@ -750,6 +750,77 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
   const registeredKeys = (events: DurabilityLifecycleEvent[]): string[] =>
     events.flatMap((event) => (event.type === 'registered' ? [event.id] : []));
 
+  it('keeps the first insertion when a getter stages the same key', async () => {
+    const { events, outbox, storage } = setup();
+    const delivered: string[] = [];
+
+    const orders = outbox({
+      deliver: ({ value }) => {
+        delivered.push(value.order);
+      },
+    });
+
+    const position = orders.stageSync('a', {
+      get order() {
+        orders.stageSync('b', { order: 'before' });
+        orders.stageSync('a', { order: 'inner' });
+
+        return 'outer';
+      },
+    });
+
+    expect(position).toBe(2);
+    expect(entryRows(storage)).toMatchObject([
+      { entry_key: 'b', position: 1 },
+      { entry_key: 'a', position: 2 },
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registeredKeys(events)).toEqual(['b', 'a']);
+    expect(delivered).toEqual(['before', 'inner']);
+  });
+
+  it('appends after a getter rolls back its own stage of the same key', async () => {
+    const { events, outbox, storage } = setup();
+    const deliver = vi.fn();
+    const orders = outbox({ deliver });
+
+    const position = orders.stageSync('a', {
+      get order() {
+        expect(() =>
+          storage.transactionSync(() => {
+            orders.stageSync('a', { order: 'rolled back' });
+
+            throw new Error('rollback');
+          })
+        ).toThrow('rollback');
+
+        return 'outer';
+      },
+    });
+
+    expect(position).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registeredKeys(events)).toEqual(['a']);
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ value: { order: 'outer' } })
+    );
+  });
+
+  it('does not inspect a duplicate value', async () => {
+    const { outbox } = setup();
+    const orders = outbox({ deliver: () => undefined });
+
+    const duplicate = {
+      get order(): string {
+        throw new Error('unexpected inspection');
+      },
+    };
+
+    orders.stageSync('a', { order: 'first' });
+    expect(orders.stageSync('a', duplicate)).toBe(1);
+    expect(await orders.stage('a', duplicate)).toBe(1);
+  });
+
   it('writes nothing while the entry waits behind another, and keeps its first value', async () => {
     const { storage, events, outbox } = setup();
     const deliveries: Received[] = [];

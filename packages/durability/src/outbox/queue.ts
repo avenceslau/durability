@@ -51,8 +51,6 @@ const queuedRowSchema = v.object({
   generation_id: v.string(),
 });
 
-type QueuedRow = v.InferOutput<typeof queuedRowSchema>;
-
 const readHead = (sql: SqlStorage, channel: string): EntryRow | undefined =>
   v.parse(
     v.optional(entryRowSchema),
@@ -92,8 +90,8 @@ const readQueued = (
   sql: SqlStorage,
   channel: string,
   key: string
-): QueuedRow | undefined =>
-  v.parse(
+): Staging | undefined => {
+  const queued = v.parse(
     v.optional(queuedRowSchema),
     sql
       .exec(
@@ -105,6 +103,19 @@ const readQueued = (
       )
       .toArray()[0]
   );
+
+  if (queued === undefined) {
+    return undefined;
+  }
+
+  return {
+    key,
+    generation: queued.position,
+    generationId: queued.generation_id,
+    stagedAt: queued.created_at,
+    isNew: false,
+  };
+};
 
 const deleteEntry = (
   sql: SqlStorage,
@@ -166,6 +177,7 @@ export class QueueMode<Value, Reply> {
   readonly #engine: Engine;
   readonly #settings: QueueSettings<Value, Reply>;
   readonly #emit: Emit;
+  #lastInsertId: string | undefined;
   #deliveryRun: Promise<void> | undefined;
   #unrecordedSettlement: { key: string; notBefore: number } | undefined;
   #attemptController: AbortController | undefined;
@@ -201,16 +213,21 @@ export class QueueMode<Value, Reply> {
     const queued = readQueued(sql, channel, key);
 
     if (queued !== undefined) {
-      return {
-        key,
-        generation: queued.position,
-        generationId: queued.generation_id,
-        stagedAt: queued.created_at,
-        isNew: false,
-      };
+      return queued;
     }
 
+    const lastInsertId = this.#lastInsertId;
     const payload = serialize(value);
+
+    // A getter can stage synchronously. Only rescan the channel if it inserted.
+    if (this.#lastInsertId !== lastInsertId) {
+      const inserted = readQueued(sql, channel, key);
+
+      if (inserted !== undefined) {
+        return inserted;
+      }
+    }
+
     const generationId = crypto.randomUUID();
     const stagedAt = Date.now();
 
@@ -236,6 +253,8 @@ export class QueueMode<Value, Reply> {
         )
         .one()
     );
+
+    this.#lastInsertId = generationId;
 
     return {
       key,
