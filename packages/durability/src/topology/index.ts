@@ -9,119 +9,42 @@ import {
   publishNow,
   stageWithin,
   type DurabilityOutboxConfig,
-  type DurabilityOutboxEvent,
   type OutboxEntry,
 } from '../outbox/index.js';
 import { assertPositiveInteger } from '../shared/policy.js';
-import {
-  isFunction,
-  isNonEmptyString,
-  isObject,
-} from '../shared/predicates.js';
+import { isFunction, isNonEmptyString } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
   DurabilityScheduler,
   engineFor,
   type Engine,
-  type SchedulerAttachment,
 } from '../scheduler/index.js';
-import {
-  canonical,
-  deserialize,
-  serialize,
-  type Json,
-} from '../shared/serialization.js';
+import { canonical, deserialize } from '../shared/serialization.js';
 import { TopologyClient, type TopologyClientConfig } from './client.js';
 import {
   encodeSnapshot,
-  memberInputSchema,
-  membersSchema,
   type TopologyMember,
-  type TopologyMemberInput,
   type TopologySnapshot,
 } from './snapshot.js';
-
-/** `write` channels reach active members; `read` channels reach draining members too. */
-export type TopologyRole = 'write' | 'read';
-
-/** Publication and sync never give up: a stale topology must still converge. */
-export type TopologyRetryOptions = {
-  /** Maximum duration of one write or delivery. Defaults to 30 seconds. */
-  attemptTimeoutMs?: number;
-  retries?: {
-    /** Delay in milliseconds after a failed attempt. Defaults to jittered exponential backoff capped at 5 minutes. */
-    delay?: (attempt: number) => number;
-  };
-};
-
-export type TopologyStateUpdate<Value> = {
-  group: string;
-  channel: string;
-  /** Increases on every update sent to this member. Apply only versions newer than the last one applied. */
-  version: number;
-  topologyVersion: number;
-  value: Value;
-};
-
-export type TopologyPublisher<Meta> = TopologyRetryOptions & {
-  /** Must be idempotent. Store `encoded` as is: it is what the client reads. */
-  write(snapshot: TopologySnapshot<Meta>, encoded: string): Promise<void>;
-  delete(group: string, version: number): Promise<void>;
-};
-
-export type TopologyChannel<Value, Meta> = TopologyRetryOptions & {
-  /** Defaults to `write`. */
-  members?: TopologyRole;
-  deliver(
-    member: TopologyMember<Meta>,
-    update: TopologyStateUpdate<Value>
-  ): void | Promise<void>;
-};
-
-/**
- * Publication and sync run on outbox channels keyed by group and by
- * `[group, member]`. On the default instance channel these are
- * `durability.topology` and `durability.topology.<state>`; on another instance
- * channel they are JSON arrays: `["durability.topology", <channel>,
- * "publication"]` and `["durability.topology", <channel>, "state", <state>]`.
- */
-export type DurabilityTopologyEvent = DurabilityOutboxEvent;
-
-export type DurabilityTopologyConfig<
-  Meta,
-  States extends Record<string, unknown>,
-> = SchedulerAttachment &
-  TopologyRetryOptions & {
-    /**
-     * Stable instance ID. Topologies on one scheduler share storage,
-     * partitioned by channel; each owns its groups, states, publisher, and
-     * deliveries, so the same group name in two channels is two groups.
-     * Defaults to `default`.
-     */
-    channel?: string;
-    /** Without a publisher, membership is only visible inside this object. */
-    publish?: TopologyPublisher<Meta>;
-    states?: { [Name in keyof States]: TopologyChannel<States[Name], Meta> };
-    onLifecycleEvent?: (event: DurabilityTopologyEvent) => void | Promise<void>;
-  };
-
-export type TopologyCurrent<Meta, States> = {
-  members: readonly TopologyMember<Meta>[];
-  states: Partial<States>;
-};
-
-export type TopologyDraft<Meta, States> = {
-  /** Omit to keep the current members. */
-  members?: readonly TopologyMemberInput<Meta>[];
-  /** Only the channels being set. */
-  states?: Partial<States>;
-};
-
-type ParsedDraft<Meta, States> = {
-  members: readonly TopologyMemberInput<Meta>[] | undefined;
-  states: Partial<States>;
-};
+import type {
+  TopologyRole,
+  TopologyRetryOptions,
+  TopologyStateUpdate,
+  TopologyPublisher,
+  TopologyChannel,
+  DurabilityTopologyConfig,
+  TopologyCurrent,
+  TopologyDraft,
+} from './types.js';
+import {
+  readGroup,
+  readStates,
+  parseMembers,
+  parseDraft,
+  normalizeMembers,
+  writeStates,
+} from './groups.js';
 
 type Publication<Meta> =
   | { snapshot: TopologySnapshot<Meta> }
@@ -152,20 +75,6 @@ const stateChannelFor = (ownerChannel: string, state: string): string =>
   ownerChannel === defaultChannel
     ? `${outboxChannelPrefix}.${state}`
     : JSON.stringify([outboxChannelPrefix, ownerChannel, 'state', state]);
-
-const groupRowSchema = v.object({
-  group_id: v.string(),
-  version: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
-  members: v.string(),
-  deleted: v.union([v.literal(0), v.literal(1)]),
-});
-
-type GroupRow = v.InferOutput<typeof groupRowSchema>;
-
-const stateRowSchema = v.object({
-  channel: v.string(),
-  value: v.string(),
-});
 
 class TopologyTimeoutError extends Error {
   constructor(label: string, timeoutMs: number) {
@@ -278,47 +187,6 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof value === 'object' &&
   'then' in value &&
   typeof value.then === 'function';
-
-const readGroup = (
-  sql: SqlStorage,
-  ownerChannel: string,
-  group: string
-): GroupRow | undefined =>
-  v.parse(
-    v.optional(groupRowSchema),
-    sql
-      .exec(
-        `SELECT group_id, version, members, deleted
-           FROM durability_topology_groups
-           WHERE owner_channel = ? AND group_id = ?`,
-        ownerChannel,
-        group
-      )
-      .toArray()[0]
-  );
-
-const readStates = (sql: SqlStorage, ownerChannel: string, group: string) =>
-  v.parse(
-    v.array(stateRowSchema),
-    sql
-      .exec(
-        `SELECT channel, value FROM durability_topology_states
-           WHERE owner_channel = ? AND group_id = ?`,
-        ownerChannel,
-        group
-      )
-      .toArray()
-  );
-
-const parseMembers = <Meta>(row: GroupRow): TopologyMember<Meta>[] => {
-  const members: TopologyMember<Json | undefined>[] = v.parse(
-    membersSchema,
-    JSON.parse(row.members)
-  );
-
-  // SAFETY: `meta` is validated only as JSON; this coordinator wrote it from a `TopologyMemberInput<Meta>`.
-  return members as TopologyMember<Meta>[];
-};
 
 const inRole = (member: TopologyMember<unknown>, role: TopologyRole): boolean =>
   role === 'read' || member.state === 'active';
@@ -482,7 +350,7 @@ export class DurabilityTopology<
       const before = live ? parseMembers<Meta>(live) : [];
       const stateRows = readStates(sql, this.#ownerChannel, group);
 
-      // SAFETY: #writeStates is the only writer of state rows, storing each
+      // SAFETY: writeStates is the only writer of state rows, storing each
       // channel's value from a Partial<States>.
       const states = Object.fromEntries(
         stateRows.map((state) => [state.channel, deserialize(state.value)])
@@ -495,7 +363,7 @@ export class DurabilityTopology<
         throw new TopologyError('update must return its draft synchronously');
       }
 
-      const { members, states: changes } = this.#parseDraft(draft);
+      const { members, states: changes } = parseDraft(draft);
 
       if (!live && members === undefined) {
         throw new TopologyError(
@@ -506,7 +374,7 @@ export class DurabilityTopology<
       const now = Date.now();
 
       const after =
-        members === undefined ? before : this.#normalize(members, before, now);
+        members === undefined ? before : normalizeMembers(members, before, now);
 
       const changed =
         !live ||
@@ -540,7 +408,15 @@ export class DurabilityTopology<
         this.#stagePublication(sql, group, { snapshot: current });
       }
 
-      const changedChannels = this.#writeStates(sql, group, changes, stateRows);
+      const changedChannels = writeStates(
+        this.#ownerChannel,
+        this.#channels,
+        sql,
+        group,
+        changes,
+        stateRows
+      );
+
       this.#stageDeliveries(
         sql,
         group,
@@ -812,123 +688,6 @@ export class DurabilityTopology<
     );
   }
 
-  #parseDraft(draft: TopologyDraft<Meta, States>): ParsedDraft<Meta, States> {
-    if (!isObject(draft)) {
-      throw new TopologyError('update must return a draft object');
-    }
-
-    const members = 'members' in draft ? draft.members : undefined;
-    const states = ('states' in draft ? draft.states : undefined) ?? {};
-
-    if (members !== undefined && !Array.isArray(members)) {
-      throw new TopologyError('Draft members must be an array');
-    }
-
-    if (!isObject(states) || Array.isArray(states)) {
-      throw new TopologyError('Draft states must be an object');
-    }
-
-    return { members, states };
-  }
-
-  #normalize(
-    inputs: readonly TopologyMemberInput<Meta>[],
-    before: readonly TopologyMember<Meta>[],
-    now: number
-  ): TopologyMember<Meta>[] {
-    if (inputs.length === 0) {
-      throw new TopologyError(
-        'A group needs at least one member; use delete() to remove it'
-      );
-    }
-
-    const joinedAt = new Map(
-      before.map((member) => [member.id, member.joinedAt])
-    );
-
-    const seen = new Set<string>();
-
-    const members = inputs.map((input) => {
-      const parsed = v.safeParse(memberInputSchema, input);
-
-      if (!parsed.success) {
-        throw new TopologyError(
-          `Invalid member: ${v.summarize(parsed.issues)}`
-        );
-      }
-
-      const { id, state, locationHint, meta } = parsed.output;
-
-      if (seen.has(id)) {
-        throw new TopologyError(`Duplicate member "${id}"`);
-      }
-
-      seen.add(id);
-
-      const member: v.InferOutput<typeof memberInputSchema> & {
-        joinedAt?: number;
-      } = { id, state };
-
-      if (locationHint !== undefined) {
-        member.locationHint = locationHint;
-      }
-
-      if (meta !== undefined) {
-        member.meta = meta;
-      }
-
-      member.joinedAt = joinedAt.get(id) ?? now;
-
-      // SAFETY: `meta` is the input's Meta, which passed jsonSchema unchanged.
-      return member as TopologyMember<Meta>;
-    });
-
-    return members.sort((a, b) => (a.id < b.id ? -1 : 1));
-  }
-
-  /** Returns the channels whose value changed. Unchanged values are not redelivered. */
-  #writeStates(
-    sql: SqlStorage,
-    group: string,
-    changes: Partial<States>,
-    current: v.InferOutput<typeof stateRowSchema>[]
-  ): Set<string> {
-    const existing = new Map(current.map((row) => [row.channel, row.value]));
-    const changed = new Set<string>();
-
-    for (const [channel, value] of Object.entries(changes)) {
-      if (value === undefined) {
-        continue;
-      }
-
-      if (!this.#channels.has(channel)) {
-        throw new TopologyError(`Unknown topology channel "${channel}"`);
-      }
-
-      const stored = serialize(value);
-      const previous = existing.get(channel);
-
-      if (previous !== undefined && canonical(previous) === canonical(stored)) {
-        continue;
-      }
-
-      sql.exec(
-        `INSERT INTO durability_topology_states
-           (owner_channel, group_id, channel, value)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(owner_channel, group_id, channel) DO UPDATE SET
-           value = excluded.value`,
-        this.#ownerChannel,
-        group,
-        channel,
-        stored
-      );
-      changed.add(channel);
-    }
-
-    return changed;
-  }
-
   /**
    * Members that entered a channel's role receive its current value; a changed
    * value goes to every member in the role. Members that left lose their
@@ -986,3 +745,15 @@ export class DurabilityTopology<
     }
   }
 }
+
+export type {
+  TopologyRole,
+  TopologyRetryOptions,
+  TopologyStateUpdate,
+  TopologyPublisher,
+  TopologyChannel,
+  DurabilityTopologyEvent,
+  DurabilityTopologyConfig,
+  TopologyCurrent,
+  TopologyDraft,
+} from './types.js';
