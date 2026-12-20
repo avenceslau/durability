@@ -1,3 +1,4 @@
+import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
 import worker from '../../../packages/durability/tests/outbox/worker.ts?raw';
 import config from '../../../packages/durability/src/outbox/config.ts?raw';
 import outbox from '../../../packages/durability/src/outbox/index.ts?raw';
@@ -10,6 +11,8 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const participantsSourceFile =
+  'packages/durability/src/scheduler/participants.ts';
 const workerFile = 'packages/durability/tests/outbox/worker.ts';
 const configFile = 'packages/durability/src/outbox/config.ts';
 const outboxFile = 'packages/durability/src/outbox/index.ts';
@@ -62,8 +65,8 @@ const stage = sourceExcerpt(
 );
 
 const registerChannel = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  participantsSource,
+  participantsSourceFile,
   'register-channel',
   'Run attached channels, retain the rest',
   '  registerChannel(participant: ChannelParticipant): void {',

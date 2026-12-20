@@ -31,7 +31,6 @@ import {
   type MigrationCapability,
 } from '../shared/migrations.js';
 import { assertPositiveInteger, type AttemptPolicy } from '../shared/policy.js';
-import { isNonEmptyString } from '../shared/predicates.js';
 import { deleteMemos, deleteStaleMemos } from '../memoize/index.js';
 import { SharedTimer } from '../shared/timer.js';
 import {
@@ -45,15 +44,15 @@ import {
   type DurableTable,
 } from '../shared/storage.js';
 import type { DurableMigrations } from '@durability/storage';
+import {
+  type Participant,
+  type ChannelParticipant,
+  activeKey,
+  ChannelParticipants,
+} from './participants.js';
 
 const defaultDestroyWaitMs = 30_000;
 const failedRunRetryMs = 1_000;
-
-const pendingHeadRowSchema = v.object({
-  pk: v.string(),
-  channel: v.optional(v.string()),
-  next_attempt_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
 
 const countRowSchema = v.object({
   count: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -63,60 +62,6 @@ type PhysicalAlarm = Pick<
   DurableObjectTransaction,
   'getAlarm' | 'setAlarm' | 'deleteAlarm'
 >;
-
-export type Participant = {
-  table: DurableTable;
-  runDue(now: number, info: AlarmInvocationInfo | undefined): Promise<void>;
-  /** Earliest due time, for tables without `status` and `next_attempt_at` columns. */
-  nextPendingAt?(sql: SqlStorage): number | undefined;
-  /** Earliest work not already executing; active work still keeps its physical fallback. */
-  nextTimerAt?(sql: SqlStorage): number | undefined;
-  /**
-   * True while the participant runs its own due work from an alarm invocation
-   * it keeps open. The in-memory timer then ignores its pending time, which only
-   * arms the physical alarm as the eviction fallback.
-   */
-  holding?(): boolean;
-  /**
-   * Stops the participant from starting work and resolves once the work it
-   * has in flight has settled, for {@link Engine.destroy}. `abandoned` is
-   * aborted with a {@link DurabilityDestroyedError} when destroy stops
-   * waiting, as the running attempts are.
-   */
-  stop?(abandoned: AbortSignal): Promise<void>;
-};
-
-/** The channel every helper uses when it is not given one. */
-export const defaultChannel = 'default';
-
-/**
- * One helper instance's share of a table that several instances partition by
- * a `channel` column. Each runs only its own channel's due rows.
- */
-export type ChannelParticipant = Participant & {
-  channel: string;
-  /** How errors name the helper, such as `An outbox`. */
-  helper: string;
-  /** Other tables carrying this capability's channel identity, such as its configuration. */
-  channelTables?: readonly string[];
-};
-
-/** How long records of a channel no instance attached wait before they are looked at again. */
-const unattachedChannelRetryMs = 60_000;
-
-const channelRowSchema = v.object({ channel: v.string() });
-
-const activeKey = (channel: string | undefined, key: string): string =>
-  JSON.stringify([channel ?? null, key]);
-
-/** Rejects a channel name a helper would otherwise store rows under. */
-export const assertChannel = (helper: string, channel: string): string => {
-  if (!isNonEmptyString(channel)) {
-    throw new TypeError(`${helper} channel must be a non-empty string`);
-  }
-
-  return channel;
-};
 
 /**
  * Called after a record may have settled. Successful completions pass the
@@ -162,28 +107,6 @@ export type ExecutionSpec<Result> = {
   failed?: (sql: SqlStorage) => void;
   /** Kind-specific terminal rule beyond non-retryable errors and exhausted attempts. */
   isTerminal: (cause: unknown) => boolean;
-};
-
-type PendingTimes = {
-  physical?: number | undefined;
-  timer?: number | undefined;
-};
-
-const earliestOf = (times: Iterable<PendingTimes>): PendingTimes => {
-  let physical: number | undefined;
-  let timer: number | undefined;
-
-  for (const next of times) {
-    if (next.physical !== undefined) {
-      physical = Math.min(physical ?? Infinity, next.physical);
-    }
-
-    if (next.timer !== undefined) {
-      timer = Math.min(timer ?? Infinity, next.timer);
-    }
-  }
-
-  return { physical, timer };
 };
 
 type RetryDecision = {
@@ -253,12 +176,7 @@ export class Engine {
   private readonly storage: DurableObjectStorage;
   private readonly options = new SchedulerOptions();
   private readonly participants: Participant[] = [];
-  private readonly channelsByTable = new Map<
-    string,
-    Map<string, ChannelParticipant>
-  >();
   private readonly claimedChannels = new Map<string, Set<string>>();
-  private readonly reportedMissingChannels = new Set<string>();
   private readonly migrated = new Set<MigrationCapability>();
   private availablePermits = this.options.alarmConcurrency;
   private readonly permitWaiters: Array<(release: () => void) => void> = [];
@@ -280,9 +198,7 @@ export class Engine {
     string,
     Map<string, Set<SettlementListener>>
   >();
-  // Keys whose attempt is currently executing, per table. The in-memory timer
-  // skips these so a still-due active row cannot drive a zero-delay timer loop.
-  private readonly activeByTable = new Map<string, Set<string>>();
+  private readonly channels = new ChannelParticipants(this, this.participants);
 
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
     this.context = context;
@@ -358,34 +274,8 @@ export class Engine {
   }
 
   registerChannel(participant: ChannelParticipant): void {
-    const { table, channel, helper } = participant;
-    let channels = this.channelsByTable.get(table.name);
-
-    if (!channels) {
-      const created = new Map<string, ChannelParticipant>();
-      this.register({
-        table: { name: table.name, key: table.key },
-        runDue: async (now, info) => {
-          await this.postponeUnattachedChannels(table, created);
-          await Promise.all(
-            [...created.values()].map((attached) => attached.runDue(now, info))
-          );
-        },
-        stop: async (abandoned) => {
-          await Promise.all(
-            [...created.values()].map((attached) => attached.stop?.(abandoned))
-          );
-        },
-      });
-      this.channelsByTable.set(table.name, created);
-      channels = created;
-    }
-
-    this.claimChannel(table.name, channel, helper);
-    channels.set(channel, {
-      ...participant,
-      table: { ...table, channel },
-    });
+    this.channels.registerChannel(participant);
+    const { table, channel } = participant;
 
     if (participant.nextPendingAt !== undefined) {
       const onError = (cause: unknown) =>
@@ -435,83 +325,6 @@ export class Engine {
 
       this.waitUntil(resumed, onError);
     }
-  }
-
-  /**
-   * Due rows of a channel no instance attached, such as one a deploy removed
-   * or a library not yet constructed, would keep the alarm awake forever. They
-   * are kept and looked at again later, since their owner may return.
-   */
-  private async postponeUnattachedChannels(
-    table: DurableTable,
-    channels: ReadonlyMap<string, ChannelParticipant>
-  ): Promise<void> {
-    const now = Date.now();
-
-    const customTiming = [...channels.values()].some(
-      (participant) => participant.nextPendingAt !== undefined
-    );
-
-    const channelTables = new Set([
-      table.name,
-      ...[...channels.values()].flatMap(
-        (participant) => participant.channelTables ?? []
-      ),
-    ]);
-
-    const query = customTiming
-      ? [...channelTables]
-          .map((name) => `SELECT channel FROM ${name}`)
-          .join(' UNION ')
-      : `SELECT DISTINCT channel FROM ${table.name}
-         WHERE status = 'pending' AND next_attempt_at <= ?`;
-
-    const unattached = v
-      .parse(
-        v.array(channelRowSchema),
-        this.sql.exec(query, ...(customTiming ? [] : [now])).toArray()
-      )
-      .map((row) => row.channel)
-      .filter((channel) => !channels.has(channel));
-
-    if (unattached.length === 0) {
-      return;
-    }
-
-    for (const channel of unattached) {
-      const identity = JSON.stringify([table.name, channel]);
-
-      if (customTiming && this.reportedMissingChannels.has(identity)) {
-        continue;
-      }
-
-      this.reportedMissingChannels.add(identity);
-      reportFailure(
-        'durability.channel_missing',
-        { table: table.name, channel },
-        new Error(
-          `Channel "${channel}" of ${table.name} has no helper attached; retaining its records`
-        )
-      );
-    }
-
-    // Custom timing may represent leases or recurring configurations, not pending
-    // attempts. Retain those records unchanged until their channel returns.
-    if (customTiming) {
-      return;
-    }
-
-    await this.transaction((sql) => {
-      for (const channel of unattached) {
-        sql.exec(
-          `UPDATE ${table.name} SET next_attempt_at = ?
-           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?`,
-          now + unattachedChannelRetryMs,
-          channel,
-          now
-        );
-      }
-    });
   }
 
   waitUntil(
@@ -689,7 +502,7 @@ export class Engine {
     try {
       result = this.storage.transactionSync(() => {
         const written = write(this.sql);
-        const pending = this.earliestPending();
+        const pending = this.channels.earliestPending();
         timer = pending.timer;
         this.armKnownAlarm(pending.physical);
 
@@ -725,12 +538,6 @@ export class Engine {
         this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
       );
     });
-  }
-
-  private earliestPending(): PendingTimes {
-    return earliestOf(
-      this.participants.map((participant) => this.pendingTimes(participant))
-    );
   }
 
   private async writeAlarm(
@@ -813,7 +620,7 @@ export class Engine {
         // Two caller rollbacks can leave storage and the cache agreeing on
         // null even though a commit between them left a pending row.
         this.knownAlarm = alarm;
-        const pending = this.earliestPending();
+        const pending = this.channels.earliestPending();
 
         if (
           this.alarmChange(alarm, pending.physical, Date.now()) === undefined
@@ -848,96 +655,6 @@ export class Engine {
     });
 
     return committed;
-  }
-
-  private trackActive(table: string, key: string): void {
-    let keys = this.activeByTable.get(table);
-
-    if (!keys) {
-      keys = new Set();
-      this.activeByTable.set(table, keys);
-    }
-
-    keys.add(key);
-  }
-
-  private releaseActive(table: string, key: string): void {
-    const keys = this.activeByTable.get(table);
-
-    if (!keys) {
-      return;
-    }
-
-    keys.delete(key);
-
-    if (keys.size === 0) {
-      this.activeByTable.delete(table);
-    }
-  }
-
-  /**
-   * The earliest pending time for one participant: `physical` arms the physical
-   * alarm (eviction fallback) and includes active work; `timer` drives the
-   * in-memory timer and skips work that is already executing
-   * so a still-due active row cannot re-fire a zero-delay timer in a loop.
-   */
-  private pendingTimes(participant: Participant): PendingTimes {
-    const channels = this.channelsByTable.get(participant.table.name);
-
-    if (
-      participant.table.channel === undefined &&
-      channels !== undefined &&
-      [...channels.values()].some(
-        (channel) => channel.nextPendingAt !== undefined
-      )
-    ) {
-      return earliestOf(
-        [...channels.values()].map((channel) => this.pendingTimes(channel))
-      );
-    }
-
-    if (participant.nextPendingAt) {
-      const at = participant.nextPendingAt(this.sql);
-
-      if (at === undefined) {
-        return {};
-      }
-
-      return participant.holding?.()
-        ? { physical: at }
-        : {
-            physical: at,
-            timer: participant.nextTimerAt
-              ? participant.nextTimerAt(this.sql)
-              : at,
-          };
-    }
-
-    const active = this.activeByTable.get(participant.table.name);
-    const partitioned = this.channelsByTable.has(participant.table.name);
-    const limit = (active?.size ?? 0) + 1;
-
-    const rows = v.parse(
-      v.array(pendingHeadRowSchema),
-      this.sql
-        .exec(
-          `SELECT ${participant.table.key} AS pk, next_attempt_at${partitioned ? ', channel' : ''}
-           FROM ${participant.table.name}
-           WHERE status = 'pending'
-           ORDER BY next_attempt_at ASC
-           LIMIT ?`,
-          limit
-        )
-        .toArray()
-    );
-
-    const physical = rows[0]?.next_attempt_at;
-
-    const eligible = rows.find(
-      (row) => !active?.has(activeKey(row.channel, row.pk))
-    );
-
-    return { physical, timer: eligible?.next_attempt_at };
   }
 
   private alarmChange(
@@ -979,7 +696,7 @@ export class Engine {
     } while (writes !== this.alarmWrites);
 
     this.knownAlarm = current;
-    const next = this.earliestPending().physical;
+    const next = this.channels.earliestPending().physical;
     const change = this.alarmChange(current, next, Date.now());
 
     if (change !== undefined) {
@@ -1033,7 +750,7 @@ export class Engine {
   }
 
   refreshEarlyAlarm(): void {
-    this.scheduleEarlyAlarm(this.earliestPending().timer);
+    this.scheduleEarlyAlarm(this.channels.earliestPending().timer);
   }
 
   scheduleNextAlarm(): Promise<void> {
@@ -1425,7 +1142,10 @@ export class Engine {
 
     spec.active.set(key, activeExecution);
     this.executions.add(activeExecution);
-    this.trackActive(spec.table.name, activeKey(spec.table.channel, key));
+    this.channels.trackActive(
+      spec.table.name,
+      activeKey(spec.table.channel, key)
+    );
 
     let releasePermit = eagerPermit;
 
@@ -1541,7 +1261,10 @@ export class Engine {
 
       if (spec.active.get(key) === activeExecution) {
         spec.active.delete(key);
-        this.releaseActive(spec.table.name, activeKey(spec.table.channel, key));
+        this.channels.releaseActive(
+          spec.table.name,
+          activeKey(spec.table.channel, key)
+        );
       }
 
       // oxlint-disable-next-line durability/no-deferred-storage-writes

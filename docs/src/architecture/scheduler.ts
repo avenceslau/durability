@@ -1,3 +1,4 @@
+import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
 import optionsSource from '../../../packages/durability/src/scheduler/options.ts?raw';
 import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
@@ -9,6 +10,8 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const participantsSourceFile =
+  'packages/durability/src/scheduler/participants.ts';
 const optionsSourceFile = 'packages/durability/src/scheduler/options.ts';
 const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
@@ -29,7 +32,7 @@ const engineState = sourceExcerpt(
   'engine-state',
   'What the engine keeps in memory',
   'export class Engine {',
-  '  private readonly activeByTable = new Map<string, Set<string>>();'
+  '  private readonly channels = new ChannelParticipants(this, this.participants);'
 );
 
 const attach = sourceExcerpt(
@@ -51,17 +54,17 @@ const configure = sourceExcerpt(
 );
 
 const register = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  participantsSource,
+  participantsSourceFile,
   'register',
   'Register a helper’s channel',
-  '  register(participant: Participant): void {',
-  '      this.waitUntil(resumed, onError);\n    }\n  }'
+  '  registerChannel(participant: ChannelParticipant): void {',
+  '      table: { ...table, channel },\n    });\n  }'
 );
 
 const unattached = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  participantsSource,
+  participantsSourceFile,
   'unattached',
   'Postpone channels nothing attached',
   '  private async postponeUnattachedChannels(',
@@ -399,7 +402,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             register,
             'registerChannel(participant: ChannelParticipant): void {',
-            'this.claimChannel(table.name, channel, helper);'
+            'this.engine.claimChannel(table.name, channel, helper);'
           ),
           durable:
             'durability_calls and durability_alarms exist in this object’s storage.',
@@ -499,7 +502,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             engineState,
             'private readonly participants: Participant[] = [];',
-            'private readonly activeByTable = new Map<string, Set<string>>();'
+            'private readonly channels = new ChannelParticipants(this, this.participants);'
           ),
           durable: 'Rows in both tables, their attempt counts, and the alarm.',
           volatile:
