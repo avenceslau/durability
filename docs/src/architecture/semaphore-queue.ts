@@ -1,4 +1,6 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import requests from '../../../packages/durability/src/semaphore/queue/requests.ts?raw';
+import types from '../../../packages/durability/src/semaphore/queue/types.ts?raw';
 import claims from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
 import queue from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
 import queueStore from '../../../packages/durability/src/semaphore/queue/store.ts?raw';
@@ -10,6 +12,8 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const requestsFile = 'packages/durability/src/semaphore/queue/requests.ts';
+const typesFile = 'packages/durability/src/semaphore/queue/types.ts';
 const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
 const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
 const storeFile = 'packages/durability/src/semaphore/queue/store.ts';
@@ -33,8 +37,8 @@ const routing = sourceExcerpt(
 );
 
 const finishedOption = sourceExcerpt(
-  queue,
-  queueFile,
+  types,
+  typesFile,
   'finished-option',
   'The finished() check',
   '   * Returns which of these admitted items are done. The queue asks on its own',
@@ -74,12 +78,12 @@ const runDue = sourceExcerpt(
   'run-due',
   'Run due work from the alarm',
   '  async #runDue(now: number): Promise<void> {',
-  '          this.#requestPermitsForQueuedItems(key, request_page)\n        ),\n    ]);\n  }'
+  '      ...this.#requests.requestDue(keys),\n    ]);\n  }'
 );
 
 const request = sourceExcerpt(
-  queue,
-  queueFile,
+  requests,
+  requestsFile,
   'request',
   'Ask the holder for permits',
   '  async #requestPermitsForQueuedItems(',
@@ -141,12 +145,12 @@ const applyResults = sourceExcerpt(
 );
 
 const publishReports = sourceExcerpt(
-  queue,
-  queueFile,
+  requests,
+  requestsFile,
   'publish-reports',
   'Sync reports to the holder',
-  '  async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {',
-  '    this.#engine.waitUntil(this.#notify().catch(onError), onError);\n  }'
+  '  async publishReports(',
+  '    this.engine.waitUntil(notify().catch(onError), onError);\n  }'
 );
 
 const checkFinished = sourceExcerpt(
@@ -455,8 +459,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['holder', 'holder-object', 'focus:holder'],
           source: sourceFocus(
             request,
-            'next_request_at: Date.now() + this.#attemptTimeoutMs,',
-            'this.#server.request(key, message)'
+            'next_request_at: Date.now() + this.attempts.timeoutMs,',
+            'this.server.request(key, message)'
           ),
           durable: 'The key row holds the request deadline.',
           volatile: 'The open RPC and the key’s entry in the in-flight set.',
@@ -503,7 +507,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             notifyBatch,
             'const claimed = await this.#engine.transaction(() => {',
-            "await this.#deadline('admit', () => this.#admit(admitted));"
+            "await this.#attempts.deadline('admit', () => this.#admit(admitted));"
           ),
           durable: 'The attempt count, then notified = 1.',
           volatile: 'The admit() call and a scheduler permit.',
@@ -556,7 +560,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publishReports,
             'const { grants, leases } = reportsForSync(keyEntries);',
-            'this.#server.sync(key, {'
+            'this.server.sync(key, {'
           ),
           durable: 'The outbox row stays until the sync succeeds.',
           volatile: 'The sync in flight.',
@@ -639,7 +643,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runDue,
             'const keys = this.#store.listDueKeys(now);',
-            'this.#requestPermitsForQueuedItems(key, request_page)'
+            '...this.#requests.requestDue(keys),'
           ),
           durable: 'Rows are read; requests write as before.',
           volatile: 'The new requests.',
@@ -684,7 +688,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             '// A claim the holder has not heard about within its grant window is',
-            'Math.min(this.#retryDelay(attempt), maxReportRetryMs),'
+            'Math.min(this.#attempts.retryDelay(attempt), maxReportRetryMs),'
           ),
           durable: 'The newest counts per grant and lease.',
           volatile: 'The failed sync.',

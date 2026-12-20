@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import requestsSource from '../../../packages/durability/src/semaphore/queue/requests.ts?raw';
 import claimsSource from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
 import grantsSource from '../../../packages/durability/src/semaphore/grants.ts?raw';
 import queueSource from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
@@ -11,6 +12,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const requestsFile = 'packages/durability/src/semaphore/queue/requests.ts';
 const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
 const grantsFile = 'packages/durability/src/semaphore/grants.ts';
 const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
@@ -62,8 +64,8 @@ const enqueue = sourceExcerpt(
 );
 
 const request = sourceExcerpt(
-  queueSource,
-  queueFile,
+  requestsSource,
+  requestsFile,
   'request',
   'Ask AccountLimit for permits',
   '  async #requestPermitsForQueuedItems(',
@@ -107,12 +109,12 @@ const checkFinished = sourceExcerpt(
 );
 
 const publish = sourceExcerpt(
-  queueSource,
-  queueFile,
+  requestsSource,
+  requestsFile,
   'publish',
   'Send outbox reports to AccountLimit',
-  '  async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {',
-  '    this.#engine.waitUntil(this.#notify().catch(onError), onError);\n  }'
+  '  async publishReports(',
+  '    this.engine.waitUntil(notify().catch(onError), onError);\n  }'
 );
 
 const handle = sourceExcerpt(
@@ -446,8 +448,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:queue'],
           source: sourceFocus(
             request,
-            'next_request_at: Date.now() + this.#attemptTimeoutMs,',
-            'this.#server.request(key, message)'
+            'next_request_at: Date.now() + this.attempts.timeoutMs,',
+            'this.server.request(key, message)'
           ),
           durable: 'The key’s request deadline commits before the RPC call.',
           volatile: 'The RPC call is in flight.',
@@ -495,7 +497,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             notify,
             'const claimed = await this.#engine.transaction(() => {',
-            "await this.#deadline('admit', () => this.#admit(admitted));"
+            "await this.#attempts.deadline('admit', () => this.#admit(admitted));"
           ),
           durable:
             'Each row’s attempt and deadline commit before admit() is called.',
@@ -720,7 +722,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             checkFinished,
             'const later = now + this.#finishedCheckMs;',
-            'done = await this.#deadline('
+            'done = await this.#attempts.deadline('
           ),
           durable: 'The next check time is written before finished() runs.',
           volatile: 'A fresh queue helper with nothing in memory.',
@@ -749,8 +751,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:limit'],
           source: sourceFocus(
             publish,
-            "synced = await this.#deadline('sync', () =>",
-            'this.#server.sync(key, {'
+            "synced = await this.attempts.deadline('sync', () =>",
+            'this.server.sync(key, {'
           ),
           durable:
             'The release in the shard, then the updated counts in AccountLimit.',
@@ -789,7 +791,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             request,
             "'durability.semaphore_queue.request_failed',",
-            'await this.#retryAfter(key, queued.length, this.#retryDelay(1));'
+            'await this.#retryAfter(key, queued.length, this.attempts.retryDelay(1));'
           ),
           durable: 'The shard’s queued rows are unchanged.',
           volatile: 'The pending request in AccountLimit is gone.',

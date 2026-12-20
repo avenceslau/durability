@@ -1,19 +1,12 @@
 import { traceLifecycle, traceMethods } from '../../shared/dev.js';
-import {
-  SemaphoreProtocolError,
-  reportFailure,
-  serializeError,
-} from '../../shared/errors.js';
+import { reportFailure, serializeError } from '../../shared/errors.js';
 import { durabilitySemaphoreQueueMigrations } from '../migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
 } from '../../shared/migrations.js';
-import { DurabilityOutbox, type OutboxEntry } from '../../outbox/index.js';
-import {
-  assertPositiveInteger,
-  type DurabilityRetryOptions,
-} from '../../shared/policy.js';
+import { DurabilityOutbox } from '../../outbox/index.js';
+import { assertPositiveInteger } from '../../shared/policy.js';
 import {
   isFunction,
   isNonEmptyString,
@@ -25,151 +18,40 @@ import {
   defaultChannel,
   engineFor,
   type Engine,
-  type SchedulerAttachment,
 } from '../../scheduler/index.js';
-import { maxDemandEntries, maxGrantReports } from '../protocol.js';
-import type {
-  PermitGrant,
-  PermitRequest,
-  PermitSync,
-  PermitSyncResult,
-  SemaphoreBlockedReason,
-} from '../protocol.js';
+import type { PermitRequest } from '../protocol.js';
 import { deserialize, serialize } from '../../shared/serialization.js';
 import { QueueStore, type QueueItemRow } from './store.js';
-import { QueueClaims, demandScanLimit } from './claims.js';
 import type { DurableTable } from '../../shared/storage.js';
 import { exponential, jitter } from '../../utils.js';
-import {
-  grantReport,
-  leaseReport,
-  outboxChannelFor,
-  pairKey,
-  QueueReports,
-  reportsByKey,
-  reportsForSync,
-  type Report,
-} from './reports.js';
+import { QueueAttempts, maxDelayMs } from './attempts.js';
+import { QueueClaims } from './claims.js';
+import { outboxChannelFor, QueueReports, type Report } from './reports.js';
+import { QueueRequests } from './requests.js';
+import type {
+  AdmittedItem,
+  DurabilitySemaphoreQueueConfig,
+  DurabilitySemaphoreQueueEvent,
+  SemaphoreInput,
+  SemaphoreItemStatus,
+} from './types.js';
+
+export type {
+  AdmittedItem,
+  DurabilitySemaphoreQueueConfig,
+  DurabilitySemaphoreQueueEvent,
+  SemaphoreHolder,
+  SemaphoreInput,
+  SemaphoreItemStatus,
+} from './types.js';
 
 const queueItemsTable: DurableTable = {
   name: 'durability_semaphore_queue_items',
   key: 'id',
 };
 
-export type SemaphoreInput<Body> = {
-  /** Stable job ID, unique within this queue even after release. Defaults to random. */
-  id?: string;
-  /** Semaphore key: the name of the holder Durable Object, e.g. an account ID. */
-  key: string;
-  /** Optional sub-partition with its own ceiling at the holder. Defaults to ''. */
-  group?: string;
-  body: Body;
-};
-
-export type AdmittedItem<Body> = {
-  id: string;
-  key: string;
-  group: string;
-  body: Body;
-  enqueuedAt: number;
-  admittedAt: number;
-  /** `grant`: confirmed by the holder; `lease`: drawn locally from a lease. */
-  via: 'grant' | 'lease';
-};
-
-export type SemaphoreItemStatus =
-  | { state: 'queued'; enqueuedAt: number; blocked?: SemaphoreBlockedReason }
-  | { state: 'claiming'; enqueuedAt: number }
-  | { state: 'admitted'; enqueuedAt: number; admittedAt: number };
-
-/** What the queue needs from `DurabilitySemaphore.client()`. */
-export type SemaphoreHolder = {
-  request(key: string, message: PermitRequest): Promise<PermitGrant>;
-  sync(key: string, message: PermitSync): Promise<PermitSyncResult>;
-};
-
-export type DurabilitySemaphoreQueueConfig<Body> = SchedulerAttachment & {
-  /**
-   * Stable queue ID. Queues on one object share storage, partitioned by
-   * channel, and may reuse item IDs and keys. The holder counts a named
-   * queue's permits under `clientId` and this channel, so queues sharing a
-   * `clientId` never see each other's grants or leases; a named queue admits
-   * nothing through a holder too old to acknowledge its channel. Which holder
-   * pool a key reaches is decided by `server`, not by this channel. Defaults
-   * to `default`.
-   */
-  channel?: string;
-  /** The holder, from `DurabilitySemaphore.client()`; caller transforms apply. */
-  server: SemaphoreHolder;
-  /** Stable identity of this client Durable Object, e.g. `ctx.id.toString()`. */
-  clientId: string;
-  /**
-   * Receives items once the holder has confirmed their permits, after the
-   * admission commits. Retried until it returns; must be idempotent on item ID.
-   */
-  admit(items: AdmittedItem<Body>[]): void | Promise<void>;
-  /**
-   * Returns which of these admitted items are done. The queue asks on its own
-   * alarm and releases them, so a permit whose `release()` was lost (a
-   * best-effort lifecycle hook, a crash) still comes back. Without it,
-   * `release()` is the only way a permit returns.
-   */
-  finished?(ids: string[]): string[] | Promise<string[]>;
-  /** How long an admitted item runs before `finished` is asked, and between asks. Defaults to 60 seconds. */
-  finishedCheckMs?: number;
-  /** Items per `admit()` and `finished()` call. Defaults to 100. */
-  maxAdmitBatch?: number;
-  /** Maximum duration of one `admit()` call. Defaults to 60 seconds. */
-  attemptTimeoutMs?: number;
-  /** Backoff for failed `admit()` calls and holder requests. */
-  retries?: Pick<DurabilityRetryOptions, 'delay'>;
-  onLifecycleEvent?: (
-    event: DurabilitySemaphoreQueueEvent
-  ) => void | Promise<void>;
-};
-
-export type DurabilitySemaphoreQueueEvent =
-  | {
-      entityKind: 'semaphore_item';
-      type: 'queued' | 'released' | 'cancelled';
-      timestamp: number;
-      id: string;
-      key: string;
-      group: string;
-    }
-  | {
-      entityKind: 'semaphore_item';
-      type: 'admitted';
-      timestamp: number;
-      id: string;
-      key: string;
-      group: string;
-      waitMs: number;
-    }
-  | {
-      entityKind: 'semaphore_item';
-      type: 'blocked';
-      timestamp: number;
-      key: string;
-      group: string;
-      reason: SemaphoreBlockedReason;
-      count: number;
-    };
-
 /** Half the holder's default grantTimeoutMs. */
 const maxReportRetryMs = 5_000;
-
-const maxDelayMs = 2 ** 31 - 1;
-
-const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
-  if (entries.length <= limit) {
-    return entries;
-  }
-
-  const start = (page % Math.ceil(entries.length / limit)) * limit;
-
-  return entries.slice(start, start + limit);
-};
 
 /**
  * A composable DO capability for the client side of {@link DurabilitySemaphore}:
@@ -181,19 +63,15 @@ const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
 export class DurabilitySemaphoreQueue<Body = unknown> {
   readonly #engine: Engine;
   readonly #store: QueueStore;
-  readonly #server: SemaphoreHolder;
-  readonly #identity: Pick<PermitRequest, 'v' | 'clientId' | 'clientChannel'>;
+  readonly #requests: QueueRequests;
   readonly #admit: DurabilitySemaphoreQueueConfig<Body>['admit'];
   readonly #finished: DurabilitySemaphoreQueueConfig<Body>['finished'];
   readonly #finishedCheckMs: number;
   readonly #maxAdmitBatch: number;
-  readonly #attemptTimeoutMs: number;
-  readonly #delay: (attempt: number) => number;
+  readonly #attempts: QueueAttempts;
   readonly #emit: (event: DurabilitySemaphoreQueueEvent) => void;
   readonly #reports: QueueReports;
   readonly #claims: QueueClaims;
-  readonly #requesting = new Set<string>();
-  readonly #blocked = new Map<string, SemaphoreBlockedReason>();
   #notifying: Promise<void> | undefined;
   #checking: Promise<void> | undefined;
 
@@ -211,8 +89,9 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       throw new TypeError('Semaphore queue requires an admit function');
     }
 
-    this.#server = config.server;
-    this.#identity =
+    const server = config.server;
+
+    const identity: Pick<PermitRequest, 'v' | 'clientId' | 'clientChannel'> =
       channel === defaultChannel
         ? { v: 1, clientId: config.clientId }
         : {
@@ -220,6 +99,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             clientId: config.clientId,
             clientChannel: channel,
           };
+
     this.#admit = config.admit;
 
     if (config.finished !== undefined && !isFunction(config.finished)) {
@@ -236,15 +116,17 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
     this.#maxAdmitBatch = config.maxAdmitBatch ?? 100;
     assertPositiveInteger('maxAdmitBatch', this.#maxAdmitBatch);
-    this.#attemptTimeoutMs = config.attemptTimeoutMs ?? 60_000;
-    assertPositiveInteger('attemptTimeoutMs', this.#attemptTimeoutMs);
 
-    if (this.#attemptTimeoutMs > maxDelayMs) {
+    const attemptTimeoutMs = config.attemptTimeoutMs ?? 60_000;
+    assertPositiveInteger('attemptTimeoutMs', attemptTimeoutMs);
+
+    if (attemptTimeoutMs > maxDelayMs) {
       throw new RangeError(`attemptTimeoutMs must be at most ${maxDelayMs}`);
     }
 
-    this.#delay =
-      config.retries?.delay ?? ((attempt) => jitter(exponential(attempt)));
+    const delay =
+      config.retries?.delay ??
+      ((attempt: number) => jitter(exponential(attempt)));
 
     // The internal outbox must share this helper's engine, so a private
     // scheduler is created explicitly instead of letting each attach its own.
@@ -261,20 +143,36 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       durabilitySemaphoreQueueMigrations
     );
 
+    this.#attempts = new QueueAttempts(
+      this.#engine,
+      attemptTimeoutMs,
+      (attempt) => delay.call(this, attempt)
+    );
+
     const outbox = new DurabilityOutbox<Report>({
       scheduler,
       channel: outboxChannelFor(channel),
-      publish: (entries) => this.#publishReports(entries),
+      publish: (entries) =>
+        this.#requests.publishReports(entries, () => this.#notify()),
       // A claim the holder has not heard about within its grant window is
       // reclaimed, so reports retry well inside it instead of backing off for minutes.
       retries: {
         delay: (attempt) =>
-          Math.min(this.#retryDelay(attempt), maxReportRetryMs),
+          Math.min(this.#attempts.retryDelay(attempt), maxReportRetryMs),
       },
     });
 
     this.#reports = new QueueReports(this.#engine, outbox);
     this.#claims = new QueueClaims(this.#engine, this.#store, this.#reports);
+    this.#requests = new QueueRequests(
+      this.#engine,
+      this.#store,
+      this.#claims,
+      server,
+      identity,
+      this.#attempts,
+      this.#emit
+    );
 
     this.#engine.registerChannel({
       table: queueItemsTable,
@@ -500,7 +398,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       return { state: 'claiming', enqueuedAt: item.created_at };
     }
 
-    const blocked = this.#blocked.get(pairKey(item.key, item.grp));
+    const blocked = this.#requests.blockedReason(item.key, item.grp);
 
     return blocked === undefined
       ? { state: 'queued', enqueuedAt: item.created_at }
@@ -515,244 +413,15 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     // A spent lease row is kept as long as a late reply could still refer to
     // it; deleted sooner, an older echo of the live lease would insert it again.
     this.#engine.transactionSync(() => {
-      this.#store.removeSpentLeases(now - this.#attemptTimeoutMs);
+      this.#store.removeSpentLeases(now - this.#attempts.timeoutMs);
     });
     const keys = this.#store.listDueKeys(now);
     await Promise.all([
       this.#notify(),
       this.#releaseFinished(now),
       this.#claims.renewLeases(now),
-      ...keys
-        .filter(({ key }) => !this.#requesting.has(key))
-        .map(({ key, request_page }) =>
-          this.#requestPermitsForQueuedItems(key, request_page)
-        ),
+      ...this.#requests.requestDue(keys),
     ]);
-  }
-
-  /** Best effort: if this write fails too, the request deadline still applies. */
-  async #retryAfter(key: string, queued: number, delay: number): Promise<void> {
-    await this.#engine
-      .transaction(() => {
-        const current = this.#store.getKey(key);
-        this.#store.upsertKey({
-          key,
-          queued: current?.queued ?? queued,
-          next_request_at: Date.now() + delay,
-        });
-      })
-      .catch(() => undefined);
-  }
-
-  #acknowledged(
-    key: string,
-    response: { v: number; clientChannel?: string | undefined }
-  ): boolean {
-    if (
-      response.v === this.#identity.v &&
-      response.clientChannel === this.#identity.clientChannel
-    ) {
-      return true;
-    }
-
-    reportFailure(
-      'durability.semaphore_queue.channel_not_acknowledged',
-      { key, channel: this.#identity.clientChannel ?? defaultChannel },
-      new SemaphoreProtocolError(
-        `The holder of "${key}" did not acknowledge semaphore queue channel "${this.#identity.clientChannel ?? defaultChannel}"`
-      )
-    );
-
-    return false;
-  }
-
-  async #requestPermitsForQueuedItems(
-    key: string,
-    page: number
-  ): Promise<void> {
-    this.#requesting.add(key);
-
-    try {
-      const store = this.#store;
-      const queued = store.listItems(key, 'queued', demandScanLimit);
-      const grants = store.listGrants(key);
-      const leases = store.listLeases(key);
-
-      if (queued.length === 0) {
-        await this.#engine.transaction(() => {
-          this.#claims.refreshKey(key);
-        });
-
-        return;
-      }
-
-      const demand = new Map<string, { count: number; oldestAt: number }>();
-
-      for (const item of queued) {
-        const entry = demand.get(item.grp) ?? {
-          count: 0,
-          oldestAt: item.created_at,
-        };
-
-        entry.count += 1;
-        entry.oldestAt = Math.min(entry.oldestAt, item.created_at);
-        demand.set(item.grp, entry);
-      }
-
-      const message: PermitRequest = {
-        type: 'request',
-        ...this.#identity,
-        demand: requestPage([...demand], page, maxDemandEntries).map(
-          ([group, entry]) => ({ group, ...entry })
-        ),
-        grants: requestPage(grants, page, maxGrantReports).map(grantReport),
-        // Version 2 makes old holders reject named queues before allocating leases.
-        leases: requestPage(leases, page, maxGrantReports).map(leaseReport),
-      };
-
-      // While the holder holds the request for its round, the key must not
-      // look due: the alarm would find it skipped and re-arm at once, spinning
-      // for the whole wait. A crash mid-request leaves it due at the deadline.
-      await this.#engine.transaction(() => {
-        this.#store.upsertKey({
-          key,
-          queued: queued.length,
-          next_request_at: Date.now() + this.#attemptTimeoutMs,
-        });
-      });
-
-      let grant: PermitGrant;
-
-      try {
-        grant = await this.#deadline('request', () =>
-          this.#server.request(key, message)
-        );
-      } catch (error) {
-        reportFailure(
-          'durability.semaphore_queue.request_failed',
-          { key },
-          error
-        );
-        await this.#retryAfter(key, queued.length, this.#retryDelay(1));
-
-        return;
-      }
-
-      if (!this.#acknowledged(key, grant)) {
-        // Unclaimed grants return to the holder's pool at its grant timeout;
-        // delay another request when a holder answers with a mismatched
-        // version or channel instead of repeatedly reserving more capacity.
-        await this.#retryAfter(key, queued.length, this.#attemptTimeoutMs);
-
-        return;
-      }
-
-      try {
-        await this.#engine.transaction(() => {
-          this.#claims.applyGrant(key, grant);
-
-          if (
-            demand.size > maxDemandEntries ||
-            grants.length > maxGrantReports ||
-            leases.length > maxGrantReports
-          ) {
-            store.advanceRequestPage(key);
-          }
-
-          for (const { group } of message.demand) {
-            this.#blocked.delete(pairKey(key, group));
-          }
-
-          for (const { group, reason } of grant.blocked) {
-            this.#blocked.set(pairKey(key, group), reason);
-          }
-        });
-      } catch (error) {
-        // The grant is lost with the transaction; ask again soon rather than
-        // at the request deadline, which only covers a crash.
-        await this.#retryAfter(key, queued.length, this.#retryDelay(1));
-        throw error;
-      }
-
-      const counts = new Map<string, number>();
-
-      for (const item of store.listItems(key, 'queued', demandScanLimit)) {
-        counts.set(item.grp, (counts.get(item.grp) ?? 0) + 1);
-      }
-
-      for (const { group, reason } of grant.blocked) {
-        const count = counts.get(group) ?? 0;
-
-        if (count > 0) {
-          this.#emit({
-            entityKind: 'semaphore_item',
-            type: 'blocked',
-            timestamp: Date.now(),
-            key,
-            group,
-            reason,
-            count,
-          });
-        }
-      }
-    } finally {
-      this.#requesting.delete(key);
-    }
-  }
-
-  /** Outbox sink: one `sync` per key; a failed key keeps its entries pending. */
-  async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {
-    const byKey = reportsByKey(entries);
-
-    await Promise.all(
-      [...byKey].map(async ([key, keyEntries]) => {
-        const { grants, leases } = reportsForSync(keyEntries);
-
-        let synced: PermitSyncResult;
-
-        try {
-          synced = await this.#deadline('sync', () =>
-            this.#server.sync(key, {
-              type: 'sync',
-              ...this.#identity,
-              grants,
-              leases,
-            })
-          );
-        } catch (error) {
-          reportFailure(
-            'durability.semaphore_queue.sync_failed',
-            { key },
-            error
-          );
-
-          for (const entry of keyEntries) {
-            entry.retry();
-          }
-
-          return;
-        }
-
-        if (!this.#acknowledged(key, synced)) {
-          // The reports stay pending: claims stay unconfirmed and items stay
-          // stored until a holder that knows the channel answers.
-          for (const entry of keyEntries) {
-            entry.retry();
-          }
-
-          return;
-        }
-
-        await this.#engine.transaction(() => {
-          this.#claims.applySync(key, synced);
-        });
-      })
-    );
-
-    const onError = (cause: unknown) =>
-      reportFailure('durability.semaphore_queue.notify_failed', {}, cause);
-
-    this.#engine.waitUntil(this.#notify().catch(onError), onError);
   }
 
   /** Releases admitted items `finished` reports done, one check at a time. */
@@ -801,7 +470,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     let done: string[] = [];
 
     try {
-      done = await this.#deadline('finished', () =>
+      done = await this.#attempts.deadline('finished', () =>
         finished(due.map((row) => row.id))
       );
     } catch (error) {
@@ -847,7 +516,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     const release = await this.#engine.acquirePermit();
 
     try {
-      const deadline = Date.now() + this.#attemptTimeoutMs;
+      const deadline = Date.now() + this.#attempts.timeoutMs;
 
       // Claim the batch so a concurrent alarm cannot notify the same items.
       const claimed = await this.#engine.transaction(() => {
@@ -894,7 +563,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       let failure: unknown;
 
       try {
-        await this.#deadline('admit', () => this.#admit(admitted));
+        await this.#attempts.deadline('admit', () => this.#admit(admitted));
       } catch (error) {
         failure = error;
       }
@@ -916,7 +585,8 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
                 }
               : {
                   ...current,
-                  next_attempt_at: Date.now() + this.#retryDelay(row.attempt),
+                  next_attempt_at:
+                    Date.now() + this.#attempts.retryDelay(row.attempt),
                 }
           );
         }
@@ -946,35 +616,6 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     } finally {
       release();
     }
-  }
-
-  #retryDelay(attempt: number): number {
-    try {
-      const delay = Math.round(this.#delay(attempt));
-
-      if (Number.isSafeInteger(delay) && delay >= 0 && delay <= maxDelayMs) {
-        return delay;
-      }
-    } catch (error) {
-      reportFailure(
-        'durability.semaphore_queue.retry_policy_failed',
-        {},
-        error
-      );
-    }
-
-    return 60_000;
-  }
-
-  #deadline<T>(what: string, run: () => T | Promise<T>): Promise<T> {
-    return this.#engine.timer.withTimeout(
-      Promise.resolve().then(run),
-      this.#attemptTimeoutMs,
-      () =>
-        new Error(
-          `Semaphore ${what} timed out after ${this.#attemptTimeoutMs}ms`
-        )
-    );
   }
 }
 
