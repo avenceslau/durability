@@ -96,7 +96,7 @@ const read = sourceExcerpt(
   'read',
   'Read hot rows or a cold segment',
   '  async read(options: LogReadOptions): Promise<LogPage<Body>> {',
-  '      maxBytes\n    );\n  }'
+  '      lag: Math.max(0, bounds.nextOffset - nextOffset),\n    };\n  }'
 );
 
 const trim = sourceExcerpt(
@@ -713,7 +713,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['r2', 'focus:log'],
           source: sourceFocus(
             read,
-            'const records = await this.#readFrom(',
+            'const records = await this.#reader.readFrom(',
             '      options.maxBytes'
           ),
           durable: 'The cursor is unchanged by reading.',

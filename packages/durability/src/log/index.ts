@@ -8,7 +8,6 @@ import {
   takeWithinBytesIncludingFirst,
   utf8Bytes,
   type LogAppendRow,
-  type LogRecordRow,
 } from './records.js';
 import {
   clearPendingFlush,
@@ -60,7 +59,8 @@ import {
   engineFor,
   type Engine,
 } from '../scheduler/index.js';
-import { deserialize, serialize } from '../shared/serialization.js';
+import { serialize } from '../shared/serialization.js';
+import { decodeRecord, LogReader } from './reader.js';
 import {
   commitCursor,
   readAllocation,
@@ -113,6 +113,7 @@ export class DurabilityLog<Body = unknown> {
   readonly #routing: RoutingLoad;
   readonly #retention: LogRetention | undefined;
   readonly #cold: LogColdStorage<Body> | undefined;
+  readonly #reader: LogReader<Body>;
   readonly #leases: LogLeaseOptions | undefined;
   #maxParallelism = 1;
   #leaseMs = 30_000;
@@ -166,6 +167,12 @@ export class DurabilityLog<Body = unknown> {
     }
 
     this.#engine = engineFor(config);
+    this.#reader = new LogReader(
+      this.#engine,
+      this.#channel,
+      this.#cold,
+      this.#encoder
+    );
     this.#engine.migrateSchema('log', durabilityLogMigrations);
 
     if (this.#leases) {
@@ -276,7 +283,7 @@ export class DurabilityLog<Body = unknown> {
 
     const capped = Math.min(limit, this.#maxBatchSize);
 
-    const records = await this.#readFrom(
+    const records = await this.#reader.readFrom(
       options.from,
       capped,
       bounds,
@@ -292,60 +299,6 @@ export class DurabilityLog<Body = unknown> {
       records,
       nextOffset,
       lag: Math.max(0, bounds.nextOffset - nextOffset),
-    };
-  }
-
-  /**
-   * Cold reads cost a round trip to external storage and open input gates, so
-   * they serve only consumers that fell behind the hot window.
-   */
-  async #rehydrate(
-    from: number,
-    limit: number,
-    maxBytes?: number
-  ): Promise<LogRecord<Body>[]> {
-    const segment = findSegment(this.#engine.sql, this.#channel, from);
-
-    const records = segment
-      ? await this.#cold?.read(segment.locator)
-      : undefined;
-
-    const page = records
-      ?.filter((record) => record.offset >= from)
-      .sort((left, right) => left.offset - right.offset)
-      .slice(0, limit);
-
-    if (
-      !segment ||
-      !page ||
-      page.length !== Math.min(limit, segment.last_offset - from + 1) ||
-      page.some((record, index) => record.offset !== from + index)
-    ) {
-      const after = segment ? segment.last_offset + 1 : from;
-      const bounds = readBounds(this.#engine.sql, this.#channel, after);
-      throw new LogTruncatedError(from, Math.max(after, bounds.oldestOffset));
-    }
-
-    if (maxBytes === undefined) {
-      return page;
-    }
-
-    // Segments hold records rather than stored rows, so their size is measured the way append measured it.
-    return takeWithinBytesIncludingFirst(
-      page,
-      (record) => utf8Bytes(this.#encoder, serialize(record.body)),
-      maxBytes
-    );
-  }
-
-  #record(row: LogRecordRow): LogRecord<Body> {
-    return {
-      offset: row.offset,
-      deduplicationKey: row.dedup_key,
-      // SAFETY: append is the only writer of this channel's payloads, each
-      // serialized from a Body.
-      body: deserialize(row.payload) as Body,
-      appendedAt: row.appended_at,
     };
   }
 
@@ -506,7 +459,7 @@ export class DurabilityLog<Body = unknown> {
         channel: this.#channel,
         firstOffset: flush.first_offset,
         lastOffset: flush.last_offset,
-        records: rows.map((row) => this.#record(row)),
+        records: rows.map(decodeRecord<Body>),
       });
 
       if (!isNonEmptyString(locator)) {
@@ -683,10 +636,8 @@ export class DurabilityLog<Body = unknown> {
 
       const records = coldRead
         ? // eslint-disable-next-line no-await-in-loop
-          await this.#rehydrate(from, size, maxBytes)
-        : readRecords(sql, this.#channel, from, size, maxBytes).map((row) =>
-            this.#record(row)
-          );
+          await this.#reader.rehydrate(from, size, maxBytes)
+        : this.#reader.readHot(from, size, maxBytes);
 
       if (records.length === 0) {
         return undefined;
@@ -764,9 +715,7 @@ export class DurabilityLog<Body = unknown> {
       candidate.last_offset < bounds.nextOffset;
 
     const records = hotRange
-      ? readRecords(sql, this.#channel, candidate.first_offset, expected).map(
-          (row) => this.#record(row)
-        )
+      ? this.#reader.readHot(candidate.first_offset, expected)
       : [];
 
     const first = records[0];
@@ -827,7 +776,7 @@ export class DurabilityLog<Body = unknown> {
     let records: LogRecord<Body>[] | LogTruncatedError;
 
     try {
-      records = await this.#readLeasedRange(reclaimed);
+      records = await this.#reader.readLeasedRange(reclaimed);
     } catch (error) {
       const released = settleLease(
         sql,
@@ -1065,56 +1014,6 @@ export class DurabilityLog<Body = unknown> {
     // or unsettled range, so every settled range past that ends beyond the
     // cursor and stays.
     deleteSettledBefore(sql, this.#channel, consumer, cursor);
-  }
-
-  async #readLeasedRange(
-    lease: LogLeaseRow
-  ): Promise<LogRecord<Body>[] | LogTruncatedError> {
-    const records: LogRecord<Body>[] = [];
-    let from = lease.first_offset;
-
-    while (from <= lease.last_offset) {
-      // The next page may have moved to cold storage during the previous read.
-      const bounds = readBounds(this.#engine.sql, this.#channel, from);
-
-      if (from < bounds.oldestOffset) {
-        // Only a gap in the local index justifies dropping offsets. A failed
-        // external read throws instead and leaves the entire range retryable.
-        return new LogTruncatedError(from, bounds.oldestOffset);
-      }
-
-      const remaining = lease.last_offset - from + 1;
-      // eslint-disable-next-line no-await-in-loop
-      const page = await this.#readFrom(from, remaining, bounds);
-
-      if (page.length === 0 || page[0]!.offset !== from) {
-        throw new LogTruncatedError(from, bounds.hotOffset);
-      }
-
-      records.push(...page);
-      from += page.length;
-    }
-
-    return records;
-  }
-
-  async #readFrom(
-    from: number,
-    limit: number,
-    bounds: LogBounds,
-    maxBytes?: number
-  ): Promise<LogRecord<Body>[]> {
-    if (from < bounds.hotOffset && from < bounds.nextOffset) {
-      return this.#rehydrate(from, limit, maxBytes);
-    }
-
-    return readRecords(
-      this.#engine.sql,
-      this.#channel,
-      from,
-      limit,
-      maxBytes
-    ).map((row) => this.#record(row));
   }
 
   #requireLeases(): LogLeaseOptions {

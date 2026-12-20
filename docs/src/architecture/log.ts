@@ -1,6 +1,7 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
+import reader from '../../../packages/durability/src/log/reader.ts?raw';
 import records from '../../../packages/durability/src/log/records.ts?raw';
 import leaseStore from '../../../packages/durability/src/log/lease-store.ts?raw';
 import cursors from '../../../packages/durability/src/log/cursors.ts?raw';
@@ -13,6 +14,7 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const readerFile = 'packages/durability/src/log/reader.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
 const leaseStoreFile = 'packages/durability/src/log/lease-store.ts';
 const cursorsFile = 'packages/durability/src/log/cursors.ts';
@@ -73,11 +75,11 @@ const read = sourceExcerpt(
 );
 
 const rehydrate = sourceExcerpt(
-  log,
-  logFile,
+  reader,
+  readerFile,
   'rehydrate',
   'Read a flushed segment back',
-  '  async #rehydrate(',
+  '  async rehydrate(',
   '      maxBytes\n    );\n  }'
 );
 
@@ -419,7 +421,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:log'],
           source: sourceFocus(
             read,
-            'const records = await this.#readFrom(',
+            'const records = await this.#reader.readFrom(',
             '      options.maxBytes'
           ),
           durable: 'Rows are read, not changed.',
@@ -677,8 +679,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:r2'],
           source: sourceFocus(
             rehydrate,
-            'const segment = findSegment(this.#engine.sql, this.#channel, from);',
-            '? await this.#cold?.read(segment.locator)'
+            'const segment = findSegment(this.engine.sql, this.channel, from);',
+            '? await this.cold?.read(segment.locator)'
           ),
           durable: 'Nothing is written by a cold read.',
           volatile: 'The segment fetched from R2.',
