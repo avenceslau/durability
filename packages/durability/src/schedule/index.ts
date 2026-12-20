@@ -1,12 +1,6 @@
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../shared/dev.js';
-import {
-  reportFailure,
-  ScheduledOutcomeTimeoutError,
-  ScheduledRunInterruptedError,
-  ScheduledRunTimeoutError,
-  serializeError,
-} from '../shared/errors.js';
+import { traceMethods } from '../shared/dev.js';
+import { reportFailure } from '../shared/errors.js';
 import { nextTick } from './cursor.js';
 import { isHeld } from './holds.js';
 import { durabilityScheduleMigrations } from './migrations.js';
@@ -14,13 +8,7 @@ import {
   migrateCapability,
   type DurabilityMigrationResult,
 } from '../shared/migrations.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import {
-  isFunction,
-  isNonEmptyString,
-  isNumber,
-  isObject,
-} from '../shared/predicates.js';
+import { isNonEmptyString } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -28,72 +16,26 @@ import {
   type Engine,
 } from '../scheduler/index.js';
 import type { DurableTable } from '../shared/storage.js';
-import { exponential, jitter } from '../utils.js';
 import type {
   ScheduleDefinition,
   ScheduleState,
-  ScheduledRun,
-  ScheduledRunOutcome,
-  ScheduledRunEntity,
-  DurabilityScheduleEvent,
   DurabilityScheduleConfig,
 } from './types.js';
 import {
   runRowSchema,
-  dueRowSchema,
   timedRowSchema,
   readSchedule,
   writeSchedule,
   firesAt,
-  scheduledTimes,
-  outcomeOf,
 } from './store.js';
+import { assertNonNegative, pickJitter, scheduleOptions } from './options.js';
+import { RunEvents } from './events.js';
+import { ScheduleRuns } from './runs.js';
+import { OutcomeDelivery } from './outcomes.js';
 
 const runsTable: DurableTable = {
   name: 'durability_schedule_runs',
   key: 'scheduled_time',
-};
-
-// setTimeout overflows past 2^31 - 1 ms.
-const maxDelayMs = 2 ** 31 - 1;
-const fallbackRetryMs = 60_000;
-
-const assertNonNegative = (name: string, value: number): void => {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative safe integer`);
-  }
-};
-
-const assertJitter = (name: string, value: number): void => {
-  assertNonNegative(name, value);
-
-  if (value > maxDelayMs) {
-    throw new RangeError(`${name} must be at most ${maxDelayMs}`);
-  }
-};
-
-const pickJitter = (jitterMs: ScheduleDefinition['jitterMs'] = 0): number => {
-  if (isNumber(jitterMs)) {
-    assertJitter('Schedule jitterMs', jitterMs);
-
-    return jitterMs;
-  }
-
-  if (!isObject(jitterMs)) {
-    throw new TypeError('Schedule jitterMs must be a number or { maxMs }');
-  }
-
-  assertJitter('Schedule jitterMs.maxMs', jitterMs.maxMs);
-
-  return Math.floor(Math.random() * (jitterMs.maxMs + 1));
-};
-
-const assertDelay = (name: string, value: number): void => {
-  assertPositiveInteger(name, value);
-
-  if (value > maxDelayMs) {
-    throw new RangeError(`${name} must be at most ${maxDelayMs}`);
-  }
 };
 
 /**
@@ -109,19 +51,8 @@ export class DurabilitySchedule {
   readonly #engine: Engine;
   readonly #channel: string;
   readonly #nextOccurrence: DurabilityScheduleConfig['nextOccurrence'];
-  readonly #run: DurabilityScheduleConfig['run'];
-  readonly #onOutcome: DurabilityScheduleConfig['onOutcome'];
-  readonly #maxConcurrentRuns: number;
-  readonly #runTimeoutMs: number;
-  readonly #outcomeTimeoutMs: number;
-  readonly #maxOutcomeAttempts: number;
-  readonly #delay: (attempt: number) => number;
-  readonly #keyPrefix: string;
-  readonly #keySuffix: string;
-  readonly #emit: (event: DurabilityScheduleEvent) => void;
-  /** A settled run holds its slot until the handler also returns. */
-  readonly #active = new Map<number, 'running' | 'settled'>();
-  readonly #delivering = new Map<number, number>();
+  readonly #runs: ScheduleRuns;
+  readonly #outcomes: OutcomeDelivery;
   /** The loop that keeps an alarm invocation open while work is in flight. */
   #loop: Promise<void> | undefined;
   #woken = false;
@@ -133,42 +64,27 @@ export class DurabilitySchedule {
       config.channel ?? defaultChannel
     );
 
-    for (const name of ['nextOccurrence', 'run', 'onOutcome'] as const) {
-      if (!isFunction(config[name])) {
-        throw new TypeError(`Schedule requires a ${name} function`);
-      }
-    }
-
-    this.#nextOccurrence = config.nextOccurrence;
-    this.#run = config.run;
-    this.#onOutcome = config.onOutcome;
-    this.#maxConcurrentRuns = config.maxConcurrentRuns ?? 10;
-    assertPositiveInteger('maxConcurrentRuns', this.#maxConcurrentRuns);
-    this.#runTimeoutMs = config.runTimeoutMs ?? 15 * 60_000;
-    assertDelay('runTimeoutMs', this.#runTimeoutMs);
-    this.#outcomeTimeoutMs = config.outcomeTimeoutMs ?? 60_000;
-    assertDelay('outcomeTimeoutMs', this.#outcomeTimeoutMs);
-    this.#maxOutcomeAttempts = config.outcomeRetries?.maxAttempts ?? 10;
-    assertPositiveInteger(
-      'outcomeRetries.maxAttempts',
-      this.#maxOutcomeAttempts
-    );
-    this.#delay =
-      config.outcomeRetries?.delay ??
-      ((attempt) => jitter(exponential(attempt)));
+    const options = scheduleOptions(config);
+    this.#nextOccurrence = options.nextOccurrence;
 
     this.#engine = engineFor(config);
-    const objectId = this.#engine.objectId();
-    this.#keyPrefix = objectId === undefined ? '' : `${objectId}:`;
-    // Default keys end in a digit and named keys in a quote, so the two never
-    // meet, and the default channel keeps the keys it had before channels.
-    this.#keySuffix =
-      this.#channel === defaultChannel
-        ? ''
-        : `:${JSON.stringify(this.#channel)}`;
-    this.#emit = traceLifecycle(
-      this.#engine.emitter<DurabilityScheduleEvent>(config.onLifecycleEvent)
+
+    const events = new RunEvents(
+      this.#engine,
+      this.#channel,
+      config.onLifecycleEvent
     );
+
+    const wake = () => this.#wake();
+    this.#outcomes = new OutcomeDelivery(this.#engine, events, wake, options);
+    this.#runs = new ScheduleRuns(
+      this.#engine,
+      events,
+      wake,
+      options,
+      this.#outcomes
+    );
+
     this.#engine.migrateSchema('schedule', durabilityScheduleMigrations);
     this.#engine.registerChannel({
       table: runsTable,
@@ -372,7 +288,7 @@ export class DurabilitySchedule {
     const pending: number[] = [];
 
     for (const row of rows) {
-      if (isHeld(row, this.#active, this.#delivering)) {
+      if (isHeld(row, this.#runs.active, this.#outcomes.delivering)) {
         held.push(row.next_at);
       } else {
         pending.push(row.next_at);
@@ -390,27 +306,6 @@ export class DurabilitySchedule {
     }
 
     return held.length === 0 ? undefined : Math.min(...held);
-  }
-
-  #idempotencyKey(scheduledTime: number): string {
-    return `${this.#keyPrefix}${scheduledTime}${this.#keySuffix}`;
-  }
-
-  #describe(row: v.InferOutput<typeof dueRowSchema>): ScheduledRun {
-    return {
-      scheduledTime: row.scheduled_time,
-      dueAt: row.due_at,
-      idempotencyKey: this.#idempotencyKey(row.scheduled_time),
-    };
-  }
-
-  #entity(scheduledTime: number): ScheduledRunEntity {
-    return {
-      entityKind: 'scheduled_run',
-      id: this.#idempotencyKey(scheduledTime),
-      scheduledTime,
-      timestamp: Date.now(),
-    };
   }
 
   /**
@@ -449,7 +344,10 @@ export class DurabilitySchedule {
       // eslint-disable-next-line no-await-in-loop
       await this.#pass();
 
-      if (this.#active.size === 0 && this.#delivering.size === 0) {
+      if (
+        this.#runs.active.size === 0 &&
+        this.#outcomes.delivering.size === 0
+      ) {
         return;
       }
 
@@ -459,13 +357,13 @@ export class DurabilitySchedule {
   }
 
   async #pass(): Promise<void> {
-    await this.#interruptOrphans();
-    this.#deliverDue();
+    await this.#runs.interruptOrphans();
+    this.#outcomes.deliverDue(this.#runs.active);
 
     try {
-      await this.#tick();
+      await this.#runs.tick();
     } finally {
-      await this.#startQueued();
+      await this.#runs.startQueued();
     }
   }
 
@@ -512,7 +410,9 @@ export class DurabilitySchedule {
           )
           .toArray()
       )
-      .filter((row) => !isHeld(row, this.#active, this.#delivering))
+      .filter(
+        (row) => !isHeld(row, this.#runs.active, this.#outcomes.delivering)
+      )
       .map((row) => row.next_at);
 
     const tick = firesAt(readSchedule(sql, this.#channel));
@@ -522,474 +422,6 @@ export class DurabilitySchedule {
     }
 
     return times.length === 0 ? undefined : Math.min(...times);
-  }
-
-  /**
-   * A row marked running that no slot in this instance holds outlived the
-   * instance that started it, so it is reported as errored instead of re-run.
-   */
-  async #interruptOrphans(): Promise<void> {
-    const orphans = (sql: SqlStorage): number[] =>
-      scheduledTimes(
-        sql.exec(
-          `SELECT scheduled_time FROM durability_schedule_runs
-           WHERE channel = ? AND state = 'running'`,
-          this.#channel
-        )
-      ).filter((time) => !this.#active.has(time));
-
-    if (orphans(this.#engine.sql).length === 0) {
-      return;
-    }
-
-    const error = serializeError(new ScheduledRunInterruptedError());
-
-    const interrupted = await this.#engine.transaction((sql) => {
-      const times = orphans(sql);
-      const now = Date.now();
-
-      for (const time of times) {
-        sql.exec(
-          `UPDATE durability_schedule_runs
-           SET state = 'errored', error = ?, next_at = ?, attempt = 0
-           WHERE channel = ? AND scheduled_time = ?`,
-          JSON.stringify(error),
-          now,
-          this.#channel,
-          time
-        );
-      }
-
-      return times;
-    });
-
-    for (const time of interrupted) {
-      this.#emit({
-        ...this.#entity(time),
-        type: 'settled',
-        outcome: 'errored',
-        error,
-      });
-    }
-  }
-
-  async #tick(): Promise<void> {
-    const dueAt = firesAt(readSchedule(this.#engine.sql, this.#channel));
-
-    if (dueAt === undefined || dueAt > Date.now()) {
-      return;
-    }
-
-    const due = await this.#reserveSlots((sql, free) => {
-      const schedule = readSchedule(sql, this.#channel);
-      const now = Date.now();
-
-      if (
-        schedule === undefined ||
-        schedule.expression === null ||
-        schedule.next_at === null ||
-        schedule.next_at + schedule.jitter_ms > now
-      ) {
-        return { reserve: [], result: undefined };
-      }
-
-      const scheduledTime = schedule.next_at;
-
-      // Searching from nominal times keeps the offset from drifting; ticks
-      // whose firing time already passed collapse into this run.
-      const nextAt = nextTick(
-        this.#nextOccurrence,
-        schedule.expression,
-        now,
-        schedule.jitter_ms,
-        scheduledTime
-      );
-
-      sql.exec(
-        'UPDATE durability_schedule SET next_at = ? WHERE channel = ? AND id = 1',
-        nextAt ?? null,
-        this.#channel
-      );
-      const queued = free <= 0 || this.#hasQueued(sql);
-
-      const [row] = v.parse(
-        v.array(dueRowSchema),
-        sql
-          .exec(
-            `INSERT INTO durability_schedule_runs
-               (channel, scheduled_time, due_at, state, next_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT DO NOTHING
-             RETURNING scheduled_time, due_at`,
-            this.#channel,
-            scheduledTime,
-            scheduledTime + schedule.jitter_ms,
-            queued ? 'queued' : 'running',
-            queued ? scheduledTime : now
-          )
-          .toArray()
-      );
-
-      if (row === undefined) {
-        return { reserve: [], result: undefined };
-      }
-
-      return {
-        reserve: queued ? [] : [scheduledTime],
-        result: { run: this.#describe(row), queued },
-      };
-    });
-
-    if (due === undefined) {
-      return;
-    }
-
-    this.#emit({
-      ...this.#entity(due.run.scheduledTime),
-      type: 'due',
-      queued: due.queued,
-    });
-
-    if (!due.queued) {
-      this.#start(due.run);
-    }
-  }
-
-  #hasQueued(sql: SqlStorage): boolean {
-    return (
-      sql
-        .exec(
-          `SELECT 1 FROM durability_schedule_runs
-           WHERE channel = ? AND state = 'queued'
-           LIMIT 1`,
-          this.#channel
-        )
-        .toArray().length > 0
-    );
-  }
-
-  async #startQueued(): Promise<void> {
-    if (
-      this.#active.size >= this.#maxConcurrentRuns ||
-      !this.#hasQueued(this.#engine.sql)
-    ) {
-      return;
-    }
-
-    const started = await this.#reserveSlots((sql, free) => {
-      const rows =
-        free <= 0
-          ? []
-          : v.parse(
-              v.array(dueRowSchema),
-              sql
-                .exec(
-                  `UPDATE durability_schedule_runs
-                   SET state = 'running', next_at = ?
-                   WHERE channel = ? AND scheduled_time IN (
-                     SELECT scheduled_time FROM durability_schedule_runs
-                     WHERE channel = ? AND state = 'queued'
-                     ORDER BY scheduled_time
-                     LIMIT ?
-                   )
-                   RETURNING scheduled_time, due_at`,
-                  Date.now(),
-                  this.#channel,
-                  this.#channel,
-                  free
-                )
-                .toArray()
-            );
-
-      return {
-        reserve: rows.map((row) => row.scheduled_time),
-        result: rows,
-      };
-    });
-
-    started.sort((a, b) => a.scheduled_time - b.scheduled_time);
-
-    for (const row of started) {
-      this.#start(this.#describe(row));
-    }
-  }
-
-  /**
-   * Runs `mark`, which marks runs running and returns them in `reserve`, in a
-   * transaction that reserves their slots before it commits, so concurrent
-   * transactions cannot overfill the slots; a rollback releases them.
-   */
-  async #reserveSlots<Result>(
-    mark: (
-      sql: SqlStorage,
-      free: number
-    ) => { reserve: number[]; result: Result }
-  ): Promise<Result> {
-    let reserved: number[] = [];
-
-    try {
-      return await this.#engine.transaction((sql) => {
-        const { reserve, result } = mark(
-          sql,
-          this.#maxConcurrentRuns - this.#active.size
-        );
-
-        reserved = reserve;
-
-        for (const time of reserve) {
-          this.#active.set(time, 'running');
-        }
-
-        return result;
-      });
-    } catch (error) {
-      for (const time of reserved) {
-        this.#active.delete(time);
-      }
-
-      throw error;
-    }
-  }
-
-  #start(run: ScheduledRun): void {
-    const { scheduledTime } = run;
-    const startedAt = Date.now();
-    this.#emit({ ...this.#entity(scheduledTime), type: 'started' });
-
-    const controller = new AbortController();
-
-    const handler = Promise.resolve().then(() =>
-      this.#run({ ...run, signal: controller.signal })
-    );
-
-    const recorded = this.#engine.timer
-      .withTimeout(handler, this.#runTimeoutMs, () => {
-        const error = new ScheduledRunTimeoutError(this.#runTimeoutMs);
-        controller.abort(error);
-
-        return error;
-      })
-      .then(
-        (): ScheduledRunOutcome => ({ status: 'complete' }),
-        (cause: unknown): ScheduledRunOutcome => ({
-          status: 'errored',
-          error: serializeError(cause),
-        })
-      )
-      .then((outcome) => this.#record(run, outcome, startedAt))
-      .catch((error) =>
-        reportFailure(
-          'durability.schedule.record_failed',
-          { scheduledTime },
-          error
-        )
-      );
-
-    // The slot is held until the handler itself settles, even after a
-    // timeout, so maxConcurrentRuns bounds the work actually in flight.
-    void Promise.allSettled([handler, recorded])
-      .then(() => {
-        this.#active.delete(scheduledTime);
-        this.#wake();
-
-        return this.#startQueued();
-      })
-      .catch((error) =>
-        reportFailure(
-          'durability.schedule.dispatch_failed',
-          { scheduledTime },
-          error
-        )
-      );
-  }
-
-  async #record(
-    run: ScheduledRun,
-    outcome: ScheduledRunOutcome,
-    startedAt: number
-  ): Promise<void> {
-    const error = outcome.status === 'errored' ? outcome.error : undefined;
-
-    const recorded = await this.#engine.transaction(
-      (sql) =>
-        scheduledTimes(
-          sql.exec(
-            `UPDATE durability_schedule_runs
-             SET state = ?, error = ?, next_at = ?, attempt = 0
-             WHERE channel = ? AND scheduled_time = ? AND state = 'running'
-             RETURNING scheduled_time`,
-            outcome.status,
-            error === undefined ? null : JSON.stringify(error),
-            Date.now(),
-            this.#channel,
-            run.scheduledTime
-          )
-        ).length > 0
-    );
-
-    if (!recorded) {
-      return;
-    }
-
-    this.#active.set(run.scheduledTime, 'settled');
-    const entity = this.#entity(run.scheduledTime);
-
-    const settled: Extract<DurabilityScheduleEvent, { type: 'settled' }> = {
-      ...entity,
-      type: 'settled',
-      outcome: outcome.status,
-      durationMs: Math.max(0, entity.timestamp - startedAt),
-    };
-
-    if (error !== undefined) {
-      settled.error = { ...error };
-    }
-
-    this.#emit(settled);
-    this.#deliver(run, outcome, 1);
-  }
-
-  #deliverDue(): void {
-    const due = v.parse(
-      v.array(runRowSchema),
-      this.#engine.sql
-        .exec(
-          `SELECT * FROM durability_schedule_runs
-           WHERE channel = ? AND state IN ('complete', 'errored') AND next_at <= ?`,
-          this.#channel,
-          Date.now()
-        )
-        .toArray()
-    );
-
-    for (const row of due) {
-      if (isHeld(row, this.#active, this.#delivering)) {
-        continue;
-      }
-
-      this.#deliver(this.#describe(row), outcomeOf(row), row.attempt + 1);
-    }
-  }
-
-  #deliver(
-    run: ScheduledRun,
-    outcome: ScheduledRunOutcome,
-    attempt: number
-  ): void {
-    const { scheduledTime } = run;
-
-    if (this.#delivering.has(scheduledTime)) {
-      return;
-    }
-
-    this.#delivering.set(scheduledTime, attempt);
-    void this.#deliverOnce(run, outcome, attempt)
-      .catch((error) =>
-        reportFailure(
-          'durability.schedule.delivery_failed',
-          { scheduledTime },
-          error
-        )
-      )
-      .finally(() => {
-        this.#delivering.delete(scheduledTime);
-        this.#wake();
-      });
-  }
-
-  async #deliverOnce(
-    run: ScheduledRun,
-    outcome: ScheduledRunOutcome,
-    attempt: number
-  ): Promise<void> {
-    try {
-      await this.#engine.timer.withTimeout(
-        Promise.resolve().then(() =>
-          this.#onOutcome({ ...run, attempt }, outcome)
-        ),
-        this.#outcomeTimeoutMs,
-        () => new ScheduledOutcomeTimeoutError(this.#outcomeTimeoutMs)
-      );
-    } catch (failure) {
-      await this.#failDelivery(run, attempt, failure);
-
-      return;
-    }
-
-    await this.#engine.transaction((sql) => {
-      sql.exec(
-        `DELETE FROM durability_schedule_runs
-         WHERE channel = ? AND scheduled_time = ?`,
-        this.#channel,
-        run.scheduledTime
-      );
-    });
-  }
-
-  async #failDelivery(
-    run: ScheduledRun,
-    attempt: number,
-    cause: unknown
-  ): Promise<void> {
-    const error = serializeError(cause);
-
-    if (attempt >= this.#maxOutcomeAttempts) {
-      await this.#engine.transaction((sql) => {
-        sql.exec(
-          `DELETE FROM durability_schedule_runs
-           WHERE channel = ? AND scheduled_time = ?`,
-          this.#channel,
-          run.scheduledTime
-        );
-      });
-      reportFailure(
-        'durability.schedule.outcome_dead_lettered',
-        { scheduledTime: run.scheduledTime, attempt },
-        cause
-      );
-      this.#emit({
-        ...this.#entity(run.scheduledTime),
-        type: 'dead_lettered',
-        attempt,
-        error,
-      });
-
-      return;
-    }
-
-    const nextAttemptAt = Date.now() + this.#retryDelay(attempt);
-    await this.#engine.transaction((sql) => {
-      sql.exec(
-        `UPDATE durability_schedule_runs SET attempt = ?, next_at = ?
-         WHERE channel = ? AND scheduled_time = ?`,
-        attempt,
-        nextAttemptAt,
-        this.#channel,
-        run.scheduledTime
-      );
-    });
-    this.#emit({
-      ...this.#entity(run.scheduledTime),
-      type: 'outcome_retry',
-      attempt,
-      error,
-      nextAttemptAt,
-    });
-  }
-
-  // A broken delay policy must not strand the outcome: fall back to a fixed delay.
-  #retryDelay(attempt: number): number {
-    try {
-      const delay = Math.round(this.#delay(attempt));
-
-      if (Number.isSafeInteger(delay) && delay >= 0 && delay <= maxDelayMs) {
-        return delay;
-      }
-    } catch (error) {
-      reportFailure('durability.schedule.retry_policy_failed', {}, error);
-    }
-
-    return fallbackRetryMs;
   }
 }
 

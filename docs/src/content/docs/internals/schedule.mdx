@@ -35,4 +35,4 @@ A due-tick transaction advances the schedule cursor and inserts the run together
 
 `durability_0038_schedule_start_after` adds the version start time without adding a write per tick. Existing versions keep their previous search window (the start time is unknown and defaults to zero). The next accepted `set` stores its time. Downgrading drops this boundary.
 
-Implementation: [`schedule/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/schedule/index.ts) (`DurabilitySchedule`, tick, orphan interruption, and outcome delivery paths).
+Implementation: [`schedule/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/schedule/index.ts) (`DurabilitySchedule` and alarm loop), [`schedule/runs.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/schedule/runs.ts) (tick and orphan interruption), and [`schedule/outcomes.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/schedule/outcomes.ts) (outcome delivery).
