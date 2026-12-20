@@ -3,7 +3,7 @@ import settlement from '../../../packages/durability/src/fanout/settlement.ts?ra
 import fanoutStore from '../../../packages/durability/src/fanout/store.ts?raw';
 import example from '../../../examples/email-queue/worker.ts?raw';
 import fanout from '../../../packages/durability/src/fanout/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -16,7 +16,7 @@ const settlementFile = 'packages/durability/src/fanout/settlement.ts';
 const fanoutStoreFile = 'packages/durability/src/fanout/store.ts';
 const exampleFile = 'examples/email-queue/worker.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
+const schedulerFile = 'packages/durability/src/scheduler/physical-alarm.ts';
 
 const emailDelivery = sourceExcerpt(
   example,

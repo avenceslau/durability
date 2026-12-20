@@ -1,4 +1,5 @@
-import { SchedulerOptions, type AlarmRetryInfo } from './options.js';
+import type { PhysicalAlarms } from './physical-alarm.js';
+import type { SchedulerOptions, AlarmRetryInfo } from './options.js';
 import { trace } from '../shared/dev.js';
 import {
   reportFailure,
@@ -25,8 +26,10 @@ export class AlarmRuns {
     private readonly participants: readonly Participant[],
     private readonly storage: Pick<DurableObjectStorage, 'getAlarm'>,
     private readonly stopping: () => boolean,
-    private readonly writeAlarm: (timestamp: number) => Promise<void>,
-    private readonly armForHandoff: (timestamp: number) => Promise<void>
+    private readonly physical: Pick<
+      PhysicalAlarms,
+      'writeAlarm' | 'armForHandoff'
+    >
   ) {}
 
   get active(): boolean {
@@ -273,7 +276,7 @@ export class AlarmRuns {
     }
 
     if (result === handoff) {
-      await this.armForHandoff(Date.now());
+      await this.physical.armForHandoff(Date.now());
 
       return;
     }
@@ -287,7 +290,7 @@ export class AlarmRuns {
     }
 
     try {
-      await this.writeAlarm(Date.now() + this.options.alarmMinDelayMs);
+      await this.physical.writeAlarm(Date.now() + this.options.alarmMinDelayMs);
 
       return true;
     } catch {

@@ -1,3 +1,4 @@
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import alarmSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
 import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import calls from '../../../packages/durability/src/operations/store.ts?raw';
@@ -11,6 +12,8 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
 const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
 const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const exampleFile = 'examples/image-jobs/worker.ts';
@@ -73,8 +76,8 @@ const transaction = sourceExcerpt(
 );
 
 const reconcile = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  physicalSource,
+  physicalSourceFile,
   'reconcile',
   'Set the object alarm',
   '  private alarmChange(',
@@ -528,7 +531,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'if (result === handoff) {',
-            'await this.armForHandoff(Date.now());'
+            'await this.physical.armForHandoff(Date.now());'
           ),
           durable: 'The next alarm is stored before the pass returns.',
           volatile:

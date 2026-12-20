@@ -1,3 +1,4 @@
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
 import worker from '../../../packages/durability/tests/outbox/worker.ts?raw';
 import config from '../../../packages/durability/src/outbox/config.ts?raw';
@@ -11,6 +12,8 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
 const participantsSourceFile =
   'packages/durability/src/scheduler/participants.ts';
 const workerFile = 'packages/durability/tests/outbox/worker.ts';
@@ -137,8 +140,8 @@ const transaction = sourceExcerpt(
 );
 
 const reconcile = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  physicalSource,
+  physicalSourceFile,
   'reconcile',
   'Set the object alarm',
   '  private alarmChange(',
@@ -417,7 +420,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             transaction,
             'const committed = this.storage.transaction(async (transaction) => {',
-            'await this.reconcilePhysicalAlarm(transaction);'
+            'await this.physical.reconcilePhysicalAlarm(transaction);'
           ),
           durable:
             'The counter, the outbox row, and its version commit together.',

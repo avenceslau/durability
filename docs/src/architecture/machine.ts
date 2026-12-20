@@ -1,3 +1,4 @@
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import worker from '../../../examples/document-review/worker.ts?raw';
 import definition from '../../../examples/document-review/machine.ts?raw';
@@ -19,6 +20,8 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
 const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const workerFile = 'examples/document-review/worker.ts';
 const definitionFile = 'examples/document-review/machine.ts';
@@ -329,7 +332,16 @@ const schedulerCommit = sourceExcerpt(
   'scheduler-commit',
   'Write rows and set the alarm in one block',
   '  commit<T>(write: (sql: SqlStorage) => T): T {',
-  '    this.checkKnownAlarm();\n\n    return result;\n  }'
+  '    this.physical.checkKnownAlarm(this.runs);\n\n    return committed.result;\n  }'
+);
+
+const writeWithAlarm = sourceExcerpt(
+  physicalSource,
+  physicalSourceFile,
+  'write-with-alarm',
+  'Update the alarm inside the write',
+  '  writeWithAlarm<T>(',
+  '    return { result, timer };\n  }'
 );
 
 const hasUndelivered = sourceExcerpt(
@@ -614,6 +626,7 @@ export const walkthrough = validateWalkthrough({
     settle,
     deleteSettled,
     schedulerCommit,
+    writeWithAlarm,
     hasUndelivered,
     deleteEverything,
   ],
@@ -803,9 +816,9 @@ export const walkthrough = validateWalkthrough({
             'Before the block ends, the scheduler asks each helper when it next has work, and sets the object’s alarm from the earliest, never sooner than alarmMinDelayMs from now. The new entry is due now. The rows and the alarm change commit or roll back together.',
           stage: ['alarm', 'focus:alarm'],
           source: sourceFocus(
-            schedulerCommit,
-            'const written = write(this.sql);',
-            'this.armKnownAlarm(pending.physical);'
+            writeWithAlarm,
+            'const written = write(this.engine.sql);',
+            'this.armKnownAlarm(pending.physical, runs);'
           ),
           durable: 'The alarm, committed with the snapshot row and the entry.',
           volatile:
