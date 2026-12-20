@@ -127,3 +127,34 @@ fn unavailable_package_manager_requires_explicit_opt_out() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("Npm"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn caller_checker_failure_is_not_a_clean_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    let checker = dir.join("package-only");
+    fs::write(
+        &checker,
+        r#"#!/bin/bash
+read -r _ length
+read -r
+read -r -N "${length%$'\r'}" request
+[[ $request == */workers/api* ]] || exit 1
+reply='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf 'Content-Length: %d\r\n\r\n%s' "${#reply}" "$reply"
+while read -r line; do :; done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&checker, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = checker.to_str().unwrap();
+    let control = compare(dir, dir, &["--tsrs-path", path, "--no-callsite-analysis"]);
+    assert!(control.status.success(), "{control:?}");
+    let output = compare(dir, dir, &["--tsrs-path", path]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("caller detection"));
+}
