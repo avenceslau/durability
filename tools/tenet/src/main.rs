@@ -204,16 +204,6 @@ struct SnapshotArgs {
     #[arg(long)]
     allow_untyped: bool,
 
-    /// Only report breaking changes that have call sites.
-    #[arg(long)]
-    callsites_only: bool,
-
-    /// Disable forwards compatibility checking.
-    /// By default, tenet checks for methods called by new code that don't exist
-    /// in the base version (forwards compatibility issues during gradual rollouts).
-    #[arg(long)]
-    no_check_forwards: bool,
-
     /// Glob patterns to ignore files (e.g., "**/*.test.ts", "**/generated/**").
     /// Can be specified multiple times.
     #[arg(long = "ignore")]
