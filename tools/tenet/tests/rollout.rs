@@ -1092,3 +1092,19 @@ fn clean_worktree_at_wrong_commit_is_not_the_requested_baseline() {
         "{result:?}"
     );
 }
+
+#[test]
+fn cached_missing_dependencies_are_not_treated_as_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    fs::write(dir.path().join("package.json"), "{}").unwrap();
+    commit_fixture(dir.path());
+    fs::create_dir(dir.path().join("node_modules")).unwrap();
+    let cached = cached_baseline(dir.path());
+    let run = || check(dir.path()).output().unwrap();
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Npm"));
+    fs::create_dir(cached.join("node_modules")).unwrap();
+    assert!(run().status.success());
+}

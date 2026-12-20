@@ -403,8 +403,10 @@ pub fn prepare_worktree(
         verify_cached_worktree(&open_repo(&repo_root)?, &cache_dir, &commit_hash)?;
         let deps_result = if cache_dir.join("node_modules").is_dir() {
             DepsInstallResult::AlreadyPresent
-        } else {
+        } else if skip_install {
             DepsInstallResult::Skipped
+        } else {
+            install_dependencies(&cache_dir)?
         };
         return Ok(WorktreeResult {
             path: cache_dir,
