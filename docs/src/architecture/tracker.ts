@@ -1,7 +1,7 @@
 import dashboard from '../../../examples/job-dashboard/dashboard.ts?raw';
 import pipeline from '../../../examples/job-dashboard/pipeline.ts?raw';
 import worker from '../../../examples/job-dashboard/worker.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/tracking.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import tracker from '../../../packages/durability/src/tracker/index.ts?raw';
 import {
@@ -14,7 +14,7 @@ import {
 const dashboardFile = 'examples/job-dashboard/dashboard.ts';
 const pipelineFile = 'examples/job-dashboard/pipeline.ts';
 const workerFile = 'examples/job-dashboard/worker.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/tracking.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 const trackerFile = 'packages/durability/src/tracker/index.ts';
 
@@ -59,8 +59,8 @@ const operationSource = sourceExcerpt(
   durabilityFile,
   'operation-source',
   'Durability as a tracked source',
-  '  #trackedSource(): UntypedSource {',
-  '        this.#engine.watch(this.#table, id, () => listener()),\n    };\n  }'
+  'export function trackedCalls(',
+  '    watch: (id, listener) => engine.watch(table, id, () => listener()),\n  };\n}'
 );
 
 const get = sourceExcerpt(

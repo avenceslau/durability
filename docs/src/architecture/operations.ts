@@ -1,3 +1,4 @@
+import calls from '../../../packages/durability/src/operations/store.ts?raw';
 import example from '../../../examples/image-jobs/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/index.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
@@ -9,6 +10,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/image-jobs/worker.ts';
+const callsFile = 'packages/durability/src/operations/store.ts';
 const durabilityFile = 'packages/durability/src/operations/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
@@ -39,13 +41,22 @@ const register = sourceExcerpt(
   '    this.#engine.waitUntil(background, onError);\n  }'
 );
 
+const insert = sourceExcerpt(
+  calls,
+  callsFile,
+  'insert',
+  'Insert or verify an operation',
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
+);
+
 const runDue = sourceExcerpt(
-  durability,
-  durabilityFile,
+  calls,
+  callsFile,
   'run-due',
   'Find due operations',
-  '  async #runDue(now: number): Promise<void> {',
-  '    });\n  }'
+  'export function dueCalls(',
+  '  );\n}'
 );
 
 const transaction = sourceExcerpt(
@@ -256,6 +267,7 @@ export const walkthrough = validateWalkthrough({
     imageJobs,
     construct,
     register,
+    insert,
     runDue,
     transaction,
     reconcile,
@@ -325,8 +337,8 @@ export const walkthrough = validateWalkthrough({
             'The insert runs inside a storage transaction and is keyed by channel and ID. A repeated ID on the same channel with the same handler and payload is a no-op; a different payload throws instead of being dropped.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            register,
-            'const { inserted, winner } = await this.#engine.transaction((sql) => {',
+            insert,
+            'INSERT INTO durability_calls',
             'ON CONFLICT(channel, id) DO NOTHING'
           ),
           durable: 'A pending row with attempt 0 commits with the transaction.',

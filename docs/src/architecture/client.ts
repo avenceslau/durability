@@ -1,7 +1,7 @@
 import browserExample from '../../../examples/realtime-todos/client.ts?raw';
 import workerExample from '../../../examples/realtime-todos/worker.ts?raw';
 import client from '../../../packages/durability/src/socket/client.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import socket from '../../../packages/durability/src/socket/index.ts?raw';
 import {
   sourceExcerpt,
@@ -13,7 +13,7 @@ import {
 const browserFile = 'examples/realtime-todos/client.ts';
 const workerFile = 'examples/realtime-todos/worker.ts';
 const clientFile = 'packages/durability/src/socket/client.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
 const socketFile = 'packages/durability/src/socket/index.ts';
 
 const openList = sourceExcerpt(
@@ -165,8 +165,8 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the durable operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 const publish = sourceExcerpt(
@@ -489,7 +489,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:object'],
           source: sourceFocus(
             register,
-            'const { inserted, winner } = await this.#engine.transaction((sql) => {',
+            'INSERT INTO durability_calls',
             'return { inserted: created, winner: current };'
           ),
           durable: 'The operation row and the alarm, committed together.',

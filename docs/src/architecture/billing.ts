@@ -1,6 +1,6 @@
 import source from '../../../examples/subscription-renewals/worker.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
-import durabilitySource from '../../../packages/durability/src/operations/index.ts?raw';
+import durabilitySource from '../../../packages/durability/src/operations/store.ts?raw';
 import schedulerSource from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
   sourceExcerpt,
@@ -11,7 +11,7 @@ import {
 
 const file = 'examples/subscription-renewals/worker.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
 const fetchHandler = sourceExcerpt(
@@ -109,8 +109,8 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the charge operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 const runDue = sourceExcerpt(
@@ -118,8 +118,8 @@ const runDue = sourceExcerpt(
   durabilityFile,
   'run-due',
   'Find due operations',
-  '  async #runDue(now: number): Promise<void> {',
-  '    });\n  }'
+  'export function dueCalls(',
+  '  );\n}'
 );
 
 const runAlarm = sourceExcerpt(

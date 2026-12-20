@@ -1,5 +1,5 @@
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import durabilityAlarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
@@ -10,7 +10,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/subscription-renewals/worker.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
@@ -91,8 +91,8 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the charge operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 export const walkthrough = validateWalkthrough({

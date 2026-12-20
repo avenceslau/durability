@@ -1,8 +1,5 @@
-import * as v from 'valibot';
 import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
-  DuplicateDurableCallError,
-  DuplicateDurablePayloadError,
   DurableAttemptsExhaustedError,
   DurableAttemptTimeoutError,
   DurableResultSerializationError,
@@ -35,22 +32,10 @@ import {
   type ActiveExecution,
   type Engine,
 } from '../scheduler/index.js';
-import { canonical, deserialize, serialize } from '../shared/serialization.js';
-import {
-  createMemoize,
-  deleteMemosOfDroppedTable,
-  memoizedKeys,
-} from '../memoize/index.js';
-import {
-  listCreated,
-  updateAttempt,
-  type DurableTable,
-} from '../shared/storage.js';
-import {
-  registerTrackedSource,
-  type UntypedRecord,
-  type UntypedSource,
-} from '../tracker/source.js';
+import { deserialize, serialize } from '../shared/serialization.js';
+import { createMemoize, deleteMemosOfDroppedTable } from '../memoize/index.js';
+import type { DurableTable } from '../shared/storage.js';
+import { registerTrackedSource } from '../tracker/source.js';
 import type {
   DurableCall,
   HandlerMap,
@@ -59,109 +44,16 @@ import type {
   DurableOperation,
   DurabilityConfig,
 } from './types.js';
-
-const callRowSchema = v.object({
-  id: v.string(),
-  channel: v.string(),
-  operation: v.string(),
-  payload: v.string(),
-  status: v.picklist(['pending', 'completed', 'failed']),
-  result: v.nullable(v.string()),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_attempt_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  last_error: v.nullable(v.string()),
-  last_error_name: v.nullable(v.string()),
-  completed_at: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  generation_id: v.string(),
-});
-
-type CallRow = v.InferOutput<typeof callRowSchema>;
-
-const callsTable: DurableTable = { name: 'durability_calls', key: 'id' };
-
-const readCall = (
-  sql: SqlStorage,
-  channel: string,
-  id: string
-): CallRow | undefined =>
-  v.parse(
-    v.optional(callRowSchema),
-    sql
-      .exec(
-        'SELECT * FROM durability_calls WHERE channel = ? AND id = ?',
-        channel,
-        id
-      )
-      .toArray()[0]
-  );
-
-const assertOperation = (
-  id: string,
-  existingOperation: string,
-  requestedOperation: string
-): void => {
-  if (existingOperation !== requestedOperation) {
-    throw new DuplicateDurableCallError(
-      id,
-      existingOperation,
-      requestedOperation
-    );
-  }
-};
-
-const callState = (
-  call: CallRow
-): Exclude<DurableOperationResult<unknown>, { status: 'not_found' }> => {
-  if (call.status === 'pending') {
-    return {
-      status: 'pending',
-      attempt: call.attempt,
-      nextAttemptAt: call.next_attempt_at,
-      lastError: call.last_error,
-    };
-  }
-
-  if (call.status === 'failed') {
-    return {
-      status: 'failed',
-      attempt: call.attempt,
-      error: {
-        name: call.last_error_name ?? 'Error',
-        message: call.last_error ?? 'Durable operation failed',
-      },
-    };
-  }
-
-  if (call.result === null) {
-    throw new Error(`Completed durable call "${call.id}" has no result`);
-  }
-
-  return { status: 'completed', result: deserialize(call.result) };
-};
-
-const callRecord = (sql: SqlStorage, call: CallRow): UntypedRecord => {
-  const state = callState(call);
-
-  return {
-    id: call.id,
-    name: call.operation,
-    generation: call.generation_id,
-    createdAt: call.created_at,
-    state:
-      state.status === 'pending'
-        ? {
-            ...state,
-            memoized: memoizedKeys(
-              sql,
-              { ...callsTable, channel: call.channel },
-              call.id,
-              call.generation_id
-            ),
-          }
-        : state,
-  };
-};
+import {
+  type CallRow,
+  callsTable,
+  readCall,
+  assertOperation,
+  registerCall,
+  dueCalls,
+  completeCall,
+} from './store.js';
+import { callState, trackedCalls } from './tracking.js';
 
 const operationEntity = (call: CallRow): OperationLifecycleEntity => ({
   entityKind: 'operation',
@@ -173,7 +65,7 @@ const operationEntity = (call: CallRow): OperationLifecycleEntity => ({
 class DurabilityCore<Handlers extends HandlerMap> {
   readonly #engine: Engine;
   readonly #channel: string;
-  readonly #table: DurableTable;
+  readonly #table: DurableTable & { channel: string };
   readonly #handlers: Handlers;
   readonly #policy: PolicyResolver<MethodPolicy>;
   readonly #lifecycle: LifecycleHooks;
@@ -241,7 +133,7 @@ class DurabilityCore<Handlers extends HandlerMap> {
       helper: 'Durability',
       runDue: (now) => this.#runDue(now),
     });
-    registerTrackedSource(this, this.#trackedSource());
+    registerTrackedSource(this, trackedCalls(this.#engine, this.#table));
   }
 
   /** Applies or reverts the `durability_calls` schema; see {@link migrateCapability}. */
@@ -302,50 +194,8 @@ class DurabilityCore<Handlers extends HandlerMap> {
     return count;
   }
 
-  #trackedSource(): UntypedSource {
-    const sql = this.#engine.sql;
-
-    return {
-      get: async (id) => {
-        const call = readCall(sql, this.#channel, id);
-
-        return call && callRecord(sql, call);
-      },
-      list: async ({ limit, cursor, status, name }) => {
-        const page = listCreated(sql, this.#table, 'operation', {
-          limit,
-          after: cursor,
-          status,
-          name,
-        });
-
-        const records = v
-          .parse(v.array(callRowSchema), page.rows)
-          .map((call) => callRecord(sql, call));
-
-        return page.next === undefined
-          ? { records }
-          : { records, cursor: page.next };
-      },
-      watch: (id, listener) =>
-        this.#engine.watch(this.#table, id, () => listener()),
-    };
-  }
-
   async #runDue(now: number): Promise<void> {
-    const due = v.parse(
-      v.array(v.object({ id: v.string() })),
-      this.#engine.sql
-        .exec(
-          `SELECT id FROM durability_calls
-           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
-           ORDER BY next_attempt_at ASC
-           LIMIT 100`,
-          this.#channel,
-          now
-        )
-        .toArray()
-    );
+    const due = dueCalls(this.#engine.sql, this.#channel, now);
 
     // With liveTimers an active operation reschedules itself when it settles, so
     // skipping it keeps a long handler from blocking a concurrent alarm pass.
@@ -387,42 +237,9 @@ class DurabilityCore<Handlers extends HandlerMap> {
     const now = Date.now();
     const generation = crypto.randomUUID();
 
-    const { inserted, winner } = await this.#engine.transaction((sql) => {
-      const created =
-        sql
-          .exec(
-            `INSERT INTO durability_calls
-               (id, channel, operation, payload, status, attempt,
-                next_attempt_at, created_at, generation_id)
-             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-             ON CONFLICT(channel, id) DO NOTHING
-             RETURNING id`,
-            key,
-            this.#channel,
-            input.operation,
-            payload,
-            now,
-            now,
-            generation
-          )
-          .toArray().length > 0;
-
-      const current = readCall(sql, this.#channel, key);
-
-      if (!current) {
-        throw new Error(`Durable call "${input.id}" was not persisted`);
-      }
-
-      assertOperation(input.id, current.operation, input.operation);
-
-      // Reuse is idempotent only for the same data; anything else is a caller
-      // bug that would otherwise be dropped silently.
-      if (!created && canonical(current.payload) !== canonical(payload)) {
-        throw new DuplicateDurablePayloadError(input.id, input.operation);
-      }
-
-      return { inserted: created, winner: current };
-    });
+    const { inserted, winner } = await this.#engine.transaction((sql) =>
+      registerCall(sql, this.#channel, input, payload, now, generation)
+    );
 
     if (!inserted) {
       return;
@@ -566,19 +383,13 @@ class DurabilityCore<Handlers extends HandlerMap> {
             throw new DurableResultSerializationError(call.operation, error);
           }
 
-          const timestamp = Date.now();
-
-          const updated = updateAttempt(
+          return completeCall(
             this.#engine.sql,
             this.#table,
-            { key: call.id, generation: call.generation_id, attempt },
-            `status = 'completed', result = ?, last_error = NULL,
-             last_error_name = NULL, completed_at = ?`,
-            serialized,
-            timestamp
+            call,
+            attempt,
+            serialized
           );
-
-          return updated ? timestamp : undefined;
         },
         isTerminal: (error) =>
           isErrorInstance(error, DurableResultSerializationError),
