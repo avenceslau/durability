@@ -73,11 +73,22 @@ const SERVICE: &str = r#"
     }
 "#;
 
+fn api_workspace() -> tempfile::TempDir {
+    let root = workspace();
+    worker(root.path(), "api", "", SERVICE);
+    root
+}
+
+fn assert_incomplete(output: Output, diagnostic: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(stderr.contains(diagnostic), "{stderr}");
+}
+
 #[test]
 fn called_service_must_resolve() {
-    let root = workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     for (service, code) in [("api", 0), ("absent", 2)] {
         let binding = format!("[[services]]\nbinding = 'API'\nservice = '{service}'");
         worker(dir, "gateway", &binding, CALLER);
@@ -147,8 +158,7 @@ fn unavailable_package_manager_requires_explicit_opt_out() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let output = check(dir).arg("--no-cache").output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Npm"));
+    assert_incomplete(output, "Npm");
 }
 
 #[cfg(target_os = "linux")]
@@ -156,9 +166,8 @@ fn unavailable_package_manager_requires_explicit_opt_out() {
 fn caller_checker_failure_is_not_a_clean_check() {
     use std::os::unix::fs::PermissionsExt;
 
-    let root = workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     let checker = dir.join("package-only");
     fs::write(
         &checker,
@@ -169,7 +178,9 @@ read -r -N "${length%$'\r'}" request
 [[ $request == */workers/api* ]] || exit 1
 reply='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
 printf 'Content-Length: %d\r\n\r\n%s' "${#reply}" "$reply"
-while read -r line; do :; done
+while read -r line; do
+    :
+done
 "#,
     )
     .unwrap();
@@ -178,8 +189,7 @@ while read -r line; do :; done
     let control = compare(dir, dir, &["--tsrs-path", path, "--no-callsite-analysis"]);
     assert!(control.status.success(), "{control:?}");
     let output = compare(dir, dir, &["--tsrs-path", path]);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("caller detection"));
+    assert_incomplete(output, "caller detection");
 }
 
 #[test]
@@ -189,16 +199,13 @@ fn invalid_config_is_not_an_absent_config() {
     let run = || compare(dir.path(), dir.path(), &[]);
     assert!(run().status.success());
     fs::write(dir.path().join("tenet.json"), "{ packages: [").unwrap();
-    let output = run();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("tenet.json"));
+    assert_incomplete(run(), "tenet.json");
 }
 
 #[test]
 fn json_distinguishes_skipped_workers_and_disabled_checks() {
-    let root = workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     worker(dir, "python", "", "");
     fs::remove_file(dir.join("workers/python/index.ts")).unwrap();
     for (options, mode) in [
@@ -375,11 +382,9 @@ mod binding_ambiguity {
 
 #[test]
 fn new_gateway_calls_deployed_service() {
-    let base = workspace();
-    worker(base.path(), "api", "", SERVICE);
-    let root = workspace();
+    let base = api_workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     commit_fixture(dir);
     worker(
         dir,
@@ -408,11 +413,10 @@ fn new_gateway_calls_deployed_service() {
 
 #[test]
 fn worker_paths_are_resolved_by_package_name() {
-    let base = workspace();
-    let head = workspace();
+    let base = api_workspace();
+    let head = api_workspace();
     for dir in [base.path(), head.path()] {
         worker(dir, "stable", "", SERVICE);
-        worker(dir, "api", "", SERVICE);
     }
     let moved = head.path().join("workers/moved");
     fs::rename(head.path().join("workers/api"), &moved).unwrap();
@@ -421,9 +425,7 @@ fn worker_paths_are_resolved_by_package_name() {
     fs::write(moved.join("index.ts"), SERVICE.replace("read()", "other()")).unwrap();
     assert_eq!(run().status.code(), Some(1));
     fs::remove_dir_all(moved).unwrap();
-    let missing = run();
-    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("api"));
+    assert_incomplete(run(), "api");
 }
 
 #[test]
@@ -504,9 +506,7 @@ fn explicit_environment_must_exist() {
     worker(dir, "api", "[env.production]", SERVICE);
     let run = |env| compare(dir, dir, &["--env", env]);
     assert!(run("production").status.success());
-    let typo = run("prodution");
-    assert_eq!(typo.status.code(), Some(2), "{typo:?}");
-    assert!(String::from_utf8_lossy(&typo.stderr).contains("prodution"));
+    assert_incomplete(run("prodution"), "prodution");
 }
 
 #[test]
@@ -535,16 +535,13 @@ fn duplicate_script_names_are_not_resolved_by_iteration_order() {
         worker(dir, name, "[env.prod]\nname='same'\n[env.dev]", SERVICE);
     }
     assert!(compare(dir, dir, &["--env", "dev"]).status.success());
-    let output = compare(dir, dir, &["--env", "prod"]);
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("same"));
+    assert_incomplete(compare(dir, dir, &["--env", "prod"]), "same");
 }
 
 #[test]
 fn package_name_is_not_a_deployed_script() {
-    let root = workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     worker(dir, "gateway", API_BINDING, CALLER);
     let run = || compare(dir, dir, &[]);
     assert!(run().status.success());
@@ -586,9 +583,8 @@ fn workspace_patterns_select_package_directories() {
 
 #[test]
 fn filtered_caller_keeps_callee_context() {
-    let root = workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     for (name, code) in [("read", 0), ("extra", 1)] {
         worker(
             dir,
@@ -650,6 +646,7 @@ fn migrated_caller_does_not_hide_deployed_call_sites() {
         } else {
             let sites = impact["affected_call_sites"].as_array().unwrap();
             assert_eq!(sites.len(), 1, "{impact}");
+            assert_eq!(sites[0]["callee_method"], "read");
         }
     }
 }
@@ -767,6 +764,23 @@ fn existing_method_must_accept_the_new_contract() {
     assert!(compare(base.path(), head.path(), &[]).status.success());
 }
 
+fn assert_gateway_call(base: &Path, head: &Path, source: &str, expected: Option<&str>) {
+    worker(head, "gateway", API_BINDING, source);
+    let output = compare(base, head, &["--format=json"]);
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let Some(reason) = expected else {
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(report["summary"]["forwards_compat_impacts_count"], 0);
+        return;
+    };
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let impacts = report["forwards_compat_impacts"].as_array().unwrap();
+    assert_eq!(impacts.len(), 1);
+    let sites = impacts[0]["affected_call_sites"].as_array().unwrap();
+    assert_eq!(sites.len(), 1);
+    assert_eq!(sites[0]["incompatibility"], reason);
+}
+
 #[test]
 fn literal_arguments_distinguish_safe_calls_to_a_widened_method() {
     let base = workspace();
@@ -783,19 +797,15 @@ fn literal_arguments_distinguish_safe_calls_to_a_widened_method() {
         "",
         &SERVICE.replace("read()", "read(id: string | number)"),
     );
-    for (argument, code) in [("'ok'", 0), ("42", 1)] {
+    for (argument, reason) in [
+        ("'ok'", None),
+        (
+            "42",
+            Some("argument 1 is not accepted by the deployed method"),
+        ),
+    ] {
         let source = CALLER.replace("API.read()", &format!("API.read({argument})"));
-        worker(head.path(), "gateway", API_BINDING, &source);
-        let output = compare(base.path(), head.path(), &["--format=json"]);
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
-        if code == 1 {
-            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            let site = &report["forwards_compat_impacts"][0]["affected_call_sites"][0];
-            assert_eq!(
-                site["incompatibility"],
-                "argument 1 is not accepted by the deployed method"
-            );
-        }
+        assert_gateway_call(base.path(), head.path(), &source, reason);
     }
 }
 
@@ -813,22 +823,15 @@ fn awaited_property_reads_check_the_deployed_result() {
         "",
         &old.replace("name: string", "name: string; email: string"),
     );
-    for (field, code) in [("name", 0), ("email", 1)] {
+    for (field, reason) in [
+        ("name", None),
+        ("email", Some("deployed result does not guarantee 'email'")),
+    ] {
         let gateway = CALLER.replace(
             "read() { return this.env.API.read();",
             &format!("async read() {{ return (await this.env.API.read()).{field};"),
         );
-        worker(head.path(), "gateway", API_BINDING, &gateway);
-        let output = compare(base.path(), head.path(), &["--format=json"]);
-        assert_eq!(output.status.code(), Some(code), "{output:?}");
-        if code == 1 {
-            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            let site = &report["forwards_compat_impacts"][0]["affected_call_sites"][0];
-            assert_eq!(
-                site["incompatibility"],
-                "deployed result does not guarantee 'email'"
-            );
-        }
+        assert_gateway_call(base.path(), head.path(), &gateway, reason);
     }
 }
 
@@ -853,11 +856,8 @@ fn conservative_mode_checks_existing_signatures() {
 
 #[test]
 fn renamed_script_is_not_assumed_deployed() {
-    let base = workspace();
-    let head = workspace();
-    for dir in [base.path(), head.path()] {
-        worker(dir, "api", "", SERVICE);
-    }
+    let base = api_workspace();
+    let head = api_workspace();
     fs::write(
         head.path().join("workers/api/wrangler.toml"),
         "name='new-api'\nmain='index.ts'",
@@ -873,9 +873,8 @@ fn renamed_script_is_not_assumed_deployed() {
 
 #[test]
 fn sibling_bindings_do_not_count_toward_caller_coverage() {
-    let root = workspace();
+    let root = api_workspace();
     let dir = root.path();
-    worker(dir, "api", "", SERVICE);
     worker(dir, "sibling", API_BINDING, SERVICE);
     let source = "export function read(env: any) { return env.API.read(); }";
     for (name, code) in [("API", 0), ("OTHER", 2)] {
@@ -1043,6 +1042,13 @@ fn workspace_tsconfig_is_relative_to_each_revision() {
     assert_eq!(run().status.code(), Some(2));
 }
 
+fn committed_service() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    dir
+}
+
 fn cached_baseline(dir: &Path) -> std::path::PathBuf {
     let output = check(dir).arg("--no-install").output().unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -1059,10 +1065,8 @@ fn cached_baseline(dir: &Path) -> std::path::PathBuf {
 
 #[test]
 fn dirty_baseline_is_not_used_or_overwritten() {
-    let root = tempfile::tempdir().unwrap();
+    let root = committed_service();
     let dir = root.path();
-    fs::write(dir.join("api.ts"), SERVICE).unwrap();
-    commit_fixture(dir);
     let cached = cached_baseline(dir);
     let run = || check(dir).arg("--no-install").output().unwrap();
     assert!(run().status.success());
@@ -1081,9 +1085,7 @@ fn dirty_baseline_is_not_used_or_overwritten() {
 
 #[test]
 fn clean_worktree_at_wrong_commit_is_not_the_requested_baseline() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
-    commit_fixture(dir.path());
+    let dir = committed_service();
     let cached = cached_baseline(dir.path());
     let repo = git2::Repository::open(&cached).unwrap();
     let parent = repo.head().unwrap().peel_to_commit().unwrap();
@@ -1097,11 +1099,9 @@ fn clean_worktree_at_wrong_commit_is_not_the_requested_baseline() {
         &[&parent],
     )
     .unwrap();
-    let result = check(dir.path()).arg("--no-install").output().unwrap();
-    assert_eq!(result.status.code(), Some(2), "{result:?}");
-    assert!(
-        String::from_utf8_lossy(&result.stderr).contains("revision"),
-        "{result:?}"
+    assert_incomplete(
+        check(dir.path()).arg("--no-install").output().unwrap(),
+        "revision",
     );
 }
 
@@ -1114,9 +1114,7 @@ fn cached_missing_dependencies_are_not_treated_as_installed() {
     fs::create_dir(dir.path().join("node_modules")).unwrap();
     let cached = cached_baseline(dir.path());
     let run = || check(dir.path()).output().unwrap();
-    let missing = run();
-    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("Npm"));
+    assert_incomplete(run(), "Npm");
     fs::create_dir(cached.join("node_modules")).unwrap();
     assert!(run().status.success());
 }
@@ -1150,10 +1148,8 @@ fn symlinked_temp_parent_leaves_no_worktrees_after_comparison() {
 fn overlapping_checks_keep_independent_worktrees() {
     use tenet::git::{cleanup_worktree, prepare_worktree_temp};
 
-    let root = tempfile::tempdir().unwrap();
+    let root = committed_service();
     let dir = root.path();
-    fs::write(dir.join("api.ts"), SERVICE).unwrap();
-    commit_fixture(dir);
     let first = prepare_worktree_temp(dir, "HEAD", true, false).unwrap();
     fs::write(first.path.join("in-use"), "first").unwrap();
     let second = prepare_worktree_temp(dir, "HEAD", true, false).unwrap();
@@ -1173,9 +1169,7 @@ fn overlapping_checks_keep_independent_worktrees() {
 fn worktree_cleanup_reports_ref_deletion_failure() {
     use tenet::git::{cleanup_worktree, prepare_worktree_temp};
 
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
-    commit_fixture(dir.path());
+    let dir = committed_service();
     let tree = prepare_worktree_temp(dir.path(), "HEAD", true, false).unwrap();
     let name = tree.worktree_name.as_ref().unwrap();
     let lock = dir
@@ -1188,14 +1182,15 @@ fn worktree_cleanup_reports_ref_deletion_failure() {
     fs::remove_file(lock).unwrap();
     cleanup_worktree(dir.path(), &tree).unwrap();
     let repo = git2::Repository::open(dir.path()).unwrap();
-    assert!(repo.find_reference(&format!("refs/heads/{name}")).is_err());
+    let Err(error) = repo.find_reference(&format!("refs/heads/{name}")) else {
+        panic!("worktree branch still exists: {name}");
+    };
+    assert_eq!(error.code(), git2::ErrorCode::NotFound);
 }
 
 #[test]
 fn invalid_options_do_not_leave_git_worktree_metadata() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
-    commit_fixture(dir.path());
+    let dir = committed_service();
     let output = check(dir.path())
         .args(["--no-cache", "--no-install", "--format=invalid"])
         .output()
@@ -1207,9 +1202,7 @@ fn invalid_options_do_not_leave_git_worktree_metadata() {
 
 #[test]
 fn clearing_a_busy_cache_reports_the_failure_and_can_be_retried() {
-    let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
-    commit_fixture(dir.path());
+    let dir = committed_service();
     let cached = cached_baseline(dir.path());
     let repo = git2::Repository::open(dir.path()).unwrap();
     let names = repo.worktrees().unwrap();
