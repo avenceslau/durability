@@ -1060,6 +1060,11 @@ pub struct CallerDetectionResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ForwardsBreakingChange {
+    SignatureMismatch {
+        method_name: String,
+        class_name: String,
+        changes: Vec<BreakingChange>,
+    },
     /// Caller invokes a method that doesn't exist in the base implementation.
     MethodNotInBase {
         /// The method name being called that doesn't exist in base
@@ -1073,14 +1078,16 @@ impl ForwardsBreakingChange {
     /// Get the method name associated with this forwards breaking change.
     pub fn method_name(&self) -> &str {
         match self {
-            ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name,
+            ForwardsBreakingChange::SignatureMismatch { method_name, .. }
+            | ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name,
         }
     }
 
     /// Get the class name associated with this forwards breaking change.
     pub fn class_name(&self) -> &str {
         match self {
-            ForwardsBreakingChange::MethodNotInBase { class_name, .. } => class_name,
+            ForwardsBreakingChange::SignatureMismatch { class_name, .. }
+            | ForwardsBreakingChange::MethodNotInBase { class_name, .. } => class_name,
         }
     }
 }

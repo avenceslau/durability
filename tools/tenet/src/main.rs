@@ -1517,6 +1517,7 @@ fn run_monorepo_analysis(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
+                &head_classes_by_package,
                 &caller_results,
                 env,
             )?
@@ -1784,6 +1785,7 @@ fn run_monorepo_analysis_traced(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
+                &head_classes_by_package,
                 &caller_results,
                 env,
             )?

@@ -713,3 +713,29 @@ fn backward_impact_only_names_the_bound_entrypoint() {
     assert_eq!(impacts.len(), 1);
     assert_eq!(impacts[0]["binding_name"], "ADMIN");
 }
+
+#[test]
+fn existing_method_must_accept_the_new_contract() {
+    let base = workspace();
+    let head = workspace();
+    let old = SERVICE.replace("read()", "read(id: string)");
+    let new = old.replace("id: string", "id: string | number");
+    worker(base.path(), "api", "", &old);
+    worker(head.path(), "api", "", &new);
+    let gateway = CALLER
+        .replace("read()", "read(id: string | number)")
+        .replace("API.read(id: string | number)", "API.read(id)");
+    worker(head.path(), "gateway", API_BINDING, &gateway);
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let issue = &report["forwards_compat_impacts"][0]["breaking_change"];
+    assert_eq!(issue["type"], "SignatureMismatch");
+    worker(
+        head.path(),
+        "gateway",
+        API_BINDING,
+        &gateway.replace("this.env.API.read(id)", "0"),
+    );
+    assert!(compare(base.path(), head.path(), &[]).status.success());
+}
