@@ -1008,37 +1008,25 @@ mod tests {
     fn make_workspace(packages: Vec<(&str, Option<&[(&str, &str)]>)>) -> WorkspaceInfo {
         let mut pkg_map = HashMap::new();
         for (pkg_name, bindings) in packages {
-            let wrangler_config = if let Some(bindings) = bindings {
-                let services: Vec<ServiceBinding> = bindings
-                    .iter()
-                    .map(|(binding, service)| ServiceBinding {
-                        binding: binding.to_string(),
-                        service: service.to_string(),
-                        entrypoint: None,
-                    })
-                    .collect();
-                Some(WranglerConfig {
-                    name: Some(pkg_name.to_string()),
-                    main: PathBuf::from("src/index.ts"),
-                    default_env: EnvironmentConfig {
-                        effective_name: pkg_name.to_string(),
-                        services,
-                        durable_objects: None,
-                    },
-                    environments: HashMap::new(),
+            let services = bindings
+                .unwrap_or_default()
+                .iter()
+                .map(|(binding, service)| ServiceBinding {
+                    binding: binding.to_string(),
+                    service: service.to_string(),
+                    entrypoint: None,
                 })
-            } else {
-                Some(WranglerConfig {
-                    name: Some(pkg_name.to_string()),
-                    main: PathBuf::from("src/index.ts"),
-                    default_env: EnvironmentConfig {
-                        effective_name: pkg_name.to_string(),
-                        services: vec![],
-                        durable_objects: None,
-                    },
-                    environments: HashMap::new(),
-                })
-            };
+                .collect();
+            let wrangler_config = Some(WranglerConfig {
+                name: Some(pkg_name.to_string()),
+                main: PathBuf::from("src/index.ts"),
+                default_env: EnvironmentConfig {
+                    effective_name: pkg_name.to_string(),
+                    services,
+                    durable_objects: None,
+                },
+                environments: HashMap::new(),
+            });
 
             pkg_map.insert(
                 pkg_name.to_string(),
@@ -1060,61 +1048,72 @@ mod tests {
         }
     }
 
+    fn user_workspace() -> WorkspaceInfo {
+        make_workspace(vec![
+            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
+            ("user-service", None),
+        ])
+    }
+
+    fn object_workspace(script: &str, binding: &str, class: &str) -> WorkspaceInfo {
+        let mut workspace = make_workspace(vec![("api-gateway", None), (script, None)]);
+        let gateway = workspace.packages.get_mut("api-gateway").unwrap();
+        let config = gateway.wrangler_config.as_mut().unwrap();
+        config.default_env.durable_objects = Some(DurableObjectsConfig {
+            bindings: vec![DurableObjectBinding {
+                name: binding.to_string(),
+                class_name: class.to_string(),
+                script_name: Some(script.to_string()),
+            }],
+        });
+        workspace
+    }
+
+    fn gateway_impacts(
+        workspace: &WorkspaceInfo,
+        callee: &str,
+        classes: Vec<ClassDefinition>,
+        call_sites: Vec<RpcCallSite>,
+    ) -> crate::Result<Vec<ForwardsCompatImpact>> {
+        let classes = [(callee.to_string(), classes)].into_iter().collect();
+        let callers = [(
+            "api-gateway".to_string(),
+            CallerDetectionResult {
+                call_sites,
+                ..Default::default()
+            },
+        )]
+        .into_iter()
+        .collect();
+        analyze_forwards_compat_impacts(workspace, workspace, &classes, &classes, &callers, None)
+    }
+
     fn assert_missing_methods(impacts: &[ForwardsCompatImpact], expected: &[(&str, &str)]) {
-        let mut missing: Vec<_> = impacts
-            .iter()
-            .map(|impact| match &impact.breaking_change {
-                ForwardsBreakingChange::MethodNotInBase {
-                    class_name,
-                    method_name,
-                } => (class_name.as_str(), method_name.as_str()),
-                ForwardsBreakingChange::SignatureMismatch { .. } => {
-                    panic!("expected missing method")
-                }
-            })
-            .collect();
+        let mut missing = Vec::new();
+        for impact in impacts {
+            let ForwardsBreakingChange::MethodNotInBase {
+                class_name,
+                method_name,
+            } = &impact.breaking_change
+            else {
+                panic!("expected missing method, got {:?}", impact.breaking_change);
+            };
+            missing.push((class_name.as_str(), method_name.as_str()));
+        }
         missing.sort_unstable();
         assert_eq!(missing, expected);
     }
 
-    fn gateway_calls(call_sites: Vec<RpcCallSite>) -> FxHashMap<String, CallerDetectionResult> {
-        let calls = CallerDetectionResult {
-            call_sites,
-            ..Default::default()
-        };
-        [("api-gateway".to_string(), calls)].into_iter().collect()
-    }
-
     #[test]
     fn test_forwards_compat_new_method() {
-        let base_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
-
-        let head_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
-
-        let mut base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
-        base_classes.insert(
-            "user-service".to_string(),
+        let impacts = gateway_impacts(
+            &user_workspace(),
+            "user-service",
             vec![make_class("UserWorker", &["foo", "bar"])],
-        );
-
-        let caller_results = gateway_calls(vec![
-            make_call_site("USER_SERVICE", "foo", "handleFoo"),
-            make_call_site("USER_SERVICE", "newMethod", "handleNew"),
-        ]);
-
-        let impacts = analyze_forwards_compat_impacts(
-            &base_workspace,
-            &head_workspace,
-            &base_classes,
-            &base_classes,
-            &caller_results,
-            None,
+            vec![
+                make_call_site("USER_SERVICE", "foo", "handleFoo"),
+                make_call_site("USER_SERVICE", "newMethod", "handleNew"),
+            ],
         )
         .unwrap();
 
@@ -1122,38 +1121,32 @@ mod tests {
         assert_eq!(impacts[0].caller_package, "api-gateway");
         assert_eq!(impacts[0].callee_package, "user-service");
         assert_eq!(impacts[0].binding_name, "USER_SERVICE");
-        match &impacts[0].breaking_change {
-            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
-            ForwardsBreakingChange::MethodNotInBase {
-                method_name,
-                class_name,
-            } => {
-                assert_eq!(method_name, "newMethod");
-                assert_eq!(class_name, "UserWorker");
-            }
-        }
+        assert_missing_methods(&impacts, &[("UserWorker", "newMethod")]);
     }
 
     #[test]
     fn test_forwards_compat_skip_new_package() {
+        // BASE: user-service doesn't exist
+        // HEAD: user-service exists, api-gateway calls it
+        // Expected: No impact (callee is new, no old impl to worry about)
+
         let base_workspace = make_workspace(vec![
             ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
             // Note: user-service NOT in base
         ]);
 
-        let head_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
+        let head_workspace = user_workspace();
 
         // No base classes for user-service (it's new)
         let base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
 
-        let caller_results = gateway_calls(vec![make_call_site(
-            "USER_SERVICE",
-            "newMethod",
-            "handleNew",
-        )]);
+        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
+        caller_results.insert(
+            "api-gateway".to_string(),
+            CallerDetectionResult {
+                call_sites: vec![make_call_site("USER_SERVICE", "newMethod", "handleNew")],
+            },
+        );
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
@@ -1171,39 +1164,14 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_rejects_ambiguous_service() {
-        let base_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
-
-        let head_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
-
-        let mut base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
-        // Multiple classes in user-service
-        base_classes.insert(
-            "user-service".to_string(),
+        let impacts = gateway_impacts(
+            &user_workspace(),
+            "user-service",
             vec![
                 make_class("UserWorker", &["foo"]),
                 make_class("AdminWorker", &["admin"]),
             ],
-        );
-
-        let caller_results = gateway_calls(vec![make_call_site(
-            "USER_SERVICE",
-            "newMethod",
-            "handleNew",
-        )]);
-
-        let impacts = analyze_forwards_compat_impacts(
-            &base_workspace,
-            &head_workspace,
-            &base_classes,
-            &base_classes,
-            &caller_results,
-            None,
+            vec![make_call_site("USER_SERVICE", "newMethod", "handleNew")],
         );
 
         assert!(matches!(
@@ -1214,141 +1182,38 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_do_binding_with_class() {
-        // BASE: Package with multiple classes including UserDO
-        // HEAD caller: Calls via DO binding with class_name: "UserDO"
-        // Expected: Check against UserDO specifically
-
-        let mut head_pkg_map = HashMap::new();
-        head_pkg_map.insert(
-            "api-gateway".to_string(),
-            WorkspacePackage {
-                name: "api-gateway".to_string(),
-                path: PathBuf::from("packages/api-gateway"),
-                entry_point: Some(PathBuf::from("src/index.ts")),
-                dependencies: HashMap::new(),
-                is_worker: true,
-                wrangler_config: Some(WranglerConfig {
-                    name: Some("api-gateway".to_string()),
-                    main: PathBuf::from("src/index.ts"),
-                    default_env: EnvironmentConfig {
-                        effective_name: "api-gateway".to_string(),
-                        services: vec![],
-                        durable_objects: Some(DurableObjectsConfig {
-                            bindings: vec![DurableObjectBinding {
-                                name: "USER_DO".to_string(),
-                                class_name: "UserDO".to_string(),
-                                script_name: Some("user-service".to_string()),
-                            }],
-                        }),
-                    },
-                    environments: HashMap::new(),
-                }),
-            },
-        );
-        head_pkg_map.insert(
-            "user-service".to_string(),
-            WorkspacePackage {
-                name: "user-service".to_string(),
-                path: PathBuf::from("packages/user-service"),
-                entry_point: Some(PathBuf::from("src/index.ts")),
-                dependencies: HashMap::new(),
-                is_worker: true,
-                wrangler_config: Some(WranglerConfig {
-                    name: Some("user-service".to_string()),
-                    main: PathBuf::from("src/index.ts"),
-                    default_env: EnvironmentConfig {
-                        effective_name: "user-service".to_string(),
-                        services: vec![],
-                        durable_objects: None,
-                    },
-                    environments: HashMap::new(),
-                }),
-            },
-        );
-
-        let head_workspace = WorkspaceInfo {
-            root: PathBuf::from("/test"),
-            manager: WorkspaceManager::Npm,
-            packages: head_pkg_map,
-        };
-
-        // Base workspace same structure
-        let base_workspace = head_workspace.clone();
-
-        let mut base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
-        // Multiple classes in user-service, but DO binding targets UserDO
-        base_classes.insert(
-            "user-service".to_string(),
+        let workspace = object_workspace("user-service", "USER_DO", "UserDO");
+        let impacts = gateway_impacts(
+            &workspace,
+            "user-service",
             vec![
                 make_class("UserDO", &["getData"]),
                 make_class("AdminDO", &["admin"]),
             ],
-        );
-
-        let caller_results =
-            gateway_calls(vec![make_call_site("USER_DO", "newMethod", "handleNew")]);
-
-        let impacts = analyze_forwards_compat_impacts(
-            &base_workspace,
-            &head_workspace,
-            &base_classes,
-            &base_classes,
-            &caller_results,
-            None,
+            vec![make_call_site("USER_DO", "newMethod", "handleNew")],
         )
         .unwrap();
-
-        // Should detect the issue - we know the DO binding targets UserDO
-        assert_eq!(impacts.len(), 1);
-        match &impacts[0].breaking_change {
-            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
-            ForwardsBreakingChange::MethodNotInBase {
-                method_name,
-                class_name,
-            } => {
-                assert_eq!(method_name, "newMethod");
-                assert_eq!(class_name, "UserDO");
-            }
-        }
+        assert_missing_methods(&impacts, &[("UserDO", "newMethod")]);
     }
 
     #[test]
     fn test_forwards_compat_existing_method_no_impact() {
-        let base_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
-
-        let head_workspace = make_workspace(vec![
-            ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
-            ("user-service", None),
-        ]);
-
-        let mut base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
-        base_classes.insert(
-            "user-service".to_string(),
+        let impacts = gateway_impacts(
+            &user_workspace(),
+            "user-service",
             vec![make_class("UserWorker", &["foo", "bar"])],
-        );
-
-        let caller_results =
-            gateway_calls(vec![make_call_site("USER_SERVICE", "foo", "handleFoo")]);
-
-        let impacts = analyze_forwards_compat_impacts(
-            &base_workspace,
-            &head_workspace,
-            &base_classes,
-            &base_classes,
-            &caller_results,
-            None,
+            vec![make_call_site("USER_SERVICE", "foo", "handleFoo")],
         )
         .unwrap();
-
-        // Should be empty - foo exists in base
         assert!(impacts.is_empty());
     }
 
     #[test]
     fn test_forwards_compat_without_callsites_new_method() {
+        // BASE: Service with methods [foo]
+        // HEAD: Service with methods [foo, bar]
+        // Expected: bar is reported as new (without call site analysis)
+
         let base_classes = vec![make_class("UserWorker", &["foo"])];
         let head_classes = vec![make_class("UserWorker", &["foo", "bar"])];
 
@@ -1357,17 +1222,7 @@ mod tests {
 
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].binding_name, "UserWorker");
-        match &impacts[0].breaking_change {
-            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
-            ForwardsBreakingChange::MethodNotInBase {
-                method_name,
-                class_name,
-            } => {
-                assert_eq!(method_name, "bar");
-                assert_eq!(class_name, "UserWorker");
-            }
-        }
-        // No call sites should be populated
+        assert_missing_methods(&impacts, &[("UserWorker", "bar")]);
         assert!(impacts[0].affected_call_sites.is_empty());
     }
 
@@ -1388,6 +1243,10 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_without_callsites_new_class() {
+        // BASE: No classes
+        // HEAD: Service with methods [foo, bar]
+        // Expected: Both methods reported as new (entire class is new)
+
         let base_classes = vec![];
         let head_classes = vec![make_class("UserWorker", &["foo", "bar"])];
 
@@ -1399,6 +1258,10 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_without_callsites_multiple_classes() {
+        // BASE: ClassA with [foo], ClassB with [bar]
+        // HEAD: ClassA with [foo, newA], ClassB with [bar, newB]
+        // Expected: newA and newB reported
+
         let base_classes = vec![
             make_class("ClassA", &["foo"]),
             make_class("ClassB", &["bar"]),
@@ -1450,101 +1313,21 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_inherited_method_no_false_positive() {
-        // `class ChatRoom extends BaseRoom {}` inherits getData() from a same-package parent:
-        // a call to it must NOT be flagged, but a genuinely missing method must be.
-
-        let mut head_pkg_map = HashMap::new();
-        head_pkg_map.insert(
-            "api-gateway".to_string(),
-            WorkspacePackage {
-                name: "api-gateway".to_string(),
-                path: PathBuf::from("packages/api-gateway"),
-                entry_point: Some(PathBuf::from("src/index.ts")),
-                dependencies: HashMap::new(),
-                is_worker: true,
-                wrangler_config: Some(WranglerConfig {
-                    name: Some("api-gateway".to_string()),
-                    main: PathBuf::from("src/index.ts"),
-                    default_env: EnvironmentConfig {
-                        effective_name: "api-gateway".to_string(),
-                        services: vec![],
-                        durable_objects: Some(DurableObjectsConfig {
-                            bindings: vec![DurableObjectBinding {
-                                name: "CHAT_ROOMS".to_string(),
-                                class_name: "ChatRoom".to_string(),
-                                script_name: Some("rooms".to_string()),
-                            }],
-                        }),
-                    },
-                    environments: HashMap::new(),
-                }),
-            },
-        );
-        head_pkg_map.insert(
-            "rooms".to_string(),
-            WorkspacePackage {
-                name: "rooms".to_string(),
-                path: PathBuf::from("packages/rooms"),
-                entry_point: Some(PathBuf::from("src/index.ts")),
-                dependencies: HashMap::new(),
-                is_worker: true,
-                wrangler_config: Some(WranglerConfig {
-                    name: Some("rooms".to_string()),
-                    main: PathBuf::from("src/index.ts"),
-                    default_env: EnvironmentConfig {
-                        effective_name: "rooms".to_string(),
-                        services: vec![],
-                        durable_objects: None,
-                    },
-                    environments: HashMap::new(),
-                }),
-            },
-        );
-
-        let head_workspace = WorkspaceInfo {
-            root: PathBuf::from("/test"),
-            manager: WorkspaceManager::Npm,
-            packages: head_pkg_map,
-        };
-        let base_workspace = head_workspace.clone();
-
-        let mut base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
-        base_classes.insert(
-            "rooms".to_string(),
+        let workspace = object_workspace("rooms", "CHAT_ROOMS", "ChatRoom");
+        let impacts = gateway_impacts(
+            &workspace,
+            "rooms",
             vec![
                 make_class("BaseRoom", &["getData"]),
                 make_subclass("ChatRoom", "BaseRoom", &[]),
             ],
-        );
-
-        let caller_results = gateway_calls(vec![
-            make_call_site("CHAT_ROOMS", "getData", "handleMessage"),
-            make_call_site("CHAT_ROOMS", "trulyMissing", "handleMessage"),
-        ]);
-
-        let impacts = analyze_forwards_compat_impacts(
-            &base_workspace,
-            &head_workspace,
-            &base_classes,
-            &base_classes,
-            &caller_results,
-            None,
+            vec![
+                make_call_site("CHAT_ROOMS", "getData", "handleMessage"),
+                make_call_site("CHAT_ROOMS", "trulyMissing", "handleMessage"),
+            ],
         )
         .unwrap();
-
-        // Only the genuinely missing method should be reported; the inherited
-        // getData() must not produce a false positive.
-        assert_eq!(impacts.len(), 1);
-        match &impacts[0].breaking_change {
-            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
-            ForwardsBreakingChange::MethodNotInBase {
-                method_name,
-                class_name,
-            } => {
-                assert_eq!(method_name, "trulyMissing");
-                assert_eq!(class_name, "ChatRoom");
-            }
-        }
+        assert_missing_methods(&impacts, &[("ChatRoom", "trulyMissing")]);
     }
 
     #[test]
