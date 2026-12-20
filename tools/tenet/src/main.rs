@@ -775,15 +775,17 @@ fn generate_snapshot_data_from_directory(
     // Parse all external imports to find types from node_modules
     registry.parse_all_external_imports();
 
-    // Collect referenced types (allow unresolved since we're comparing, not generating a final snapshot)
-    let collected_types = collect_referenced_types(&classes, &registry, true)
+    if let Some((class, method, param)) = find_untyped_parameters(&classes).first() {
+        miette::bail!("Cannot compare snapshot: {class}.{method}({param}) lacks a type annotation");
+    }
+    let collected_types = collect_referenced_types(&classes, &registry, false)
         .map_err(|e| TenetError::internal(format!("Failed to collect types: {}", e)))
         .into_diagnostic()?;
 
     // Generate .d.ts content and re-parse it to ensure consistent type representation.
     // This is crucial for mixed mode comparison (snapshot vs directory) because the
     // types must be normalized the same way they would be in a persisted snapshot file.
-    let dts_content = generate_dts(&classes, &collected_types, true);
+    let dts_content = generate_dts(&classes, &collected_types, false);
 
     debug!(
         classes = classes.len(),

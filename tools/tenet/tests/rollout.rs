@@ -963,3 +963,19 @@ fn snapshot_rejects_check_only_options() {
     }
     assert!(snapshot(dir.path()).output().unwrap().status.success());
 }
+
+#[test]
+fn mixed_comparison_rejects_an_incomplete_source_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("api.ts");
+    fs::write(&source, SERVICE.replace("read()", "read(id: string)")).unwrap();
+    assert!(snapshot(dir.path()).output().unwrap().status.success());
+    let run = || compare(&dir.path().join("api.d.ts"), dir.path(), &[]);
+    let control = run();
+    assert!(control.status.success(), "{control:?}");
+    for signature in ["read(id)", "read(id: MissingType)"] {
+        fs::write(&source, SERVICE.replace("read()", signature)).unwrap();
+        let output = run();
+        assert_eq!(output.status.code(), Some(2), "{signature}: {output:?}");
+    }
+}
