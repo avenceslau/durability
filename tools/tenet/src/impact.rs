@@ -519,7 +519,10 @@ pub fn analyze_forwards_compat_impacts(
         for (env_name, env_config) in env_configs_to_check {
             let mut targets = FxHashMap::default();
             for service in &env_config.services {
-                targets.insert(service.binding.as_str(), (service.service.as_str(), None));
+                targets.insert(
+                    service.binding.as_str(),
+                    (service.service.as_str(), service.entrypoint.as_deref()),
+                );
             }
             if let Some(objects) = &env_config.durable_objects {
                 for binding in &objects.bindings {
