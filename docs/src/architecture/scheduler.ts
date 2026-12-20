@@ -1,3 +1,4 @@
+import alarmSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
 import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
 import optionsSource from '../../../packages/durability/src/scheduler/options.ts?raw';
@@ -11,6 +12,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
 const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const participantsSourceFile =
   'packages/durability/src/scheduler/participants.ts';
@@ -92,11 +94,11 @@ const reconcile = sourceExcerpt(
 );
 
 const earlyTimer = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  alarmSource,
+  alarmSourceFile,
   'early-timer',
   'Start near-due work from memory',
-  '  private scheduleEarlyAlarm(timestamp: number | undefined): void {',
+  '  scheduleEarlyAlarm(timestamp: number | undefined): void {',
   '    this.earlyAlarm = { timestamp, cancel };\n  }'
 );
 
@@ -110,8 +112,8 @@ const permits = sourceExcerpt(
 );
 
 const alarm = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  alarmSource,
+  alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
   '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
@@ -119,12 +121,12 @@ const alarm = sourceExcerpt(
 );
 
 const runAlarm = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  alarmSource,
+  alarmSourceFile,
   'run-alarm',
   'Run every helper’s due work',
   '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '    await this.engine.scheduleNextAlarm();\n  }'
 );
 
 const execute = sourceExcerpt(
@@ -450,8 +452,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:timer'],
           source: sourceFocus(
             earlyTimer,
-            'if (!this.liveTimers && delay >= this.options.alarmMinDelayMs) {',
-            'const execution = this.alarm().catch(onError);'
+            'if (!this.options.liveTimers && delay >= this.options.alarmMinDelayMs) {',
+            'const execution = this.engine.alarm().catch(onError);'
           ),
           durable: 'The alarm stays set as the fallback.',
           volatile: 'The timer exists only in this instance.',

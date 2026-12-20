@@ -1,20 +1,14 @@
-// The scheduler owns the object's physical alarm, so its own alarm() is the
-// one place allowed to set it.
-/* oxlint-disable durability/no-alarm-changes-in-alarm-handler */
 import {
   SchedulerOptions,
-  type AlarmRetryInfo,
   type DurabilityContext,
   type DurabilitySchedulerOptions,
 } from './options.js';
 import * as v from 'valibot';
-import { trace, traceStorage } from '../shared/dev.js';
+import { traceStorage } from '../shared/dev.js';
 import {
   DurabilityDestroyedError,
   isErrorInstance,
   reportFailure,
-  serializeError,
-  type SerializedError,
 } from '../shared/errors.js';
 import {
   createEmitter,
@@ -47,9 +41,9 @@ import {
   type ExecutionSpec,
   Attempts,
 } from './attempts.js';
+import { AlarmRuns } from './alarm-run.js';
 
 const defaultDestroyWaitMs = 30_000;
-const failedRunRetryMs = 1_000;
 
 const countRowSchema = v.object({
   count: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -80,8 +74,7 @@ export class Engine {
   private readonly permitWaiters: Array<(release: () => void) => void> = [];
   private alarmRefresh: Promise<void> | undefined;
   private alarmRefreshRequested = false;
-  private activeAlarms = 0;
-  private failedRuns = 0;
+  private readonly runs: AlarmRuns;
   private knownAlarm: number | null | undefined;
   private alarmWrites = 0;
   private checkingAlarm = false;
@@ -95,7 +88,6 @@ export class Engine {
   private readonly openTransactions = new Set<Promise<unknown>>();
   private destroying: Promise<void> | undefined;
   private destroyed = false;
-  private earlyAlarm: { timestamp: number; cancel: () => void } | undefined;
   private readonly watchers = new Map<
     string,
     Map<string, Set<SettlementListener>>
@@ -105,6 +97,15 @@ export class Engine {
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
     this.context = context;
     this.storage = traceStorage(context.storage);
+    this.runs = new AlarmRuns(
+      this,
+      this.options,
+      this.participants,
+      this.storage,
+      () => this.destroying !== undefined,
+      (time) => this.writeAlarm(time),
+      (time) => this.armForHandoff(time)
+    );
     this.configure(options);
   }
 
@@ -177,55 +178,9 @@ export class Engine {
 
   registerChannel(participant: ChannelParticipant): void {
     this.channels.registerChannel(participant);
-    const { table, channel } = participant;
 
     if (participant.nextPendingAt !== undefined) {
-      const onError = (cause: unknown) =>
-        reportFailure(
-          'durability.channel_resume_failed',
-          { table: table.name, channel },
-          cause
-        );
-
-      const resumed = Promise.resolve()
-        .then(async () => {
-          if (this.activeAlarms > 0) {
-            return undefined;
-          }
-
-          const nextAt = participant.nextPendingAt?.(this.sql);
-
-          if (nextAt === undefined) {
-            return undefined;
-          }
-
-          const currentAlarm = await this.storage.getAlarm();
-
-          if (this.activeAlarms > 0) {
-            return undefined;
-          }
-
-          const now = Date.now();
-
-          if (
-            !this.liveTimers &&
-            nextAt >= now + this.options.alarmMinDelayMs &&
-            currentAlarm === nextAt
-          ) {
-            return undefined;
-          }
-
-          return this.scheduleNextAlarm();
-        })
-        .catch(async (cause: unknown) => {
-          if (await this.armFallbackAlarm()) {
-            this.retryFailedRun();
-          }
-
-          onError(cause);
-        });
-
-      this.waitUntil(resumed, onError);
+      this.runs.resume(participant);
     }
   }
 
@@ -318,7 +273,7 @@ export class Engine {
   }
 
   private async deleteEverything(waitMs: number): Promise<void> {
-    this.scheduleEarlyAlarm(undefined);
+    this.runs.scheduleEarlyAlarm(undefined);
     const abandoned = new AbortController();
 
     const settled = Promise.allSettled([
@@ -417,7 +372,7 @@ export class Engine {
       this.commitDepth -= 1;
     }
 
-    this.scheduleEarlyAlarm(timer);
+    this.runs.scheduleEarlyAlarm(timer);
     this.checkKnownAlarm();
 
     return result;
@@ -469,10 +424,7 @@ export class Engine {
     );
 
     // Deleting a running alarm would cancel redelivery if the handler fails.
-    if (
-      change === undefined ||
-      (change === 'delete' && this.activeAlarms > 0)
-    ) {
+    if (change === undefined || (change === 'delete' && this.runs.active)) {
       return;
     }
 
@@ -513,7 +465,7 @@ export class Engine {
           return;
         }
 
-        if (this.activeAlarms > 0) {
+        if (this.runs.active) {
           this.refreshEarlyAlarm();
 
           return;
@@ -527,7 +479,7 @@ export class Engine {
         if (
           this.alarmChange(alarm, pending.physical, Date.now()) === undefined
         ) {
-          this.scheduleEarlyAlarm(pending.timer);
+          this.runs.scheduleEarlyAlarm(pending.timer);
 
           return;
         }
@@ -606,53 +558,8 @@ export class Engine {
     }
   }
 
-  private scheduleEarlyAlarm(timestamp: number | undefined): void {
-    if (this.earlyAlarm?.timestamp === timestamp) {
-      return;
-    }
-
-    if (this.earlyAlarm) {
-      this.earlyAlarm.cancel();
-      this.earlyAlarm = undefined;
-    }
-
-    if (timestamp === undefined || this.destroying) {
-      return;
-    }
-
-    const delay = timestamp - Date.now();
-
-    // Without liveTimers the in-memory timer only covers the sub-min-delay
-    // window; the physical alarm handles everything beyond it. With liveTimers
-    // it fires at the exact due time no matter how far out.
-    if (!this.liveTimers && delay >= this.options.alarmMinDelayMs) {
-      return;
-    }
-
-    const cancel = this.timer.schedule(() => {
-      if (this.earlyAlarm?.cancel !== cancel) {
-        return;
-      }
-
-      this.earlyAlarm = undefined;
-      trace('scheduler.early_alarm', { scheduledTime: timestamp });
-
-      const onError = (cause: unknown) =>
-        reportFailure(
-          'durability.background_execution.failed',
-          { scheduledTime: timestamp },
-          cause
-        );
-
-      const execution = this.alarm().catch(onError);
-      this.waitUntil(execution, onError);
-    }, delay);
-
-    this.earlyAlarm = { timestamp, cancel };
-  }
-
   refreshEarlyAlarm(): void {
-    this.scheduleEarlyAlarm(this.channels.earliestPending().timer);
+    this.runs.scheduleEarlyAlarm(this.channels.earliestPending().timer);
   }
 
   scheduleNextAlarm(): Promise<void> {
@@ -832,174 +739,12 @@ export class Engine {
     );
   }
 
-  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+  alarm(info?: AlarmInvocationInfo): Promise<void> {
     if (this.destroying) {
-      return;
+      return Promise.resolve();
     }
 
-    // The platform abandons an alarm after a fixed number of redeliveries of
-    // the same alarm time, counting runs that die without throwing, such as
-    // one that exceeds a memory or CPU limit. A new alarm time has a budget of
-    // its own, so a redelivered run arms one before doing anything else.
-    if (info?.isRetry && !(await this.armFallbackAlarm())) {
-      reportFailure(
-        'durability.alarm.renew_failed',
-        { retryCount: info.retryCount },
-        new Error('Could not arm a new alarm for a redelivered run')
-      );
-    }
-
-    if (this.destroying) {
-      return;
-    }
-
-    try {
-      await this.runAlarm(info);
-      this.failedRuns = 0;
-    } catch (error) {
-      if (this.destroying) {
-        return;
-      }
-
-      // Throwing lets the platform retry, but it gives up after a few failures
-      // and drops the alarm, stranding pending work. Keeping our own alarm
-      // armed turns the failure into a retry we control instead.
-      if (!(await this.armFallbackAlarm())) {
-        throw error;
-      }
-
-      reportFailure(
-        'durability.alarm.failed',
-        { retryInMs: this.options.alarmMinDelayMs },
-        error
-      );
-      this.notifyAlarmRetry(serializeError(error), info);
-      this.retryFailedRun();
-    }
-  }
-
-  /**
-   * A transient storage fault would otherwise leave all due work to the
-   * fallback alarm, up to `alarmMinDelayMs` away: longer than a holder's
-   * grant window, for one. The in-memory timer retries sooner, backing off to
-   * that fallback while runs keep failing.
-   */
-  private retryFailedRun(): void {
-    this.failedRuns += 1;
-
-    const delay = Math.min(
-      failedRunRetryMs * 2 ** (this.failedRuns - 1),
-      this.options.alarmMinDelayMs
-    );
-
-    this.scheduleEarlyAlarm(Date.now() + delay);
-  }
-
-  private notifyAlarmRetry(
-    error: SerializedError,
-    invocation: AlarmInvocationInfo | undefined
-  ): void {
-    const hook = this.options.onAlarmRetry;
-
-    if (!hook) {
-      return;
-    }
-
-    const objectId = this.objectId();
-
-    const info: AlarmRetryInfo = {
-      error,
-      retryInMs: this.options.alarmMinDelayMs,
-    };
-
-    if (invocation !== undefined) {
-      info.retryCount = invocation.retryCount;
-      info.isRetry = invocation.isRetry;
-    }
-
-    if (objectId !== undefined) {
-      info.objectId = objectId;
-    }
-
-    const report = (cause: unknown): void =>
-      reportFailure(
-        'durability.alarm.retry_hook_failed',
-        { retryInMs: info.retryInMs },
-        cause
-      );
-
-    try {
-      const result = hook(info);
-
-      if (result !== undefined) {
-        this.waitUntil(Promise.resolve(result).catch(report), report);
-      }
-    } catch (hookError) {
-      report(hookError);
-    }
-  }
-
-  /**
-   * Runs every participant's due work, hands off to a fresh alarm if the
-   * invocation approaches its wall-time limit, and re-arms the physical alarm.
-   */
-  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {
-    const startedAt = Date.now();
-    const handoff = Symbol('alarm handoff');
-    let cancelTimeout: (() => void) | undefined;
-    let result: void | typeof handoff;
-    this.activeAlarms += 1;
-
-    try {
-      const execution = Promise.all(
-        this.participants.map((participant) =>
-          participant.runDue(startedAt, info)
-        )
-      ).then(() => undefined);
-
-      void execution.catch(() => undefined);
-
-      const remaining = this.options.alarmHandoffMs - (Date.now() - startedAt);
-
-      result = await Promise.race([
-        execution,
-        new Promise<typeof handoff>((resolve) => {
-          cancelTimeout = this.timer.schedule(
-            () => resolve(handoff),
-            remaining
-          );
-        }),
-      ]);
-    } finally {
-      cancelTimeout?.();
-      this.activeAlarms -= 1;
-    }
-
-    if (this.destroying) {
-      return;
-    }
-
-    if (result === handoff) {
-      await this.armForHandoff(Date.now());
-
-      return;
-    }
-
-    await this.scheduleNextAlarm();
-  }
-
-  private async armFallbackAlarm(): Promise<boolean> {
-    if (this.destroying) {
-      return false;
-    }
-
-    try {
-      await this.writeAlarm(Date.now() + this.options.alarmMinDelayMs);
-
-      return true;
-    } catch {
-      return false;
-    }
+    return this.runs.alarm(info);
   }
 
   private armForHandoff(timestamp: number): Promise<void> {

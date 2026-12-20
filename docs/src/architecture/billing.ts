@@ -2,7 +2,7 @@ import occurrences from '../../../packages/durability/src/alarms/occurrences.ts?
 import source from '../../../examples/subscription-renewals/worker.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
 import durabilitySource from '../../../packages/durability/src/operations/store.ts?raw';
-import schedulerSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
+import schedulerSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -14,7 +14,7 @@ const occurrencesFile = 'packages/durability/src/alarms/occurrences.ts';
 const file = 'examples/subscription-renewals/worker.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 const durabilityFile = 'packages/durability/src/operations/store.ts';
-const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
+const schedulerFile = 'packages/durability/src/scheduler/alarm-run.ts';
 
 const fetchHandler = sourceExcerpt(
   source,
@@ -130,7 +130,7 @@ const runAlarm = sourceExcerpt(
   'run-alarm',
   'One alarm pass for every table',
   '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '    await this.engine.scheduleNextAlarm();\n  }'
 );
 
 export const walkthrough = validateWalkthrough({

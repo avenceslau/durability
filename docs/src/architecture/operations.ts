@@ -1,3 +1,4 @@
+import alarmSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
 import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import calls from '../../../packages/durability/src/operations/store.ts?raw';
 import example from '../../../examples/image-jobs/worker.ts?raw';
@@ -10,6 +11,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
 const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const exampleFile = 'examples/image-jobs/worker.ts';
 const callsFile = 'packages/durability/src/operations/store.ts';
@@ -80,8 +82,8 @@ const reconcile = sourceExcerpt(
 );
 
 const alarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
   '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
@@ -89,12 +91,12 @@ const alarm = sourceExcerpt(
 );
 
 const runAlarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'run-alarm',
   'Hand off before the alarm wall-time limit',
   '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '    await this.engine.scheduleNextAlarm();\n  }'
 );
 
 const execute = sourceExcerpt(
