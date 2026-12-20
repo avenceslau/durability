@@ -200,6 +200,7 @@ impl TenetBackend {
         // Fall back to text search if no location is available
         // (e.g., for baseline types loaded from snapshots or .d.ts files)
         let (search_target, context) = match change {
+            BreakingChange::ClassRemoved { class_name, .. } => (class_name.as_str(), None),
             BreakingChange::MethodRemoved { method_name, .. }
             | BreakingChange::MethodBecamePrivate { method_name, .. } => {
                 (method_name.as_str(), None)
@@ -279,6 +280,7 @@ impl TenetBackend {
     /// Get the identifier name for a breaking change (used to determine highlight length).
     fn get_breaking_change_identifier(change: &BreakingChange) -> &str {
         match change {
+            BreakingChange::ClassRemoved { class_name, .. } => class_name,
             BreakingChange::MethodRemoved { method_name, .. }
             | BreakingChange::MethodBecamePrivate { method_name, .. }
             | BreakingChange::OverloadRemoved { method_name, .. }
@@ -387,6 +389,9 @@ impl TenetBackend {
     /// Format a breaking change into a human-readable message
     fn format_breaking_change_message(change: &BreakingChange) -> String {
         match change {
+            BreakingChange::ClassRemoved { class_name, .. } => {
+                format!("RPC class '{class_name}' removed")
+            }
             BreakingChange::MethodRemoved {
                 class_name,
                 method_name,
