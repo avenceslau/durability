@@ -490,3 +490,11 @@ fn required_output_cannot_become_optional() {
     assert_eq!(compare_sources(&required, &optional).status.code(), Some(1));
     assert!(compare_sources(&optional, &required).status.success());
 }
+
+#[test]
+fn optional_inputs_still_accept_old_values() {
+    let wide = SERVICE.replace("read()", "read(input: { id?: string | number })");
+    let narrow = wide.replace(" | number", "");
+    assert_eq!(compare_sources(&wide, &narrow).status.code(), Some(1));
+    assert!(compare_sources(&narrow, &wide).status.success());
+}

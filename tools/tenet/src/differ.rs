@@ -1262,27 +1262,20 @@ fn check_object_contravariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Opt
     // For contravariance: new object can have fewer required properties
     // but cannot add new required properties
     for new_prop in &new_obj.properties {
-        if !new_prop.optional {
-            // New has a required property
-            match old_obj.properties.iter().find(|p| p.name == new_prop.name) {
-                None => {
-                    return Some(format!(
-                        "New required property '{}' added to parameter",
-                        new_prop.name
-                    ));
-                }
-                Some(old_prop) => {
-                    if old_prop.optional {
-                        return Some(format!("Property '{}' became required", new_prop.name));
-                    }
-                    // Check property type (contravariant - for input objects)
-                    if let Some(reason) =
-                        check_contravariant_compatibility(&old_prop.type_, &new_prop.type_)
-                    {
-                        return Some(format!("Property '{}': {}", new_prop.name, reason));
-                    }
-                }
+        let Some(old_prop) = old_obj.properties.iter().find(|p| p.name == new_prop.name) else {
+            if new_prop.optional {
+                continue;
             }
+            return Some(format!(
+                "New required property '{}' added to parameter",
+                new_prop.name
+            ));
+        };
+        if old_prop.optional && !new_prop.optional {
+            return Some(format!("Property '{}' became required", new_prop.name));
+        }
+        if let Some(reason) = check_contravariant_compatibility(&old_prop.type_, &new_prop.type_) {
+            return Some(format!("Property '{}': {}", new_prop.name, reason));
         }
     }
     None
