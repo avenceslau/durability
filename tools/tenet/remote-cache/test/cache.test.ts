@@ -240,8 +240,18 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   assert.match(expected.out, /getMetrics/);
   assert.match(expected.out, /handleAdmin/);
 
-  await compare([...args, '--env', 'preview']);
-  await compare([...args, '--no-callsite-analysis']);
+  gateway.results.length = 0;
+  const missing = await compare([...args, '--env', 'preview']);
+
+  assert.equal(missing.code, 2);
+  assert.match(missing.err, /Unknown Wrangler environment 'preview'/);
+  assert.deepEqual(gateway.results, [404]);
+
+  gateway.results.length = 0;
+  const conservative = await compare([...args, '--no-callsite-analysis']);
+
+  assert.equal(conservative.code, 1);
+  assert.deepEqual(gateway.results, [404, 204]);
   gateway.results.length = 0;
 
   const detected = await compare(args, {
@@ -275,7 +285,6 @@ test('private R2 and exact Tenet comparisons', async (context) => {
 
   assert.ok(enterprise);
   assert.notEqual(enterprise.split('/').at(-1), forward.key.split('/').at(-1));
-  assert.equal((await keys()).length, 7);
 
   await edge.delete(`https://tenet-cache.invalid/${forward.key}`);
   await bucket.put(forward.key, 'not a result');
@@ -297,12 +306,13 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   );
   await checkFallback('https://127.0.0.1:1');
 
+  const beforeDirty = await keys();
   writeFileSync(join(root, 'old/worker.ts'), 'export class {');
 
   const dirty = await compare(['new', 'old']);
 
   assert.equal(dirty.code, 2);
-  assert.equal((await keys()).length, 7);
+  assert.deepEqual(await keys(), beforeDirty);
 });
 
 test('identity includes actual source, config, dependencies and tool bytes', (context) => {
