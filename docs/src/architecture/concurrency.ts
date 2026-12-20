@@ -74,7 +74,7 @@ const claim = sourceExcerpt(
   'claim',
   'Claim grants and draw leases',
   '  #claimLocally(key: string): void {',
-  '      this.#stageLeaseReport(lease);\n    }\n  }'
+  '      this.#reports.stageLease(lease);\n    }\n  }'
 );
 
 const notify = sourceExcerpt(
@@ -477,7 +477,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             claim,
             "status: 'admitted',",
-            'this.#stageLeaseReport(lease);'
+            'this.#reports.stageLease(lease);'
           ),
           durable:
             'Admitted or claiming items and their outbox reports commit together.',
@@ -541,7 +541,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             release,
             'const released = await this.#engine.transaction(() => {',
-            'this.#stageReport(updated);'
+            'this.#reports.stageGrant(updated);'
           ),
           durable:
             'The release and its outbox report commit in the shard; AccountLimit learns of it when sync succeeds.',

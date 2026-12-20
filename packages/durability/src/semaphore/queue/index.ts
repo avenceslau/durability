@@ -9,11 +9,7 @@ import {
   migrateCapability,
   type DurabilityMigrationResult,
 } from '../../shared/migrations.js';
-import {
-  DurabilityOutbox,
-  stageWithin,
-  type OutboxEntry,
-} from '../../outbox/index.js';
+import { DurabilityOutbox, type OutboxEntry } from '../../outbox/index.js';
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
@@ -33,9 +29,7 @@ import {
 } from '../../scheduler/index.js';
 import { maxDemandEntries, maxGrantReports } from '../protocol.js';
 import type {
-  GrantReport,
   GrantResult,
-  LeaseReport,
   PermitGrant,
   PermitRequest,
   PermitSync,
@@ -51,6 +45,17 @@ import {
 } from './store.js';
 import type { DurableTable } from '../../shared/storage.js';
 import { exponential, jitter } from '../../utils.js';
+import {
+  grantReport,
+  leaseReport,
+  outboxChannelFor,
+  pairKey,
+  QueueReports,
+  reportsByKey,
+  reportsForSync,
+  retiredLocally,
+  type Report,
+} from './reports.js';
 
 const queueItemsTable: DurableTable = {
   name: 'durability_semaphore_queue_items',
@@ -157,33 +162,12 @@ export type DurabilitySemaphoreQueueEvent =
       count: number;
     };
 
-type Report =
-  | { kind: 'grant'; claimed: number; released: number }
-  | { kind: 'lease'; drawn: number; released: number; retired?: boolean };
-
-/**
- * The internal outbox channel carrying a queue's reports. The default queue
- * keeps the name earlier versions staged reports under; a named queue's is a
- * JSON tuple, so no user string can make two queues share one.
- */
-const outboxChannelFor = (channel: string): string =>
-  channel === defaultChannel
-    ? 'durability.semaphore-queue'
-    : JSON.stringify(['durability.semaphore-queue', channel]);
-
 /** Half the holder's default grantTimeoutMs. */
 const maxReportRetryMs = 5_000;
 
 /** Queued items read per key when building a request's demand. */
 const demandScanLimit = 200;
 const maxDelayMs = 2 ** 31 - 1;
-
-const pairKey = (key: string, second: string): string =>
-  JSON.stringify([key, second]);
-
-// SAFETY: callers pass only outbox keys this queue staged, all built by pairKey.
-const parsePairKey = (value: string): [string, string] =>
-  JSON.parse(value) as [string, string];
 
 const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
   if (entries.length <= limit) {
@@ -193,30 +177,6 @@ const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
   const start = (page % Math.ceil(entries.length / limit)) * limit;
 
   return entries.slice(start, start + limit);
-};
-
-const grantReport = (grant: QueueGrantRow): GrantReport => ({
-  grantId: grant.grant_id,
-  claimed: grant.claimed,
-  released: grant.released,
-});
-
-// A lease stops drawing by moving its expiry to now, whoever retired it.
-const retiredLocally = (lease: QueueLeaseRow, now: number): boolean =>
-  lease.expires_at <= now;
-
-const leaseReport = (lease: QueueLeaseRow): LeaseReport => {
-  const report: LeaseReport = {
-    leaseId: lease.lease_id,
-    drawn: lease.drawn,
-    released: lease.released,
-  };
-
-  if (retiredLocally(lease, Date.now())) {
-    report.retired = true;
-  }
-
-  return report;
 };
 
 /**
@@ -264,7 +224,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   readonly #attemptTimeoutMs: number;
   readonly #delay: (attempt: number) => number;
   readonly #emit: (event: DurabilitySemaphoreQueueEvent) => void;
-  readonly #outbox: DurabilityOutbox<Report>;
+  readonly #reports: QueueReports;
   readonly #requesting = new Set<string>();
   readonly #blocked = new Map<string, SemaphoreBlockedReason>();
   #notifying: Promise<void> | undefined;
@@ -333,7 +293,8 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       'semaphoreQueue',
       durabilitySemaphoreQueueMigrations
     );
-    this.#outbox = new DurabilityOutbox<Report>({
+
+    const outbox = new DurabilityOutbox<Report>({
       scheduler,
       channel: outboxChannelFor(channel),
       publish: (entries) => this.#publishReports(entries),
@@ -344,6 +305,9 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
           Math.min(this.#retryDelay(attempt), maxReportRetryMs),
       },
     });
+
+    this.#reports = new QueueReports(this.#engine, outbox);
+
     this.#engine.registerChannel({
       table: queueItemsTable,
       channelTables: [
@@ -486,7 +450,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
           };
 
           store.updateLease(updated);
-          this.#stageLeaseReport(updated);
+          this.#reports.stageLease(updated);
         }
       } else if (item.grant_id !== null) {
         const grant = store.getGrant(item.grant_id);
@@ -494,7 +458,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
         if (grant) {
           const updated = { ...grant, released: grant.released + 1 };
           store.updateGrant(updated);
-          this.#stageReport(updated);
+          this.#reports.stageGrant(updated);
         }
       }
 
@@ -833,7 +797,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
     for (const grant of touched.values()) {
       store.updateGrant(grant);
-      this.#stageReport(grant);
+      this.#reports.stageGrant(grant);
     }
 
     this.#drawLeases(key);
@@ -883,7 +847,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
     for (const lease of touched.values()) {
       store.updateLease(lease);
-      this.#stageLeaseReport(lease);
+      this.#reports.stageLease(lease);
     }
   }
 
@@ -911,7 +875,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
       const returned = { ...lease, permits: lease.drawn, expires_at: now };
       store.updateLease(returned);
-      this.#stageLeaseReport(returned);
+      this.#reports.stageLease(returned);
     }
   }
 
@@ -948,7 +912,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
         store.insertLease(received);
 
         if (stop) {
-          this.#stageLeaseReport(received);
+          this.#reports.stageLease(received);
         }
 
         continue;
@@ -969,7 +933,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       if (stop) {
         const retired = { ...lease, permits: lease.drawn, expires_at: now };
         store.updateLease(retired);
-        this.#stageLeaseReport(retired);
+        this.#reports.stageLease(retired);
         continue;
       }
 
@@ -994,7 +958,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     await this.#engine.transaction(() => {
       for (const lease of this.#store.listRenewalsDue(now, 100)) {
         this.#store.updateLease({ ...lease, renew_at: now + lease.renew_ms });
-        this.#stageLeaseReport(lease);
+        this.#reports.stageLease(lease);
       }
     });
   }
@@ -1093,73 +1057,13 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     });
   }
 
-  #stageReport(grant: QueueGrantRow): void {
-    stageWithin(
-      this.#outbox,
-      this.#engine.sql,
-      pairKey(grant.key, `grant:${grant.grant_id}`),
-      { kind: 'grant', claimed: grant.claimed, released: grant.released }
-    );
-  }
-
-  #stageLeaseReport(lease: QueueLeaseRow): void {
-    const report: Extract<Report, { kind: 'lease' }> = {
-      kind: 'lease',
-      drawn: lease.drawn,
-      released: lease.released,
-    };
-
-    if (retiredLocally(lease, Date.now())) {
-      report.retired = true;
-    }
-
-    stageWithin(
-      this.#outbox,
-      this.#engine.sql,
-      pairKey(lease.key, `lease:${lease.lease_id}`),
-      report
-    );
-  }
-
   /** Outbox sink: one `sync` per key; a failed key keeps its entries pending. */
   async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {
-    const byKey = new Map<string, OutboxEntry<Report>[]>();
-
-    for (const entry of entries) {
-      const [key] = parsePairKey(entry.key);
-      byKey.set(key, [...(byKey.get(key) ?? []), entry]);
-    }
+    const byKey = reportsByKey(entries);
 
     await Promise.all(
       [...byKey].map(async ([key, keyEntries]) => {
-        const grants: GrantReport[] = [];
-        const leases: LeaseReport[] = [];
-
-        for (const entry of keyEntries) {
-          const id = parsePairKey(entry.key)[1].slice(
-            entry.value.kind.length + 1
-          );
-
-          if (entry.value.kind === 'grant') {
-            grants.push({
-              grantId: id,
-              claimed: entry.value.claimed,
-              released: entry.value.released,
-            });
-          } else {
-            const report: LeaseReport = {
-              leaseId: id,
-              drawn: entry.value.drawn,
-              released: entry.value.released,
-            };
-
-            if (entry.value.retired) {
-              report.retired = true;
-            }
-
-            leases.push(report);
-          }
-        }
+        const { grants, leases } = reportsForSync(keyEntries);
 
         let synced: PermitSyncResult;
 

@@ -99,7 +99,7 @@ const drawLeases = sourceExcerpt(
   'draw-leases',
   'Draw from a lease',
   '  #drawLeases(key: string): void {',
-  '      this.#stageLeaseReport(lease);\n    }\n  }'
+  '      this.#reports.stageLease(lease);\n    }\n  }'
 );
 
 const returnIdleLeases = sourceExcerpt(
@@ -108,7 +108,7 @@ const returnIdleLeases = sourceExcerpt(
   'return-idle-leases',
   'Return idle lease permits',
   '  #returnIdleLeases(key: string): void {',
-  '      this.#stageLeaseReport(returned);\n    }\n  }'
+  '      this.#reports.stageLease(returned);\n    }\n  }'
 );
 
 const applyLeaseGrants = sourceExcerpt(
@@ -126,7 +126,7 @@ const renewLeases = sourceExcerpt(
   'renew-leases',
   'Report leases in use',
   '  async #renewLeases(now: number): Promise<void> {',
-  '        this.#stageLeaseReport(lease);\n      }\n    });\n  }'
+  '        this.#reports.stageLease(lease);\n      }\n    });\n  }'
 );
 
 const applyResults = sourceExcerpt(
@@ -469,7 +469,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             claimLocally,
             'grant.claimed += 1;',
-            'this.#stageReport(grant);'
+            'this.#reports.stageGrant(grant);'
           ),
           durable:
             'This object’s grant rows, claiming items, and an outbox row, together.',
@@ -539,7 +539,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             release,
             'store.removeItem(id);',
-            'this.#stageReport(updated);'
+            'this.#reports.stageGrant(updated);'
           ),
           durable: 'The item is gone and the report is an outbox row.',
           volatile: 'Nothing.',
@@ -553,8 +553,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:permits'],
           source: sourceFocus(
             publishReports,
-            'const grants: GrantReport[] = [];',
-            'released: entry.value.released,'
+            'const { grants, leases } = reportsForSync(keyEntries);',
+            'this.#server.sync(key, {'
           ),
           durable: 'The outbox row stays until the sync succeeds.',
           volatile: 'The sync in flight.',
@@ -705,7 +705,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             applyLeaseGrants,
             'const received: QueueLeaseRow = {',
-            'this.#stageLeaseReport(received);'
+            'this.#reports.stageLease(received);'
           ),
           durable: 'This object’s lease row.',
           volatile: 'Nothing.',
@@ -720,7 +720,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             drawLeases,
             'lease.drawn += 1;',
-            'this.#stageLeaseReport(lease);'
+            'this.#reports.stageLease(lease);'
           ),
           durable: 'Admitted items, the drawn count, and an outbox row.',
           volatile: 'Nothing.',
@@ -735,7 +735,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             renewLeases,
             'for (const lease of this.#store.listRenewalsDue(now, 100)) {',
-            'this.#stageLeaseReport(lease);'
+            'this.#reports.stageLease(lease);'
           ),
           durable: 'The next renewal time and a staged report.',
           volatile: 'Nothing.',
@@ -750,7 +750,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             returnIdleLeases,
             'const returned = { ...lease, permits: lease.drawn, expires_at: now };',
-            'this.#stageLeaseReport(returned);'
+            'this.#reports.stageLease(returned);'
           ),
           durable: 'The shrunken lease and its report.',
           volatile: 'Nothing.',
