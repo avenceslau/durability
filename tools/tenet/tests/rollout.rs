@@ -355,3 +355,20 @@ fn duplicate_script_names_are_not_resolved_by_iteration_order() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("same"));
 }
+
+#[test]
+fn package_name_is_not_a_deployed_script() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "gateway", API_BINDING, CALLER);
+    let run = || compare(dir, dir, &[]);
+    assert!(run().status.success());
+    fs::write(
+        dir.join("workers/api/wrangler.toml"),
+        "name='real'\nmain='index.ts'",
+    )
+    .unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
