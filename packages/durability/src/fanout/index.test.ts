@@ -1164,6 +1164,27 @@ describe('fanout', () => {
     expect((await fanout.load()).outbound.pendingDeliveries).toBe(0);
     expect(storage.alarmAt).toBeNull();
   });
+
+  it('keeps the fanout instance as the dead-letter callback receiver', async () => {
+    const dlq = vi.fn(async () => undefined);
+
+    const fanout = new DurabilityFanout({
+      context: contextFor(new FakeStorage()),
+      targets: {
+        consumer: {
+          deliver: async ([message]) => {
+            await message!.deadLetter();
+          },
+        },
+      },
+      dlq,
+    });
+
+    await fanout.enqueue({ body: 'message' });
+    await fanout.alarm();
+
+    expect(dlq.mock.contexts[0]).toBe(fanout);
+  });
 });
 
 describe('fanout channels', () => {

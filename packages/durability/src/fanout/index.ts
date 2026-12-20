@@ -126,7 +126,7 @@ export class DurabilityFanout<Body = unknown> {
       this.#table,
       this.#store,
       this.#emit,
-      dlq
+      dlq ? (message) => dlq.call(this, message) : undefined
     );
     this.#batches = new BatchDelivery(
       this.#engine,

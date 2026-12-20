@@ -64,7 +64,15 @@ export class DurabilitySchedule {
       config.channel ?? defaultChannel
     );
 
-    const options = scheduleOptions(config);
+    const { run, onOutcome, delay, ...settings } = scheduleOptions(config);
+
+    const options = {
+      ...settings,
+      run: run.bind(this),
+      onOutcome: onOutcome.bind(this),
+      delay: (attempt: number) => delay.call(this, attempt),
+    };
+
     this.#nextOccurrence = options.nextOccurrence;
 
     this.#engine = engineFor(config);

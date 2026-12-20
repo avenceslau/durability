@@ -1795,4 +1795,24 @@ describe('DurabilitySchedule channels', () => {
     expect(transaction).not.toHaveBeenCalled();
     expect(storage.alarmAt).toBe(60_000);
   });
+
+  it('keeps the schedule as the run, outcome and retry callback receiver', async () => {
+    start();
+    const run = vi.fn(async () => undefined);
+
+    const onOutcome = vi
+      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .mockRejectedValueOnce(new Error('retry'));
+
+    const delay = vi.fn(() => 0);
+    const { schedule } = setup({ run, onOutcome, outcomeRetries: { delay } });
+
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    await schedule.alarm();
+
+    expect(run.mock.contexts[0]).toBe(schedule);
+    expect(onOutcome.mock.contexts[0]).toBe(schedule);
+    expect(delay.mock.contexts[0]).toBe(schedule);
+  });
 });
