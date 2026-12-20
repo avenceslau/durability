@@ -1131,3 +1131,60 @@ fn overlapping_checks_keep_independent_worktrees() {
     assert!(!first.path.exists());
     assert!(!second.path.exists());
 }
+
+#[test]
+fn worktree_cleanup_reports_ref_deletion_failure() {
+    use tenet::git::{cleanup_worktree, prepare_worktree_temp};
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let tree = prepare_worktree_temp(dir.path(), "HEAD", true, false).unwrap();
+    let name = tree.worktree_name.as_ref().unwrap();
+    let lock = dir
+        .path()
+        .join(".git/refs/heads")
+        .join(format!("{name}.lock"));
+    fs::write(&lock, "busy").unwrap();
+    let result = cleanup_worktree(dir.path(), &tree);
+    assert!(result.is_err(), "cleanup silently dropped a ref error");
+    fs::remove_file(lock).unwrap();
+    cleanup_worktree(dir.path(), &tree).unwrap();
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    assert!(repo.find_reference(&format!("refs/heads/{name}")).is_err());
+}
+
+#[test]
+fn invalid_options_do_not_leave_git_worktree_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let output = check(dir.path())
+        .args(["--no-cache", "--no-install", "--format=invalid"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    assert!(repo.worktrees().unwrap().is_empty());
+}
+
+#[test]
+fn clearing_a_busy_cache_reports_the_failure_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let cached = cached_baseline(dir.path());
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    let names = repo.worktrees().unwrap();
+    let tree = repo.find_worktree(names.get(0).unwrap()).unwrap();
+    let clear = || check(dir.path()).arg("--clear-cache").output().unwrap();
+    tree.lock(Some("in use")).unwrap();
+    let busy = clear();
+    assert_eq!(busy.status.code(), Some(2), "{busy:?}");
+    assert!(cached.join("api.ts").exists());
+    tree.unlock().unwrap();
+    let retry = clear();
+    assert!(retry.status.success(), "{retry:?}");
+    assert!(!cached.exists());
+    assert!(repo.worktrees().unwrap().is_empty());
+}

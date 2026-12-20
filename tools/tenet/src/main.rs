@@ -485,6 +485,23 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     // without leaving a temporary worktree behind.
     let checker = resolve_checker(args.checker_args, &config)?;
 
+    // Resolve CLI args with config file defaults
+    let ignore_patterns = resolve_ignore_patterns(&args.ignore_patterns, &config);
+    let callsites_only = resolve(args.callsites_only, config.callsites_only, false);
+    let no_check_forwards = resolve(args.no_check_forwards, config.no_check_forwards, false);
+    let check_forwards = !no_check_forwards;
+    let no_callsite_analysis =
+        args.no_callsite_analysis || config.no_callsite_analysis.unwrap_or(false);
+
+    let format_str = resolve(args.format, config.format, "human".to_string());
+    let format: OutputFormat = format_str
+        .parse()
+        .map_err(|e: String| TenetError::internal(e))
+        .into_diagnostic()?;
+
+    let env = args.env.or(config.env);
+    let packages = args.packages.or(config.packages);
+
     // Determine the commit to compare against
     let commit_ref = match args.commit {
         Some(ref commit) => commit.clone(),
@@ -539,23 +556,6 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     eprintln!("  Head (current): {}", current_dir.display());
     eprintln!();
 
-    // Resolve CLI args with config file defaults
-    let ignore_patterns = resolve_ignore_patterns(&args.ignore_patterns, &config);
-    let callsites_only = resolve(args.callsites_only, config.callsites_only, false);
-    let no_check_forwards = resolve(args.no_check_forwards, config.no_check_forwards, false);
-    let check_forwards = !no_check_forwards;
-    let no_callsite_analysis =
-        args.no_callsite_analysis || config.no_callsite_analysis.unwrap_or(false);
-
-    let format_str = resolve(args.format, config.format, "human".to_string());
-    let format: OutputFormat = format_str
-        .parse()
-        .map_err(|e: String| TenetError::internal(e))
-        .into_diagnostic()?;
-
-    let env = args.env.or(config.env);
-    let packages = args.packages.or(config.packages);
-
     // Check if we're in monorepo mode
     timer.reset();
     let base_is_monorepo = is_monorepo(&worktree.path);
@@ -581,6 +581,10 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         );
         timer.trace("run_monorepo_analysis");
         r
+    } else if callsites_only {
+        Err(miette::miette!(
+            "--callsites-only requires workspace caller and binding information"
+        ))
     } else {
         info!("Running in single directory mode");
         timer.reset();
@@ -600,16 +604,18 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         r
     };
 
-    // Clean up temporary worktree if needed
-    if worktree.temporary {
-        timer.reset();
-        let _ = cleanup_worktree(&current_dir, &worktree);
-        timer.trace("cleanup_worktree");
+    timer.reset();
+    let cleanup = if worktree.temporary {
+        cleanup_worktree(&current_dir, &worktree)
     } else {
-        // Clean up old cached worktrees (keep last 3)
-        timer.reset();
-        let _ = cleanup_old_worktrees(&current_dir, 3);
-        timer.trace("cleanup_old_worktrees");
+        cleanup_old_worktrees(&current_dir, 3)
+    };
+    timer.trace("cleanup_worktrees");
+    if let Err(error) = cleanup {
+        if result.is_ok() {
+            return Err(error.into());
+        }
+        eprintln!("Cleanup also failed: {error}");
     }
 
     total_timer.trace("TOTAL");
