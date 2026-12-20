@@ -12,6 +12,7 @@ let snapshot = noAlarm;
 let physical = noAlarm;
 let cached = noAlarm;
 let timer = noAlarm;
+// Only the read can admit savepoints. Clear the count on exit so equivalent histories merge.
 let savepoints = 0;
 let isDelivering = false;
 let alarmBeforeLaterCommit = noLaterCommit;
@@ -77,6 +78,7 @@ export function savepoint(due: 0 | 1 | 3 | 5, shouldRollBack: boolean): void {
 /** @fair */
 export function resume(): void {
   if (stage === 'reading') {
+    savepoints = 0;
     applyDeadline(snapshot);
     stage = 'written';
   }
@@ -84,6 +86,7 @@ export function resume(): void {
 
 export function abort(): void {
   if (stage === 'reading' || stage === 'written') {
+    savepoints = 0;
     physical = snapshot;
     pending = startDue;
     stage = 'aborted';
