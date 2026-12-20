@@ -36,4 +36,4 @@ Looking for when to use `DurabilityLog`, examples, and public API details? Read 
 
 **Schema migrations:** upgrading moves existing records, cursors, segments, leases, and allocations to `default` unchanged. A schema downgrade refuses to run while a non-default channel has records, cursors, segments, an offset counter, leases, or allocations.
 
-Implementation: [`log/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/log/index.ts) (`appendRecords`, `read`, `trim`, `lease`, `ack`, `nack`). See also the [event-stream composition](/compositions/event-stream/).
+Implementation: [`log/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/log/index.ts) (`read`, `trim`, `lease`, `ack`, `nack`), [`log/records.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/log/records.ts) (`appendRecords`, hot reads, bounds), [`log/segments.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/log/segments.ts) (retention and cold index SQL). See also the [event-stream composition](/compositions/event-stream/).
