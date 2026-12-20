@@ -1,12 +1,14 @@
 import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
   DurableAttemptsExhaustedError,
-  DurableAttemptTimeoutError,
-  DurableResultSerializationError,
   isErrorInstance,
   NonRetryableError,
   reportFailure,
 } from '../shared/errors.js';
+import {
+  DurableAttemptTimeoutError,
+  DurableResultSerializationError,
+} from './errors.js';
 import {
   createLifecycleHooks,
   type LifecycleHook,

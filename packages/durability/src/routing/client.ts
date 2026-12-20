@@ -1,4 +1,4 @@
-import { RoutingError } from '../shared/errors.js';
+import { RoutingError } from './errors.js';
 import { isNonEmptyString, isString } from '../shared/predicates.js';
 import type { EnqueueResult, LoadSnapshot } from './load.js';
 

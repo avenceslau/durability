@@ -5,7 +5,7 @@ import {
 } from './predicates.js';
 import type { Json } from './serialization.js';
 
-const defineCause = (error: Error, cause: unknown): void => {
+export const defineCause = (error: Error, cause: unknown): void => {
   if (cause !== undefined) {
     Object.defineProperty(error, 'cause', { value: cause });
   }
@@ -66,28 +66,6 @@ export class RetryAfterError extends Error {
   }
 }
 
-/**
- * Error recorded when a handler attempt exceeds its configured timeout.
- *
- * Durability creates this error and aborts the attempt's signal; consumers do
- * not need to throw it themselves. Timeout failures follow the normal retry
- * policy and are exposed by `getResult` if they become terminal.
- */
-export class DurableAttemptTimeoutError extends Error {
-  constructor(operation: string, timeoutMs: number) {
-    super(`Durable operation "${operation}" timed out after ${timeoutMs}ms`);
-    this.name = 'DurableAttemptTimeoutError';
-  }
-}
-
-/** Error recorded when a named alarm attempt exceeds its configured timeout. */
-export class DurableAlarmTimeoutError extends Error {
-  constructor(name: string, timeoutMs: number) {
-    super(`Durable alarm "${name}" timed out after ${timeoutMs}ms`);
-    this.name = 'DurableAlarmTimeoutError';
-  }
-}
-
 /** Error persisted when retry-delay evaluation fails or is unsafe. */
 export class DurableRetryPolicyError extends Error {
   constructor(entity: string, cause?: unknown) {
@@ -100,78 +78,11 @@ export class DurableRetryPolicyError extends Error {
   }
 }
 
-/** Error persisted when a successful result cannot be JSON-serialized. */
-export class DurableResultSerializationError extends Error {
-  constructor(operation: string, cause?: unknown) {
-    super(
-      `Result for durable operation "${operation}" is not JSON-serializable`
-    );
-    this.name = 'DurableResultSerializationError';
-
-    defineCause(this, cause);
-  }
-}
-
-/**
- * Error persisted when a memoized result cannot be JSON-serialized. It is
- * terminal because every retry would fail the same way.
- */
-export class DurableMemoSerializationError extends NonRetryableError {
-  constructor(key: string, cause?: unknown) {
-    super(
-      `Memoized result for key ${JSON.stringify(key)} is not JSON-serializable`
-    );
-    this.name = 'DurableMemoSerializationError';
-
-    defineCause(this, cause);
-  }
-}
-
-/**
- * Error persisted when work memoizes more keys, or a larger result, than the
- * limits allow. It is terminal because every retry would fail the same way.
- */
-export class DurableMemoLimitError extends NonRetryableError {
-  constructor(message: string) {
-    super(message);
-    this.name = 'DurableMemoLimitError';
-  }
-}
-
 /** Error persisted when pending work has already reached its attempt limit. */
 export class DurableAttemptsExhaustedError extends Error {
   constructor(entity: 'operation' | 'named alarm', name: string, max: number) {
     super(`Durable ${entity} "${name}" exhausted its ${max} attempts`);
     this.name = 'DurableAttemptsExhaustedError';
-  }
-}
-
-/**
- * Error thrown when an idempotency key is reused for another operation.
- *
- * A call ID permanently identifies its original operation so `getResult` cannot
- * return a value with the wrong inferred type.
- */
-export class DuplicateDurableCallError extends Error {
-  constructor(
-    id: string,
-    existingOperation: string,
-    requestedOperation: string
-  ) {
-    super(
-      `Durable call "${id}" already belongs to operation "${existingOperation}", not "${requestedOperation}"`
-    );
-    this.name = 'DuplicateDurableCallError';
-  }
-}
-
-/** Thrown when an idempotency key is reused for the same operation with a different payload. */
-export class DuplicateDurablePayloadError extends Error {
-  constructor(id: string, operation: string) {
-    super(
-      `Durable call "${id}" for operation "${operation}" was registered with a different payload`
-    );
-    this.name = 'DuplicateDurablePayloadError';
   }
 }
 
@@ -270,14 +181,6 @@ export class SemaphoreProtocolError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'SemaphoreProtocolError';
-  }
-}
-
-/** Error thrown when a sharding function returns an invalid shard key. */
-export class RoutingError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'RoutingError';
   }
 }
 

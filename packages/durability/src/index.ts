@@ -80,25 +80,34 @@ export {
 
 export {
   DurabilityDestroyedError,
-  DuplicateDurableCallError,
-  DuplicateDurablePayloadError,
-  DurableAlarmTimeoutError,
   DurableAttemptsExhaustedError,
-  DurableAttemptTimeoutError,
-  DurableResultSerializationError,
   DurableRetryPolicyError,
-  DurableMemoLimitError,
-  DurableMemoSerializationError,
   NonRetryableError,
   RetryAfterError,
-  RoutingError,
 } from './shared/errors.js';
+
+export {
+  DuplicateDurableCallError,
+  DuplicateDurablePayloadError,
+  DurableAttemptTimeoutError,
+  DurableResultSerializationError,
+} from './operations/errors.js';
+
+export { DurableAlarmTimeoutError } from './alarms/errors.js';
+
+export {
+  DurableMemoLimitError,
+  DurableMemoSerializationError,
+} from './memoize/errors.js';
+
+export { RoutingError } from './routing/errors.js';
 
 export {
   FanoutTimeoutError,
   FanoutSettlementError,
   FanoutEnqueueError,
 } from './fanout/errors.js';
+
 export {
   LogAppendError,
   LogLeaseError,

@@ -7,7 +7,7 @@ import {
   resolveNamespace,
   type DurableObjectTarget,
 } from '../shared/durable-object-target.js';
-import { RoutingError } from '../shared/errors.js';
+import { RoutingError } from './errors.js';
 import { isObject } from '../shared/predicates.js';
 import { RoutingLoad, type EnqueueResult } from './load.js';
 import {

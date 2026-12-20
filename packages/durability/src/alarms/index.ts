@@ -1,6 +1,6 @@
 import { traceFunction, traceMethods } from '../shared/dev.js';
+import { DurableAlarmTimeoutError } from './errors.js';
 import {
-  DurableAlarmTimeoutError,
   DurableAttemptsExhaustedError,
   isErrorInstance,
 } from '../shared/errors.js';

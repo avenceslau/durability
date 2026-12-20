@@ -3,7 +3,7 @@ import { traceFunction } from '../shared/dev.js';
 import {
   DurableMemoLimitError,
   DurableMemoSerializationError,
-} from '../shared/errors.js';
+} from './errors.js';
 import { isNonEmptyString } from '../shared/predicates.js';
 import { deserialize, serialize } from '../shared/serialization.js';
 import {

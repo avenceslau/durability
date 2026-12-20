@@ -2,7 +2,7 @@ import * as v from 'valibot';
 import {
   DuplicateDurableCallError,
   DuplicateDurablePayloadError,
-} from '../shared/errors.js';
+} from './errors.js';
 import { canonical } from '../shared/serialization.js';
 import { updateAttempt, type DurableTable } from '../shared/storage.js';
 
