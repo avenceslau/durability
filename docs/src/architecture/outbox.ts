@@ -14,8 +14,10 @@ import {
 
 const physicalSourceFile =
   'packages/durability/src/scheduler/physical-alarm.ts';
+
 const participantsSourceFile =
   'packages/durability/src/scheduler/participants.ts';
+
 const workerFile = 'packages/durability/tests/outbox/worker.ts';
 const configFile = 'packages/durability/src/outbox/config.ts';
 const outboxFile = 'packages/durability/src/outbox/index.ts';

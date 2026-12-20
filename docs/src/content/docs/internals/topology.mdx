@@ -34,4 +34,4 @@ For unconditional publication stores such as plain KV, write tracking closes the
 
 **Schema migrations:** the channel migration adds `owner_channel` to the three topology tables and moves existing groups, states, and write records to `default`. A schema downgrade refuses to run while rows of another instance channel exist, including the rows `delete` leaves behind; delete those rows explicitly before rolling back.
 
-Implementation: [`topology/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/index.ts), [`topology/client.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/client.ts).
+Implementation: [`topology/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/index.ts), [`topology/groups.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/groups.ts), [`topology/publication.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/publication.ts), and [`topology/client.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/topology/client.ts).

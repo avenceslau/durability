@@ -15,12 +15,16 @@ import {
 } from '../lib/architecture.ts';
 
 const permitSourceFile = 'packages/durability/src/scheduler/permits.ts';
+
 const physicalSourceFile =
   'packages/durability/src/scheduler/physical-alarm.ts';
+
 const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
 const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
+
 const participantsSourceFile =
   'packages/durability/src/scheduler/participants.ts';
+
 const optionsSourceFile = 'packages/durability/src/scheduler/options.ts';
 const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
