@@ -311,11 +311,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                     cli.no_callsite_analysis || config.no_callsite_analysis.unwrap_or(false);
 
                 let checker = resolve_checker(cli.checker_args, &config)?;
-                let format_str = resolve(cli.format, config.format, "human".to_string());
-                let format: OutputFormat = format_str
-                    .parse()
-                    .map_err(|e: String| TenetError::internal(e))
-                    .into_diagnostic()?;
+                let format = resolve_format(cli.format, config.format)?;
 
                 let env = cli.env.or(config.env);
                 let packages = cli.packages.or(config.packages);
@@ -437,7 +433,13 @@ impl Timer {
     }
 }
 
-/// Run the check command - compare current directory against a git commit.
+fn resolve_format(cli: Option<String>, configured: Option<String>) -> Result<OutputFormat> {
+    resolve(cli, configured, "human".to_string())
+        .parse()
+        .map_err(TenetError::internal)
+        .into_diagnostic()
+}
+
 fn check_dependencies(side: &str, result: &DepsInstallResult) -> Result<()> {
     match result {
         DepsInstallResult::Installed => eprintln!("{side} dependencies installed"),
@@ -462,6 +464,7 @@ fn check_dependencies(side: &str, result: &DepsInstallResult) -> Result<()> {
     Ok(())
 }
 
+/// Run the check command - compare current directory against a git commit.
 fn run_check(args: CheckArgs) -> Result<bool> {
     let trace = args.trace;
     let total_timer = Timer::new(trace);
@@ -485,7 +488,6 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     // without leaving a temporary worktree behind.
     let checker = resolve_checker(args.checker_args, &config)?;
 
-    // Resolve CLI args with config file defaults
     let ignore_patterns = resolve_ignore_patterns(&args.ignore_patterns, &config);
     let callsites_only = resolve(args.callsites_only, config.callsites_only, false);
     let no_check_forwards = resolve(args.no_check_forwards, config.no_check_forwards, false);
@@ -493,11 +495,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     let no_callsite_analysis =
         args.no_callsite_analysis || config.no_callsite_analysis.unwrap_or(false);
 
-    let format_str = resolve(args.format, config.format, "human".to_string());
-    let format: OutputFormat = format_str
-        .parse()
-        .map_err(|e: String| TenetError::internal(e))
-        .into_diagnostic()?;
+    let format = resolve_format(args.format, config.format)?;
 
     let env = args.env.or(config.env);
     let packages = args.packages.or(config.packages);
@@ -959,6 +957,7 @@ fn run_single_directory_analysis(
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
 
+    let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
     let worker_config = if check_forwards && !base_is_snapshot && !head_is_snapshot {
         find_wrangler_config(head)
     } else {
@@ -973,8 +972,8 @@ fn run_single_directory_analysis(
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, package_name);
         info!(count = impacts.len(), "Forwards compat issues detected");
         Some(impacts)
-    } else if let Some(path) = &worker_config {
-        let config = WranglerConfig::parse(path)?;
+    } else if let Some(path) = worker_config {
+        let config = WranglerConfig::parse(&path)?;
         let name = config.get_name(env).unwrap_or("worker").to_owned();
         let base_config = find_wrangler_config(base)
             .map(|path| WranglerConfig::parse(&path))
@@ -992,37 +991,25 @@ fn run_single_directory_analysis(
                 }
             }
         }
-        let methods = head_classes
-            .iter()
-            .flat_map(|class| &class.methods)
-            .map(|method| method.name.clone())
-            .collect();
+        let base_map = [(name.clone(), base_classes)].into_iter().collect();
+        let head_map = [(name, head_classes)].into_iter().collect();
         let calls = detect_workspace_callers(
             &new,
             None,
             env,
             ignore_patterns,
             &caller_checker(checker, head)?,
-            &methods,
+            &collect_rpc_method_names(&head_map),
             false,
         )?;
         Some(analyze_forwards_compat_impacts(
-            &old,
-            &new,
-            &[(name.clone(), base_classes.clone())].into_iter().collect(),
-            &[(name, head_classes.clone())].into_iter().collect(),
-            &calls,
-            env,
+            &old, &new, &base_map, &head_map, &calls, env,
         )?)
     } else {
         None
     };
     check_comparison_depth()?;
 
-    // Count total classes
-    let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
-
-    // Generate report
     let mut stdout = std::io::stdout();
     if let Some(impacts) = &forwards_compat_impacts {
         report_with_forwards_compat(
