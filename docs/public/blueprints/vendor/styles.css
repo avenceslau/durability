@@ -1,0 +1,875 @@
+/* ==========================================================================
+   DURABILITY — TECHNICAL BLUEPRINT EXPLAINER SITE
+   Dual-Mode Drafting System: Paper (Cobalt on Drafting Paper) &
+   Inverse Cyanotype (Crisp White Lines on Deep Prussian Blueprint Blue)
+   ========================================================================== */
+
+:root {
+  /* Paper Mode (Default): Cobalt Drafting Ink on Crisp Technical Paper */
+  --bg-page: #f2f5fc;
+  --paper: #f7f9fd;
+  --paper-elev: #ffffff;
+  --paper-dot: rgba(27, 92, 255, 0.16);
+  --ink: #1b5cff;
+  --ink-strong: #0c36b0;
+  --ink-soft: rgba(27, 92, 255, 0.56);
+  --ink-faint: rgba(27, 92, 255, 0.22);
+  --ink-hair: rgba(27, 92, 255, 0.13);
+
+  /* 100% Opaque Stepped Mechanical Cutaway Tints */
+  --tint-1: #eef3ff;
+  --tint-2: #dde8ff;
+  --tint-3: #c7d9ff;
+  --meta: #526382;
+  --body-text: #1c3163;
+
+  /* Semantic Accents (100% Opaque Tints so Cutaways Cleanly Occlude) */
+  --warn: #d9480f;
+  --warn-tint: #fff0e6;
+  --ok: #0b7a5c;
+  --ok-tint: #e3faf2;
+
+  /* Specular Glass Glints & Inverted Button/Pill Text */
+  --glint: #ffffff;
+  --glint-opacity: 0.85;
+  --on-ink: #f7f9fd;
+  --on-ok: #ffffff;
+  --on-warn: #ffffff;
+
+  /* Blueprint Code Plate Tokens (Paper) */
+  --code-bg: #f1f5fe;
+  --code-gutter: rgba(27, 92, 255, 0.08);
+  --syn-kw: #0b46d9;
+  --syn-type: #0b7a5c;
+  --syn-fn: #1348cf;
+  --syn-str: #b8420c;
+  --syn-num: #b8420c;
+  --syn-cmt: #687ba0;
+  --syn-pun: rgba(27, 92, 255, 0.62);
+
+  /* Sheet Depth */
+  --plate-shadow: 0 2px 10px rgba(14, 62, 196, 0.05);
+  --card-hover-shadow: 0 10px 28px rgba(27, 92, 255, 0.12), 4px 4px 0 rgba(27, 92, 255, 0.16);
+
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, Menlo, Consolas, monospace;
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+
+/* ==========================================================================
+   FIRST-CLASS INVERSE CYANOTYPE MODE
+   Deep Prussian Blueprint Blue + Razor-Crisp White Drafting Lines
+   ALL mechanical fills are 100% OPAQUE stepped blues so layered parts
+   occlude cleanly with zero x-ray bleed-through.
+   ========================================================================== */
+html.cyanotype {
+  --bg-page: #072652;
+  --paper: #0b3570;
+  --paper-elev: #0e3d7f;
+  --paper-dot: rgba(214, 236, 255, 0.21);
+  --ink: #eef6ff;
+  --ink-strong: #ffffff;
+  --ink-soft: rgba(220, 238, 255, 0.74);
+  --ink-faint: rgba(210, 234, 255, 0.28);
+  --ink-hair: rgba(210, 234, 255, 0.16);
+
+  /* Opaque Stepped Prussian Cyanotype Solids (Zero Bleed-Through!) */
+  --tint-1: #114185;
+  --tint-2: #19519e;
+  --tint-3: #2565ba;
+  --meta: #9cc1ea;
+  --body-text: #dcecff;
+
+  /* Luminous Cyanotype Semantic Accents + Opaque Backing Tints */
+  --warn: #ffd166;
+  --warn-tint: #364b64;
+  --ok: #6ef7c8;
+  --ok-tint: #0d506b;
+
+  /* Specular Glass Glints & High-Contrast Inverted Button/Pill Text */
+  --glint: #e8f5ff;
+  --glint-opacity: 0.45;
+  --on-ink: #07244d;
+  --on-ok: #062838;
+  --on-warn: #2c1e00;
+
+  /* Blueprint Code Plate Tokens (Cyanotype) */
+  --code-bg: #072857;
+  --code-gutter: rgba(255, 255, 255, 0.08);
+  --syn-kw: #7be3ff;
+  --syn-type: #6ef7c8;
+  --syn-fn: #ffffff;
+  --syn-str: #ffd166;
+  --syn-num: #ffd166;
+  --syn-cmt: #7fa7d6;
+  --syn-pun: rgba(220, 238, 255, 0.65);
+
+  /* Sheet Depth */
+  --plate-shadow: 0 12px 34px rgba(2, 14, 36, 0.42), inset 0 0 60px rgba(5, 26, 60, 0.35);
+  --card-hover-shadow: 0 14px 36px rgba(2, 14, 36, 0.55), 4px 4px 0 rgba(238, 246, 255, 0.26);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html {
+  background-color: var(--bg-page);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100vh;
+  background-color: var(--bg-page);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Atomic 1-frame Paper <-> Cyanotype flip with zero half-inverted transition tear */
+html.theme-switching,
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+  transition: none !important;
+}
+
+/* Subtle Prussian architectural ambiance in Cyanotype mode */
+html.cyanotype body {
+  background-image:
+    radial-gradient(ellipse at 18% 0%, rgba(40, 114, 212, 0.28), transparent 54%),
+    radial-gradient(ellipse at 85% 100%, rgba(3, 18, 44, 0.62), transparent 55%);
+  background-attachment: fixed;
+}
+
+a {
+  color: var(--ink-strong);
+}
+
+/* ==========================================================================
+   TOP NAVIGATION BAR
+   ========================================================================== */
+.site-nav {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--paper);
+  border-bottom: 1px solid var(--ink-faint);
+  backdrop-filter: blur(8px);
+}
+
+html.cyanotype .site-nav {
+  background: rgba(8, 41, 89, 0.94);
+  border-bottom-color: var(--ink-faint);
+}
+
+.site-nav-inner {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 13px 28px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nav-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  color: var(--ink-strong);
+}
+
+.brand-stamp {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  padding: 3px 8px;
+  border: 1.5px solid var(--ink);
+  background: var(--tint-1);
+  color: var(--ink-strong);
+  box-shadow: 2px 2px 0 var(--ink-faint);
+}
+
+.brand-title {
+  font-family: var(--font-sans);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+
+.nav-crumb {
+  font-size: 10.5px;
+  color: var(--meta);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.nav-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Segmented Paper / Cyanotype Switch */
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--ink);
+  background: var(--paper);
+  padding: 2px;
+  gap: 2px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.theme-toggle .t-opt {
+  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background-color 0.16s ease, color 0.16s ease;
+  color: var(--meta);
+}
+
+.theme-toggle .t-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  display: inline-block;
+  border: 1px solid currentColor;
+}
+
+.theme-toggle .t-swatch-paper { background: #f7f9fd; border-color: #1b5cff; }
+.theme-toggle .t-swatch-cyano { background: #0b3570; border-color: #eef6ff; }
+
+html:not(.cyanotype) .theme-toggle .t-opt-paper,
+html.cyanotype .theme-toggle .t-opt-cyano {
+  background: var(--ink);
+  color: var(--on-ink);
+}
+
+/* ==========================================================================
+   BUTTONS & LINKS
+   ========================================================================== */
+.btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  padding: 6px 11px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  text-decoration: none;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  white-space: nowrap;
+}
+
+.btn:hover {
+  background: var(--tint-2);
+  color: var(--ink-strong);
+}
+
+.btn.primary {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+}
+.btn.primary:hover {
+  filter: brightness(1.06);
+  background: var(--ink-strong);
+  color: var(--on-ink);
+}
+
+.btn.warn {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.btn.warn:hover {
+  background: var(--warn-tint);
+}
+
+.btn.ghost {
+  border-color: var(--ink-faint);
+  color: var(--ink);
+  background: var(--tint-1);
+}
+.btn.ghost:hover {
+  border-color: var(--ink);
+  background: var(--tint-2);
+}
+
+/* ==========================================================================
+   PAGE SHELL & HERO HEADER
+   ========================================================================== */
+.page-wrap {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 28px 28px 68px;
+}
+
+.sheet-pager {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  align-items: center;
+  margin-top: 34px;
+  padding-top: 20px;
+  border-top: 1px solid var(--ink-faint);
+}
+
+.sheet-pager .pager-next { justify-self: end; }
+.sheet-pager .pager-center { justify-self: center; }
+
+@media (max-width: 720px) {
+  .sheet-pager { grid-template-columns: 1fr; justify-items: stretch; }
+  .sheet-pager .pager-next,
+  .sheet-pager .pager-center { justify-self: stretch; text-align: center; justify-content: center; }
+}
+
+.site-footer {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 18px 28px 42px;
+  border-top: 1px solid var(--ink-faint);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--meta);
+}
+
+.site-footer a {
+  color: var(--ink);
+  text-decoration: none;
+  border-bottom: 1px dashed var(--ink-faint);
+}
+.site-footer a:hover {
+  color: var(--ink-strong);
+  border-bottom-color: var(--ink);
+}
+
+/* ==========================================================================
+   MAKING-SOFTWARE DOT-GRID PLATE FRAME & VECTOR DRAFTING INK CLASSES
+   (Shared verbatim across all 10 interactive cutaways & 10 gallery tiles)
+   ========================================================================== */
+.plate {
+  position: relative;
+  background-color: var(--paper);
+  background-image: radial-gradient(var(--paper-dot) 1px, transparent 1px);
+  background-size: 8px 8px;
+  border: 1px solid var(--ink-faint);
+  padding: 24px 34px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-shadow: var(--plate-shadow);
+}
+
+.plate-small { padding: 18px 26px 16px; }
+
+/* Vertical Rotated Margin Labels */
+.margin-tl, .margin-tr, .margin-br {
+  position: absolute;
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  color: var(--meta);
+  text-transform: uppercase;
+  user-select: none;
+  pointer-events: none;
+}
+
+.margin-tl { top: 14px; left: 10px; writing-mode: vertical-rl; }
+.margin-tr { top: 14px; right: 10px; writing-mode: vertical-rl; }
+.margin-br { bottom: 14px; right: 10px; writing-mode: vertical-rl; }
+
+.plate-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  margin-bottom: 8px;
+  gap: 8px;
+}
+
+.plate-head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.autoplay-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.autoplay-step {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--meta);
+  min-width: 34px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  transition: opacity 0.14s ease;
+}
+.autoplay-step.is-hidden {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.autoplay-btn {
+  min-width: 126px;
+  justify-content: center;
+  padding: 3px 9px;
+  font-size: 9.5px;
+}
+
+.autoplay-btn.is-active {
+  border-color: var(--ink);
+  color: var(--ink-strong);
+}
+
+.plate-head > .live-note {
+  display: block;
+  width: 100%;
+  min-height: 36px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 1120px) {
+  .plate-head > .live-note {
+    min-height: 54px;
+  }
+}
+
+/* Dynamic active-scenario highlight on whichever condition button is running (0px layout shift) */
+.plate-controls button.is-playing {
+  background: var(--ink);
+  color: var(--on-ink);
+  border-color: var(--ink);
+}
+.plate-controls button.is-playing:hover {
+  background: var(--ink-strong);
+  color: var(--on-ink);
+  border-color: var(--ink-strong);
+}
+.plate-controls button.warn.is-playing {
+  background: var(--warn);
+  color: var(--on-warn);
+  border-color: var(--warn);
+}
+.plate-controls button.warn.is-playing:hover {
+  filter: brightness(1.06);
+  background: var(--warn);
+  color: var(--on-warn);
+}
+
+.variant-pill {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  text-transform: uppercase;
+  color: var(--ink);
+  border: 1px solid var(--ink-faint);
+  background: var(--tint-1);
+  padding: 3px 8px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.phase-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.phase-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border: 1px solid var(--ink-faint);
+  color: var(--meta);
+  background: var(--paper);
+  transition: all 0.16s ease;
+  white-space: nowrap;
+}
+.phase-pill.active      { border-color: var(--ink);  color: var(--on-ink);  background: var(--ink); }
+.phase-pill.active-ok   { border-color: var(--ok);   color: var(--on-ok);   background: var(--ok); }
+.phase-pill.active-warn { border-color: var(--warn); color: var(--on-warn); background: var(--warn); }
+
+.plate-controls {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 9px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--ink-faint);
+}
+
+.plate-controls .ctrl-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.plate-controls > .live-note {
+  min-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Lock widths on dynamic toggle buttons so siblings never shift horizontally */
+#rt-auto, #fn-auto { min-width: 96px; justify-content: center; }
+#ob-outage         { min-width: 152px; justify-content: center; }
+#sm-limit-toggle   { min-width: 176px; justify-content: center; }
+#tp-drain          { min-width: 214px; justify-content: center; }
+#tp-toggle-s2      { min-width: 190px; justify-content: center; }
+
+.live-note {
+  font-size: 11.5px;
+  color: var(--meta);
+  line-height: 1.48;
+  font-variant-numeric: tabular-nums;
+}
+
+.live-note strong { color: var(--ink-strong); }
+
+.live-note code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-strong);
+  background: var(--tint-1);
+  padding: 1px 4px;
+  border-radius: 2px;
+}
+
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* Shared Vector Ink Classes */
+.line       { fill: none; stroke: var(--ink); stroke-width: 1.25; stroke-linecap: round; stroke-linejoin: round; }
+.line-heavy { fill: none; stroke: var(--ink); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+.line-fine  { fill: none; stroke: var(--ink-soft); stroke-width: 0.85; stroke-linecap: round; }
+.line-dash  { fill: none; stroke: var(--ink); stroke-width: 1.1; stroke-dasharray: 4 3; }
+
+.fill-paper { fill: var(--paper); stroke: var(--ink); stroke-width: 1.25; }
+.fill-t1    { fill: var(--tint-1); stroke: var(--ink); stroke-width: 1.25; }
+.fill-t2    { fill: var(--tint-2); stroke: var(--ink); stroke-width: 1.25; }
+.fill-t3    { fill: var(--tint-3); stroke: var(--ink); stroke-width: 1.35; }
+.fill-hatch { fill: url(#cobalt-hatch); stroke: var(--ink); stroke-width: 1.25; }
+.fill-warn  { fill: var(--warn-tint); stroke: var(--warn); stroke-width: 1.5; }
+.fill-ok    { fill: var(--ok-tint); stroke: var(--ok); stroke-width: 1.4; }
+
+.lbl      { fill: var(--ink); font-family: var(--font-mono); font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.lbl-sm   { fill: var(--ink-soft); font-family: var(--font-mono); font-size: 8.5px; letter-spacing: 0.06em; }
+.lbl-warn { fill: var(--warn); font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.lbl-ok   { fill: var(--ok); font-family: var(--font-mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.leader   { fill: none; stroke: var(--ink); stroke-width: 0.9; }
+
+/* Precision Hardware Cutaway Ink Classes */
+.hd-line        { fill: none; stroke: var(--ink); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; }
+.hd-fine        { fill: none; stroke: var(--ink); stroke-width: 0.78; stroke-opacity: 0.65; stroke-linecap: round; stroke-linejoin: round; }
+.hd-heavy       { fill: none; stroke: var(--ink); stroke-width: 1.55; stroke-linecap: round; stroke-linejoin: round; }
+.hd-housing     { fill: var(--tint-1); stroke: var(--ink); stroke-width: 1.15; stroke-linejoin: round; }
+.hd-cavity      { fill: var(--paper); stroke: var(--ink); stroke-width: 1.05; stroke-linejoin: round; }
+.hd-part        { fill: var(--tint-1); stroke: var(--ink); stroke-width: 1.05; stroke-linejoin: round; }
+.hd-part-hi     { fill: var(--tint-2); stroke: var(--ink); stroke-width: 1.05; stroke-linejoin: round; }
+.hd-part-deep   { fill: var(--tint-3); stroke: var(--ink); stroke-width: 1.1; stroke-linejoin: round; }
+.hd-hatch       { fill: url(#cobalt-hatch-fine); stroke: var(--ink); stroke-width: 0.95; stroke-linejoin: round; }
+.hd-track-bg    { fill: none; stroke: var(--ink); stroke-width: 0.72; stroke-opacity: 0.30; }
+.hd-track-lock  { fill: none; stroke: var(--ink); stroke-width: 0.75; stroke-opacity: 0.25; stroke-dasharray: 3.5 4.5; }
+.hd-leader      { fill: none; stroke: var(--ink); stroke-width: 0.95; }
+.hd-bus         { fill: none; stroke: var(--ink); stroke-width: 1.15; stroke-dasharray: 3 2.5; stroke-opacity: 0.78; }
+.hd-bus-ok      { fill: none; stroke: var(--ok); stroke-width: 1.25; stroke-dasharray: 3 2.5; stroke-opacity: 0.82; }
+
+.hd-lbl {
+  fill: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+
+.hd-lbl-sub {
+  fill: var(--ink);
+  fill-opacity: 0.78;
+  font-family: var(--font-mono);
+  font-size: 9.8px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  paint-order: stroke;
+  stroke: var(--paper);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+/* Sharper knockout halo on dark Prussian Cyanotype paper */
+html.cyanotype .hd-lbl     { stroke-width: 2.2px; }
+html.cyanotype .hd-lbl-sub { stroke-width: 1.8px; }
+
+.hd-micro {
+  fill: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.hd-num {
+  fill: var(--ink-strong);
+  font-family: var(--font-mono);
+  font-size: 9.2px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+/* Pneumatic Tube Double-Wall Pipe Classes (Glint Uses Dedicated --glint Token!) */
+.pn-tube-wall  { fill: none; stroke: var(--ink); stroke-width: 17; stroke-linecap: butt; stroke-linejoin: round; }
+.pn-tube-bore  { fill: none; stroke: var(--tint-1); stroke-width: 14.6; stroke-linecap: butt; stroke-linejoin: round; }
+.pn-tube-glint { fill: none; stroke: var(--glint); stroke-width: 3.4; stroke-opacity: var(--glint-opacity); stroke-linecap: round; stroke-linejoin: round; }
+.pn-tube-axis  { fill: none; stroke: var(--ink); stroke-width: 0.7; stroke-opacity: 0.28; stroke-dasharray: 4 5; }
+.pn-ret-pipe   { fill: none; stroke: var(--ink); stroke-width: 1.05; stroke-dasharray: 3.5 3; stroke-opacity: 0.68; stroke-linejoin: round; }
+.pn-tube-sm-w  { fill: none; stroke: var(--ink); stroke-width: 8.5; stroke-linecap: butt; stroke-linejoin: round; }
+.pn-tube-sm-b  { fill: none; stroke: var(--tint-1); stroke-width: 6.7; stroke-linecap: butt; stroke-linejoin: round; }
+.pn-tube-sm-g  { fill: none; stroke: var(--glint); stroke-width: 1.5; stroke-opacity: var(--glint-opacity); stroke-linecap: round; stroke-linejoin: round; }
+.pn-clickable  { cursor: pointer; }
+.pn-clickable:hover .pn-bell-shell { stroke-width: 1.65; }
+
+/* Unified Labeled Kinetic Capsules & Impact Badges (Paper + Cyanotype Token-Pure) */
+.bp-capsule { pointer-events: none; }
+.bp-capsule .bp-cap-bg {
+  fill: var(--ink);
+  stroke: var(--paper);
+  stroke-width: 1.5;
+  rx: 3;
+}
+.bp-capsule .bp-cap-txt {
+  fill: var(--on-ink);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-anchor: middle;
+  dominant-baseline: central;
+}
+.bp-capsule.bp-cap-ok .bp-cap-bg { fill: var(--ok); }
+.bp-capsule.bp-cap-ok .bp-cap-txt { fill: var(--on-ok); }
+.bp-capsule.bp-cap-warn .bp-cap-bg { fill: var(--warn); }
+.bp-capsule.bp-cap-warn .bp-cap-txt { fill: var(--on-warn); }
+
+/* Unified Direct-Manipulation Tactile SVG Click Pills */
+.bp-click-pill { cursor: pointer; }
+.bp-click-pill .bp-pill-box {
+  fill: var(--paper);
+  stroke: var(--ink);
+  stroke-width: 1.2;
+  transition: fill 0.14s ease, stroke 0.14s ease;
+}
+.bp-click-pill .bp-pill-txt {
+  fill: var(--ink-strong);
+  font-family: var(--font-mono);
+  font-size: 7.8px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-anchor: middle;
+  dominant-baseline: central;
+  transition: fill 0.14s ease;
+}
+.bp-click-pill:hover .bp-pill-box,
+.pn-clickable:hover .bp-click-pill .bp-pill-box {
+  fill: var(--ink);
+}
+.bp-click-pill:hover .bp-pill-txt,
+.pn-clickable:hover .bp-click-pill .bp-pill-txt {
+  fill: var(--on-ink);
+}
+.bp-click-pill.is-ok .bp-pill-box {
+  fill: var(--ok-tint);
+  stroke: var(--ok);
+}
+.bp-click-pill.is-ok .bp-pill-txt { fill: var(--ok); }
+.bp-click-pill.is-ok:hover .bp-pill-box,
+.pn-clickable:hover .bp-click-pill.is-ok .bp-pill-box { fill: var(--ok); }
+.bp-click-pill.is-ok:hover .bp-pill-txt,
+.pn-clickable:hover .bp-click-pill.is-ok .bp-pill-txt { fill: var(--on-ok); }
+.bp-click-pill.is-warn .bp-pill-box {
+  fill: var(--warn-tint);
+  stroke: var(--warn);
+}
+.bp-click-pill.is-warn .bp-pill-txt { fill: var(--warn); }
+.bp-click-pill.is-warn:hover .bp-pill-box,
+.pn-clickable:hover .bp-click-pill.is-warn .bp-pill-box { fill: var(--warn); }
+.bp-click-pill.is-warn:hover .bp-pill-txt,
+.pn-clickable:hover .bp-click-pill.is-warn .bp-pill-txt { fill: var(--on-warn); }
+
+/* Skeleton Watch Eviction Ghosting */
+.sc-ram-group { transition: opacity 0.34s ease; }
+.sc-ram-group.evicted { opacity: 0.34; }
+.sc-ram-group.evicted path,
+.sc-ram-group.evicted circle,
+.sc-ram-group.evicted rect,
+.sc-ram-group.evicted line,
+.sc-ram-group.evicted polygon { stroke-dasharray: 3.5 2.5; }
+
+@keyframes flowInk { to { stroke-dashoffset: -24; } }
+@keyframes spinGear { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.flow-ink { fill: none; stroke: var(--ink); stroke-width: 1.4; stroke-dasharray: 4 6; animation: flowInk 0.9s linear infinite; }
+.spin-gear { animation: spinGear 12s linear infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .flow-ink, .spin-gear { animation: none; }
+}
+
+/* Mobile 390px lock: placed last so responsive rules always win cleanly */
+@media (max-width: 640px) {
+  .site-nav-inner { padding: 10px 14px; gap: 8px; }
+  .page-wrap      { padding: 16px 14px 48px; }
+  .site-footer    { padding: 16px 14px 32px; }
+  .plate { padding: 16px 16px; }
+  .margin-tl, .margin-tr, .margin-br { display: none; }
+  .code-head > div { min-width: 0; max-width: 100%; }
+  .btn { white-space: normal; text-align: center; }
+  .variant-pill, .pkg-tag { white-space: normal; overflow-wrap: anywhere; max-width: 100%; display: inline-block; }
+  .live-note, .live-note code { overflow-wrap: anywhere; }
+  .code-frame { max-width: 100%; padding: 12px 12px; }
+  .code-frame pre { font-size: 10.8px; }
+  .nav-crumb { display: none; }
+}
+
+/* ==========================================================================
+   v3 TOP CHROME — phase stepper reads as a read-only indicator (not buttons),
+   labelled scenario counter, compact ↺ RESET. Scheduler keeps legacy chrome.
+   ========================================================================== */
+html:not([data-legacy-chrome]) .phase-strip { gap: 0; }
+html:not([data-legacy-chrome]) .phase-pill {
+  position: relative;
+  border-color: transparent;
+  background: transparent;
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-right: 14px;
+  cursor: default;
+  user-select: none;
+}
+html:not([data-legacy-chrome]) .phase-pill:last-child { margin-right: 0; }
+html:not([data-legacy-chrome]) .phase-pill:not(:last-child)::after {
+  content: '\203A';
+  position: absolute;
+  right: -11px;
+  top: 50%;
+  transform: translateY(-52%);
+  color: var(--ink-faint);
+  font-size: 12px;
+  font-weight: 400;
+  pointer-events: none;
+}
+html:not([data-legacy-chrome]) .phase-pill.active      { border-color: var(--ink);  background: var(--ink);  color: var(--on-ink); }
+html:not([data-legacy-chrome]) .phase-pill.active-ok   { border-color: var(--ok);   background: var(--ok);   color: var(--on-ok); }
+html:not([data-legacy-chrome]) .phase-pill.active-warn { border-color: var(--warn); background: var(--warn); color: var(--on-warn); }
+html:not([data-legacy-chrome]) .autoplay-step { min-width: 92px; }
+.reset-btn {
+  padding: 3px 9px;
+  font-size: 9.5px;
+  justify-content: center;
+}
+
+/* ==========================================================================
+   MOBILE ⤢ EXPAND — the plate goes full-screen; on a portrait phone it is
+   rotated 90° so the wide diagram fills the long edge (≈2× larger type).
+   ========================================================================== */
+.expand-btn { display: none; padding: 3px 9px; font-size: 9.5px; justify-content: center; }
+.expand-hint { display: none; }
+@media (max-width: 900px) {
+  .detail-diagram-wrap .plate { position: relative; }
+  .detail-diagram-wrap .plate > svg { cursor: zoom-in; }
+  .expand-hint {
+    display: inline-flex; position: absolute; right: 12px; z-index: 3;
+    top: var(--expand-hint-top, 50%);
+    font: 700 10px/1 var(--font-mono); letter-spacing: .08em; text-transform: uppercase;
+    color: var(--on-ink); background: var(--ink); border: 0; padding: 7px 10px; border-radius: 999px;
+    box-shadow: 0 4px 14px rgba(12, 54, 176, .25); cursor: pointer;
+  }
+}
+html.plate-open, html.plate-open body { overflow: hidden !important; }
+.plate.is-expanded {
+  position: fixed !important; z-index: 2000; top: 0; left: 0;
+  width: 100vw; height: 100vh; height: 100dvh;
+  margin: 0 !important; border: 0 !important; box-shadow: none !important;
+  box-sizing: border-box; display: flex; flex-direction: column;
+  padding: max(8px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background-color: var(--paper); overflow: hidden;
+}
+@media (orientation: portrait) {
+  .plate.is-expanded {
+    width: 100vh; width: 100dvh; height: 100vw;
+    transform: translateX(100vw) rotate(90deg); transform-origin: top left;
+    padding: 8px 12px 6px;
+  }
+}
+.plate.is-expanded > .margin-tl, .plate.is-expanded > .margin-tr, .plate.is-expanded > .margin-br,
+.plate.is-expanded .expand-hint, .plate.is-expanded .phase-strip, .plate.is-expanded .autoplay-step { display: none !important; }
+.plate.is-expanded .expand-btn { display: inline-flex; }
+.plate.is-expanded .plate-head { display: flex; align-items: flex-start; gap: 10px; flex: none; margin: 0; padding: 0; }
+.plate.is-expanded .plate-head-top { order: 2; flex: none; }
+.plate.is-expanded .plate-head > .live-note { order: 1; flex: 1; min-height: 0 !important; margin: 0; font-size: 10.5px; line-height: 1.35; }
+.plate.is-expanded > svg { flex: 1 1 0; min-height: 0; width: 100%; height: 100%; max-height: none; }
+.plate.is-expanded .plate-controls { flex: none; margin-top: 4px; padding-top: 6px; gap: 4px; }
+.plate.is-expanded .plate-controls .ctrl-group { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+.plate.is-expanded .plate-controls .ctrl-group::-webkit-scrollbar { display: none; }
+.plate.is-expanded .plate-controls button { flex: none; font-size: 9.5px; padding: 5px 9px; }
+.plate.is-expanded .plate-controls > .live-note { display: none; }
+
+/* SVG-locked dot grid (opt-in via <svg data-grid>): the plate's CSS dots are replaced by
+   dots drawn in the diagram's own coordinates, extended under the whole plate. */
+.plate.has-svg-grid { background-image: none; overflow: hidden; }
+.plate.has-svg-grid > svg { overflow: visible; }
+.plate.has-svg-grid .bp-grid-field { fill: url(#bp-grid-pat); }
+.plate.has-svg-grid #bp-grid-pat circle { fill: var(--paper-dot); }
+.plate.has-svg-grid > :not(svg) { position: relative; z-index: 1; }
+.plate.has-svg-grid > .margin-tl, .plate.has-svg-grid > .margin-tr, .plate.has-svg-grid > .margin-br,
+.plate.has-svg-grid > .expand-hint { position: absolute; }

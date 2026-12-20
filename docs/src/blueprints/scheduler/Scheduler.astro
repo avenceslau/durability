@@ -1,0 +1,82 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import Clock from '../Clock.astro';
+import { flange, hydraulicCircuit, pipe, plant, screw } from './boiler';
+import timeline from '../timeline.css?raw';
+import styles from './scheduler.css?raw';
+import scheduler from './scheduler.ts?raw';
+
+const stations = [
+  { name: 'ship', x: 216, title: 'Ship · #42', seconds: 7.8, route: 'M216 260V381' },
+  { name: 'clock', x: 640, title: 'Renew', seconds: 10.2, route: 'M640 260V341Q640 357 624 357H455Q439 357 439 373V499Q439 515 455 515H493' },
+  { name: 'invoice', x: 1064, title: 'Invoice · #43', seconds: 7.2, route: 'M1064 260V381' },
+] as const;
+---
+<style is:inline set:html={timeline + styles}></style>
+<section class="detail-diagram-wrap" id="scheduler" data-timeline aria-label="Shared steam scheduler">
+  <div class="plate">
+    <div class="timeline-header">
+      <div role="status">
+        <span id="now">08:00</span>
+        <h2>Three jobs are due at 09:00.</h2>
+        <p id="scheduler-note">Two operations and one named alarm share the same scheduler inside one Durable Object.</p>
+      </div>
+      <div class="autoplay-bar"></div>
+    </div>
+    <svg id="room" viewBox="0 0 1280 648" role="group" aria-label="One boiler supplies two operations and a named alarm">
+      <Fragment set:html={plant} />
+      {stations.map(({name, x, title, seconds, route}) => {
+        const alarm = name === 'clock';
+        const slug = alarm ? 'alarms' : 'operations';
+        const drawing = alarm ? 'translate(493 515) scale(.43) translate(-159 -344)' : `translate(${x-203} 363) scale(.39)`;
+        return <g class="station" id={name} data-runtime={seconds}>
+          <Fragment set:html={pipe(`${name}Pipe`,route)} />
+          <g transform={`translate(${x} 310)`}>
+            <circle r="26" class="hatch"/><circle r="21" class="valveDisc"/>
+            <g id={`${name}Valve`}><path d="M-16 -7L16 7V-7L-16 7Z" class="steel"/><path d="M-28 0H28" class="heavy"/></g>
+            <Fragment set:html={screw(0,0)} />
+            <text class="left status" x="40" y="5" id={`${name}Status`}>DUE 09:00</text>
+          </g>
+          <Fragment set:html={alarm ? flange(512,357,90) : flange(x,349)} />
+          <a href={`/blueprints/${slug}/`} data-blueprint={slug} aria-label={`Open ${title} in the ${slug} blueprint`}>
+            <g class="machine" transform={drawing} aria-hidden="true">
+              {name === 'clock' ? <Clock miniature /> : <Fragment set:html={hydraulicCircuit(name)} />}
+            </g>
+            <rect x={x-185} y="378" width="370" height="251" fill="transparent" stroke="none" />
+            <text class="name" x={x} y="601">{title}</text>
+            <text class="sub" x={x} y="625">{alarm ? 'NAMED ALARMS' : 'OPERATIONS'} ↗</text>
+          </a>
+          {!alarm && <g transform={`translate(${x} 374)`}>
+            <rect x="-15" y="-6" width="30" height="12" rx="2" class="hatch"/>
+            <Fragment set:html={screw(0,0)} />
+          </g>}
+        </g>;
+      })}
+      <use href="#coupler" x="640" y="260"/>
+      <Fragment set:html={flange(439,429)} />
+      <g id="clockDrive"><path d="M451 509H493V521H451Z" class="wash"/><circle r="9" cx="493" cy="515" class="steel"/><Fragment set:html={screw(493,515)} /></g>
+    </svg>
+    <div class="timeline">
+      <span id="elapsed">0.0s</span>
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Animation time" />
+      <span id="end"></span>
+    </div>
+    <div class="controls">
+      <div class="buttons">
+        <button id="play" data-autoplay-toggle aria-pressed="false">▶ Play</button>
+        <button id="reset" aria-label="Reset diagram to its idle state">↺ Reset</button>
+        <div role="group" aria-label="Scenarios"><button id="handoff">Watch handoff →</button></div>
+      </div>
+      <div class="buttons" role="group" aria-label="Concurrency limit">
+        <b>Concurrent permits</b>
+        {[1,2,3].map(limit => <button data-limit={limit} aria-pressed={limit===2}>{limit}</button>)}
+      </div>
+    </div>
+  </div>
+  <noscript>
+    <style is:inline>#scheduler :is(.controls,.timeline,svg) { display:none }</style>
+    <p>With two permits, shipping and renewal start first. When shipping finishes, invoicing takes the free permit without a second wake. With one permit the jobs run in sequence; with three they can all run together.</p>
+    <a href="/blueprints/operations/">Operations</a> · <a href="/blueprints/alarms/">Named alarms</a>
+  </noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(scheduler)}></script>

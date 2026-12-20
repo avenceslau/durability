@@ -1,6 +1,6 @@
 name: Docs deploy
 
-# Deploys the site to durability.shirei.dev. Called by the release workflow
+# Deploys the site to durability.build. Called by the release workflow
 # after packages are published, and run by hand for a docs-only fix.
 on:
   workflow_call:
@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: docs-production
-      url: https://durability.shirei.dev
+      url: https://durability.build
     steps:
       - name: Checkout
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -81,7 +81,7 @@ jobs:
 
       - name: Check the live site
         run: |
-          curl --fail --silent --show-error --retry 5 --retry-delay 5 --output /dev/null https://durability.shirei.dev/
-          curl --fail --silent --show-error --output /dev/null https://durability.shirei.dev/primitives/operations/
+          curl --fail --silent --show-error --retry 5 --retry-delay 5 --output /dev/null https://durability.build/
+          curl --fail --silent --show-error --output /dev/null https://durability.build/primitives/operations/
           location="$(curl --silent --show-error --output /dev/null --write-out '%{redirect_url}' https://shirei.dev/concepts/)"
-          test "$location" = "https://durability.shirei.dev/concepts/"
+          test "$location" = "https://durability.build/concepts/"

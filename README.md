@@ -4,7 +4,7 @@ Durable operation tooling for Cloudflare Workers and SQLite-backed Durable Objec
 
 ## Documentation
 
-The documentation site targets **[durability.shirei.dev](https://durability.shirei.dev)**, with **shirei.dev** redirecting there. It is a [deployable Cloudflare Worker](./docs), with a getting-started guide, a separate page and implementation walkthrough for every primitive, illustrated application compositions, and searchable API references.
+The documentation site targets **[durability.build](https://durability.build)**, with **shirei.dev** redirecting there. It is a [deployable Cloudflare Worker](./docs), with a getting-started guide, a separate page and implementation walkthrough for every primitive, illustrated application compositions, and searchable API references.
 
 ```sh
 pnpm install
