@@ -6,8 +6,7 @@
 //! - Correlating breaking changes with call sites in callers
 //! - Generating service binding impact reports
 
-use rustc_hash::{FxHashMap, FxHashSet};
-use tracing::debug;
+use rustc_hash::FxHashMap;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, ClassDefinition, ForwardsBreakingChange,
@@ -336,16 +335,6 @@ pub fn get_package_services(
         .and_then(|pkg| pkg.wrangler_config.as_ref())
         .map(|config| config.get_services(env).to_vec())
         .unwrap_or_default()
-}
-
-fn collect_effective_method_names(
-    class: &ClassDefinition,
-    by_name: &FxHashMap<&str, &ClassDefinition>,
-) -> FxHashSet<String> {
-    crate::differ::effective_methods(class, by_name)
-        .into_keys()
-        .map(String::from)
-        .collect()
 }
 
 fn default_entrypoint<'a>(
@@ -695,12 +684,7 @@ fn forward_change(
 
 /// Analyze forwards compatibility by directly comparing class definitions.
 ///
-/// Unlike `analyze_forwards_compat_impacts`, this function does NOT require call site
-/// analysis. It simply compares HEAD classes against BASE classes and reports all
-/// methods that exist in HEAD but not in BASE.
-///
-/// This is useful when you want to be notified of any new DO/Entrypoint methods,
-/// regardless of whether they're being called yet.
+/// Reports new methods and incompatible signatures even without a known call site.
 ///
 /// # Arguments
 /// * `base_classes` - Classes extracted from base version
@@ -716,66 +700,22 @@ pub fn analyze_forwards_compat_without_callsites(
 ) -> Vec<ForwardsCompatImpact> {
     let mut impacts = Vec::new();
 
-    // Build a map of base class name -> class definition
-    let base_class_map: FxHashMap<&str, &ClassDefinition> =
-        base_classes.iter().map(|c| (c.name.as_str(), c)).collect();
-
-    // For each class in HEAD
-    for head_class in head_classes {
-        // Find the corresponding class in BASE
-        let Some(base_class) = base_class_map.get(head_class.name.as_str()) else {
-            // New class in HEAD - all methods are "new"
-            // Report each method as a forwards compat issue
-            for method in &head_class.methods {
-                debug!(
-                    package = %package_name,
-                    class = %head_class.name,
-                    method = %method.name,
-                    "Detected new method (new class in HEAD)"
-                );
-
-                impacts.push(ForwardsCompatImpact {
-                    caller_package: package_name.to_string(),
-                    callee_package: package_name.to_string(),
-                    binding_name: head_class.name.clone(),
-                    breaking_change: ForwardsBreakingChange::MethodNotInBase {
-                        method_name: method.name.clone(),
-                        class_name: head_class.name.clone(),
-                    },
-                    affected_call_sites: Vec::new(),
-                    environment: None,
-                });
-            }
-            continue;
-        };
-
-        // Build a set of method names in the base class, including methods
-        // inherited from its superclass chain (see collect_effective_method_names).
-        let base_method_names = collect_effective_method_names(base_class, &base_class_map);
-
-        // Check each method in HEAD
-        for method in &head_class.methods {
-            if !base_method_names.contains(method.name.as_str()) {
-                // Method exists in HEAD but not in BASE
-                debug!(
-                    package = %package_name,
-                    class = %head_class.name,
-                    method = %method.name,
-                    "Detected new method in existing class"
-                );
-
-                impacts.push(ForwardsCompatImpact {
-                    caller_package: package_name.to_string(),
-                    callee_package: package_name.to_string(),
-                    binding_name: head_class.name.clone(),
-                    breaking_change: ForwardsBreakingChange::MethodNotInBase {
-                        method_name: method.name.clone(),
-                        class_name: head_class.name.clone(),
-                    },
-                    affected_call_sites: Vec::new(),
-                    environment: None,
-                });
-            }
+    for (head, base) in crate::differ::matched_classes(head_classes, base_classes) {
+        for method in &head.methods {
+            let deployed = base.and_then(|class| rpc_method(class, base_classes, &method.name));
+            let Some(breaking_change) =
+                forward_change(base.unwrap_or(head), &method.name, deployed, Some(method))
+            else {
+                continue;
+            };
+            impacts.push(ForwardsCompatImpact {
+                caller_package: package_name.to_string(),
+                callee_package: package_name.to_string(),
+                binding_name: head.name.clone(),
+                breaking_change,
+                affected_call_sites: Vec::new(),
+                environment: None,
+            });
         }
     }
 
@@ -1365,10 +1305,10 @@ mod tests {
         let by_name: FxHashMap<&str, &ClassDefinition> =
             classes.iter().map(|c| (c.name.as_str(), *c)).collect();
 
-        let names = collect_effective_method_names(&child, &by_name);
+        let names = crate::differ::effective_methods(&child, &by_name);
 
-        assert!(names.contains("midMethod"));
-        assert!(names.contains("baseMethod"));
+        assert!(names.contains_key("midMethod"));
+        assert!(names.contains_key("baseMethod"));
         assert_eq!(names.len(), 2);
     }
 
@@ -1382,10 +1322,10 @@ mod tests {
         let by_name: FxHashMap<&str, &ClassDefinition> =
             classes.iter().map(|c| (c.name.as_str(), *c)).collect();
 
-        let names = collect_effective_method_names(&a, &by_name);
+        let names = crate::differ::effective_methods(&a, &by_name);
 
-        assert!(names.contains("aMethod"));
-        assert!(names.contains("bMethod"));
+        assert!(names.contains_key("aMethod"));
+        assert!(names.contains_key("bMethod"));
     }
 
     #[test]
