@@ -161,16 +161,8 @@ impl TypeRegistry {
     /// This enables resolution of imports like `@org/shared` to their
     /// actual source paths within the monorepo.
     pub fn set_workspace_packages(&mut self, packages: FxHashMap<String, PathBuf>) {
-        if self.module_resolver.is_some() {
-            // We need to create a new resolver with workspace packages
-            // since ModuleResolver is behind Arc
-            let project_root = self
-                .project_root
-                .as_ref()
-                .expect("project_root must be set");
-            let new_resolver =
-                ModuleResolver::with_workspace_packages(project_root, None, packages);
-            self.module_resolver = Some(Arc::new(new_resolver));
+        if let Some(resolver) = &self.module_resolver {
+            self.module_resolver = Some(Arc::new(resolver.with_packages(packages)));
         }
     }
 

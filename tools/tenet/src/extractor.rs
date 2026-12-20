@@ -468,6 +468,7 @@ pub fn register_file_types(source: &str, file_path: &str, registry: &mut TypeReg
 
 /// Data needed for extracting classes from one side (base or head) of a comparison.
 pub struct SideExtractionInput {
+    pub tsconfig: Option<PathBuf>,
     pub workspace: WorkspaceInfo,
     pub workspace_packages: FxHashMap<String, PathBuf>,
     /// (package_name, package_path, tsconfig_path)
@@ -493,11 +494,8 @@ pub fn extract_all_packages_for_side(
     ignore_patterns: &[String],
 ) -> Result<SideExtractionResult> {
     // Create one TypeRegistry (and one type checker client) for this entire side
-    let mut registry = TypeRegistry::with_checker(
-        &input.workspace.root,
-        None, // tsconfig at monorepo root
-        checker,
-    )?;
+    let mut registry =
+        TypeRegistry::with_checker(&input.workspace.root, input.tsconfig.as_deref(), checker)?;
 
     // Set workspace packages for cross-package import resolution
     registry.set_workspace_packages(input.workspace_packages.clone());

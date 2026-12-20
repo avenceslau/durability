@@ -244,6 +244,7 @@ impl WorkspaceState {
             .collect();
 
         let input = SideExtractionInput {
+            tsconfig: None,
             workspace,
             workspace_packages,
             package_paths,
