@@ -1,0 +1,217 @@
+import * as v from 'valibot';
+import { NonRetryableError, reportFailure } from '../shared/errors.js';
+import {
+  alarmMethodOptionsSchema,
+  createPolicyResolver,
+  type AlarmMethodPolicy,
+  type PolicyResolver,
+} from '../shared/policy.js';
+import { isFunction } from '../shared/predicates.js';
+import {
+  isAlarmPeriod,
+  nextRunAt,
+  periodFor,
+  recurringAlarmSchema,
+  type RecurringAlarmEntry,
+} from './every.js';
+import type { Engine } from '../scheduler/index.js';
+import { createMemoize } from '../memoize/index.js';
+import type { DurableTable } from '../shared/storage.js';
+import type {
+  DurableAlarmInfo,
+  DurableAlarmHandler,
+  DurabilityAlarmsOptions,
+  DurabilityAlarmsConfig,
+} from './types.js';
+import {
+  type AlarmRow,
+  type OccurrenceChange,
+  scheduleNoLaterThan,
+} from './store.js';
+
+const alarmHandlerSchema = v.union([
+  v.custom<DurableAlarmHandler>(isFunction),
+  recurringAlarmSchema,
+]);
+
+export class AlarmOccurrences<Names extends string, Level extends string> {
+  readonly #engine: Engine;
+  readonly #table: DurableTable & { channel: string };
+  readonly #handlers = new Map<string, DurableAlarmHandler>();
+  readonly #recurring = new Map<string, RecurringAlarmEntry>();
+  readonly #activity: (() => string) | undefined;
+  readonly policy: PolicyResolver<AlarmMethodPolicy>;
+
+  constructor(
+    engine: Engine,
+    table: DurableTable & { channel: string },
+    config: DurabilityAlarmsConfig<Names, Level>
+  ) {
+    this.#engine = engine;
+    this.#table = table;
+    this.#activity = v.parse(
+      v.optional(v.custom<() => string>(isFunction)),
+      config.activity
+    );
+
+    const methods: NonNullable<DurabilityAlarmsOptions['methods']> = {
+      ...config.methods,
+    };
+
+    for (const [name, value] of Object.entries<unknown>(config.handlers)) {
+      const handler = v.parse(alarmHandlerSchema, value);
+
+      if (isFunction(handler)) {
+        this.#handlers.set(name, handler);
+        continue;
+      }
+
+      this.#addRecurring(name, handler, methods);
+    }
+
+    this.policy = createPolicyResolver(
+      config,
+      methods,
+      alarmMethodOptionsSchema
+    );
+  }
+
+  #addRecurring(
+    name: string,
+    recurring: v.InferOutput<typeof recurringAlarmSchema>,
+    methods: NonNullable<DurabilityAlarmsOptions['methods']>
+  ): void {
+    const { periods, run, options } = recurring;
+
+    const listsLevels =
+      !isAlarmPeriod(periods) &&
+      Object.keys(periods).some((level) => level !== '*');
+
+    if (listsLevels && this.#activity === undefined) {
+      throw new TypeError(
+        `Named alarm "${name}" lists activity levels but no activity is configured`
+      );
+    }
+
+    if (options !== undefined) {
+      if (methods[name] !== undefined) {
+        throw new TypeError(
+          `Named alarm "${name}" sets options in both every() and methods`
+        );
+      }
+
+      methods[name] = options;
+    }
+
+    this.#recurring.set(name, {
+      periods: isAlarmPeriod(periods)
+        ? periods
+        : new Map(Object.entries(periods)),
+      run,
+    });
+  }
+
+  scheduleForActivity(level: Level): Promise<OccurrenceChange[]> {
+    if (this.#activity === undefined) {
+      throw new TypeError('raiseActivity requires the activity option');
+    }
+
+    const now = Date.now();
+
+    return this.#engine.transaction((sql) => {
+      const changes: OccurrenceChange[] = [];
+
+      for (const [name, { periods }] of this.#recurring) {
+        const period = periodFor(periods, level);
+
+        if (period === undefined) {
+          continue;
+        }
+
+        const change = scheduleNoLaterThan(
+          this.#table,
+          sql,
+          name,
+          nextRunAt(period, now),
+          now
+        );
+
+        if (change !== undefined) {
+          changes.push(change);
+        }
+      }
+
+      return changes;
+    });
+  }
+
+  nextRunAt(name: string, now: number): number | undefined {
+    const recurring = this.#recurring.get(name);
+
+    if (recurring === undefined) {
+      return undefined;
+    }
+
+    try {
+      const period = periodFor(recurring.periods, this.#activity?.());
+
+      return period === undefined ? undefined : nextRunAt(period, now);
+    } catch (error) {
+      // Throwing from settlement would retry a handler that already succeeded.
+      reportFailure(
+        'durability.alarm.recurrence_failed',
+        { channel: this.#table.channel, name },
+        error
+      );
+
+      return undefined;
+    }
+  }
+
+  invoke(
+    row: AlarmRow,
+    attempt: number,
+    signal: AbortSignal,
+    platform: AlarmInvocationInfo | undefined
+  ): void | Promise<void> {
+    const name = row.name;
+
+    const alarmInfo: DurableAlarmInfo = {
+      name,
+      scheduledTime: row.scheduled_at,
+      attempt,
+      isRetry: attempt > 1,
+      retryCount: attempt - 1,
+      idempotencyKey: `durability-alarm:v1:${row.generation_id}`,
+      signal,
+      memoize: createMemoize(this.#engine.sql, this.#table, {
+        key: name,
+        generation: row.generation_id,
+        attempt,
+      }),
+      platform,
+    };
+
+    const recurring = this.#recurring.get(name);
+
+    if (recurring !== undefined) {
+      const level = this.#activity?.();
+
+      if (periodFor(recurring.periods, level) === undefined) {
+        return undefined;
+      }
+
+      return recurring.run({ ...alarmInfo, level });
+    }
+
+    const handler = this.#handlers.get(name);
+
+    if (!handler) {
+      throw new NonRetryableError(
+        `No named alarm handler registered for "${name}"`
+      );
+    }
+
+    return handler(alarmInfo);
+  }
+}

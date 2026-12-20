@@ -1,3 +1,4 @@
+import occurrences from '../../../packages/durability/src/alarms/occurrences.ts?raw';
 import source from '../../../examples/subscription-renewals/worker.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
 import durabilitySource from '../../../packages/durability/src/operations/store.ts?raw';
@@ -9,6 +10,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const occurrencesFile = 'packages/durability/src/alarms/occurrences.ts';
 const file = 'examples/subscription-renewals/worker.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 const durabilityFile = 'packages/durability/src/operations/store.ts';
@@ -96,11 +98,11 @@ const scheduleAlarm = sourceExcerpt(
 );
 
 const invokeAlarm = sourceExcerpt(
-  alarmsSource,
-  alarmsFile,
+  occurrences,
+  occurrencesFile,
   'invoke-alarm',
   'Call the handler',
-  '  #invoke(',
+  '  invoke(',
   '    return handler(alarmInfo);\n  }'
 );
 
