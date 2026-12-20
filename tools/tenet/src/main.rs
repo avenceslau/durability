@@ -1703,7 +1703,10 @@ fn detect_callers_in_directory(
         .values()
         .filter_map(|pkg| pkg.wrangler_config.as_ref())
         .flat_map(|config| {
-            let env_config = config.get_env_config(env);
+            std::iter::once(config.get_env_config(env))
+                .chain(config.environments.values().filter(|_| env.is_none()))
+        })
+        .flat_map(|env_config| {
             // Collect service bindings
             let service_bindings: Vec<String> = env_config
                 .services
