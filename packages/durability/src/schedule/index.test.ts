@@ -331,13 +331,17 @@ describe('DurabilitySchedule', () => {
 
       const firstBarrier = deferred();
       timedOut.storage.transactionCommitBarrier = firstBarrier.promise;
+
       const cancel =
         race === 'cancel' ? timedOut.schedule.cancel(2) : undefined;
+
       await vi.advanceTimersByTimeAsync(race === 'cancel' ? 1_000 : 900);
       const secondBarrier = deferred();
+
       const blocker = timedOut.storage.transaction(async () => {
         await secondBarrier.promise;
       });
+
       timedOut.release(11_000);
       await vi.advanceTimersByTimeAsync(0);
       firstBarrier.resolve();
