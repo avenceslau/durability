@@ -182,6 +182,42 @@ fn named_matches_type_reference(a: &ResolvedType, b: &ResolvedType) -> bool {
     }
 }
 
+fn matched_classes<'a>(
+    base: &'a [ClassDefinition],
+    head: &'a [ClassDefinition],
+) -> impl Iterator<Item = (&'a ClassDefinition, Option<&'a ClassDefinition>)> {
+    let mut counts = FxHashMap::default();
+    for class in base {
+        *counts.entry(&class.name).or_insert(0) += 1;
+    }
+    let mut candidates = FxHashMap::default();
+    for class in head {
+        candidates
+            .entry(&class.name)
+            .or_insert_with(Vec::new)
+            .push(class);
+    }
+    base.iter().map(move |old| {
+        let new = candidates
+            .get(&old.name)
+            .and_then(|classes| match classes.as_slice() {
+                [only] if counts[&old.name] == 1 => Some(*only),
+                _ => classes
+                    .iter()
+                    .copied()
+                    .find(|class| class.file_path == old.file_path),
+            });
+        (old, new)
+    })
+}
+
+pub fn class_count(base: &[ClassDefinition], head: &[ClassDefinition]) -> usize {
+    let matched = matched_classes(base, head)
+        .filter(|(_, new)| new.is_some())
+        .count();
+    base.len() + head.len() - matched
+}
+
 /// Compare two sets of class definitions and detect breaking changes.
 #[instrument(level = "info", skip(base_classes, head_classes), fields(base_count = base_classes.len(), head_count = head_classes.len()))]
 pub fn compare_classes(
@@ -197,8 +233,9 @@ pub fn compare_classes(
         head_classes.iter().map(|c| (c.name.as_str(), c)).collect();
 
     // Check each class in base
-    for (name, base_class) in &base_map {
-        if let Some(head_class) = head_map.get(name) {
+    for (base_class, matched) in matched_classes(base_classes, head_classes) {
+        let name = &base_class.name;
+        if let Some(head_class) = matched {
             // Class exists in both - compare methods
             debug!(class = %name, "Comparing class");
             let class_changes = compare_class_methods(base_class, head_class, &base_map, &head_map);
