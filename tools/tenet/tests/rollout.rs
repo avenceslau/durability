@@ -86,3 +86,44 @@ fn depth_exhaustion_is_not_compatibility() {
         }
     }
 }
+
+fn commit_fixture(dir: &Path) {
+    let repo = git2::Repository::init(dir).unwrap();
+    let mut index = repo.index().unwrap();
+    index
+        .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+        .unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let author = git2::Signature::now("test", "test@example.org").unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "base", &tree, &[])
+        .unwrap();
+}
+
+fn check(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    command
+        .current_dir(dir)
+        .env("PATH", dir.join("no-package-managers"))
+        .env("XDG_CACHE_HOME", dir.join(".cache"))
+        .env("TMPDIR", dir.join(".tmp"))
+        .args(["check", "HEAD"]);
+    command
+}
+
+#[test]
+fn unavailable_package_manager_requires_explicit_opt_out() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("index.ts"), SERVICE).unwrap();
+    fs::write(dir.join("package.json"), "{}").unwrap();
+    commit_fixture(dir);
+    let output = check(dir)
+        .args(["--no-cache", "--no-install"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let output = check(dir).arg("--no-cache").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Npm"));
+}
