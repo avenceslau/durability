@@ -324,3 +324,21 @@ fn explicit_environment_must_exist() {
     assert_eq!(typo.status.code(), Some(2), "{typo:?}");
     assert!(String::from_utf8_lossy(&typo.stderr).contains("prodution"));
 }
+
+#[test]
+fn all_environments_include_production_only_bindings() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "[env.prod]", SERVICE);
+    let config = "[[services]]\nbinding='OTHER'\nservice='api'\n[[env.prod.services]]\nbinding='API'\nservice='api-prod'";
+    worker(
+        dir,
+        "gateway",
+        config,
+        &CALLER.replace("API.read", "API.extra"),
+    );
+    for args in [vec!["--env", "prod"], vec![]] {
+        let output = compare(dir, dir, &args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
