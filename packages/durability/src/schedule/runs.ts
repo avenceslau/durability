@@ -1,10 +1,9 @@
 import * as v from 'valibot';
+import { reportFailure, serializeError } from '../shared/errors.js';
 import {
-  reportFailure,
   ScheduledRunInterruptedError,
   ScheduledRunTimeoutError,
-  serializeError,
-} from '../shared/errors.js';
+} from './errors.js';
 import { nextTick } from './cursor.js';
 import type { Engine } from '../scheduler/index.js';
 import type {

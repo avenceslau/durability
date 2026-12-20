@@ -4,9 +4,8 @@ import {
   MachineNotStartedError,
   MachineTransitionInProgressError,
   MachineUnsupportedError,
-  reportFailure,
-  serializeError,
-} from '../../shared/errors.js';
+} from '../errors.js';
+import { reportFailure, serializeError } from '../../shared/errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type { Committer } from './commit.js';
 import type {

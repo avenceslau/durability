@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { traceLifecycle, traceMethods } from '../shared/dev.js';
-import { SemaphoreProtocolError, reportFailure } from '../shared/errors.js';
+import { SemaphoreProtocolError } from './errors.js';
+import { reportFailure } from '../shared/errors.js';
 import { durabilitySemaphoreMigrations } from './migrations.js';
 import {
   migrateCapability,

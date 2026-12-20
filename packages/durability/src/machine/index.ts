@@ -7,7 +7,8 @@ import type {
 } from 'xstate';
 import * as v from 'valibot';
 import { traceLifecycle, traceMethods } from '../shared/dev.js';
-import { MachineNotStartedError, reportFailure } from '../shared/errors.js';
+import { MachineNotStartedError } from './errors.js';
+import { reportFailure } from '../shared/errors.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
@@ -59,7 +60,7 @@ export {
   MachineSnapshotError,
   MachineTransitionInProgressError,
   MachineUnsupportedError,
-} from '../shared/errors.js';
+} from './errors.js';
 
 export { durabilityMachineMigrations } from './persistence/migrations.js';
 

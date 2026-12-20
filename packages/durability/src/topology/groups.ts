@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { TopologyError } from '../shared/errors.js';
+import { TopologyError } from './errors.js';
 import { isObject, isNonEmptyString } from '../shared/predicates.js';
 import { canonical, serialize, type Json } from '../shared/serialization.js';
 import {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TopologyError } from '../shared/errors';
+import { TopologyError } from './errors';
 import { DurabilityOutbox } from '../outbox';
 import { serialize } from '../shared/serialization';
 import { contextFor, FakeStorage } from '../test-fakes';

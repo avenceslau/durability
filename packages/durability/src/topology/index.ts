@@ -1,4 +1,4 @@
-import { TopologyError } from '../shared/errors.js';
+import { TopologyError } from './errors.js';
 import type { LifecycleHook } from '../shared/lifecycle.js';
 import { durabilityTopologyMigrations } from './migrations.js';
 import { migrateCapability } from '../shared/migrations.js';

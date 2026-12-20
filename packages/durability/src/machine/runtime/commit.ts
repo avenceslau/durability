@@ -8,7 +8,7 @@ import {
   MachineActionError,
   MachineSnapshotError,
   MachineUnsupportedError,
-} from '../../shared/errors.js';
+} from '../errors.js';
 import { isObject, isThenable } from '../../shared/predicates.js';
 import type {
   AfterCommitTask,

@@ -1,6 +1,7 @@
 import type { OutboxEntry } from '../../outbox/index.js';
 import { defaultChannel, type Engine } from '../../scheduler/index.js';
-import { SemaphoreProtocolError, reportFailure } from '../../shared/errors.js';
+import { SemaphoreProtocolError } from '../errors.js';
+import { reportFailure } from '../../shared/errors.js';
 import { maxDemandEntries, maxGrantReports } from '../protocol.js';
 import type {
   PermitGrant,

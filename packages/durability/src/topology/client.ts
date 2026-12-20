@@ -1,7 +1,7 @@
 import {
   TopologyUnavailableError,
   type TopologyFallbackReason,
-} from '../shared/errors.js';
+} from './errors.js';
 import { assertPositiveInteger } from '../shared/policy.js';
 import { isFunction } from '../shared/predicates.js';
 import {

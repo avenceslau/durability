@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TopologyUnavailableError } from '../shared/errors';
+import { TopologyUnavailableError } from './errors';
 import { DurabilityTopology } from './index';
 import type { TopologyClientConfig } from './client';
 import { encodeSnapshot, type TopologySnapshot } from './snapshot';

@@ -1,9 +1,9 @@
 import type { InspectionEvent, TimerKey } from 'xstate';
 import {
   DurabilityDestroyedError,
-  MachineSnapshotError,
   reportFailure,
 } from '../../shared/errors.js';
+import { MachineSnapshotError } from '../errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type {
   ActorEvent,

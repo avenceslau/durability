@@ -33,7 +33,7 @@ the protocols.
   in-flight claim, repeatable retry/due cycles. Version stands for generation
   under a single live owner. A stale ACK cannot delete the replacement and
   a stale retry cannot postpone it.
-  [Settlement](../../src/outbox/replace.ts#L409) · [ACK test](../../src/outbox/index.test.ts#L158) · [Retry test](../../src/outbox/index.test.ts#L276)
+  [Settlement](../../src/outbox/replace.ts#L406) · [ACK test](../../src/outbox/index.test.ts#L158) · [Retry test](../../src/outbox/index.test.ts#L276)
 
 Safety only: no progress, external exactly-once or crash-recovery proof.
 Two stronger properties are **not supported**: floors above 2,147,483,647 ms

@@ -1,9 +1,6 @@
 import * as v from 'valibot';
-import {
-  reportFailure,
-  ScheduledOutcomeTimeoutError,
-  serializeError,
-} from '../shared/errors.js';
+import { reportFailure, serializeError } from '../shared/errors.js';
+import { ScheduledOutcomeTimeoutError } from './errors.js';
 import { isHeld } from './holds.js';
 import type { Engine } from '../scheduler/index.js';
 import type {

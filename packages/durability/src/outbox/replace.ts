@@ -1,8 +1,5 @@
-import {
-  OutboxTimeoutError,
-  serializeError,
-  type SerializedError,
-} from '../shared/errors.js';
+import { OutboxTimeoutError } from './errors.js';
+import { serializeError, type SerializedError } from '../shared/errors.js';
 import type { Emit } from '../shared/lifecycle.js';
 import { isNonEmptyString } from '../shared/predicates.js';
 import type { Engine } from '../scheduler/index.js';

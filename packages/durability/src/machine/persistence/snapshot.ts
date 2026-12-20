@@ -1,6 +1,7 @@
 import type { Snapshot } from 'xstate';
 import * as v from 'valibot';
-import { MachineSnapshotError, serializeError } from '../../shared/errors.js';
+import { MachineSnapshotError } from '../errors.js';
+import { serializeError } from '../../shared/errors.js';
 import type { MachineOptions } from '../options.js';
 import type { LoadedInstance, MachineExecution } from '../runtime/concepts.js';
 import type { MachineRow } from './store.js';

@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SemaphoreProtocolError } from '../shared/errors';
+import { SemaphoreProtocolError } from './errors';
 import { DurabilitySemaphoreQueue } from './queue';
 import { semaphoreRequestSchema } from './protocol';
 import { DurabilitySemaphoreServer } from './server';

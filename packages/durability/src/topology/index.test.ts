@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TopologyError, TopologyUnavailableError } from '../shared/errors';
+import { TopologyError, TopologyUnavailableError } from './errors';
 import {
   DurabilityTopology,
   type DurabilityTopologyConfig,

@@ -37,7 +37,7 @@ export {
   type QueuedOutboxEntry,
 } from './outbox/index.js';
 
-export { OutboxTimeoutError } from './shared/errors.js';
+export { OutboxTimeoutError } from './outbox/errors.js';
 
 export { durabilityOutboxMigrations } from './outbox/migrations.js';
 
@@ -72,7 +72,7 @@ export {
   TopologyError,
   TopologyUnavailableError,
   type TopologyFallbackReason,
-} from './shared/errors.js';
+} from './topology/errors.js';
 
 export { durabilityTopologyMigrations } from './topology/migrations.js';
 
@@ -92,6 +92,6 @@ export {
   ScheduledOutcomeTimeoutError,
   ScheduledRunInterruptedError,
   ScheduledRunTimeoutError,
-} from './shared/errors.js';
+} from './schedule/errors.js';
 
 export { durabilityScheduleMigrations } from './schedule/migrations.js';

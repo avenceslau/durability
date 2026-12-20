@@ -1,11 +1,11 @@
 import {
   DurabilityDestroyedError,
   isNonRetryable,
-  OutboxTimeoutError,
   reportFailure,
   retryAfterMsOf,
   serializeError,
 } from '../../shared/errors.js';
+import { OutboxTimeoutError } from '../errors.js';
 import type { Emit } from '../../shared/lifecycle.js';
 import { isNonEmptyString, isThenable } from '../../shared/predicates.js';
 import type { Engine } from '../../scheduler/index.js';
