@@ -1207,15 +1207,12 @@ fn run_monorepo_analysis(
     if !no_callsite_analysis {
         let rpc_method_names = collect_rpc_method_names(&head_classes_by_package);
         // One checker for every package, so each project is loaded only once.
-        let caller_checker = match TypeCheckerClient::new(checker)
+        let client = TypeCheckerClient::new(checker)
             .and_then(|mut client| client.initialize_at(&head_workspace.root).map(|_| client))
-        {
-            Ok(client) => Some(RefCell::new(client)),
-            Err(e) => {
-                debug!(error = %e, "Type checker unavailable; caller detection using heuristic only");
-                None
-            }
-        };
+            .map_err(|error| {
+                miette::miette!("Cannot initialize tsrs for caller detection: {error}")
+            })?;
+        let caller_checker = RefCell::new(client);
         for (pkg_name, head_pkg_path) in &analyzed_head_paths {
             let _span = tracing::info_span!("detect_callers", package = %pkg_name).entered();
             debug!("Detecting callers in head");
@@ -1224,7 +1221,7 @@ fn run_monorepo_analysis(
                 &head_workspace,
                 env,
                 ignore_patterns,
-                caller_checker.as_ref(),
+                &caller_checker,
                 &rpc_method_names,
             )?;
             debug!(
@@ -1499,7 +1496,7 @@ fn run_monorepo_analysis_traced(
                 &head_workspace,
                 env,
                 ignore_patterns,
-                Some(&head_checker),
+                &head_checker,
                 &rpc_method_names,
             )?;
             timer.trace(&format!("    detect_callers [{}]", pkg_name));
@@ -1662,7 +1659,7 @@ fn detect_callers_in_directory(
     workspace: &WorkspaceInfo,
     env: Option<&str>,
     ignore_patterns: &[String],
-    checker_client: Option<&RefCell<TypeCheckerClient>>,
+    checker_client: &RefCell<TypeCheckerClient>,
     rpc_method_names: &rustc_hash::FxHashSet<String>,
 ) -> Result<CallerDetectionResult> {
     let files = discover_typescript_files_with_ignore(dir, ignore_patterns).into_diagnostic()?;
@@ -1746,7 +1743,7 @@ fn detect_callers_in_directory(
         );
         None
     } else {
-        checker_client
+        Some(checker_client)
     };
 
     let mut combined_result = CallerDetectionResult::default();
