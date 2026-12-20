@@ -95,7 +95,6 @@ pub fn load_tenet_config(dir: &Path) -> TenetProjectConfig {
     })
 }
 
-/// Only an absent configuration may fall back to defaults during validation.
 pub fn try_load_tenet_config(dir: &Path) -> crate::Result<TenetProjectConfig> {
     let path = dir.join(CONFIG_FILENAME);
     let content = match std::fs::read_to_string(&path) {
