@@ -255,7 +255,7 @@ fn worker_names<'a>(
 }
 
 /// Find call sites in a caller that match a specific binding and method.
-/// Returns an empty list if method_name is None (type definition changes don't have call sites).
+/// A removed class affects every call through its binding.
 fn find_affected_call_sites(
     caller_detection: Option<&CallerDetectionResult>,
     binding_name: &str,
@@ -265,15 +265,13 @@ fn find_affected_call_sites(
         return Vec::new();
     };
 
-    // Type definition changes don't have a method name, so no call sites match
-    let Some(method) = method_name else {
-        return Vec::new();
-    };
-
     detection
         .call_sites
         .iter()
-        .filter(|site| site.binding_name == binding_name && site.callee_method == method)
+        .filter(|site| {
+            site.binding_name == binding_name
+                && method_name.is_none_or(|method| site.callee_method == method)
+        })
         .cloned()
         .collect()
 }
