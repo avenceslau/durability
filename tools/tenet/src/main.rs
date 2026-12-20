@@ -1023,6 +1023,30 @@ fn validate_workspace_coverage(
     Ok(())
 }
 
+fn detect_workspace_callers(
+    workspace: &WorkspaceInfo,
+    filter: Option<&[String]>,
+    env: Option<&str>,
+    ignore_patterns: &[String],
+    checker: &RefCell<TypeCheckerClient>,
+    methods: &rustc_hash::FxHashSet<String>,
+) -> Result<rustc_hash::FxHashMap<String, CallerDetectionResult>> {
+    let mut callers = rustc_hash::FxHashMap::default();
+    for package in workspace.worker_packages() {
+        if filter.is_some_and(|names| !names.contains(&package.name)) {
+            continue;
+        }
+        let path = workspace.package_path(package);
+        if !has_typescript_files(&path, ignore_patterns) {
+            continue;
+        }
+        let calls =
+            detect_callers_in_directory(&path, workspace, env, ignore_patterns, checker, methods)?;
+        callers.insert(package.name.clone(), calls);
+    }
+    Ok(callers)
+}
+
 /// Run analysis in monorepo mode.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
@@ -1114,9 +1138,6 @@ fn run_monorepo_analysis(
     // for building the type-driven caller-detection method-name gate.
     let mut head_classes_by_package: rustc_hash::FxHashMap<String, Vec<ClassDefinition>> =
         rustc_hash::FxHashMap::default();
-    // Packages analyzed (present in both versions), with their head paths, so
-    // caller detection can run in a second pass once all head classes are known.
-    let mut analyzed_head_paths: Vec<(String, PathBuf)> = Vec::new();
     let type_tracker = TypeOriginTracker::new();
 
     for worker_pkg in &worker_packages {
@@ -1186,12 +1207,6 @@ fn run_monorepo_analysis(
         if !head_classes.is_empty() && (!no_callsite_analysis || check_forwards) {
             head_classes_by_package.insert(worker_pkg.name.clone(), head_classes.clone());
         }
-        // Record this package for the second (caller-detection) pass.
-        if !no_callsite_analysis {
-            analyzed_head_paths.push((worker_pkg.name.clone(), head_pkg_path.clone()));
-        }
-
-        // Compare and detect breaking changes
         debug!("Comparing classes");
         let mut breaking_changes = compare_classes(&base_classes, &head_classes);
         debug!(count = breaking_changes.len(), "Breaking changes found");
@@ -1241,23 +1256,14 @@ fn run_monorepo_analysis(
                 miette::miette!("Cannot initialize tsrs for caller detection: {error}")
             })?;
         let caller_checker = RefCell::new(client);
-        for (pkg_name, head_pkg_path) in &analyzed_head_paths {
-            let _span = tracing::info_span!("detect_callers", package = %pkg_name).entered();
-            debug!("Detecting callers in head");
-            let caller_detection = detect_callers_in_directory(
-                head_pkg_path,
-                &head_workspace,
-                env,
-                ignore_patterns,
-                &caller_checker,
-                &rpc_method_names,
-            )?;
-            debug!(
-                call_sites = caller_detection.call_sites.len(),
-                "Detected call sites"
-            );
-            caller_results.insert(pkg_name.clone(), caller_detection);
-        }
+        caller_results = detect_workspace_callers(
+            &head_workspace,
+            packages_filter,
+            env,
+            ignore_patterns,
+            &caller_checker,
+            &rpc_method_names,
+        )?;
     }
 
     // Analyze service binding impacts with caller detection results
@@ -1521,22 +1527,6 @@ fn run_monorepo_analysis_traced(
             .cloned()
             .unwrap_or_default();
 
-        let head_pkg_path = head_workspace.root.join(pkg_path);
-
-        if !no_callsite_analysis {
-            timer.reset();
-            let caller_detection = detect_callers_in_directory(
-                &head_pkg_path,
-                &head_workspace,
-                env,
-                ignore_patterns,
-                &head_checker,
-                &rpc_method_names,
-            )?;
-            timer.trace(&format!("    detect_callers [{}]", pkg_name));
-            caller_results.insert(pkg_name.clone(), caller_detection);
-        }
-
         // Compare and detect breaking changes
         timer.reset();
         let mut breaking_changes = compare_classes(&base_classes, &head_classes);
@@ -1574,6 +1564,18 @@ fn run_monorepo_analysis_traced(
     }
 
     validate_workspace_coverage(&package_results, packages_filter)?;
+    if !no_callsite_analysis {
+        timer.reset();
+        caller_results = detect_workspace_callers(
+            &head_workspace,
+            packages_filter,
+            env,
+            ignore_patterns,
+            &head_checker,
+            &rpc_method_names,
+        )?;
+        timer.trace("  detect_callers");
+    }
 
     // Analyze service binding impacts with caller detection results
     timer.reset();
