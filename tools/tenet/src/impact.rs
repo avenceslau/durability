@@ -48,7 +48,7 @@ pub fn analyze_service_binding_impacts(
 ///
 /// Checks both:
 /// - Service bindings (`[[services]]` in wrangler.toml)
-/// - Durable object bindings with external `script_name` (`[durable_objects]` bindings)
+/// - Local or external durable object bindings (`[durable_objects]` bindings)
 ///
 /// # Arguments
 /// * `workspace` - Workspace information with package metadata
@@ -185,39 +185,19 @@ pub fn analyze_service_binding_impacts_with_callers(
                 }
             }
 
-            // Check durable object bindings with external script_name
             if let Some(do_config) = &env_config.durable_objects {
                 for do_binding in &do_config.bindings {
-                    // Only process DO bindings that reference external workers
-                    let Some(script_name) = &do_binding.script_name else {
-                        continue;
+                    let callee_name = match &do_binding.script_name {
+                        None => caller_pkg.name.clone(),
+                        Some(script) => {
+                            let Some(package) =
+                                resolve_service_target(script, &worker_name_to_package, workspace)
+                            else {
+                                continue;
+                            };
+                            package
+                        }
                     };
-
-                    trace!(
-                        caller = %caller_pkg.name,
-                        binding = %do_binding.name,
-                        class_name = %do_binding.class_name,
-                        script_name = %script_name,
-                        "Processing external DO binding"
-                    );
-
-                    // Find the target worker package
-                    let callee_pkg_name =
-                        resolve_service_target(script_name, &worker_name_to_package, workspace);
-
-                    let Some(callee_name) = callee_pkg_name else {
-                        trace!(
-                            script_name = %script_name,
-                            "Could not resolve script_name to package"
-                        );
-                        continue;
-                    };
-
-                    trace!(
-                        script_name = %script_name,
-                        resolved_package = %callee_name,
-                        "Resolved script_name to package"
-                    );
 
                     // Check if the callee has any breaking changes
                     let Some(callee_result) = worker_results.get(callee_name.as_str()) else {
@@ -565,17 +545,21 @@ pub fn analyze_forwards_compat_impacts(
             for service in &env_config.services {
                 targets.insert(
                     service.binding.as_str(),
-                    (service.service.as_str(), service.entrypoint.as_deref()),
+                    (
+                        Some(service.service.as_str()),
+                        service.entrypoint.as_deref(),
+                    ),
                 );
             }
             if let Some(objects) = &env_config.durable_objects {
                 for binding in &objects.bindings {
-                    if let Some(script) = binding.script_name.as_deref() {
-                        targets.insert(
-                            binding.name.as_str(),
-                            (script, Some(binding.class_name.as_str())),
-                        );
-                    }
+                    targets.insert(
+                        binding.name.as_str(),
+                        (
+                            binding.script_name.as_deref(),
+                            Some(binding.class_name.as_str()),
+                        ),
+                    );
                 }
             }
 
@@ -584,15 +568,20 @@ pub fn analyze_forwards_compat_impacts(
                 let Some(&(script, target_class)) = targets.get(binding) else {
                     continue;
                 };
+                let target = script.unwrap_or(caller_package);
                 let unresolved = || crate::TenetError::UnresolvedBinding {
                     caller: caller_package.clone(),
                     binding: binding.to_string(),
                     target: target_class
-                        .map_or_else(|| script.to_string(), |name| format!("{script}.{name}")),
+                        .map_or_else(|| target.to_string(), |name| format!("{target}.{name}")),
                 };
-                let callee_package =
-                    resolve_service_target(script, &worker_name_to_package, head_workspace)
-                        .ok_or_else(unresolved)?;
+                let callee_package = match script {
+                    None => caller_package.clone(),
+                    Some(script) => {
+                        resolve_service_target(script, &worker_name_to_package, head_workspace)
+                            .ok_or_else(unresolved)?
+                    }
+                };
                 if !base_workspace.packages.contains_key(&callee_package) {
                     continue;
                 }
