@@ -655,6 +655,7 @@ impl<'a> CallerDetector<'a> {
 
         self.call_sites.push(RpcCallSite {
             literal_arguments,
+            result_field: None,
             incompatibility: None,
             file_path: self.file_path.clone(),
             caller_function: self.current_function_name(),
@@ -1080,6 +1081,23 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
 
         // Continue walking (important for nested expressions)
         walk::walk_variable_declarator(self, decl);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        let start = self.call_sites.len();
+        walk::walk_static_member_expression(self, member);
+        let Expression::AwaitExpression(awaited) = member.object.without_parentheses() else {
+            return;
+        };
+        let Expression::CallExpression(call) = awaited.argument.without_parentheses() else {
+            return;
+        };
+        let position = self.source_position.offset_to_position(call.span.start);
+        for site in &mut self.call_sites[start..] {
+            if (site.line, site.column) == position {
+                site.result_field = Some(member.property.name.to_string());
+            }
+        }
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {

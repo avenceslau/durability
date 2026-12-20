@@ -51,7 +51,7 @@ impl Drop for CompareDepthGuard {
 
 /// Unwrap Named types to get the underlying resolved type for comparison.
 /// This allows structural comparison of types while preserving names for error messages.
-fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
+pub(crate) fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
     unwrap_named_depth(ty, 0)
 }
 
