@@ -3,7 +3,7 @@ title: DurabilitySchedule
 description: Recurring ticks, overlapping runs, and durable outcome delivery.
 ---
 
-Import `DurabilitySchedule` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for tick cursor transactions, alarm holds, and the interactive code walkthrough? See [DurabilitySchedule internals](/internals/schedule/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -112,3 +112,7 @@ Building a recurring scheduler by combining `DurabilityAlarms` ticks with `Durab
 `channel` (default `default`) gives each instance its own schedule, versions, cancels, runs, outcome deliveries, and lifecycle hooks, so a library can keep a schedule beside the application's; two channels may tick at the same scheduled time. One schedule attaches per channel; attaching a second throws `DurabilitySchedule for channel "<name>" is already attached to this scheduler`.
 
 The schedule and runs of a channel no instance attached (such as one a deploy removed) are kept unchanged without arming the alarm, with a `durability.channel_missing` report. Re-attaching the channel restores its alarm without another `set`, reports interrupted runs, and fires missed ticks. `DurabilitySchedule.migrate(this.ctx, null)` removes its schema.
+
+## Related
+
+The interactive walkthrough in [DurabilitySchedule internals](/internals/schedule/) shows how Schedule advances the tick cursor and keeps the alarm invocation open for active runs.

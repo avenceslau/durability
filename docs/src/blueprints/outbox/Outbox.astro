@@ -1,0 +1,29 @@
+---
+import Instrument from '../instruments/Instrument.astro';
+import { press } from './press';
+import { stamps } from './stamps';
+import playback from './publish.ts?raw';
+---
+<Instrument
+  id="outbox"
+  role="group"
+  heading="A seal press powered by Scheduler steam."
+  description="Each attempt stamps a fresh envelope. The press keeps the die until the matching acknowledgement arrives."
+  drawing={press}
+  playback={playback}
+>
+  <div class="buttons" role="group" aria-label="Publication">
+    <button id="loss">Lost ACK</button>
+    <button id="race">Replace stamp</button>
+    <button id="burst">Rapid edits</button>
+  </div>
+  <div class="buttons" id="stage" role="group" aria-label="Stage a stamp">
+    <b>Stage</b>
+    {stamps.map(name => <button>{name}</button>)}
+  </div>
+  <div class="buttons">
+    <button id="steam">Hold steam</button>
+    <button id="sound" aria-pressed="false">Sound off</button>
+  </div>
+  <p slot="fallback">A lost acknowledgement lets two letters reach the sink with the same v41 seal. The sink applies the update once. If a v42 die replaces v41, a late v41 acknowledgement cannot clear it.</p>
+</Instrument>

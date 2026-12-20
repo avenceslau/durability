@@ -97,8 +97,25 @@
         return;
       }
 
+      if (event.data?.type === 'blueprint-operations-view') {
+        direct.search = event.data.parallel === true ? '?parallel=1' : '';
+      }
+
+      if (event.data?.type === 'blueprint-semaphore-view') {
+        direct.search = event.data.queue === true ? '?view=queue' : '?view=holder';
+      }
+
       if (event.data?.type === 'blueprint-close') {
         dialog.close();
+      }
+
+      if (event.data?.type === 'blueprint-open') {
+        const target = links.findIndex(link => link.pathname === `/blueprints/${event.data.slug}/`);
+
+        if (target >= 0) {
+          show(target);
+          frame.focus();
+        }
       }
 
       if (event.data?.type === 'blueprint-nav') {

@@ -3,9 +3,37 @@ title: Durable work. Your objects.
 description: Composable durable operations, alarms, delivery, and realtime sync for Cloudflare Workers.
 ---
 
-Add durable capabilities to the Cloudflare Durable Objects you already own. Persist work, retry failures, and synchronize clients — without generating classes or adopting a workflow engine.
+Use Durability to run jobs, deliver messages and sync clients from your own Cloudflare Durable Objects. Keep your class, RPC methods and SQLite schema.
 
-[Get started](/getting-started/) · [Explore the API](/reference/)
+[Get started](/getting-started/) · [Choose a capability](/capabilities/) · [Explore the API](/reference/)
+
+## Interactive blueprints
+
+Open a drawing and try a failure. Jam a Fanout receiver, lose an Outbox acknowledgement or disconnect a Socket client. Watch what retries and what stays put.
+
+**Stable primitives**
+
+- [`01` Operations](/blueprints/operations/) _Skip saved steps on a retry._
+- [`11` Alarms](/blueprints/alarms/) _Replace a reminder while it runs._
+- [`02` Scheduler](/blueprints/scheduler/) _Share permits across jobs and alarms._
+- [`03` Fanout](/blueprints/fanout/) _Retry only the failed delivery._
+- [`04` Log](/blueprints/log/) _Read one stream with two cursors._
+- [`05` Routing](/blueprints/routing/) _Widen the pool for new batches._
+- [`06` Socket](/blueprints/socket/) _Replay events after a disconnect._
+- [`12` Socket client](/blueprints/client/) _Compare a lost reply and an unsent call._
+
+**Experimental primitives**
+
+- [`07` Outbox](/blueprints/outbox/) _Replace a value during publication._
+- [`13` Schedule](/blueprints/schedule/) _Retry an outcome without rerunning the job._
+- [`14` Tracker](/blueprints/tracker/) _Wait for a specific job or alarm._
+- [`08` Topology](/blueprints/topology/) _Drain a shard and update discovery._
+- [`09` Semaphore](/blueprints/semaphore/) _Share two permits across three clients._
+- [`15` Semaphore queue](/blueprints/semaphore-queue/) _Recover a missed release in client B._
+
+**Transforms bonus** · [`10` Tiered cache](/blueprints/tiered-cache/) — See when a stale result can serve a request.
+
+Based on [Thomas Ankcorn’s community gallery](https://durability-blueprints.ankcorn.dev/), adapted with permission. The [original drawings](https://github.com/Ankcorn/durability-blueprints) inspired the new cutaways.
 
 ## Small capabilities, composed together
 
@@ -17,35 +45,7 @@ Add durable capabilities to the Cloudflare Durable Objects you already own. Pers
 | Keep a stream consumers can rewind                    | [`DurabilityLog`](/primitives/log/)       |
 | Connect browsers with typed RPC and replayable events | [`DurabilitySocket`](/primitives/socket/) |
 
-All durable capabilities store their records in your object's SQLite database. Compose them with one shared scheduler and keep ownership of your class, RPC methods, and application schema.
-
-## Interactive blueprints
-
-Choose a blueprint to play through a scenario or try a failure. These illustrations complement the [API reference](/reference/).
-
-**Stable primitives**
-
-- [`01` Operations](/blueprints/operations/)
-- [`11` Alarms](/blueprints/alarms/)
-- [`02` Scheduler](/blueprints/scheduler/)
-- [`03` Fanout](/blueprints/fanout/)
-- [`04` Log](/blueprints/log/)
-- [`05` Routing](/blueprints/routing/)
-- [`06` Socket](/blueprints/socket/)
-- [`12` Socket client](/blueprints/client/)
-
-**Experimental primitives**
-
-- [`07` Outbox](/blueprints/outbox/)
-- [`13` Schedule](/blueprints/schedule/)
-- [`14` Tracker](/blueprints/tracker/)
-- [`08` Topology](/blueprints/topology/)
-- [`09` Semaphore](/blueprints/semaphore/)
-- [`15` Semaphore queue](/blueprints/semaphore-queue/)
-
-**Transforms bonus** · [`10` Tiered cache](/blueprints/tiered-cache/)
-
-Adapted with permission from [Thomas Ankcorn’s community gallery](https://durability-blueprints.ankcorn.dev/) ([source](https://github.com/Ankcorn/durability-blueprints)). The Durability docs team added Alarms, Socket client, Schedule, Tracker and Semaphore queue.
+Operations, alarms and deliveries share a scheduler and persist their work in your object's SQLite database. The browser client keeps pending calls in memory.
 
 ## Build a complete system
 

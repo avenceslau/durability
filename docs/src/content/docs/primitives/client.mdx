@@ -3,8 +3,6 @@ title: DurabilitySocketClient
 description: Browser-side RPC, reconnects, replay, and resynchronization.
 ---
 
-Import `DurabilitySocketClient` from `durability/client`. This entry point is browser-safe with no Workers runtime imports and connects to a [`DurabilitySocket`](/primitives/socket/) server. Looking for connection state management and the interactive code walkthrough? See [DurabilitySocketClient internals](/internals/client/).
-
 ## When should you use it?
 
 Use `DurabilitySocketClient` in browser or non-Worker client code that needs end-to-end typed RPC and live, replayable event subscriptions against a Durable Object running [`DurabilitySocket`](/primitives/socket/).
@@ -103,3 +101,5 @@ The complete, typechecked version of this example lives in [`examples/realtime-t
 ## Related
 
 See [live job dashboards](/compositions/job-dashboard/) for push, replay, and projection reconciliation.
+
+The interactive walkthrough in [DurabilitySocketClient internals](/internals/client/) shows how the client tracks connection state, reconnects and resumes event delivery.

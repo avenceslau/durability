@@ -15,7 +15,6 @@
     ".astro/**",
     ".nimbus/**",
     "test-results/**",
-    "public/blueprints/vendor/**",
     "src/blueprints/upstream/**"
   ],
   "overrides": [

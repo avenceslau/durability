@@ -3,7 +3,7 @@ title: DurabilityOutbox
 description: Publish the newest version of each key atomically with application state until acknowledged.
 ---
 
-Import `DurabilityOutbox` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for SQLite tables, version sequencing, and the interactive code walkthrough? See [DurabilityOutbox internals](/internals/outbox/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -109,3 +109,7 @@ Keeping an external index or secondary store in sync with a Durable Object's SQL
 ## Removing the schema
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the outbox schema.
+
+## Related
+
+The interactive walkthrough in [DurabilityOutbox internals](/internals/outbox/) shows how the Outbox tracks pending versions in SQLite and handles late acknowledgements.

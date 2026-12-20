@@ -3,8 +3,6 @@ title: DurabilityScheduler
 description: Share one physical alarm and concurrency budget across capabilities.
 ---
 
-Import `DurabilityScheduler` from `durability`. Looking for how the engine reconciles alarms, merges options, and recovers failed passes? See [DurabilityScheduler internals](/internals/scheduler/).
-
 ## When should you use it?
 
 Use `DurabilityScheduler` when a single Durable Object combines multiple Durability primitives — such as operations and named alarms — and you want to configure their shared alarm timing, concurrency limit, or failure hooks in one place, or when you need `scheduler.setTimeout()` to hold more than 10,000 in-memory timeouts safely.
@@ -149,3 +147,7 @@ Gives up: timers do not survive eviction, so after one the work runs only when t
 `onAlarmRetry?: (info: AlarmRetryInfo) => void | Promise<void>`, where `info` is `{ error: { name, message }, retryInMs, retryCount?, isRetry?, objectId? }`. It is called each time an alarm run fails and the scheduler re-arms its own fallback alarm (see [When a run cannot finish](/primitives/scheduler/#when-a-run-cannot-finish)), so the error can go to an external service. `retryInMs` is `alarmMinDelayMs`; `retryCount` and `isRetry` come from the platform's `AlarmInvocationInfo` when the invocation carried one, and `objectId` from the context.
 
 The `durability.alarm.failed` report still happens. The hook is best effort: it runs after the fallback is armed, a returned promise is passed to `waitUntil`, and a throw or rejection is only reported as `durability.alarm.retry_hook_failed`, so it cannot change scheduling. It is not called when even the fallback cannot be armed, because the failure then reaches the platform.
+
+## Related
+
+The interactive walkthrough in [DurabilityScheduler internals](/internals/scheduler/) shows how the scheduler merges options, reconciles alarms and recovers from a failed pass.
