@@ -44,6 +44,10 @@ export type {
   SemaphoreItemStatus,
 } from './types.js';
 
+const defaultFinishedCheckMs = 60_000;
+const defaultMaxAdmitBatch = 100;
+const defaultAttemptTimeoutMs = 60_000;
+
 const queueItemsTable: DurableTable = {
   name: 'durability_semaphore_queue_items',
   key: 'id',
@@ -101,17 +105,17 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     }
 
     const finished = config.finished;
-    const finishedCheckMs = config.finishedCheckMs ?? 60_000;
+    const finishedCheckMs = config.finishedCheckMs ?? defaultFinishedCheckMs;
     assertPositiveInteger('finishedCheckMs', finishedCheckMs);
 
     if (finishedCheckMs > maxDelayMs) {
       throw new RangeError(`finishedCheckMs must be at most ${maxDelayMs}`);
     }
 
-    const maxAdmitBatch = config.maxAdmitBatch ?? 100;
+    const maxAdmitBatch = config.maxAdmitBatch ?? defaultMaxAdmitBatch;
     assertPositiveInteger('maxAdmitBatch', maxAdmitBatch);
 
-    const attemptTimeoutMs = config.attemptTimeoutMs ?? 60_000;
+    const attemptTimeoutMs = config.attemptTimeoutMs ?? defaultAttemptTimeoutMs;
     assertPositiveInteger('attemptTimeoutMs', attemptTimeoutMs);
 
     if (attemptTimeoutMs > maxDelayMs) {
@@ -148,7 +152,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       this.#store,
       this.#attempts,
       {
-        admit: (items) => admit.call(this, items),
+        admit: admit.bind(this),
         finished,
         finishedCheckMs,
         maxAdmitBatch,
@@ -212,8 +216,8 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     );
   }
 
-  alarm(info?: AlarmInvocationInfo): Promise<void> {
-    return this.#engine.alarm(info);
+  alarm(invocation?: AlarmInvocationInfo): Promise<void> {
+    return this.#engine.alarm(invocation);
   }
 
   /**
@@ -221,9 +225,9 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
    * permit; items whose key already holds unclaimed permits skip the request.
    */
   async enqueue(
-    items: readonly SemaphoreInput<Body>[]
+    inputs: readonly SemaphoreInput<Body>[]
   ): Promise<{ queued: string[]; duplicates: string[] }> {
-    const rows = items.map((item): QueueItemRow => {
+    const rows = inputs.map((item): QueueItemRow => {
       const id = item.id ?? crypto.randomUUID();
 
       if (
@@ -293,16 +297,16 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   async release(id: string): Promise<boolean> {
     const released = await this.#engine.transaction(() => {
       const store = this.#store;
-      const item = store.getItem(id);
+      const admitted = store.getItem(id);
 
-      if (!item || item.status !== 'admitted') {
+      if (!admitted || admitted.status !== 'admitted') {
         return undefined;
       }
 
       store.removeItem(id);
 
-      if (item.lease_id !== null) {
-        const lease = store.getLease(item.lease_id);
+      if (admitted.lease_id !== null) {
+        const lease = store.getLease(admitted.lease_id);
 
         if (lease) {
           const returned = lease.released + 1;
@@ -320,8 +324,8 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
           store.updateLease(updated);
           this.#reports.stageLease(updated);
         }
-      } else if (item.grant_id !== null) {
-        const grant = store.getGrant(item.grant_id);
+      } else if (admitted.grant_id !== null) {
+        const grant = store.getGrant(admitted.grant_id);
 
         if (grant) {
           const updated = { ...grant, released: grant.released + 1 };
@@ -330,7 +334,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
         }
       }
 
-      return item;
+      return admitted;
     });
 
     if (!released) {
@@ -353,16 +357,16 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   async cancel(id: string): Promise<boolean> {
     const cancelled = await this.#engine.transaction(() => {
       const store = this.#store;
-      const item = store.getItem(id);
+      const queued = store.getItem(id);
 
-      if (!item || item.status !== 'queued') {
+      if (!queued || queued.status !== 'queued') {
         return undefined;
       }
 
       store.removeItem(id);
-      this.#claims.refreshKey(item.key);
+      this.#claims.refreshKey(queued.key);
 
-      return item;
+      return queued;
     });
 
     if (!cancelled) {
@@ -382,29 +386,29 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   }
 
   async status(id: string): Promise<SemaphoreItemStatus | undefined> {
-    const item = this.#store.getItem(id);
+    const row = this.#store.getItem(id);
 
-    if (!item) {
+    if (!row) {
       return undefined;
     }
 
-    if (item.status === 'admitted') {
+    if (row.status === 'admitted') {
       return {
         state: 'admitted',
-        enqueuedAt: item.created_at,
-        admittedAt: item.admitted_at ?? item.created_at,
+        enqueuedAt: row.created_at,
+        admittedAt: row.admitted_at ?? row.created_at,
       };
     }
 
-    if (item.status === 'claiming') {
-      return { state: 'claiming', enqueuedAt: item.created_at };
+    if (row.status === 'claiming') {
+      return { state: 'claiming', enqueuedAt: row.created_at };
     }
 
-    const blocked = this.#requests.blockedReason(item.key, item.grp);
+    const blocked = this.#requests.blockedReason(row.key, row.grp);
 
     return blocked === undefined
-      ? { state: 'queued', enqueuedAt: item.created_at }
-      : { state: 'queued', enqueuedAt: item.created_at, blocked };
+      ? { state: 'queued', enqueuedAt: row.created_at }
+      : { state: 'queued', enqueuedAt: row.created_at, blocked };
   }
 
   async usage(): Promise<Record<QueueItemRow['status'], number>> {

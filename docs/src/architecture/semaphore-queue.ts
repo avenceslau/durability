@@ -142,7 +142,7 @@ const applyResults = sourceExcerpt(
   claimsFile,
   'apply-results',
   'Admit confirmed claims',
-  '  #applyResults(key: string, results: GrantResult[]): void {',
+  '  #applyResults(key: string, grantResults: GrantResult[]): void {',
   '        store.updateGrant(updated);\n      }\n    }\n  }'
 );
 
@@ -742,7 +742,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             renewLeases,
-            'for (const lease of this.store.listRenewalsDue(now, 100)) {',
+            'for (const lease of this.store.listRenewalsDue(now, maxRenewalsPerPass)) {',
             'this.reports.stageLease(lease);'
           ),
           durable: 'The next renewal time and a staged report.',

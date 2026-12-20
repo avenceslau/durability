@@ -36,6 +36,10 @@ export type SemaphoreLeaseOptions = {
 
 export type LeasePolicy = Required<SemaphoreLeaseOptions>;
 
+const defaultPermitsPerLease = 64;
+const defaultLeaseTtlMs = 30 * 60_000;
+const defaultMaxGroups = 100;
+const defaultMaxClientsPerGroup = 100;
 const maxDelayMs = 2 ** 31 - 1;
 
 export const resolveLeasePolicy = (
@@ -43,10 +47,10 @@ export const resolveLeasePolicy = (
 ): LeasePolicy => {
   const policy: LeasePolicy = {
     provisioning: options.provisioning,
-    permitsPerLease: options.permitsPerLease ?? 64,
-    ttlMs: options.ttlMs ?? 30 * 60_000,
-    maxGroups: options.maxGroups ?? 100,
-    maxClientsPerGroup: options.maxClientsPerGroup ?? 100,
+    permitsPerLease: options.permitsPerLease ?? defaultPermitsPerLease,
+    ttlMs: options.ttlMs ?? defaultLeaseTtlMs,
+    maxGroups: options.maxGroups ?? defaultMaxGroups,
+    maxClientsPerGroup: options.maxClientsPerGroup ?? defaultMaxClientsPerGroup,
     limitedGroups: options.limitedGroups ?? 'exclude',
   };
 
@@ -71,13 +75,13 @@ export const resolveLeasePolicy = (
         : undefined;
 
   if (amount !== undefined) {
-    const value = isNumber(amount) ? amount : amount.ratio;
+    const permitsOrRatio = isNumber(amount) ? amount : amount.ratio;
 
     if (isNumber(amount) && !Number.isSafeInteger(amount)) {
       throw new RangeError('absolute lease amounts must be safe integers');
     }
 
-    if (!Number.isFinite(value) || value < 0) {
+    if (!Number.isFinite(permitsOrRatio) || permitsOrRatio < 0) {
       throw new RangeError('lease provisioning amounts must be non-negative');
     }
   }

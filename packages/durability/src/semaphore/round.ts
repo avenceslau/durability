@@ -125,7 +125,10 @@ export const blockedCounts = (
     }
 
     for (const { group, reason } of allocation.blocked) {
-      const demanded = entry.request.demand.find((d) => d.group === group);
+      const demanded = entry.request.demand.find(
+        (demand) => demand.group === group
+      );
+
       const count = (demanded?.count ?? 0) - (given.get(group) ?? 0);
       const key = JSON.stringify([group, reason]);
       counts.set(key, (counts.get(key) ?? 0) + count);

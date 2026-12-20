@@ -7,8 +7,10 @@ import type {
 import { retiredLocally, type QueueReports } from './reports.js';
 import type { QueueGrantRow, QueueLeaseRow, QueueStore } from './store.js';
 
-/** Queued items read per key when building a request's demand. */
-export const demandScanLimit = 200;
+const minRenewalDelayMs = 1_000;
+const maxRenewalsPerPass = 100;
+
+export const maxDemandItemsPerKey = 200;
 
 /**
  * The holder sweeps a lease at its expiry by its own clock; stopping local
@@ -25,7 +27,10 @@ const renewal = (
   now: number,
   expiresAt: number
 ): Pick<QueueLeaseRow, 'renew_at' | 'renew_ms'> => {
-  const renewMs = Math.max(1_000, Math.floor((expiresAt - now) / 2));
+  const renewMs = Math.max(
+    minRenewalDelayMs,
+    Math.floor((expiresAt - now) / 2)
+  );
 
   return { renew_at: now + renewMs, renew_ms: renewMs };
 };
@@ -97,7 +102,7 @@ export class QueueClaims {
       return;
     }
 
-    const queued = store.listItems(key, 'queued', demandScanLimit);
+    const queued = store.listItems(key, 'queued', maxDemandItemsPerKey);
     const touched = new Map<string, QueueGrantRow>();
 
     for (const item of queued) {
@@ -144,7 +149,7 @@ export class QueueClaims {
       return;
     }
 
-    const queued = store.listItems(key, 'queued', demandScanLimit);
+    const queued = store.listItems(key, 'queued', maxDemandItemsPerKey);
     const touched = new Map<string, QueueLeaseRow>();
 
     for (const item of queued) {
@@ -185,7 +190,9 @@ export class QueueClaims {
     const now = Date.now();
 
     const waiting = new Set(
-      store.listItems(key, 'queued', demandScanLimit).map((item) => item.grp)
+      store
+        .listItems(key, 'queued', maxDemandItemsPerKey)
+        .map((item) => item.grp)
     );
 
     for (const lease of store.listLeases(key)) {
@@ -280,7 +287,7 @@ export class QueueClaims {
     }
 
     await this.engine.transaction(() => {
-      for (const lease of this.store.listRenewalsDue(now, 100)) {
+      for (const lease of this.store.listRenewalsDue(now, maxRenewalsPerPass)) {
         this.store.updateLease({ ...lease, renew_at: now + lease.renew_ms });
         this.reports.stageLease(lease);
       }
@@ -293,11 +300,11 @@ export class QueueClaims {
    * unconfirmed items to the queue. Progress is tracked on the grant row, so
    * released (deleted) items never shift which claims count as confirmed.
    */
-  #applyResults(key: string, results: GrantResult[]): void {
+  #applyResults(key: string, grantResults: GrantResult[]): void {
     const store = this.store;
     const now = Date.now();
 
-    for (const result of results) {
+    for (const result of grantResults) {
       const grant = store.getGrant(result.grantId);
 
       if (!grant || grant.key !== key) {
@@ -367,7 +374,7 @@ export class QueueClaims {
    */
   refreshKey(key: string, nextRequestAt?: number): void {
     const store = this.store;
-    const queued = store.listItems(key, 'queued', demandScanLimit);
+    const queued = store.listItems(key, 'queued', maxDemandItemsPerKey);
     const current = store.getKey(key);
 
     if (queued.length === 0 && !current && nextRequestAt === undefined) {

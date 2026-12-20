@@ -25,8 +25,8 @@ export const pairKey = (key: string, second: string): string =>
   JSON.stringify([key, second]);
 
 // SAFETY: callers pass only outbox keys this queue staged, all built by pairKey.
-const parsePairKey = (value: string): [string, string] =>
-  JSON.parse(value) as [string, string];
+const parsePairKey = (encodedKey: string): [string, string] =>
+  JSON.parse(encodedKey) as [string, string];
 
 export const grantReport = (grant: QueueGrantRow): GrantReport => ({
   grantId: grant.grant_id,

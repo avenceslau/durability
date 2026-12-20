@@ -3,6 +3,8 @@ import { reportFailure } from '../../shared/errors.js';
 
 export const maxDelayMs = 2 ** 31 - 1;
 
+const fallbackRetryMs = 60_000;
+
 export class QueueAttempts {
   constructor(
     private readonly engine: Pick<Engine, 'timer'>,
@@ -25,7 +27,7 @@ export class QueueAttempts {
       );
     }
 
-    return 60_000;
+    return fallbackRetryMs;
   }
 
   deadline<T>(what: string, run: () => T | Promise<T>): Promise<T> {

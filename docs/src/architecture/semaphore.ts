@@ -98,7 +98,7 @@ const applyReports = sourceExcerpt(
   'apply-reports',
   'Apply cumulative reports',
   'export const applyGrantReports = (',
-  '  return results;\n};'
+  '  return grantResults;\n};'
 );
 
 const reclaim = sourceExcerpt(

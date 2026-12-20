@@ -10,7 +10,7 @@ import type {
   SemaphoreBlockedReason,
 } from '../protocol.js';
 import type { QueueAttempts } from './attempts.js';
-import { demandScanLimit, type QueueClaims } from './claims.js';
+import { maxDemandItemsPerKey, type QueueClaims } from './claims.js';
 import {
   grantReport,
   leaseReport,
@@ -27,12 +27,12 @@ import type {
 
 const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
   if (entries.length <= limit) {
-    return entries;
+    return { entries, paginated: false };
   }
 
   const start = (page % Math.ceil(entries.length / limit)) * limit;
 
-  return entries.slice(start, start + limit);
+  return { entries: entries.slice(start, start + limit), paginated: true };
 };
 
 export class QueueRequests {
@@ -67,7 +67,6 @@ export class QueueRequests {
       );
   }
 
-  /** Best effort: if this write fails too, the request deadline still applies. */
   async #retryAfter(key: string, queued: number, delay: number): Promise<void> {
     await this.engine
       .transaction(() => {
@@ -78,12 +77,13 @@ export class QueueRequests {
           next_request_at: Date.now() + delay,
         });
       })
+      // If this best-effort write fails, the persisted request deadline still applies.
       .catch(() => undefined);
   }
 
   #acknowledged(
     key: string,
-    response: { v: number; clientChannel?: string | undefined }
+    response: PermitGrant | PermitSyncResult
   ): boolean {
     if (
       response.v === this.identity.v &&
@@ -111,7 +111,7 @@ export class QueueRequests {
 
     try {
       const store = this.store;
-      const queued = store.listItems(key, 'queued', demandScanLimit);
+      const queued = store.listItems(key, 'queued', maxDemandItemsPerKey);
       const grants = store.listGrants(key);
       const leases = store.listLeases(key);
 
@@ -136,15 +136,23 @@ export class QueueRequests {
         demand.set(item.grp, entry);
       }
 
+      const demandPage = requestPage([...demand], page, maxDemandEntries);
+      const grantPage = requestPage(grants, page, maxGrantReports);
+      const leasePage = requestPage(leases, page, maxGrantReports);
+
+      const paginated =
+        demandPage.paginated || grantPage.paginated || leasePage.paginated;
+
       const message: PermitRequest = {
         type: 'request',
         ...this.identity,
-        demand: requestPage([...demand], page, maxDemandEntries).map(
-          ([group, entry]) => ({ group, ...entry })
-        ),
-        grants: requestPage(grants, page, maxGrantReports).map(grantReport),
+        demand: demandPage.entries.map(([group, entry]) => ({
+          group,
+          ...entry,
+        })),
+        grants: grantPage.entries.map(grantReport),
         // Version 2 makes old holders reject named queues before allocating leases.
-        leases: requestPage(leases, page, maxGrantReports).map(leaseReport),
+        leases: leasePage.entries.map(leaseReport),
       };
 
       // While the holder holds the request for its round, the key must not
@@ -188,11 +196,7 @@ export class QueueRequests {
         await this.engine.transaction(() => {
           this.claims.applyGrant(key, grant);
 
-          if (
-            demand.size > maxDemandEntries ||
-            grants.length > maxGrantReports ||
-            leases.length > maxGrantReports
-          ) {
+          if (paginated) {
             store.advanceRequestPage(key);
           }
 
@@ -213,7 +217,7 @@ export class QueueRequests {
 
       const counts = new Map<string, number>();
 
-      for (const item of store.listItems(key, 'queued', demandScanLimit)) {
+      for (const item of store.listItems(key, 'queued', maxDemandItemsPerKey)) {
         counts.set(item.grp, (counts.get(item.grp) ?? 0) + 1);
       }
 

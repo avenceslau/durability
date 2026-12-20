@@ -33,13 +33,13 @@ export const applyGrantReports = (
   reports: GrantReport[],
   now: number
 ): GrantResult[] => {
-  const results: GrantResult[] = [];
+  const grantResults: GrantResult[] = [];
 
   for (const report of reports) {
     const grant = store.get(report.grantId);
 
     if (!grant || !ownedBy(grant, client)) {
-      results.push({
+      grantResults.push({
         grantId: report.grantId,
         claimed: 0,
         status: 'not_found',
@@ -65,14 +65,14 @@ export const applyGrantReports = (
       store.update(updated);
     }
 
-    results.push({
+    grantResults.push({
       grantId: grant.grant_id,
       claimed,
       status: expired && report.claimed > claimed ? 'expired' : 'ok',
     });
   }
 
-  return results;
+  return grantResults;
 };
 
 /**
