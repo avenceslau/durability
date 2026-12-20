@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import claims from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
 import queue from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
 import queueStore from '../../../packages/durability/src/semaphore/queue/store.ts?raw';
 import {
@@ -9,6 +10,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
 const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
 const storeFile = 'packages/durability/src/semaphore/queue/store.ts';
 
@@ -85,35 +87,35 @@ const request = sourceExcerpt(
 );
 
 const claimLocally = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'claim-locally',
   'Claim items against grants',
-  '  #claimLocally(key: string): void {',
+  '  claimLocally(key: string): void {',
   '    this.#drawLeases(key);\n  }'
 );
 
 const drawLeases = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'draw-leases',
   'Draw from a lease',
   '  #drawLeases(key: string): void {',
-  '      this.#reports.stageLease(lease);\n    }\n  }'
+  '      this.reports.stageLease(lease);\n    }\n  }'
 );
 
 const returnIdleLeases = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'return-idle-leases',
   'Return idle lease permits',
   '  #returnIdleLeases(key: string): void {',
-  '      this.#reports.stageLease(returned);\n    }\n  }'
+  '      this.reports.stageLease(returned);\n    }\n  }'
 );
 
 const applyLeaseGrants = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'apply-lease-grants',
   'Store leases from the holder',
   '  #applyLeaseGrants(',
@@ -121,17 +123,17 @@ const applyLeaseGrants = sourceExcerpt(
 );
 
 const renewLeases = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'renew-leases',
   'Report leases in use',
-  '  async #renewLeases(now: number): Promise<void> {',
-  '        this.#reports.stageLease(lease);\n      }\n    });\n  }'
+  '  async renewLeases(now: number): Promise<void> {',
+  '        this.reports.stageLease(lease);\n      }\n    });\n  }'
 );
 
 const applyResults = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'apply-results',
   'Admit confirmed claims',
   '  #applyResults(key: string, results: GrantResult[]): void {',
@@ -424,7 +426,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             enqueue,
             'if (store.insertItem(row)) {',
-            'this.#refreshKey(key);'
+            'this.#claims.refreshKey(key);'
           ),
           durable: 'Queued item rows and the key row.',
           volatile: 'Nothing; the RPC resolves after the commit.',
@@ -469,7 +471,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             claimLocally,
             'grant.claimed += 1;',
-            'this.#reports.stageGrant(grant);'
+            'this.reports.stageGrant(grant);'
           ),
           durable:
             'This object’s grant rows, claiming items, and an outbox row, together.',
@@ -705,7 +707,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             applyLeaseGrants,
             'const received: QueueLeaseRow = {',
-            'this.#reports.stageLease(received);'
+            'this.reports.stageLease(received);'
           ),
           durable: 'This object’s lease row.',
           volatile: 'Nothing.',
@@ -720,7 +722,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             drawLeases,
             'lease.drawn += 1;',
-            'this.#reports.stageLease(lease);'
+            'this.reports.stageLease(lease);'
           ),
           durable: 'Admitted items, the drawn count, and an outbox row.',
           volatile: 'Nothing.',
@@ -734,8 +736,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             renewLeases,
-            'for (const lease of this.#store.listRenewalsDue(now, 100)) {',
-            'this.#reports.stageLease(lease);'
+            'for (const lease of this.store.listRenewalsDue(now, 100)) {',
+            'this.reports.stageLease(lease);'
           ),
           durable: 'The next renewal time and a staged report.',
           volatile: 'Nothing.',
@@ -750,7 +752,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             returnIdleLeases,
             'const returned = { ...lease, permits: lease.drawn, expires_at: now };',
-            'this.#reports.stageLease(returned);'
+            'this.reports.stageLease(returned);'
           ),
           durable: 'The shrunken lease and its report.',
           volatile: 'Nothing.',

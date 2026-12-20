@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import claimsSource from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
 import grantsSource from '../../../packages/durability/src/semaphore/grants.ts?raw';
 import queueSource from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
 import serverSource from '../../../packages/durability/src/semaphore/server.ts?raw';
@@ -10,6 +11,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
 const grantsFile = 'packages/durability/src/semaphore/grants.ts';
 const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
 const serverFile = 'packages/durability/src/semaphore/server.ts';
@@ -69,12 +71,12 @@ const request = sourceExcerpt(
 );
 
 const claim = sourceExcerpt(
-  queueSource,
-  queueFile,
+  claimsSource,
+  claimsFile,
   'claim',
   'Claim grants and draw leases',
-  '  #claimLocally(key: string): void {',
-  '      this.#reports.stageLease(lease);\n    }\n  }'
+  '  claimLocally(key: string): void {',
+  '      this.reports.stageLease(lease);\n    }\n  }'
 );
 
 const notify = sourceExcerpt(
@@ -477,7 +479,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             claim,
             "status: 'admitted',",
-            'this.#reports.stageLease(lease);'
+            'this.reports.stageLease(lease);'
           ),
           durable:
             'Admitted or claiming items and their outbox reports commit together.',
