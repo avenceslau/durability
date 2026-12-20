@@ -91,14 +91,19 @@ export {
   DurableMemoSerializationError,
   NonRetryableError,
   RetryAfterError,
+  RoutingError,
+} from './shared/errors.js';
+
+export {
   FanoutTimeoutError,
   FanoutSettlementError,
   FanoutEnqueueError,
+} from './fanout/errors.js';
+export {
   LogAppendError,
   LogLeaseError,
   LogTruncatedError,
-  RoutingError,
-} from './shared/errors.js';
+} from './log/errors.js';
 
 export type {
   DurabilityLifecycleEvent,

@@ -1,10 +1,12 @@
+import {
+  FanoutEnqueueError,
+  FanoutSettlementError,
+  FanoutTimeoutError,
+} from './errors.js';
 import * as v from 'valibot';
 import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
   DurableRetryPolicyError,
-  FanoutEnqueueError,
-  FanoutSettlementError,
-  FanoutTimeoutError,
   reportFailure,
   serializeError,
   type SerializedError,
