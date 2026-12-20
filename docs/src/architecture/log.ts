@@ -1,6 +1,7 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
+import leaseStore from '../../../packages/durability/src/log/lease-store.ts?raw';
 import cursors from '../../../packages/durability/src/log/cursors.ts?raw';
 import {
   sourceExcerpt,
@@ -11,6 +12,7 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const leaseStoreFile = 'packages/durability/src/log/lease-store.ts';
 const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 
@@ -96,11 +98,11 @@ const trim = sourceExcerpt(
 );
 
 const claimExpired = sourceExcerpt(
-  log,
-  logFile,
+  leaseStore,
+  leaseStoreFile,
   'claim-expired',
   'Redeliver an expired range',
-  'const claimExpired = (',
+  'export const claimExpired = (',
   '        now\n      )\n      .toArray()[0]\n  );'
 );
 

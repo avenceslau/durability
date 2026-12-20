@@ -12,6 +12,20 @@ import {
   durabilityLogMigrations,
 } from './migrations.js';
 import { retainedRanges } from './ranges.js';
+import {
+  claimExpired,
+  claimHotLease,
+  countActiveLeases,
+  deleteActiveLease,
+  deleteSettledBefore,
+  findClaimable,
+  insertLease,
+  leasesFrom,
+  listLeases,
+  renewLease,
+  settleLease,
+  type LogLeaseRow,
+} from './lease-store.js';
 import { migrateCapability } from '../shared/migrations.js';
 import { assertPositiveInteger } from '../shared/policy.js';
 import { isNonEmptyString } from '../shared/predicates.js';
@@ -42,6 +56,8 @@ import type {
   LogRecord,
   LogRetention,
 } from './types.js';
+
+export type { LogLeaseRow } from './lease-store.js';
 
 export type {
   DurabilityLogConfig,
@@ -142,26 +158,6 @@ const pendingFlushRowSchema = v.object({
 });
 
 type PendingFlushRow = v.InferOutput<typeof pendingFlushRowSchema>;
-
-/**
- * One in-flight or settled range of offsets held by a consumer. A range is
- * redelivered under a fresh `batch_id`, so an ack from a previous holder is
- * rejected rather than advancing a range someone else now owns.
- */
-const logLeaseRowSchema = v.object({
-  batch_id: v.string(),
-  consumer: v.string(),
-  first_offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  last_offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  state: v.picklist(['active', 'pending', 'acked', 'skipped']),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.gtValue(0)),
-  expires_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-export type LogLeaseRow = v.InferOutput<typeof logLeaseRowSchema>;
-
-type LogLeaseState = LogLeaseRow['state'];
 
 const offsetRowSchema = v.object({
   offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -645,165 +641,6 @@ const findSegment = (
       )
       .toArray()[0]
   );
-
-const insertLease = (
-  sql: SqlStorage,
-  channel: string,
-  row: LogLeaseRow
-): void => {
-  sql.exec(
-    `INSERT INTO durability_log_leases
-       (channel, batch_id, consumer, first_offset, last_offset, state, attempt,
-        expires_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    channel,
-    row.batch_id,
-    row.consumer,
-    row.first_offset,
-    row.last_offset,
-    row.state,
-    row.attempt,
-    row.expires_at,
-    row.created_at
-  );
-};
-
-const findClaimable = (
-  sql: SqlStorage,
-  channel: string,
-  consumer: string,
-  now: number
-): LogLeaseRow | undefined =>
-  v.parse(
-    v.optional(logLeaseRowSchema),
-    sql
-      .exec(
-        `SELECT * FROM durability_log_leases
-         WHERE channel = ?1
-           AND consumer = ?2
-           AND (state = 'pending'
-                OR (state = 'active' AND expires_at <= ?3))
-         ORDER BY first_offset ASC
-         LIMIT 1`,
-        channel,
-        consumer,
-        now
-      )
-      .toArray()[0]
-  );
-
-/**
- * Oldest range owed redelivery: explicitly nacked, or held past its expiry.
- * Claiming rewrites its `batch_id`, fencing the previous holder.
- */
-const claimExpired = (
-  sql: SqlStorage,
-  channel: string,
-  consumer: string,
-  now: number,
-  batchId: string,
-  expiresAt: number
-): LogLeaseRow | undefined =>
-  v.parse(
-    v.optional(logLeaseRowSchema),
-    sql
-      .exec(
-        `UPDATE durability_log_leases
-         SET batch_id = ?1, state = 'active', expires_at = ?2
-         WHERE channel = ?3 AND batch_id = (
-           SELECT batch_id FROM durability_log_leases
-           WHERE channel = ?3
-             AND consumer = ?4
-             AND (state = 'pending'
-                  OR (state = 'active' AND expires_at <= ?5))
-           ORDER BY first_offset ASC
-           LIMIT 1
-         )
-         RETURNING *`,
-        batchId,
-        expiresAt,
-        channel,
-        consumer,
-        now
-      )
-      .toArray()[0]
-  );
-
-const settleLease = (
-  sql: SqlStorage,
-  channel: string,
-  consumer: string,
-  batchId: string,
-  state: LogLeaseState,
-  expiresAt: number
-): boolean =>
-  sql
-    .exec(
-      `UPDATE durability_log_leases
-       SET state = ?, expires_at = ?
-       WHERE channel = ?
-         AND batch_id = ?
-         AND consumer = ?
-         AND state = 'active'
-       RETURNING batch_id`,
-      state,
-      expiresAt,
-      channel,
-      batchId,
-      consumer
-    )
-    .toArray().length > 0;
-
-/**
- * Ranges from `from` in offset order, so a commit can advance over the
- * unbroken run of settled ones and no further.
- */
-const leasesFrom = (
-  sql: SqlStorage,
-  channel: string,
-  consumer: string,
-  from: number,
-  limit: number
-): LogLeaseRow[] =>
-  v.parse(
-    v.array(logLeaseRowSchema),
-    sql
-      .exec(
-        `SELECT * FROM durability_log_leases
-         WHERE channel = ? AND consumer = ? AND last_offset >= ?
-         ORDER BY first_offset ASC
-         LIMIT ?`,
-        channel,
-        consumer,
-        from,
-        limit
-      )
-      .toArray()
-  );
-
-/**
- * Deletes a consumer's settled ranges that end below an offset: the run a
- * commit just passed, and ranges retention trimmed entirely, which no commit
- * reaches. A range rather than a list of batch ids keeps the bindings constant
- * however many ranges waited behind a late ack.
- */
-const deleteSettledBefore = (
-  sql: SqlStorage,
-  channel: string,
-  consumer: string,
-  offset: number
-): void => {
-  sql.exec(
-    `DELETE FROM durability_log_leases
-     WHERE channel = ?
-       AND consumer = ?
-       AND state IN ('acked', 'skipped')
-       AND last_offset < ?`,
-    channel,
-    consumer,
-    offset
-  );
-};
 
 /**
  * A single object holds a hot window, not an unbounded log, so the byte
@@ -1455,22 +1292,10 @@ export class DurabilityLog<Body = unknown> {
   }
 
   #atCapacity(sql: SqlStorage, consumer: string, now: number): boolean {
-    const held = v.parse(
-      countRowSchema,
-      sql
-        .exec(
-          `SELECT COUNT(*) AS count FROM durability_log_leases
-           WHERE channel = ?
-             AND consumer = ?
-             AND state = 'active' AND expires_at > ?`,
-          this.#channel,
-          consumer,
-          now
-        )
-        .toArray()[0]
+    return (
+      countActiveLeases(sql, this.#channel, consumer, now) >=
+      this.#maxParallelism
     );
-
-    return held.count >= this.#maxParallelism;
   }
 
   async #claimRedelivery(
@@ -1507,19 +1332,13 @@ export class DurabilityLog<Body = unknown> {
       const batchId = crypto.randomUUID();
       const expiresAt = now + this.#leaseMs;
 
-      const [claimed] = sql
-        .exec(
-          `UPDATE durability_log_leases
-           SET batch_id = ?1, state = 'active', attempt = attempt + 1,
-               expires_at = ?2
-           WHERE channel = ?3 AND batch_id = ?4
-           RETURNING attempt`,
-          batchId,
-          expiresAt,
-          this.#channel,
-          candidate.batch_id
-        )
-        .toArray();
+      const attempt = claimHotLease(
+        sql,
+        this.#channel,
+        candidate.batch_id,
+        batchId,
+        expiresAt
+      );
 
       return this.#deliverOrPoison(
         leases,
@@ -1527,7 +1346,7 @@ export class DurabilityLog<Body = unknown> {
         candidate,
         batchId,
         records,
-        claimed?.['attempt'],
+        attempt,
         expiresAt
       );
     }
@@ -1593,17 +1412,12 @@ export class DurabilityLog<Body = unknown> {
 
     const expiresAt = now + this.#leaseMs;
 
-    const [renewed] = sql
-      .exec(
-        `UPDATE durability_log_leases
-         SET attempt = attempt + 1, expires_at = ?
-         WHERE channel = ? AND batch_id = ? AND state = 'active'
-         RETURNING attempt`,
-        expiresAt,
-        this.#channel,
-        reclaimed.batch_id
-      )
-      .toArray();
+    const attempt = renewLease(
+      sql,
+      this.#channel,
+      reclaimed.batch_id,
+      expiresAt
+    );
 
     return this.#deliverOrPoison(
       leases,
@@ -1611,7 +1425,7 @@ export class DurabilityLog<Body = unknown> {
       reclaimed,
       reclaimed.batch_id,
       records,
-      renewed?.['attempt'],
+      attempt,
       expiresAt
     );
   }
@@ -1622,7 +1436,7 @@ export class DurabilityLog<Body = unknown> {
     row: LogLeaseRow,
     batchId: string,
     records: LogRecord<Body>[],
-    attempt: unknown,
+    attempt: number | undefined,
     expiresAt: number
   ): Promise<LogLease<Body> | undefined> {
     if (attempt === undefined) {
@@ -1635,7 +1449,7 @@ export class DurabilityLog<Body = unknown> {
       records,
       firstOffset: row.first_offset,
       lastOffset: row.last_offset,
-      attempt: v.parse(logLeaseRowSchema.entries.attempt, attempt),
+      attempt,
       expiresAt,
     };
 
@@ -1694,18 +1508,7 @@ export class DurabilityLog<Body = unknown> {
     this.#requireLeases();
     assertUnicode(consumer);
 
-    return v.parse(
-      v.array(logLeaseRowSchema),
-      this.#engine.sql
-        .exec(
-          `SELECT * FROM durability_log_leases
-           WHERE channel = ? AND consumer = ?
-           ORDER BY first_offset ASC`,
-          this.#channel,
-          consumer
-        )
-        .toArray()
-    );
+    return listLeases(this.#engine.sql, this.#channel, consumer);
   }
 
   #settle(
@@ -1734,17 +1537,7 @@ export class DurabilityLog<Body = unknown> {
 
   #dropTrimmed(lease: LogLeaseRow, gap: LogTruncatedError): boolean {
     return this.#engine.transactionSync((sql) => {
-      const removed = sql
-        .exec(
-          `DELETE FROM durability_log_leases
-           WHERE channel = ? AND batch_id = ? AND state = 'active'
-           RETURNING batch_id`,
-          this.#channel,
-          lease.batch_id
-        )
-        .toArray();
-
-      if (removed.length === 0) {
+      if (!deleteActiveLease(sql, this.#channel, lease.batch_id)) {
         return false;
       }
 
