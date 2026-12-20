@@ -45,8 +45,9 @@ async function compare() {
   const binary = process.env.TENET_BIN ?? 'tenet';
   const config = configuration();
 
-  delete process.env.TENET_CACHE_READ_TOKEN;
-  delete process.env.TENET_CACHE_WRITE_TOKEN;
+  delete process.env.TENET_CACHE_CLIENT_ID;
+  delete process.env.TENET_CACHE_CLIENT_SECRET;
+  delete process.env.TENET_CACHE_ENCRYPTION_KEY;
 
   const key = config && identity(binary, input, config.repository);
 
@@ -64,7 +65,7 @@ async function compare() {
   }
 
   const env = { ...process.env };
-  const publishMiss = cached === 'miss' && config?.write;
+  const publishMiss = cached === 'miss' && config?.publish;
 
   if (publishMiss) {
     env.RUST_LOG = 'error,tenet_cache=debug,tenet::config=warn';

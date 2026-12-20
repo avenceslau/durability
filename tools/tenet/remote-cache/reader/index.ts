@@ -1,26 +1,101 @@
 import { Hono } from 'hono';
-import { authenticate, type Cache } from '../auth.ts';
-import { maxBytes } from '../protocol.ts';
+import { authenticate, type TenetCache } from '../auth.ts';
+import { envelopeBytes, maxBytes, readBody } from '../protocol.ts';
+import { lifetimeMs, objectKey } from '../storage.ts';
 
-const app = new Hono<Cache>();
+const app = new Hono<TenetCache>();
+const edgeSeconds = 300;
+const expiryHeader = 'X-Tenet-Expires';
 
 app.onError((_, context) => context.body(null, 503));
 
 app.use('*', authenticate);
 
-app.get('/v1/results/:key{[0-9a-f]{64}}', async (context) => {
-  const bytes = await context.env.RESULTS.get(
-    context.req.param('key'),
-    'arrayBuffer'
-  );
+async function edgeHit(request: Request) {
+  try {
+    const cache = await caches.open('tenet-results');
+    const response = await cache.match(request);
 
-  if (!bytes || bytes.byteLength > maxBytes) {
+    if (response?.status !== 200) {
+      return null;
+    }
+
+    const deadline = Number(response.headers.get(expiryHeader));
+
+    if (!Number.isSafeInteger(deadline) || deadline <= Date.now()) {
+      return null;
+    }
+
+    const bytes = await readBody(response);
+
+    if (!bytes || bytes.length <= envelopeBytes || deadline <= Date.now()) {
+      return null;
+    }
+
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+async function populate(request: Request, bytes: ArrayBuffer, expires: number) {
+  const cache = await caches.open('tenet-results');
+  const remaining = Math.floor((expires - Date.now()) / 1000);
+
+  if (remaining < 1) {
+    return;
+  }
+
+  const internal = new Response(bytes, {
+    headers: {
+      'Cache-Control': `max-age=${Math.min(edgeSeconds, remaining)}`,
+      [expiryHeader]: String(expires),
+    },
+  });
+
+  await cache.put(request, internal);
+}
+
+app.get('/v1/results/:key{[0-9a-f]{64}}', async (context) => {
+  const key = objectKey(context.env.CACHE_NAMESPACE, context.req.param('key'));
+  const request = new Request(`https://tenet-cache.invalid/${key}`);
+  const headers = { 'Content-Type': 'application/octet-stream' };
+  const cached = await edgeHit(request);
+
+  if (cached) {
+    return context.body(cached, 200, headers);
+  }
+
+  const object = await context.env.RESULTS.get(key);
+
+  if (!object) {
     return context.body(null, 404);
   }
 
-  return context.body(bytes, 200, {
-    'Content-Type': 'application/octet-stream',
-  });
+  const expires = object.uploaded.getTime() + lifetimeMs;
+
+  if (
+    !Number.isSafeInteger(expires) ||
+    expires <= Date.now() ||
+    object.size <= envelopeBytes ||
+    object.size > maxBytes
+  ) {
+    await object.body.cancel();
+
+    return context.body(null, 404);
+  }
+
+  const bytes = await object.arrayBuffer();
+
+  if (bytes.byteLength !== object.size || expires <= Date.now()) {
+    return context.body(null, 404);
+  }
+
+  context.executionCtx.waitUntil(
+    populate(request, bytes, expires).catch(() => undefined)
+  );
+
+  return context.body(bytes, 200, headers);
 });
 
 export default app;

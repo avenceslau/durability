@@ -4,13 +4,7 @@ import {
   createHmac,
   randomBytes,
 } from 'node:crypto';
-import {
-  envelopeBytes,
-  maxBytes,
-  nonceBytes,
-  readBody,
-  tokenPattern,
-} from './protocol.ts';
+import { envelopeBytes, maxBytes, nonceBytes, readBody } from './protocol.ts';
 import { status } from './report.ts';
 
 const timeoutMs = 1500;
@@ -19,30 +13,40 @@ export function configuration() {
   const {
     TENET_CACHE_URL: origin,
     TENET_CACHE_REPO: repository,
-    TENET_CACHE_READ_TOKEN: read,
-    TENET_CACHE_WRITE_TOKEN: write,
+    TENET_CACHE_CLIENT_ID: clientId,
+    TENET_CACHE_CLIENT_SECRET: clientSecret,
+    TENET_CACHE_ENCRYPTION_KEY: secret,
   } = process.env;
 
-  if (!origin || !repository || !read || !tokenPattern.test(read)) {
-    return null;
-  }
-
-  if (!/^https:\/\/[\w.-]+(:\d+)?$|^http:\/\/127\.0\.0\.1:\d+$/.test(origin)) {
+  if (
+    !origin ||
+    !/^https:\/\/[\w.-]+(:\d+)?$/.test(origin) ||
+    !repository ||
+    !clientId ||
+    !clientSecret ||
+    !secret ||
+    !/^[a-f0-9]{64}$/.test(secret) ||
+    secret === clientSecret
+  ) {
     return null;
   }
 
   return {
     origin,
     repository,
-    read,
-    write,
+    headers: {
+      'CF-Access-Client-Id': clientId,
+      'CF-Access-Client-Secret': clientSecret,
+    },
+    secret,
+    publish: process.env.TENET_CACHE_PUBLISH === '1',
   };
 }
 
 type Config = NonNullable<ReturnType<typeof configuration>>;
 
-function encryptionKey(token: string, key: string) {
-  return createHmac('sha256', token)
+function encryptionKey(secret: string, key: string) {
+  return createHmac('sha256', Buffer.from(secret, 'hex'))
     .update('tenet-v1:' + key)
     .digest();
 }
@@ -50,7 +54,7 @@ function encryptionKey(token: string, key: string) {
 export async function lookup(config: Config, key: string) {
   try {
     const response = await fetch(`${config.origin}/v1/results/${key}`, {
-      headers: { Authorization: `Bearer ${config.read}` },
+      headers: config.headers,
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -69,7 +73,7 @@ export async function lookup(config: Config, key: string) {
 
     const decipher = createDecipheriv(
       'aes-256-gcm',
-      encryptionKey(config.read, key),
+      encryptionKey(config.secret, key),
       bytes.subarray(0, nonceBytes)
     );
 
@@ -94,14 +98,7 @@ export async function publish(
   output: Buffer,
   code: number
 ) {
-  const token = config.write;
-
-  if (
-    !token ||
-    token === config.read ||
-    !tokenPattern.test(token) ||
-    output.length + envelopeBytes > maxBytes
-  ) {
+  if (!config.publish || output.length + envelopeBytes > maxBytes) {
     return;
   }
 
@@ -114,7 +111,7 @@ export async function publish(
 
     const cipher = createCipheriv(
       'aes-256-gcm',
-      encryptionKey(config.read, key),
+      encryptionKey(config.secret, key),
       nonce
     );
 
@@ -122,7 +119,7 @@ export async function publish(
 
     const response = await fetch(`${config.origin}/v1/publish/${key}`, {
       method: 'PUT',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: config.headers,
       body: Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]),
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),

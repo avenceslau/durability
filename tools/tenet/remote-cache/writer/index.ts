@@ -1,9 +1,9 @@
 import { Hono } from 'hono';
-import { authenticate, type Cache } from '../auth.ts';
+import { authenticate, type TenetCache } from '../auth.ts';
 import { envelopeBytes, readBody } from '../protocol.ts';
+import { lifetimeMs, objectKey } from '../storage.ts';
 
-const app = new Hono<Cache>();
-const retentionSeconds = 24 * 60 * 60;
+const app = new Hono<TenetCache>();
 
 app.onError((_, context) => context.body(null, 503));
 
@@ -20,8 +20,12 @@ app.put('/v1/publish/:key{[0-9a-f]{64}}', async (context) => {
     return context.body(null, 400);
   }
 
-  await context.env.RESULTS.put(context.req.param('key'), bytes, {
-    expirationTtl: retentionSeconds,
+  const key = objectKey(context.env.CACHE_NAMESPACE, context.req.param('key'));
+
+  // If-Unmodified-Since admits missing or expired objects atomically.
+  // Losing a race to another publisher is an idempotent success.
+  await context.env.RESULTS.put(key, bytes, {
+    onlyIf: { uploadedBefore: new Date(Date.now() - lifetimeMs) },
   });
 
   return context.body(null, 204);

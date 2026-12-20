@@ -1,7 +1,6 @@
 export const maxBytes = 256 * 1024;
 export const nonceBytes = 12;
 export const envelopeBytes = nonceBytes + 16;
-export const tokenPattern = /^[a-f0-9]{64}$/;
 
 export async function readBody(message: Request | Response) {
   const body = message.body;
