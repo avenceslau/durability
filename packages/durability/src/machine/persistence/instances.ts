@@ -14,7 +14,7 @@ import type {
 } from '../runtime/concepts.js';
 import { createExecution } from '../runtime/execution.js';
 import type { MachineOptions } from '../options.js';
-import { decodeSnapshot, pendingWork } from './snapshot.js';
+import { restoreInstance } from './snapshot.js';
 import { failedDeliveryRetryMs } from '../runtime/timers.js';
 import {
   keysWithLiveWork,
@@ -408,45 +408,11 @@ export class Instances {
 
     const execution = this.newExecution(instance, row.transition_index);
 
-    try {
-      const stored = decodeSnapshot(row.snapshot, machine.version);
-      const [snapshot, effects] = execution.restore(stored.persisted);
+    const hasLiveWork = restoreInstance(instance, execution, row, machine);
+    this.setLiveWork(instance, hasLiveWork);
 
-      if (
-        stored.beforeMigration !== undefined &&
-        pendingWork(execution.checkpoint(snapshot).snapshot) !==
-          stored.beforeMigration
-      ) {
-        throw new Error(
-          'A snapshot migration must preserve pending timers and active actor IDs'
-        );
-      }
-
-      instance.revision = row.revision;
-      instance.startId = row.start_id;
-      instance.pendingActorRestarts = [];
-
-      // The other effects re-arm the timers, whose rows already stand.
-      for (const restored of effects) {
-        const { effect } = restored;
-
-        if (effect.kind === 'builtin' && effect.type === '@xstate.start') {
-          instance.pendingActorRestarts.push({ ...restored, effect });
-        }
-      }
-
-      instance.execution = execution;
-      instance.snapshot = snapshot;
-      this.setLiveWork(instance, stored.hasLiveWork);
-
-      if (stored.hasLiveWork) {
-        this.#interrupted.set(instance.key, restartAt);
-      }
-    } catch (cause) {
-      throw new MachineSnapshotError(
-        `Machine "${machine.id}" cannot restore its stored snapshot`,
-        cause
-      );
+    if (hasLiveWork) {
+      this.#interrupted.set(instance.key, restartAt);
     }
   }
 

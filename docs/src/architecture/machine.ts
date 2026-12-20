@@ -205,12 +205,12 @@ const checkCommits = sourceExcerpt(
 );
 
 const readInstance = sourceExcerpt(
-  instances,
-  instancesFile,
+  snapshot,
+  snapshotFile,
   'read-instance',
   'Restore a stored snapshot',
-  '  #read(instance: LoadedInstance, restartAt: number): void {',
-  '        cause\n      );\n    }\n  }'
+  'export function restoreInstance(',
+  '      cause\n    );\n  }\n}'
 );
 
 const storedChildren = sourceExcerpt(
