@@ -37,6 +37,7 @@ pub fn analyze_service_binding_impacts(
         workspace,
         package_results,
         &FxHashMap::default(),
+        &FxHashMap::default(),
         env,
     )
 }
@@ -62,6 +63,7 @@ pub fn analyze_service_binding_impacts_with_callers(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
     caller_results: &FxHashMap<String, CallerDetectionResult>,
+    base_classes: &FxHashMap<String, Vec<ClassDefinition>>,
     env: Option<&str>,
 ) -> crate::Result<Vec<ServiceBindingImpact>> {
     let mut impacts = Vec::new();
@@ -127,8 +129,18 @@ pub fn analyze_service_binding_impacts_with_callers(
                     continue;
                 };
 
-                // Each breaking change in the callee potentially impacts the caller
+                let target = service_binding.entrypoint.as_deref().or_else(|| {
+                    let classes = base_classes.get(&callee_name)?;
+                    default_entrypoint(workspace, &callee_name, classes)
+                        .map(|class| class.name.as_str())
+                });
                 for change in &callee_result.breaking_changes {
+                    if target.is_some_and(|name| name != change.class_name()) {
+                        continue;
+                    }
+                    if target.is_none() && base_classes.contains_key(&callee_name) {
+                        continue;
+                    }
                     let impact_key = (
                         service_binding.binding.clone(),
                         callee_name.clone(),

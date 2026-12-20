@@ -1383,7 +1383,7 @@ fn run_monorepo_analysis(
         debug!(count = base_classes.len(), "Found classes in base");
 
         // Store base classes for forwards compat analysis
-        if (check_forwards || !no_callsite_analysis) && !base_classes.is_empty() {
+        if !base_classes.is_empty() {
             base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
         }
 
@@ -1478,6 +1478,7 @@ fn run_monorepo_analysis(
         &base_workspace,
         &package_results,
         &base_callers,
+        &base_classes_by_package,
         env,
     )?;
 
@@ -1742,6 +1743,7 @@ fn run_monorepo_analysis_traced(
         &base_workspace,
         &package_results,
         &base_callers,
+        &base_classes_by_package,
         env,
     )?;
     timer.trace("  analyze_service_binding_impacts");

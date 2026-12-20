@@ -534,3 +534,28 @@ fn same_named_classes_in_distinct_modules_are_both_checked() {
     assert_eq!(report["breaking_changes"].as_array().unwrap().len(), 2);
     assert_eq!(report["summary"]["classes_checked"], 2);
 }
+
+#[test]
+fn backward_impact_only_names_the_bound_entrypoint() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        let bindings = format!(
+            "{API_BINDING}\n[[services]]\nbinding='ADMIN'\nservice='api'\nentrypoint='Admin'"
+        );
+        worker(dir, "gateway", &bindings, CALLER);
+        let method = if dir == base.path() { "audit() {}" } else { "" };
+        worker(
+            dir,
+            "api",
+            "",
+            &format!("{SERVICE}\nexport class Admin extends WorkerEntrypoint {{ {method} }}"),
+        );
+    }
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let impacts = report["service_binding_impacts"].as_array().unwrap();
+    assert_eq!(impacts.len(), 1);
+    assert_eq!(impacts[0]["binding_name"], "ADMIN");
+}
