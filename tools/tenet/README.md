@@ -27,6 +27,8 @@ tenet check origin/main --format json
 
 `check` prepares a Git worktree and can install project dependencies. Use `--no-install` to skip installation if dependencies are already available. For two existing directories, use `tenet --base ./previous --head ./current`.
 
+For repeated CI or developer comparisons of two clean checkouts, see the [optional private result cache](./remote-cache/README.md). It runs the directory comparison, never installs project dependencies, and leaves `tenet check` unchanged.
+
 For a release baseline, save the public declarations before editing and compare them to the new source:
 
 ```sh

@@ -55,6 +55,12 @@ pub(super) trait Backend: Send {
     fn shutdown(&mut self);
 }
 
+// Resolver and caller detection can recover from checker errors. A successful
+// exit alone is therefore not enough to publish a reusable comparison.
+fn checker_failed(_: &TypeCheckerError) {
+    tracing::debug!(target: "tenet_cache", "Checker failed; not caching comparison");
+}
+
 pub struct TypeCheckerClient {
     backend: Box<dyn Backend>,
     initialized: bool,
@@ -71,8 +77,11 @@ impl TypeCheckerClient {
 
     #[instrument(level = "debug", skip(checker), fields(in_process = checker.is_in_process()))]
     pub fn with_timeout(checker: &Checker, timeout: Duration) -> Result<Self, TypeCheckerError> {
+        if !checker.is_in_process() {
+            tracing::debug!(target: "tenet_cache", "External checker; not caching comparison");
+        }
         Ok(Self {
-            backend: checker.start()?,
+            backend: checker.start().inspect_err(checker_failed)?,
             initialized: false,
             open_files: FxHashMap::default(),
             files_pending_first_hover: FxHashMap::default(),
@@ -94,7 +103,10 @@ impl TypeCheckerClient {
         if self.initialized {
             return Err(TypeCheckerError::LspError("Already initialized".into()));
         }
-        let result = self.backend.initialize(root_uri, self.timeout)?;
+        let result = self
+            .backend
+            .initialize(root_uri, self.timeout)
+            .inspect_err(checker_failed)?;
         self.initialized = true;
         Ok(result)
     }
@@ -118,6 +130,7 @@ impl TypeCheckerClient {
     fn open_owned(&mut self, uri: &str, content: String) -> Result<(), TypeCheckerError> {
         self.backend
             .open(uri, content)
+            .inspect_err(checker_failed)
             .inspect_err(|_| self.cache.clear())?;
         self.open_files.insert(uri.to_owned(), 1);
         Ok(())
@@ -138,7 +151,9 @@ impl TypeCheckerClient {
         // Other files can depend on the edited type. Even a failed edit
         // invalidates those results because the worker may have disconnected.
         self.cache.clear();
-        self.backend.change(uri, next, content.to_owned())?;
+        self.backend
+            .change(uri, next, content.to_owned())
+            .inspect_err(checker_failed)?;
         *version = next;
         Ok(())
     }
@@ -189,7 +204,9 @@ impl TypeCheckerClient {
                 );
                 return Err(TypeCheckerError::Timeout(t));
             }
-            other => other.inspect_err(|_| self.cache.clear())?,
+            other => other
+                .inspect_err(checker_failed)
+                .inspect_err(|_| self.cache.clear())?,
         };
 
         if let Some(ref ts) = type_str {

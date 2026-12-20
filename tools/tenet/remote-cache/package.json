@@ -1,0 +1,24 @@
+{
+  "name": "tenet-remote-cache",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "lint": "oxlint -c .oxlintrc.json .",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "hono": "4.13.27"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "@types/node": "22.20.8",
+    "esbuild": "0.28.2",
+    "miniflare": "4.20260701.0",
+    "oxlint": "1.73.0",
+    "typescript": "5.9.3"
+  }
+}
