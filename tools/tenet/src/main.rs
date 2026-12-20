@@ -356,6 +356,8 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                         &checker,
                         &ignore_patterns,
                         format,
+                        env.as_deref(),
+                        check_forwards,
                         no_callsite_analysis,
                     )
                 }
@@ -591,6 +593,8 @@ fn run_check(args: CheckArgs) -> Result<bool> {
             &checker,
             &ignore_patterns,
             format,
+            env.as_deref(),
+            check_forwards,
             no_callsite_analysis,
         );
         timer.trace("run_single_directory_analysis");
@@ -834,6 +838,8 @@ fn run_single_directory_analysis(
     checker: &Checker,
     ignore_patterns: &[String],
     format: OutputFormat,
+    env: Option<&str>,
+    check_forwards: bool,
     no_callsite_analysis: bool,
 ) -> Result<bool> {
     // Check if inputs are snapshot files
@@ -940,9 +946,11 @@ fn run_single_directory_analysis(
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
 
-    check_comparison_depth()?;
-
-    // Analyze forwards compatibility if requested
+    let worker_config = if check_forwards && !base_is_snapshot && !head_is_snapshot {
+        find_wrangler_config(head)
+    } else {
+        None
+    };
     let forwards_compat_impacts = if no_callsite_analysis {
         let package_name = head
             .file_stem()
@@ -952,16 +960,47 @@ fn run_single_directory_analysis(
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, package_name);
         info!(count = impacts.len(), "Forwards compat issues detected");
         impacts
+    } else if let Some(path) = &worker_config {
+        let config = WranglerConfig::parse(path)?;
+        let name = config.get_name(env).unwrap_or("worker").to_owned();
+        let base_config = find_wrangler_config(base)
+            .map(|path| WranglerConfig::parse(&path))
+            .transpose()?;
+        let old = WorkspaceInfo::single_worker(base, &name, base_config);
+        let new = WorkspaceInfo::single_worker(head, &name, Some(config));
+        validate_environment(&new, None, env)?;
+        let methods = head_classes
+            .iter()
+            .flat_map(|class| &class.methods)
+            .map(|method| method.name.clone())
+            .collect();
+        let calls = detect_workspace_callers(
+            &new,
+            None,
+            env,
+            ignore_patterns,
+            &caller_checker(checker, head)?,
+            &methods,
+        )?;
+        analyze_forwards_compat_impacts(
+            &old,
+            &new,
+            &[(name.clone(), base_classes.clone())].into_iter().collect(),
+            &[(name, head_classes.clone())].into_iter().collect(),
+            &calls,
+            env,
+        )?
     } else {
         Vec::new()
     };
+    check_comparison_depth()?;
 
     // Count total classes
     let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
 
     // Generate report
     let mut stdout = std::io::stdout();
-    if no_callsite_analysis {
+    if no_callsite_analysis || worker_config.is_some() {
         report_with_forwards_compat(
             &mut stdout,
             &breaking_changes,
