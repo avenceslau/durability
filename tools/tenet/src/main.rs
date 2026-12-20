@@ -1014,6 +1014,28 @@ fn validate_workspace_coverage(
     Ok(())
 }
 
+fn validate_environment(
+    workspace: &WorkspaceInfo,
+    filter: Option<&[String]>,
+    env: Option<&str>,
+) -> Result<()> {
+    let Some(env) = env else {
+        return Ok(());
+    };
+    for worker in workspace.worker_packages() {
+        if filter.is_some_and(|names| !names.contains(&worker.name)) {
+            continue;
+        }
+        let Some(config) = &worker.wrangler_config else {
+            continue;
+        };
+        if !config.environments.contains_key(env) {
+            miette::bail!("Unknown Wrangler environment '{env}' for {}", worker.name);
+        }
+    }
+    Ok(())
+}
+
 fn paired_workers<'a>(
     base: &'a WorkspaceInfo,
     head: &'a WorkspaceInfo,
@@ -1120,6 +1142,8 @@ fn run_monorepo_analysis(
         );
     }
 
+    validate_environment(&base_workspace, packages_filter, env)?;
+    validate_environment(&head_workspace, packages_filter, env)?;
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let worker_packages = paired_workers(
         &base_workspace,
@@ -1387,6 +1411,8 @@ fn run_monorepo_analysis_traced(
         );
     }
 
+    validate_environment(&base_workspace, packages_filter, env)?;
+    validate_environment(&head_workspace, packages_filter, env)?;
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let worker_packages = paired_workers(
         &base_workspace,
