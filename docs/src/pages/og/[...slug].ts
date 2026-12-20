@@ -45,6 +45,11 @@ const captions = new Map([
   ['transforms', 'Add retries, timeouts and tracing to typed RPC calls.'],
   ['storage', 'Evolve SQLite tables with reversible migrations.'],
   ['lint', 'Catch alarm, storage and migration mistakes before deployment.'],
+  ['primitives/machine', 'Run an XState machine inside a Durable Object.'],
+  [
+    'internals/machine',
+    'See how each event saves the snapshot and timers together.',
+  ],
   ['reference/identity', 'Tell one job apart from its retries.'],
   [
     'reference/guarantees',

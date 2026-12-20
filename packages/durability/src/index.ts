@@ -79,6 +79,7 @@ export {
 } from './scheduler/index.js';
 
 export {
+  DurabilityDestroyedError,
   DuplicateDurableCallError,
   DuplicateDurablePayloadError,
   DurableAlarmTimeoutError,

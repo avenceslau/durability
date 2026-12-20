@@ -1,5 +1,7 @@
 import worker from '../../../packages/durability/tests/outbox/worker.ts?raw';
+import config from '../../../packages/durability/src/outbox/config.ts?raw';
 import outbox from '../../../packages/durability/src/outbox/index.ts?raw';
+import replace from '../../../packages/durability/src/outbox/replace.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
   sourceExcerpt,
@@ -9,7 +11,9 @@ import {
 } from '../lib/architecture.ts';
 
 const workerFile = 'packages/durability/tests/outbox/worker.ts';
+const configFile = 'packages/durability/src/outbox/config.ts';
 const outboxFile = 'packages/durability/src/outbox/index.ts';
+const replaceFile = 'packages/durability/src/outbox/replace.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
 const outboxObject = sourceExcerpt(
@@ -21,13 +25,13 @@ const outboxObject = sourceExcerpt(
   '    return this.scheduler.alarm(info);\n  }'
 );
 
-const config = sourceExcerpt(
-  outbox,
-  outboxFile,
+const publishContract = sourceExcerpt(
+  config,
+  configFile,
   'config',
   'The publish contract',
-  'export type DurabilityOutboxConfig<Value> = SchedulerAttachment & {',
-  '  onLifecycleEvent?: LifecycleHook;\n};'
+  'type ReplaceModeOptions<Value> = {',
+  '  batchDelayMs?: number;\n};'
 );
 
 const construct = sourceExcerpt(
@@ -36,16 +40,25 @@ const construct = sourceExcerpt(
   'construct',
   'Attach to the object storage',
   '    this.#engine = engineFor(config);',
-  '    this.#attach();\n  }'
+  '        : new ReplaceMode(this.#engine, settings, this.#emit);\n  }'
+);
+
+const attach = sourceExcerpt(
+  replace,
+  replaceFile,
+  'attach',
+  'Attach the channel to the scheduler',
+  '    engine.registerChannel({',
+  '      stop: () => this.#stop(),\n    });'
 );
 
 const stage = sourceExcerpt(
-  outbox,
-  outboxFile,
+  replace,
+  replaceFile,
   'stage',
   'Replace the key’s pending row',
-  '  #stageIn(sql: SqlStorage, key: string, value: Value): OutboxRow {',
-  '    return staged;\n  }'
+  '  stage(sql: SqlStorage, key: string, value: Value): Staging {',
+  '      isNew: true,\n    };\n  }'
 );
 
 const registerChannel = sourceExcerpt(
@@ -58,8 +71,8 @@ const registerChannel = sourceExcerpt(
 );
 
 const runDue = sourceExcerpt(
-  outbox,
-  outboxFile,
+  replace,
+  replaceFile,
   'run-due',
   'One publish run per channel',
   '  async #runDue(): Promise<void> {',
@@ -67,8 +80,8 @@ const runDue = sourceExcerpt(
 );
 
 const listDue = sourceExcerpt(
-  outbox,
-  outboxFile,
+  replace,
+  replaceFile,
   'list-due',
   'Select a channel’s due rows',
   'const listDueForChannel = (',
@@ -76,8 +89,8 @@ const listDue = sourceExcerpt(
 );
 
 const runBatch = sourceExcerpt(
-  outbox,
-  outboxFile,
+  replace,
+  replaceFile,
   'run-batch',
   'Claim a batch with a deadline',
   '  async #runBatch(key?: string): Promise<void> {',
@@ -85,8 +98,8 @@ const runBatch = sourceExcerpt(
 );
 
 const publishBatch = sourceExcerpt(
-  outbox,
-  outboxFile,
+  replace,
+  replaceFile,
   'publish-batch',
   'Publish, then acknowledge or retry',
   '  async #publishBatch(claims: OutboxRow[]): Promise<void> {',
@@ -94,17 +107,17 @@ const publishBatch = sourceExcerpt(
 );
 
 const retryDelay = sourceExcerpt(
-  outbox,
-  outboxFile,
+  config,
+  configFile,
   'retry-delay',
   'Never strand an entry',
-  '  #retryDelay(attempt: number): number {',
-  '    return infrastructureRetryMs;\n  }'
+  'const retryDelayOf =',
+  '    return retryPolicyFallbackMs;\n  };'
 );
 
 const deadline = sourceExcerpt(
-  outbox,
-  outboxFile,
+  replace,
+  replaceFile,
   'deadline',
   'Time out without cancelling',
   '  #deadline<Result>(run: () => Result | Promise<Result>): Promise<Result> {',
@@ -117,7 +130,7 @@ const transaction = sourceExcerpt(
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
-  '    return result;\n  }'
+  '    return committedValue;\n  }'
 );
 
 const reconcile = sourceExcerpt(
@@ -125,15 +138,15 @@ const reconcile = sourceExcerpt(
   schedulerFile,
   'reconcile',
   'Set the object alarm',
-  '  private async reconcile(',
-  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n    }\n  }'
+  '  private alarmChange(',
+  '      await this.writeAlarm(change, physicalAlarm);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
   id: 'outbox',
   title: 'How DurabilityOutbox uses your Durable Object',
   summary:
-    'The outbox keeps the newest version of each key in the object’s SQLite storage, staged in the same transaction as the state it describes, and the shared scheduler’s alarm republishes it until publish acknowledges it. Step through a stage, an eviction mid-publish, a restage during a publish, and a failed publish.',
+    'In replace mode, the outbox keeps the newest version of each key in the object’s SQLite storage, staged in the same transaction as the state it describes, and the shared scheduler’s alarm republishes it until publish acknowledges it. Step through a stage, an eviction mid-publish, a restage during a publish, and a failed publish. Queue mode, which delivers every entry in the order it was staged, is walked through with DurabilityMachine.',
   diagram: {
     canvas: { width: 1000, height: 900 },
     direction: 'down',
@@ -291,8 +304,9 @@ export const walkthrough = validateWalkthrough({
   },
   excerpts: [
     outboxObject,
-    config,
+    publishContract,
     construct,
+    attach,
     registerChannel,
     stage,
     transaction,
@@ -332,18 +346,33 @@ export const walkthrough = validateWalkthrough({
           id: 'migrate',
           title: 'Create tables in the object’s SQLite',
           description:
-            'The constructor applies the outbox migrations through ctx.storage.sql, then attaches its channel with the scheduler’s registerChannel. The first channel attached for durability_outbox registers the table with the scheduler, so every alarm pass runs the due rows of each attached channel.',
+            'The constructor applies the outbox migrations through ctx.storage.sql and claims its channel. No mode is named here, so the channel is in replace mode, whose entries are rows of durability_outbox.',
           stage: ['sqlite', 'focus:sqlite'],
           source: sourceFocus(
             construct,
             "this.#engine.migrateSchema('outbox', durabilityOutboxMigrations);",
-            'this.#attach();'
+            ': new ReplaceMode(this.#engine, settings, this.#emit);'
           ),
           durable:
-            'durability_outbox and durability_outbox_seq exist in this object’s storage.',
+            'durability_outbox and durability_outbox_seq exist in this object’s storage, and durability_outbox_queue for channels in queue mode.',
+          volatile: 'The claim on the channel repeats on each construction.',
+          status: 'commit',
+        },
+        {
+          id: 'attach',
+          title: 'Attach the channel to the scheduler',
+          description:
+            'Replace mode attaches its channel with the scheduler’s registerChannel. The first channel attached for durability_outbox registers the table with the scheduler, so every alarm pass runs the due rows of each attached channel.',
+          stage: ['outbox', 'focus:outbox'],
+          source: sourceFocus(
+            attach,
+            'engine.registerChannel({',
+            'stop: () => this.#stop(),'
+          ),
+          durable: 'Nothing.',
           volatile:
             'The channel’s registration with the scheduler repeats on each construction.',
-          status: 'commit',
+          status: 'normal',
         },
         {
           id: 'rpc',
@@ -364,7 +393,7 @@ export const walkthrough = validateWalkthrough({
           id: 'stage',
           title: 'Stage the newest version of the key',
           description:
-            'Inside the same transaction, stage() takes the next version from durability_outbox_seq and replaces the key’s row: new payload, generation equal to the version, attempt 0, due now.',
+            'Inside the same transaction, stage() takes the next version from durability_outbox_seq and replaces the key’s row: new payload, a fresh generation ID, attempt 0, due now.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
             stage,
@@ -384,8 +413,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             transaction,
-            'const result = await this.storage.transaction(async (transaction) => {',
-            'await this.reconcile(transaction);'
+            'const committed = this.storage.transaction(async (transaction) => {',
+            'await this.reconcilePhysicalAlarm(transaction);'
           ),
           durable:
             'The counter, the outbox row, and its version commit together.',
@@ -401,7 +430,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             runBatch,
-            'const deadline = Date.now() + this.#attemptTimeoutMs;',
+            'const deadline = Date.now() + this.#settings.attemptTimeoutMs;',
             'deadline\n        );'
           ),
           durable:
@@ -418,7 +447,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publishBatch,
             'let failure: SerializedError | undefined;',
-            'await this.#deadline(() => this.#publish(entries));'
+            'return this.#settings.publish(entries);'
           ),
           durable: 'The row stays pending while publish runs.',
           volatile: 'The publish call, its timeout, and any retry() marks.',
@@ -533,7 +562,7 @@ export const walkthrough = validateWalkthrough({
             'The sink already applied this version. Only its own check on (key, version) prevents a second effect; nothing in the object can prove what the sink committed.',
           stage: ['focus:sink'],
           source: sourceFocus(
-            config,
+            publishContract,
             'Sinks must be idempotent on `(key, version)` and keep the highest version.',
             'publish(entries: OutboxEntry<Value>[]): void | Promise<void>;'
           ),
@@ -557,9 +586,9 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'flow:publish'],
           source: sourceFocus(
             publishBatch,
-            'await this.#deadline(() => this.#publish(entries));'
+            'return this.#settings.publish(entries);'
           ),
-          durable: 'The row: version 1, generation 1, attempt 1.',
+          durable: 'The row: version 1, its generation ID, attempt 1.',
           volatile: 'The publish call and the channel’s running batch.',
           status: 'normal',
         },
@@ -567,7 +596,7 @@ export const walkthrough = validateWalkthrough({
           id: 'restage',
           title: 'Stage version 2 over it',
           description:
-            'set() stages a new value for the same key. INSERT OR REPLACE swaps the row: version 2, generation 2, attempt 0, due now. Version 1’s value is no longer in storage.',
+            'set() stages a new value for the same key. INSERT OR REPLACE swaps the row: version 2, a new generation ID, attempt 0, due now. Version 1’s value is no longer in storage.',
           stage: ['flow:register'],
           source: sourceFocus(
             stage,
@@ -587,7 +616,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runDue,
             'async #runDue(): Promise<void> {',
-            'return this.#running;'
+            'return this.#publishRun;'
           ),
           durable: 'Unchanged.',
           volatile: 'The running batch that later passes wait on.',
@@ -602,7 +631,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publishBatch,
             'const ref = {',
-            'if (deleteAttempt(sql, outboxTable, ref)) {'
+            'if (deleteAttempt(sql, this.#table, ref)) {'
           ),
           durable: 'Version 2’s row, untouched.',
           volatile: 'Version 1’s settlement, which changed nothing.',
@@ -632,7 +661,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             deadline,
             'return this.#engine.timer.withTimeout(',
-            '() => new OutboxTimeoutError(this.#attemptTimeoutMs)'
+            '() => new OutboxTimeoutError(this.#settings.attemptTimeoutMs)'
           ),
           durable: 'Whatever the sink keeps.',
           volatile: 'The abandoned write, beyond the object’s reach.',
@@ -699,8 +728,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             retryDelay,
-            'const delay = Math.round(this.#delay(attempt));',
-            'return infrastructureRetryMs;'
+            'const delay = Math.round(policy(attempt));',
+            'return retryPolicyFallbackMs;'
           ),
           durable: 'The next attempt time chosen here.',
           volatile: 'Nothing.',
@@ -714,8 +743,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);',
-            'await physicalAlarm.setAlarm(target);'
+            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable:
             'The alarm, reconciled in the transaction that stores the retried rows.',

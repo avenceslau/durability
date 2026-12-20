@@ -1,5 +1,5 @@
 import coordinatorWorker from '../../../packages/durability/tests/topology/worker.ts?raw';
-import outbox from '../../../packages/durability/src/outbox/index.ts?raw';
+import outbox from '../../../packages/durability/src/outbox/replace.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import client from '../../../packages/durability/src/topology/client.ts?raw';
 import snapshot from '../../../packages/durability/src/topology/snapshot.ts?raw';
@@ -12,7 +12,7 @@ import {
 } from '../lib/architecture.ts';
 
 const workerFile = 'packages/durability/tests/topology/worker.ts';
-const outboxFile = 'packages/durability/src/outbox/index.ts';
+const outboxFile = 'packages/durability/src/outbox/replace.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 const clientFile = 'packages/durability/src/topology/client.ts';
 const snapshotFile = 'packages/durability/src/topology/snapshot.ts';
@@ -60,7 +60,7 @@ const transaction = sourceExcerpt(
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
-  '    return result;\n  }'
+  '    return committedValue;\n  }'
 );
 
 const stageDeliveries = sourceExcerpt(
@@ -465,8 +465,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->coordinator', 'focus:topology'],
           source: sourceFocus(
             transaction,
-            'const result = await this.storage.transaction(async (transaction) => {',
-            'await this.reconcile(transaction);'
+            'const committed = this.storage.transaction(async (transaction) => {',
+            'await this.reconcilePhysicalAlarm(transaction);'
           ),
           durable:
             'Group rows, outbox rows, and the alarm commit together or not at all.',

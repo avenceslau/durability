@@ -9,6 +9,7 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import { Durability, NonRetryableError, type DurableCall } from 'durability';
+import { Hono } from 'hono';
 
 type Env = {
   IMAGE_JOBS: DurableObjectNamespace<ImageJobs>;
@@ -74,30 +75,28 @@ export class ImageJobs extends DurableObject<Env> {
   }
 }
 
-export default {
-  async fetch(request, env): Promise<Response> {
-    const url = new URL(request.url);
-    const [, imageId, action] = url.pathname.split('/');
+const app = new Hono<{ Bindings: Env }>();
 
-    if (!imageId || !action) {
-      return new Response('Expected /:imageId/resize or /:imageId/result', {
-        status: 404,
-      });
-    }
+app.post('/:imageId/resize', async (c) => {
+  const imageId = c.req.param('imageId');
+  const width = Number(c.req.query('width') ?? 512);
+  const jobs = c.env.IMAGE_JOBS.getByName(imageId);
 
-    const width = Number(url.searchParams.get('width') ?? 512);
-    const jobs = env.IMAGE_JOBS.getByName(imageId);
+  await jobs.resize(imageId, width);
 
-    if (request.method === 'POST' && action === 'resize') {
-      await jobs.resize(imageId, width);
+  return c.text('registered', 202);
+});
 
-      return new Response('registered', { status: 202 });
-    }
+app.get('/:imageId/result', async (c) => {
+  const imageId = c.req.param('imageId');
+  const width = Number(c.req.query('width') ?? 512);
+  const jobs = c.env.IMAGE_JOBS.getByName(imageId);
 
-    if (action === 'result') {
-      return Response.json(await jobs.result(imageId, width));
-    }
+  return c.json(await jobs.result(imageId, width));
+});
 
-    return new Response('Not found', { status: 404 });
-  },
-} satisfies ExportedHandler<Env>;
+app.notFound((c) =>
+  c.text('Expected /:imageId/resize or /:imageId/result', 404)
+);
+
+export default app;

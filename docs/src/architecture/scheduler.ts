@@ -70,7 +70,7 @@ const transaction = sourceExcerpt(
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
-  '    return result;\n  }'
+  '    return committedValue;\n  }'
 );
 
 const reconcile = sourceExcerpt(
@@ -78,8 +78,8 @@ const reconcile = sourceExcerpt(
   schedulerFile,
   'reconcile',
   'Set the object alarm from every table',
-  '  private async reconcile(',
-  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n    }\n  }'
+  '  private alarmChange(',
+  '      await this.writeAlarm(change, physicalAlarm);\n    }\n  }'
 );
 
 const earlyTimer = sourceExcerpt(
@@ -411,7 +411,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['caller', 'flow:write'],
           source: sourceFocus(
             transaction,
-            'const result = await this.storage.transaction(async (transaction) => {',
+            'const committed = this.storage.transaction(async (transaction) => {',
             'this.refreshEarlyAlarm();'
           ),
           durable: 'The row and the alarm commit or roll back together.',
@@ -426,8 +426,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'for (const participant of this.participants) {',
-            'await physicalAlarm.setAlarm(target);'
+            'const next = this.earliestPending().physical;',
+            'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'One alarm time for both tables.',
           volatile: 'Nothing.',
@@ -510,7 +510,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);'
+            'const target = Math.max(next, now + this.alarmMinDelayMs);'
           ),
           durable: 'The alarm time.',
           volatile: 'The timer is gone.',

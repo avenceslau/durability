@@ -35,8 +35,8 @@ const fetchHandler = sourceExcerpt(
   exampleFile,
   'fetch',
   'Route a batch to one shard',
-  '  async fetch(request): Promise<Response> {',
-  '    return Response.json(result, { status: result.success ? 202 : 409 });'
+  "app.post('*', async (c) => {",
+  '  return c.json(result, result.success ? 202 : 409);'
 );
 
 const construct = sourceExcerpt(
@@ -116,8 +116,8 @@ const reconcile = sourceExcerpt(
   schedulerFile,
   'reconcile',
   'Set the object alarm',
-  '  private async reconcile(',
-  '    if (\n      currentAlarm === null ||\n      currentAlarm < physicalNextAt ||\n      currentAlarm > target\n    ) {\n      await physicalAlarm.setAlarm(target);\n    }\n  }'
+  '  private alarmChange(',
+  '      await this.writeAlarm(change, physicalAlarm);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -375,8 +375,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);',
-            'await physicalAlarm.setAlarm(target);'
+            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'The alarm is stored with the rows it serves.',
           volatile:
@@ -419,12 +419,12 @@ export const walkthrough = validateWalkthrough({
           id: 'deliver',
           title: 'Call each target outside the transaction',
           description:
-            'Fanout builds one message per claimed row, each with its own ack(), retry(), and deadLetter(), and calls the target under attemptTimeoutMs (30 seconds here). The email callback forwards the batch to EmailConsumer, which posts each email with its message ID as the idempotency key. The archive target’s own pass writes each message to R2 and acks it automatically.',
+            'Fanout builds one message per claimed row, each with its own ack(), retry(), and deadLetter(), and calls the target under attemptTimeoutMs (30 seconds here). The email callback forwards the batch to EmailConsumer, which posts each email with its message ID as the idempotency key. The archive target’s own pass writes each message to R2, then acknowledges the batch’s successful writes in one transaction.',
           stage: ['consumer', 'api', 'r2', '-consumer->object', 'flow:run'],
           source: sourceFocus(
             deliver,
             'await this.#deadline(async () => {',
-            'await message.ack();'
+            'stored.push(state);'
           ),
           durable:
             'The delivery rows stay pending while the requests are in flight.',

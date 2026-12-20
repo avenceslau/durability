@@ -7,6 +7,7 @@ import {
   type AdmittedItem,
   type SemaphoreRequest,
 } from 'durability/experimental/semaphore';
+import { Hono } from 'hono';
 
 type Env = {
   JOB_SHARDS: DurableObjectNamespace<JobShard>;
@@ -153,27 +154,27 @@ const shardFor = (accountId: string, width = 4): string => {
   return `${accountId}-${hash % width}`;
 };
 
-export default {
-  async fetch(request, env): Promise<Response> {
-    if (request.method !== 'POST') {
-      return new Response('POST a job array', { status: 405 });
-    }
+const app = new Hono<{ Bindings: Env }>();
 
-    // Demo input only: authenticate and validate untrusted payloads in an application.
-    const jobs = await request.json<Job[]>();
-    const byShard = new Map<string, Job[]>();
+app.post('*', async (c) => {
+  // Demo input only: authenticate and validate untrusted payloads in an application.
+  const jobs = await c.req.json<Job[]>();
+  const byShard = new Map<string, Job[]>();
 
-    for (const job of jobs) {
-      const shard = shardFor(job.accountId);
-      byShard.set(shard, [...(byShard.get(shard) ?? []), job]);
-    }
+  for (const job of jobs) {
+    const shard = shardFor(job.accountId);
+    byShard.set(shard, [...(byShard.get(shard) ?? []), job]);
+  }
 
-    const results = await Promise.all(
-      [...byShard].map(([shard, shardJobs]) =>
-        env.JOB_SHARDS.getByName(shard).submit(shardJobs)
-      )
-    );
+  const results = await Promise.all(
+    [...byShard].map(([shard, shardJobs]) =>
+      c.env.JOB_SHARDS.getByName(shard).submit(shardJobs)
+    )
+  );
 
-    return Response.json(results, { status: 202 });
-  },
-} satisfies ExportedHandler<Env>;
+  return c.json(results, 202);
+});
+
+app.all('*', (c) => c.text('POST a job array', 405));
+
+export default app;

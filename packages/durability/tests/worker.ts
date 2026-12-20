@@ -14,6 +14,8 @@ export { ChannelsTestObject } from './channels/worker';
 
 export { OutboxObject } from './outbox/worker';
 
+export { DurabilityR2MultipartUpload as MultipartUpload } from '../src/r2-multipart/index';
+
 export { JobShard, LimitObject } from './semaphore/worker';
 
 export { TopologyCoordinator, TopologyShard } from './topology/worker';
@@ -34,6 +36,7 @@ declare global {
         | 'LiveScheduleObject'
         | 'LiveTimersObject'
         | 'LogTestObject'
+        | 'MultipartUpload'
         | 'NamedAlarmTestObject'
         | 'OutboxObject'
         | 'ScheduleObject'

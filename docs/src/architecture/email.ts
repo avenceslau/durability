@@ -51,8 +51,8 @@ const fetchHandler = sourceExcerpt(
   file,
   'fetch',
   'Accept an HTTP batch',
-  'export default {',
-  '} satisfies ExportedHandler<Env>;'
+  'const app = new Hono<{ Bindings: Env }>();',
+  'export default app;'
 );
 
 const enqueue = sourceExcerpt(
@@ -361,7 +361,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['worker', 'routing', 'flow:accept'],
           source: sourceFocus(
             fetchHandler,
-            'const messages = (await request.json<Email[]>()).map((body) => ({ body }));',
+            'const messages = (await c.req.json<Email[]>()).map((body) => ({ body }));',
             '.push({ messages });'
           ),
           durable: 'No email obligation exists yet.',
@@ -445,7 +445,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:worker'],
           source: sourceFocus(
             fetchHandler,
-            'return Response.json(result, { status: result.success ? 202 : 409 });'
+            'return c.json(result, result.success ? 202 : 409);'
           ),
           durable: 'Both obligations are stored before the reply.',
           volatile: 'The request can end; delivery does not depend on it.',
@@ -670,7 +670,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             fetchHandler,
             'const result = await routing',
-            'return Response.json(result, { status: result.success ? 202 : 409 });'
+            'return c.json(result, result.success ? 202 : 409);'
           ),
           durable: 'Acceptance precedes the reply.',
           volatile: 'The request only waits for acceptance, not for sending.',

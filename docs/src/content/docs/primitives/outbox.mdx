@@ -1,25 +1,41 @@
 ---
 title: DurabilityOutbox
-description: Publish the newest version of each key atomically with application state until acknowledged.
+description: Deliver what a Durable Object stages atomically with its state, as the newest value of each key or as every entry in order.
 ---
 
 Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
-Use `DurabilityOutbox` when a Durable Object updates its own local SQLite state and must reliably publish the **latest value of each key** to an external sink — such as another Durable Object, a search index, or an external API — until that sink acknowledges it.
+Use `DurabilityOutbox` when a Durable Object updates its own local SQLite state and must reliably deliver what it stages with that state to an external sink — such as another Durable Object, a search index, or an external API. Each channel delivers in one of two modes, chosen with `mode`: replace mode, the default, publishes the **latest value of each key** until the sink acknowledges it, and [queue mode](#queue-mode) delivers **every entry, in the order it was staged**.
 
 Choose `DurabilityOutbox` when:
 
-- **Consumers only need the latest state per key**, not every intermediate edit (restaging a key before publication replaces the pending value).
+- **Consumers only need the latest state per key**, not every intermediate edit (restaging a key before publication replaces the pending value): replace mode.
+- **Every message matters and so does its order**, such as commands, notifications, or events for another service, and the application needs each outcome back: queue mode.
 - The publication intent must **commit or roll back atomically** with your Durable Object's own SQLite writes.
-- Dropping the latest state is unacceptable: retries must keep going until the sink accepts it.
 
 Choose another primitive when:
 
-- **Every individual message or change must be delivered** and cannot be coalesced: use [`DurabilityFanout`](/primitives/fanout/).
+- **Several consumers must each receive every message:** use [`DurabilityFanout`](/primitives/fanout/).
 - **You need a finite attempt budget and queryable job results:** use [`Durability`](/primitives/operations/).
 - **Consumers pull an ordered history they can rewind:** use [`DurabilityLog`](/primitives/log/).
+
+## Choosing a mode
+
+|                          | `mode: 'replace'` (default)                   | `mode: 'queue'`                                                                                  |
+| ------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| Delivers                 | the newest value of each key                  | every entry                                                                                      |
+| Staging a key again      | replaces the value still pending              | writes nothing while the channel still holds the key's entry                                     |
+| Your callback            | `publish(entries)`, a batch of due keys       | `deliver(entry)`, one entry at a time                                                            |
+| Order                    | none between keys                             | first in, first out across the channel; the oldest entry is retried before the next is delivered |
+| Retries                  | until acknowledged, without a limit           | `retries.maxAttempts` (default 5), then the entry is dead-lettered and the next one moves        |
+| Receiver deduplicates on | `(key, version)`, keeping the highest version | `entry.key`                                                                                      |
+| Outcome                  | none                                          | `onDelivered` and `onDeadLettered`, in the commit that settles the entry                         |
+| `stage()` returns        | the value's version                           | the entry's position in its channel                                                              |
+| Rows written by a stage  | 2                                             | 1                                                                                                |
+
+Use replace mode when consumers need the current state and not every change: an index, a cache, a read model, a status. Use queue mode when every message matters and so does their order: commands, notifications, events for another service, the messages of a [state machine](/primitives/machine/#composing-the-machine-and-the-outbox). To deliver to several consumers, use `DurabilityFanout`.
 
 ## Example
 
@@ -81,9 +97,9 @@ Your class must delegate `alarm()` to `this.scheduler.alarm(info)` (or `this.top
 
 Keeping an external index or secondary store in sync with a Durable Object's SQLite state is a classic dual-write problem. In the example above, calling `TOPOLOGY_INDEX.replace()` directly inside `saveTopology()` leaves the index permanently stale if the object evicts or the RPC fails after the SQLite write commits. Retrying naive per-edit messages also wastes work during bursts and risks a slow, older write landing after a newer one and regressing the sink.
 
-**What `DurabilityOutbox` guarantees:**
+**What replace mode guarantees:**
 
-- **Atomic staging:** calling `stage()` inside `ctx.storage.transaction()` binds publication intent to your application write.
+- **Atomic staging:** calling `stage()` inside `ctx.storage.transaction()`, or [`stageSync()`](#staging-synchronously) inside `ctx.storage.transactionSync()`, binds publication intent to your application write.
 - **Monotonic object-wide versions:** every `stage()` returns a strictly increasing version across the object, even after acknowledged entries are deleted.
 - **Safe coalescing:** acknowledging an older in-flight version never deletes a newer version staged while `publish` was running.
 - **Eventual convergence:** retries never give up; there is no attempt limit that silently drops the newest state.
@@ -94,7 +110,7 @@ Keeping an external index or secondary store in sync with a Durable Object's SQL
 - **Sinks must reject older versions:** a crash can repeat a write that already succeeded, and a slow timed-out write can arrive after a newer one. Sinks must be idempotent on `(key, version)` and keep the highest version — a plain unconditional `KV.put` does not provide this.
 - **No dead-letter queue or attempt cap:** a permanently broken sink retries forever with backoff until fixed.
 
-## Versions, acknowledgement, and retries
+## Replace mode: versions, acknowledgement, and retries
 
 - **Versions.** Every `stage(key, value)` returns a version that is monotonic across the whole object, including after acknowledged entries are deleted. Compare versions in a Durable Object, a transactional store, or a conditional write on the sink side.
 - **Acknowledgement.** `publish` returning acknowledges every entry not marked with `entry.retry(delayMs?)`; throwing or exceeding `attemptTimeoutMs` (default 60 seconds) retries the whole batch. Acknowledging a version deletes the entry only if it is still the newest.
@@ -103,13 +119,125 @@ Keeping an external index or secondary store in sync with a Durable Object's SQL
 ## Batching and channels
 
 - **Batching.** `maxBatchSize` (default 50) bounds one `publish` call. `batchDelayMs` (default 0) rounds first publication up to the next multiple of the delay, so stages within one window coalesce into a batch; a stage landing exactly on a boundary is due immediately.
-- **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. Attaching two outboxes with the same channel to one scheduler throws `An outbox for channel "<channel>" is already attached to this scheduler`. Due entries of a channel no outbox attaches, such as one a deploy removed, are kept and postponed 60 seconds at a time, with a `durability.channel_missing` report, until that channel's outbox attaches again.
+- **Channels.** Several outboxes share one scheduler and one set of tables, partitioned by `channel` (default `default`); each owns its own `publish`, and the same key in different channels is independent. Attaching two outboxes with the same channel to one scheduler throws `An outbox for channel "<channel>" is already attached to this scheduler`. Due entries in replace mode of a channel no outbox attaches, such as one a deploy removed, are kept and postponed 60 seconds at a time, with a `durability.channel_missing` report, until that channel's outbox attaches again.
+- **Rows written.** Each key's pending value is one row of `durability_outbox`, a `WITHOUT ROWID` table with no secondary index. A stage writes 2 rows, the entry and the object's version counter; a claim, a retry and an acknowledgement write 1 row each.
+- **Modes per channel.** Each channel has one mode and its own callback. Attaching two outboxes with the same channel throws whichever their modes, and entries belong to the mode they were staged under: a channel that changes its `mode` while it holds entries leaves them stored and undelivered until an outbox of the former mode attaches again. Entries in queue mode of a channel no outbox attaches stay unchanged and do not keep the alarm set.
 - **Reserved internal channels.** [Topology](/primitives/topology/) and the [semaphore queue](/primitives/semaphore-queue/) publish through internal outbox channels named `durability.topology…` and `durability.semaphore-queue` (or JSON arrays starting with those names); do not use those names for an application outbox.
+
+## Queue mode
+
+Queue mode delivers every entry of a channel, in the order the entries were staged, and hands each outcome back to the application in the commit that settles it.
+
+```ts
+import { DurableObject } from 'cloudflare:workers';
+import { DurabilityScheduler, NonRetryableError } from 'durability';
+import { DurabilityOutbox } from 'durability/experimental';
+
+type ShipmentEvent = { orderId: string; status: 'packed' | 'shipped' };
+type Receipt = { notificationId: string };
+
+export class Order extends DurableObject<Env> {
+  private readonly scheduler = new DurabilityScheduler({ context: this.ctx });
+  private readonly notifications = new DurabilityOutbox<ShipmentEvent, Receipt>(
+    {
+      scheduler: this.scheduler,
+      channel: 'shipment-notifications',
+      mode: 'queue',
+      // The service deduplicates on the entry's key, so a redelivery after an
+      // eviction notifies the customer once.
+      deliver: async ({ key, value, signal }) => {
+        const response = await fetch('https://notify.example.com/events', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': key },
+          body: JSON.stringify(value),
+          signal,
+        });
+
+        if (response.status === 422) {
+          throw new NonRetryableError(await response.text());
+        }
+
+        if (!response.ok) {
+          throw new Error(`Notification failed with ${response.status}`);
+        }
+
+        return response.json<Receipt>();
+      },
+      // Runs in the commit that deletes the entry.
+      onDelivered: ({ value }, receipt) => {
+        this.ctx.storage.sql.exec(
+          'UPDATE shipments SET notification_id = ? WHERE order_id = ?',
+          receipt.notificationId,
+          value.orderId
+        );
+      },
+      onDeadLettered: ({ value }, error) => {
+        this.ctx.storage.sql.exec(
+          'INSERT INTO failed_notifications (order_id, error) VALUES (?, ?)',
+          value.orderId,
+          error.message
+        );
+      },
+    }
+  );
+
+  ship(orderId: string) {
+    this.ctx.storage.transactionSync(() => {
+      this.ctx.storage.sql.exec(
+        "UPDATE shipments SET status = 'shipped' WHERE order_id = ?",
+        orderId
+      );
+      this.notifications.stageSync(`${orderId}:shipped`, {
+        orderId,
+        status: 'shipped',
+      });
+    });
+  }
+
+  override alarm(info?: AlarmInvocationInfo) {
+    return this.scheduler.alarm(info);
+  }
+}
+```
+
+- **Every entry, in order.** `stage(key, value)` and `stageSync(key, value)` append an entry to the channel; entries are never merged or replaced. `deliver` is called for the oldest entry of the channel only, one at a time: the next waits until it is delivered or dead-lettered. They return the entry's position, which orders the entries the channel holds; a channel that empties starts again at 1.
+- **Keys.** The key is the entry's identity, and what the receiver deduplicates on. It can be a key the application already has, such as [`idempotencyKey()`](/primitives/machine/#durable-state-machines-experimental) of the machine action that stages the entry. Staging a key again while the channel still holds its entry, queued, being delivered or waiting for a retry, writes nothing and returns the position of that entry; the value of the second call is not looked at. The channel holds a key until its entry is delivered or dead-lettered and no longer: staging it after that appends a new entry, which the receiver sees as a repeat of the key.
+- **At least once.** The receiver can get an entry more than once, always under the same `entry.key`. `entry.attempt` is the failed attempts recorded so far plus one; starting an attempt writes nothing, so an attempt cut short by an eviction repeats its number. `entry.signal` is aborted when the attempt exceeds `attemptTimeoutMs`.
+- **Retries and dead letters.** `retries` takes the library's retry options (default 5 attempts). A `NonRetryableError` fails the entry at once, and a `RetryAfterError` sets a floor on the next delay. An entry that fails for good is deleted and handed to `onDeadLettered`, or reported as `durability.outbox.dead_lettered` without one, and the entries behind it move on.
+- **Replies.** `onDelivered(entry, reply)` and `onDeadLettered(entry, error)` run synchronously inside the commit that deletes the entry, so whatever they write, the application's own rows or another helper's synchronous `send`, commits with the settlement or not at all. They must not return a promise. A throw rolls the settlement back and is reported as `durability.outbox.settle_failed`, and the entry is delivered again after 15 seconds. The receiver can therefore get an entry twice while its reply is applied once: if the object stops between the delivery and that commit, nothing of the reply was written, and the entry is delivered again.
+- **Rows written.** Each entry is one row of `durability_outbox_queue`, keyed by channel and position, with no secondary index. A stage, a failed attempt and a settlement write 1 row each, and starting an attempt writes nothing. No index is kept for keys either: a stage looks its key up among the entries the channel holds, which are few unless deliveries fall behind.
+
+Drain all queue channels before deploying a version without queue mode. The downgrade refuses to drop the queue table while any entry is pending. If more than two outbox migrations separate the versions, downgrade in stages.
+
+## Options, lifecycle events, and destroy
+
+- **Options of one mode.** `publish`, `maxBatchSize` and `batchDelayMs` belong to replace mode; `deliver`, `onDelivered`, `onDeadLettered` and `retries.maxAttempts` belong to queue mode. An option of the other mode is a type error, and throws when the outbox is constructed, as does a `retries.delay` that is not a function.
+- **Attempts.** `attemptTimeoutMs` (default 60 seconds) bounds one `publish` or `deliver` call. `retries.delay(attempt)` sets the delay after a failed attempt; a policy that throws or returns no usable delay falls back to 60 seconds.
+- **Lifecycle events.** An entry emits `registered`, `attempt_started` and `attempt_settled` with `entityKind: 'outbox_entry'`, its `channel` and the channel's `mode`, the key as `id`, and the number `stage()` returned as `generation`. Only queue mode settles an attempt as `failed`, when it dead-letters the entry.
+- **Destroying the object.** Once `scheduler.destroy()` begins, `stage` rejects and `stageSync` throws `DurabilityDestroyedError`. The scheduler waits for a `publish` or `deliver` call in flight, up to its `waitMs`, and starts no other. A `deliver` call still running then has its signal aborted with `DurabilityDestroyedError`. A call that returns later writes nothing.
+
+## Staging synchronously
+
+`stageSync(key, value)` stages in a synchronous commit that joins the caller's and returns what `stage()` returns, in either mode. Inside `ctx.storage.transactionSync()`, the entry and its alarm commit with the caller's writes, and publication starts from memory without waiting for the alarm. If the caller's transaction throws, nothing is left: no row, the alarm as it was, and no `registered` lifecycle event, which is emitted only once the entry is known to be stored. Inside `ctx.storage.transaction()`, use `stage()`.
+
+```ts
+saveTopology(topology: Topology) {
+  return this.ctx.storage.transactionSync(() => {
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO topologies (id, body) VALUES (?, ?)',
+      topology.workflowId,
+      JSON.stringify(topology)
+    );
+
+    return this.topology.stageSync(topology.workflowId, topology);
+  });
+}
+```
 
 ## Removing the schema
 
-`DurabilityOutbox.migrate(this.ctx, null)` removes the outbox schema.
+`DurabilityOutbox.migrate(this.ctx, null)` removes the schema of both modes.
 
 ## Related
 
-The interactive walkthrough in [DurabilityOutbox internals](/internals/outbox/) shows how the Outbox tracks pending versions in SQLite and handles late acknowledgements.
+The [Outbox walkthrough](/internals/outbox/) shows how replace mode tracks pending versions in SQLite and handles late acknowledgements. The [state machine walkthrough](/internals/machine/) shows how queue mode delivers messages in order.

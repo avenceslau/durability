@@ -37,8 +37,8 @@ const produce = sourceExcerpt(
   exampleFile,
   'produce',
   'Group events by partition and push',
-  "    if (request.method === 'POST') {",
-  '      });\n    }'
+  "app.post('*', async (c) => {",
+  '  );\n});'
 );
 
 const poll = sourceExcerpt(
@@ -46,8 +46,8 @@ const poll = sourceExcerpt(
   exampleFile,
   'poll',
   'Read, handle, then commit',
-  '    // Each partition is polled independently: a slow group never blocks others.',
-  '    return Response.json(pages);'
+  "app.get('*', async (c) => {",
+  '  return c.json(pages);'
 );
 
 const handle = sourceExcerpt(
@@ -475,7 +475,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             produce,
             'const accepted = await Promise.all(',
-            'status: accepted.every((result) => result.success) ? 202 : 409,'
+            'accepted.every((result) => result.success) ? 202 : 409'
           ),
           durable: 'Records accepted by each partition.',
           volatile: 'Which pushes failed is known only to this request.',
@@ -680,7 +680,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             poll,
             'const partitions = [...Array(partitionCount).keys()].map((index) =>',
-            'env.PARTITIONS.getByName(`${topic}:${index}`)'
+            'c.env.PARTITIONS.getByName(`${topic}:${index}`)'
           ),
           durable: 'Nothing changes by polling.',
           volatile: 'The eight stubs.',

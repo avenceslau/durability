@@ -26,6 +26,7 @@ Every page pairs a concise architectural breakdown with an interactive, source-l
 | -------------------------- | ------------------------------------- | ----------------------------------------------------------------- |
 | `DurabilityOutbox`         | [Guide](/primitives/outbox/)          | [DurabilityOutbox internals](/internals/outbox/)                  |
 | `DurabilitySchedule`       | [Guide](/primitives/schedule/)        | [DurabilitySchedule internals](/internals/schedule/)              |
+| `DurabilityMachine`        | [Guide](/primitives/machine/)         | [DurabilityMachine internals](/internals/machine/)                |
 | `DurabilityTracker`        | [Guide](/primitives/tracker/)         | [DurabilityTracker internals](/internals/tracker/)                |
 | `DurabilityTopology`       | [Guide](/primitives/topology/)        | [DurabilityTopology internals](/internals/topology/)              |
 | `DurabilitySemaphore`      | [Guide](/primitives/semaphore/)       | [DurabilitySemaphore internals](/internals/semaphore/)            |

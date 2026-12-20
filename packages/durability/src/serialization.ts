@@ -5,7 +5,9 @@ export type Json = string | number | boolean | null | Json[] | JsonObject;
 
 export type JsonObject = { [key: string]: Json };
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+export const isPlainObject = (
+  value: unknown
+): value is Record<string, unknown> => {
   if (value === null || typeof value !== 'object') {
     return false;
   }
@@ -50,13 +52,7 @@ const storedValueSchema = v.variant('kind', [
   v.object({ kind: v.literal('undefined') }),
 ]);
 
-/**
- * Parses a value into what `JSON.stringify` would produce: `undefined`
- * properties are dropped and `undefined` array elements become `null`.
- * `jsonSchema` rejects both as given, although they are routine in values such
- * as lifecycle events whose handler returned nothing.
- */
-const toJson = (value: unknown): Json => {
+export const toJson = (value: unknown): Json => {
   if (Array.isArray(value)) {
     // `map` keeps the holes of a sparse array, which are not JSON.
     return v.parse(

@@ -7,6 +7,7 @@ import {
   type DurableCall,
 } from '../index';
 import { DurabilityTracker } from '../experimental';
+import { engineFor } from './index';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 afterEach(() => {
@@ -596,5 +597,80 @@ describe('DurabilityScheduler', () => {
           handlers: { other: async () => undefined },
         })
     ).toThrow('already attached');
+  });
+});
+
+describe('a redelivered alarm run', () => {
+  /** A scheduler whose one due row runs until the test releases it. */
+  const hangingRun = async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const engine = engineFor({ scheduler });
+    let release: (() => void) | undefined;
+
+    storage.sql.exec(
+      'CREATE TABLE custom_work (channel TEXT, id INTEGER, next_at INTEGER)'
+    );
+    engine.registerChannel({
+      table: { name: 'custom_work', key: 'id' },
+      channel: 'default',
+      helper: 'Custom',
+      runDue: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      nextPendingAt: (sql) =>
+        sql
+          .exec<{ next_at: number | null }>(
+            'SELECT MIN(next_at) AS next_at FROM custom_work'
+          )
+          .one().next_at ?? undefined,
+    });
+    await engine.transaction((sql) => {
+      sql.exec("INSERT INTO custom_work VALUES ('default', 1, ?)", Date.now());
+    });
+
+    return { storage, scheduler, release: () => release?.() };
+  };
+
+  it('arms a new alarm time before it runs any work', async () => {
+    const { storage, scheduler, release } = await hangingRun();
+    const scheduledTime = storage.alarmAt ?? 0;
+    await vi.advanceTimersByTimeAsync(20_000);
+    const redeliveredAt = Date.now();
+
+    const run = scheduler.alarm({
+      isRetry: true,
+      retryCount: 3,
+      scheduledTime,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.alarmAt).toBe(redeliveredAt + 15_000);
+
+    release();
+    await run;
+  });
+
+  it('leaves the alarm alone on a first delivery', async () => {
+    const { storage, scheduler, release } = await hangingRun();
+    const armed = storage.alarmAt;
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    const run = scheduler.alarm({
+      isRetry: false,
+      retryCount: 0,
+      scheduledTime: armed ?? 0,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(storage.alarmAt).toBe(armed);
+
+    release();
+    await run;
   });
 });

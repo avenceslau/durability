@@ -95,7 +95,7 @@ The scheduler is looked up by the object's `ctx.storage`. The first `DurabilityS
 
 Every helper that attaches to the scheduler takes a `channel` option (`default` unless specified) so several instances of one helper kind — such as an application's and a library's — can share the scheduler without colliding. Each channel of a helper kind holds one instance.
 
-For operations, named alarms, fanout deliveries, and outbox entries, reconciliation considers all channels, including unattached ones (for example a channel a deploy removed): due rows of an unattached channel are kept, postponed one minute at a time, and reported as `durability.channel_missing`, running again once an instance attaches that channel. `DurabilitySchedule`, `DurabilitySemaphore`, and `DurabilitySemaphoreQueue` keep an unattached channel's records unchanged without arming the alarm, report it once, and restore its alarm when the channel attaches again.
+For operations, named alarms, fanout deliveries, and outbox entries in replace mode, reconciliation considers all channels, including unattached ones (for example a channel a deploy removed): due rows of an unattached channel are kept, postponed one minute at a time, and reported as `durability.channel_missing`, running again once an instance attaches that channel. `DurabilitySchedule`, `DurabilitySemaphore`, `DurabilitySemaphoreQueue`, and outbox channels in queue mode keep an unattached channel's records unchanged without arming the alarm, report it once, and restore its alarm when the channel attaches again.
 
 ## Delivery semantics and concurrency
 
@@ -103,11 +103,28 @@ Work is delivered at least once, as the [delivery and safety contract](/referenc
 
 `alarmConcurrency` defaults to 10 and is one FIFO limit shared by eager operation handlers, timer-driven work, and physical-alarm work attached to the same scheduler. Newly registered operations start eagerly only when a permit is immediately available. Work due before the physical-alarm minimum enters the same queue when its in-memory timer fires.
 
+## Deleting an object's storage
+
+An object whose work is over can delete everything it stores. `ctx.storage.deleteAll()` under running helpers is unsafe: an attempt that settles afterwards writes into the emptied database, and the scheduler may arm the alarm again. `scheduler.destroy()` does it in order:
+
+```ts
+async close() {
+  await this.scheduler.destroy();
+}
+```
+
+- **No new work.** From the call on, no operation or named alarm attempt starts and `alarm()` returns without running anything.
+- **Work in flight.** It waits up to `waitMs` (default 30 seconds, `destroy({ waitMs })`) for running attempts to settle. Attempts still running then have their `signal` aborted with `DurabilityDestroyedError` and are not waited for further. - **`DurabilityOutbox`** _(experimental, `durability/experimental`)_ — durable delivery of what is staged with the state it describes, per channel in one of two modes: the newest value of each key, republished until acknowledged, or every entry in the order staged, with its reply handed back in the commit that settles it. Deliveries and scheduled runs in flight in `DurabilityFanout` and `DurabilitySchedule` are not waited for; let them drain before calling it.
+- **Deletion.** The storage and the alarm are deleted in one turn, so they commit together.
+- **Afterwards.** Every write through a helper on this scheduler throws `DurabilityDestroyedError`, so a handler that settles late cannot write anything back. Reads, and a `DurabilitySocket` publish, find the tables gone and fail. The next instance of the object starts with empty storage and creates its tables again when its helpers are constructed.
+
 ## When a run cannot finish
 
 A Durable Object alarm whose handler throws is retried with backoff a limited number of times and then dropped. Every helper's `alarm()` ends by reconciling the physical alarm, and a storage error there would otherwise propagate, so enough of them in a row would leave pending work with nothing armed. Instead, a run that fails arms the physical alarm directly at `alarmMinDelayMs` from now and returns, reporting `durability.alarm.failed` with the error; the next run reconciles properly. Only when even that `setAlarm` fails does the failure reach the platform and its retries.
 
 The fallback alarm can be up to 15 seconds away, so the scheduler also retries the run from its in-memory timer: 1 second after the first failure, doubling with each failure in a row up to `alarmMinDelayMs`. A run that succeeds resets the delay. The fallback alarm stays armed, so the work still runs if the object is evicted before the timer fires.
+
+A run can also die without throwing: the object exceeds a memory or CPU limit, or is reset while the handler runs. The platform delivers that alarm again, a limited number of times for the same alarm time. A redelivered run (`isRetry`) therefore starts by arming the physical alarm `alarmMinDelayMs` from now. A new alarm time has a retry budget of its own, so runs that keep dying are retried at that interval for as long as work is pending, instead of the alarm being dropped. A run that finishes reconciles the alarm as usual.
 
 ## Long-running alarm calls
 

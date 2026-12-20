@@ -1,0 +1,222 @@
+import { DurableObject } from 'cloudflare:workers';
+import {
+  DurabilityOutbox,
+  type QueuedOutboxEntry,
+} from 'durability/experimental';
+import { DurabilityMachine } from 'durability/experimental/xstate';
+import { Hono } from 'hono';
+import * as v from 'valibot';
+import { createAsyncLogic } from 'xstate';
+import {
+  reviewMachine,
+  verdictSchema,
+  type Outcome,
+  type ReviewInput,
+  type Verdict,
+} from './machine';
+
+type Env = {
+  REVIEWS: DurableObjectNamespace<Review>;
+  REVIEWERS: Fetcher;
+  ARCHIVE: R2Bucket;
+};
+
+type ReviewMessage =
+  | ({ kind: 'invite' } & ReviewInput)
+  | ({ kind: 'archive' } & Outcome);
+
+const pollMs = 30_000;
+const pollTimeoutMs = 10_000;
+
+// The reviewers service answers 204 until every reviewer has decided.
+const verdictReadyStatus = 200;
+const reviewersSchema = v.array(v.string());
+
+export class Review extends DurableObject<Env> {
+  private readonly outbox = new DurabilityOutbox<ReviewMessage>({
+    context: this.ctx,
+    mode: 'queue',
+    deliver: (entry) => this.deliver(entry),
+    // Both run inside the commit that deletes the entry, so the machine's
+    // next state is written with it, once. A review that was withdrawn
+    // meanwhile has no transition for the reply and refuses it.
+    onDelivered: ({ value: message }) => {
+      if (message.kind === 'invite') {
+        this.review.send({
+          type: 'INVITED',
+          invited: message.reviewers.length,
+        });
+      }
+    },
+    onDeadLettered: ({ value: message }) => {
+      if (message.kind === 'invite') {
+        this.review.send({ type: 'INVITE_FAILED' });
+      }
+    },
+  });
+
+  private readonly review = new DurabilityMachine({
+    context: this.ctx,
+    machine: reviewMachine.provide({
+      actions: {
+        // An action runs inside the transition's commit: the message exists
+        // exactly when the transition does.
+        invite: (invitation) => {
+          this.outbox.stageSync(this.review.idempotencyKey(), {
+            kind: 'invite',
+            ...invitation,
+          });
+        },
+        archive: (outcome) => {
+          this.outbox.stageSync(this.review.idempotencyKey(), {
+            kind: 'archive',
+            ...outcome,
+          });
+        },
+      },
+      actors: {
+        // Started when `collecting` is entered and aborted when it is left.
+        // An eviction ends it; the next wake of the object starts it again,
+        // so it must be safe to run from the beginning.
+        collect: createAsyncLogic<Verdict, { documentId: string }>({
+          run: ({ input, signal }) =>
+            this.waitForVerdict(input.documentId, signal),
+        }),
+      },
+    }),
+    destroyOnDone: 'afterDeliveries',
+  });
+
+  open(input: ReviewInput) {
+    return this.review.start(input).value;
+  }
+
+  withdraw() {
+    if (this.review.snapshot?.status !== 'active') {
+      return false;
+    }
+
+    return this.review.send({ type: 'WITHDRAW' }).accepted;
+  }
+
+  status() {
+    return this.review.snapshot?.value;
+  }
+
+  alarm(alarmInfo?: AlarmInvocationInfo) {
+    return this.review.alarm(alarmInfo);
+  }
+
+  /**
+   * Delivers one message. It is retried with the outbox's policy, and the
+   * entry's key is the same for every attempt, so a receiver can ignore a
+   * repeat.
+   */
+  private async deliver({
+    key,
+    value: message,
+    signal,
+  }: QueuedOutboxEntry<ReviewMessage>): Promise<void> {
+    if (message.kind === 'archive') {
+      await this.env.ARCHIVE.put(
+        `reviews/${message.documentId}.json`,
+        JSON.stringify(message)
+      );
+
+      return;
+    }
+
+    const response = await this.env.REVIEWERS.fetch(
+      'https://reviewers/invitations',
+      {
+        method: 'POST',
+        headers: { 'Idempotency-Key': `${this.ctx.id}:${key}` },
+        body: JSON.stringify({
+          documentId: message.documentId,
+          reviewers: message.reviewers,
+        }),
+        signal,
+      }
+    );
+
+    if (!response.ok) {
+      throw new Error(`Inviting failed with ${response.status}`);
+    }
+  }
+
+  private async waitForVerdict(
+    documentId: string,
+    signal: AbortSignal
+  ): Promise<Verdict> {
+    for (;;) {
+      // eslint-disable-next-line no-await-in-loop
+      const response = await this.env.REVIEWERS.fetch(
+        `https://reviewers/verdicts/${documentId}`,
+        {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(pollTimeoutMs)]),
+        }
+      ).catch((error: unknown) => {
+        signal.throwIfAborted();
+        console.warn('Verdict poll failed', error);
+      });
+
+      if (response?.status === verdictReadyStatus) {
+        // eslint-disable-next-line no-await-in-loop
+        return v.parse(verdictSchema, await response.json());
+      }
+
+      // eslint-disable-next-line no-await-in-loop
+      await scheduler.wait(pollMs, { signal });
+    }
+  }
+}
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.post('/:documentId/open', async (context) => {
+  const documentId = context.req.param('documentId');
+
+  const reviewers = v.safeParse(
+    reviewersSchema,
+    await context.req.json().catch((error: unknown) => {
+      if (!(error instanceof SyntaxError)) {
+        throw error;
+      }
+
+      return undefined;
+    })
+  );
+
+  if (!reviewers.success) {
+    return context.text('Expected a JSON array of reviewer IDs', 400);
+  }
+
+  const review = context.env.REVIEWS.getByName(documentId);
+
+  return context.json(
+    await review.open({ documentId, reviewers: reviewers.output })
+  );
+});
+
+app.post('/:documentId/withdraw', async (context) => {
+  const review = context.env.REVIEWS.getByName(context.req.param('documentId'));
+
+  return (await review.withdraw())
+    ? context.text('withdrawn')
+    : context.text('The review is already over', 409);
+});
+
+app.get('/:documentId/status', async (context) => {
+  const review = context.env.REVIEWS.getByName(context.req.param('documentId'));
+
+  return context.json((await review.status()) ?? null);
+});
+
+app.notFound((context) =>
+  context.text(
+    'Expected POST /:documentId/(open|withdraw) or GET /:documentId/status',
+    404
+  )
+);
+
+export default app;

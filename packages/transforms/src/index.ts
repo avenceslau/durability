@@ -11,6 +11,8 @@ export {
   type TransformNextInput,
 } from './define.js';
 
+export { createBindingStub, extendBinding } from './bindings/index.js';
+
 export {
   createRestorableStubFactory,
   createTransformStub,

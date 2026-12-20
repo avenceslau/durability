@@ -1,0 +1,11 @@
+{
+  "name": "durability-document-review",
+  "main": "worker.ts",
+  "compatibility_date": "2026-07-07",
+  "durable_objects": {
+    "bindings": [{ "name": "REVIEWS", "class_name": "Review" }],
+  },
+  "services": [{ "binding": "REVIEWERS", "service": "reviewers" }],
+  "r2_buckets": [{ "binding": "ARCHIVE", "bucket_name": "review-archive" }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Review"] }],
+}

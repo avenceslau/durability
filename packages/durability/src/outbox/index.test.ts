@@ -7,6 +7,8 @@ import {
 import { DurabilityOutbox, type OutboxEntry } from '../experimental';
 import { discardWithin, publishNow, stageWithin } from './index';
 import { contextFor, FakeStorage } from '../test-fakes';
+import { durabilityOutboxMigrations } from './migrations';
+import { countRowsWritten } from './test-support';
 
 type Published = Pick<OutboxEntry<string>, 'key' | 'version' | 'value'>;
 
@@ -123,6 +125,32 @@ describe('outbox', () => {
     const first = await outbox.stage('a', 'one');
     await outbox.alarm();
     const second = await outbox.stage('a', 'two');
+
+    expect(second).toBeGreaterThan(first);
+  });
+
+  it('versions increase across channels after acknowledged rows are deleted', async () => {
+    const { storage, scheduler } = fixture();
+
+    const left = new DurabilityOutbox<string>({
+      scheduler,
+      channel: 'left',
+      publish: () => undefined,
+    });
+
+    const right = new DurabilityOutbox<string>({
+      scheduler,
+      channel: 'right',
+      publish: () => undefined,
+    });
+
+    const first = await left.stage('a', 'one');
+    await scheduler.alarm();
+    expect(
+      storage.sql.exec('SELECT id FROM durability_outbox').toArray()
+    ).toEqual([]);
+
+    const second = await right.stage('a', 'two');
 
     expect(second).toBeGreaterThan(first);
   });
@@ -354,6 +382,50 @@ describe('outbox', () => {
     ]);
   });
 
+  it('discard during publication makes its acknowledgement and retry no-ops', async () => {
+    const { storage, scheduler } = fixture();
+    const events: DurabilityLifecycleEvent[] = [];
+    const calls: string[][] = [];
+    let release!: () => void;
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      onLifecycleEvent: (event) => {
+        events.push(event);
+      },
+      publish: async (entries) => {
+        calls.push(entries.map((entry) => entry.key));
+
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+
+        entries.find((entry) => entry.key === 'retried')?.retry(0);
+      },
+    });
+
+    await outbox.stage('acknowledged', 'one');
+    await outbox.stage('retried', 'two');
+    const running = outbox.alarm();
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    storage.transactionSync(() => {
+      discardWithin(outbox, storage.sql, 'acknowledged');
+      discardWithin(outbox, storage.sql, 'retried');
+    });
+    release();
+    await running;
+    await outbox.alarm();
+
+    expect(calls).toEqual([['acknowledged', 'retried']]);
+    expect(
+      storage.sql.exec('SELECT id FROM durability_outbox').toArray()
+    ).toEqual([]);
+    expect(events.filter((event) => event.type === 'attempt_settled')).toEqual(
+      []
+    );
+  });
+
   it('publishes one key now without a permit and reports what is left pending', async () => {
     const storage = new FakeStorage();
 
@@ -536,5 +608,278 @@ describe('outbox', () => {
     });
 
     await expect(outbox.stage('', 'value')).rejects.toThrow(TypeError);
+  });
+
+  it('drops the created_at index no query reads from an existing database', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    const indexes = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'durability_outbox'
+             AND sql IS NOT NULL
+           ORDER BY name`
+        )
+        .toArray()
+        .map((row) => row['name']);
+
+    DurabilityOutbox.migrate(context, 'durability_0006_create_outbox');
+    expect(indexes()).toContain('durability_outbox_created_idx');
+
+    DurabilityOutbox.migrate(
+      context,
+      'durability_0030_outbox_drop_created_index'
+    );
+    expect(indexes()).toEqual([
+      'durability_outbox_due_idx',
+      'durability_outbox_pending_idx',
+    ]);
+
+    DurabilityOutbox.migrate(context, 'durability_0006_create_outbox');
+    expect(indexes()).toContain('durability_outbox_created_idx');
+  });
+});
+
+describe('outbox stageSync', () => {
+  const fixture = () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: { storage } });
+    const events: DurabilityLifecycleEvent[] = [];
+    const publish = vi.fn((_entries: OutboxEntry<string>[]) => undefined);
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      publish,
+      onLifecycleEvent: (event) => {
+        events.push(event);
+      },
+    });
+
+    storage.sql.exec(
+      'CREATE TABLE subscriptions (id TEXT PRIMARY KEY) WITHOUT ROWID'
+    );
+
+    return {
+      storage,
+      events,
+      publish,
+      outbox,
+    };
+  };
+
+  const subscriptionRows = (storage: FakeStorage) =>
+    storage.sql.exec('SELECT id FROM subscriptions').toArray();
+
+  const outboxKeys = (storage: FakeStorage) =>
+    storage.sql.exec('SELECT entry_key FROM durability_outbox').toArray();
+
+  it('commits with the caller’s own write and starts publishing from memory', async () => {
+    const subscription = fixture();
+    const setAlarm = vi.spyOn(subscription.storage, 'setAlarm');
+
+    const version = subscription.storage.transactionSync(() => {
+      subscription.storage.sql.exec(
+        "INSERT INTO subscriptions (id) VALUES ('s1')"
+      );
+
+      return subscription.outbox.stageSync('s1', 'active');
+    });
+
+    expect(subscriptionRows(subscription.storage)).toEqual([{ id: 's1' }]);
+    expect(outboxKeys(subscription.storage)).toEqual([{ entry_key: 's1' }]);
+    expect(setAlarm).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(published(subscription.publish.mock.calls[0]![0])).toEqual([
+      {
+        key: 's1',
+        version,
+        value: 'active',
+      },
+    ]);
+    expect(
+      subscription.events.map((event) =>
+        event.type === 'attempt_settled' ? event.outcome : event.type
+      )
+    ).toEqual(['registered', 'attempt_started', 'completed']);
+    expect(subscription.storage.alarmAt).toBeNull();
+  });
+
+  it('reports only the committed stage when a rolled-back one had the same version, key, value and time', async () => {
+    const { storage, events, outbox } = fixture();
+    let rolledBackVersion: number | undefined;
+
+    expect(() =>
+      storage.transactionSync(() => {
+        rolledBackVersion = outbox.stageSync('s1', 'active');
+
+        throw new Error('renewal refused');
+      })
+    ).toThrow('renewal refused');
+
+    const version = outbox.stageSync('s1', 'active');
+    expect(version).toBe(rolledBackVersion);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const registered = events.filter((event) => event.type === 'registered');
+    expect(registered).toHaveLength(1);
+    expect(registered[0]).toMatchObject({
+      id: 's1',
+      generation: String(version),
+      timestamp: Date.now(),
+    });
+  });
+
+  it('leaves no trace when the caller’s transaction rolls back', async () => {
+    const subscription = fixture();
+
+    expect(() =>
+      subscription.storage.transactionSync(() => {
+        subscription.storage.sql.exec(
+          "INSERT INTO subscriptions (id) VALUES ('s1')"
+        );
+        subscription.outbox.stageSync('s1', 'active');
+
+        throw new Error('renewal refused');
+      })
+    ).toThrow('renewal refused');
+
+    expect(subscriptionRows(subscription.storage)).toEqual([]);
+    expect(outboxKeys(subscription.storage)).toEqual([]);
+    expect(subscription.storage.alarmAt).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(subscription.publish).not.toHaveBeenCalled();
+    expect(subscription.events).toEqual([]);
+    expect(subscription.storage.alarmAt).toBeNull();
+
+    const versionAfterRollback = subscription.outbox.stageSync('s1', 'active');
+    expect(versionAfterRollback).toBe(1);
+  });
+});
+
+describe('outbox rows written', () => {
+  it('writes the rows each step of a publication needs', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: { storage } });
+    const gates: Array<() => void> = [];
+
+    const outbox = new DurabilityOutbox<string>({
+      scheduler,
+      retries: { delay: () => 1_000 },
+      publish: async () => {
+        await new Promise<void>((resolve) => gates.push(resolve));
+
+        if (gates.length === 1) {
+          throw new Error('sink unavailable');
+        }
+      },
+    });
+
+    const written = countRowsWritten(storage);
+    const counts: Record<string, number> = {};
+
+    const measure = async (step: string, run: () => Promise<void>) => {
+      written.reset();
+      await run();
+      counts[step] = written.total();
+    };
+
+    await measure('stage', async () => {
+      await outbox.stage('a', 'one');
+    });
+
+    const measureAttempt = async (
+      claim: string,
+      settlement: string,
+      delay: number
+    ) => {
+      await measure(claim, async () => {
+        await vi.advanceTimersByTimeAsync(delay);
+      });
+      await measure(settlement, async () => {
+        gates[gates.length - 1]!();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+
+    await measureAttempt('claim', 'retry', 0);
+    await measureAttempt('second claim', 'acknowledgement', 1_000);
+
+    expect(gates).toHaveLength(2);
+    const outboxRow = 1;
+    const versionCounterRow = 1;
+
+    expect(counts).toEqual({
+      stage: outboxRow + versionCounterRow,
+      claim: outboxRow,
+      retry: outboxRow,
+      'second claim': outboxRow,
+      acknowledgement: outboxRow,
+    });
+  });
+
+  it('moves its rows to a table without secondary indexes, and back', () => {
+    const storage = new FakeStorage();
+    const context = { storage };
+    const migration = 'durability_0034_outbox_without_rowid';
+    const names = durabilityOutboxMigrations.map(({ name }) => name);
+    const before = names[names.indexOf(migration) - 1]!;
+
+    const indexes = () =>
+      storage.sql
+        .exec<{ name: string; origin: string }>(
+          `SELECT name, origin FROM pragma_index_list('durability_outbox')
+           ORDER BY name`
+        )
+        .toArray();
+
+    const entries = () =>
+      storage.sql
+        .exec('SELECT id, channel, entry_key, version FROM durability_outbox')
+        .toArray();
+
+    DurabilityOutbox.migrate(context, before);
+    storage.sql.exec(
+      `INSERT INTO durability_outbox
+       (id, channel, entry_key, version, payload, status, attempt,
+        next_attempt_at, created_at, generation_id)
+       VALUES ('["default","a"]', 'default', 'a', 1, '{}', 'pending', 0, 0, 0, '1')`
+    );
+
+    expect(DurabilityOutbox.migrate(context, migration)).toEqual({
+      applied: [migration],
+      rolledBack: [],
+    });
+
+    const entry = {
+      id: '["default","a"]',
+      channel: 'default',
+      entry_key: 'a',
+      version: 1,
+    };
+
+    expect(indexes()).toMatchObject([{ origin: 'pk' }]);
+    expect(
+      storage.sql
+        .exec(
+          "SELECT wr FROM pragma_table_list WHERE name = 'durability_outbox'"
+        )
+        .one()
+    ).toMatchObject({ wr: 1 });
+    expect(entries()).toEqual([entry]);
+
+    expect(DurabilityOutbox.migrate(context, before)).toEqual({
+      applied: [],
+      rolledBack: [migration],
+    });
+    expect(indexes().map((index) => index.name)).toEqual([
+      'durability_outbox_due_idx',
+      'durability_outbox_pending_idx',
+      'sqlite_autoindex_durability_outbox_1',
+    ]);
+    expect(entries()).toEqual([entry]);
   });
 });

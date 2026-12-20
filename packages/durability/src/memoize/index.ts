@@ -82,8 +82,11 @@ export const createMemoize = (
       sql
         .exec(
           `INSERT INTO durability_memos
-             (owner, key, generation_id, memo_key, result)
-           SELECT ?, ?, ?, ?, ?
+             (owner, key, generation_id, memo_key, result, saved_order)
+           SELECT ?, ?, ?, ?, ?, (
+             SELECT COALESCE(MAX(saved_order), 0) + 1 FROM durability_memos
+             WHERE owner = ? AND key = ? AND generation_id = ?
+           )
            WHERE EXISTS (
              SELECT 1 FROM ${table.name}
              WHERE ${pendingGeneration(table)} AND attempt = ?
@@ -94,6 +97,9 @@ export const createMemoize = (
           ref.generation,
           key,
           serialized,
+          owner,
+          ref.key,
+          ref.generation,
           ref.key,
           ref.generation,
           ...channelBindings(table),
@@ -211,7 +217,7 @@ export const memoizedKeys = (
         .exec(
           `SELECT memo_key FROM durability_memos
            WHERE owner = ? AND key = ? AND generation_id = ?
-           ORDER BY rowid`,
+           ORDER BY saved_order`,
           tableOwner(table),
           key,
           generation

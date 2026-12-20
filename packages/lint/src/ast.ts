@@ -8,8 +8,10 @@ export type AstNode = {
   arguments?: AstNode[];
   async?: boolean;
   await?: boolean;
+  block?: AstNode;
   body?: AstNode | AstNode[];
   callee?: AstNode;
+  cases?: AstNode[];
   computed?: boolean;
   consequent?: AstNode | AstNode[];
   declaration?: AstNode | null;
@@ -20,6 +22,8 @@ export type AstNode = {
   exported?: AstNode;
   expression?: AstNode;
   expressions?: AstNode[];
+  finalizer?: AstNode;
+  handler?: AstNode;
   id?: AstNode;
   importKind?: string;
   imported?: AstNode;

@@ -24,6 +24,7 @@ const primitives = [
   'client',
   'outbox',
   'schedule',
+  'machine',
   'tracker',
   'topology',
   'semaphore',

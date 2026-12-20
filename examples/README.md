@@ -1,6 +1,6 @@
 # Examples
 
-Source recipes for the durability primitives, typechecked and linted by `pnpm check` against current workspace source.
+Source recipes for the durability primitives, using Hono for Worker HTTP routing and typechecked and linted by `pnpm check` against current workspace source.
 
 For a self-contained Worker with no external services, start with [`getting-started`](./getting-started) and follow the [quickstart guide](../docs/src/content/docs/getting-started.md).
 
@@ -14,6 +14,9 @@ For a self-contained Worker with no external services, start with [`getting-star
 | [`realtime-todos`](./realtime-todos)               | `DurabilitySocket` + `Durability` + `@durability/tanstack-db`                    | Browser WebSocket RPC with validated inbound handlers, outbound events, durable operation completion bridged through the lifecycle hook, a dependency-free browser client, and a TanStack DB collection synced over the socket.                                                                                      |
 | [`job-dashboard`](./job-dashboard)                 | `DurabilityTracker` (experimental) + `DurabilityFanout` + `DurabilitySocket`     | Two Durable Objects per tenant: a `Pipeline` that runs jobs and fans their lifecycle out to a `Dashboard`, which stores them, exposes the table as a custom `TrackedSource`, and serves browsers. Push through fanout and socket events; request/response by waiting on a tracker handle over pipelined Workers RPC. |
 | [`account-concurrency`](./account-concurrency)     | `DurabilitySemaphore` + `DurabilitySemaphoreQueue` (experimental) + `Durability` | One limit per account held in a DO, many job shards queueing against it, leases in `strict` provisioning, admitted jobs run as durable operations and release their permit on terminal outcomes, with `finished` returning any release the hook missed.                                                              |
+| [`document-review`](./document-review)             | `DurabilityMachine` (`durability/experimental/xstate`)                           | An XState machine run durably and composed with an outbox in queue mode: a message staged in the transition's commit and answered with an event, live work tied to a state, a deadline as a durable timer, and final states that archive the outcome and delete the object's storage.                                |
+
+The [R2 upload binding recipe](./r2-multipart) adds `uploads` to an existing bucket and returns initialized native upload handles through a private WorkerEntrypoint. Workers call those handles directly; the browser client handles file slicing, resume, and progress. The [build-your-own binding transform example](./binding-transform) shows the extension mechanism with an application-defined text reader. Both preserve native R2 methods and leave authentication and public APIs to the application.
 
 Each example includes Wrangler configuration; upstream service bindings must point to real services or local stubs. Authenticate and validate HTTP inputs before using these sketches in an application. Administrative redrive should be protected, not exposed publicly.
 

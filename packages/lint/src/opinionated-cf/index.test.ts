@@ -19,6 +19,7 @@ describe('opt-in categories', () => {
   const expectedOpinionatedCfRules: (keyof typeof plugin.rules)[] = [
     'no-zero-retries',
     'one-durable-object-per-worker',
+    'require-hono',
     'service-worker-layout',
     'workflow-await-promises',
   ];
@@ -48,6 +49,7 @@ describe('opt-in categories', () => {
       expectedOpinionatedCfRules.map((rule) => `durability/${rule}`).sort()
     );
     expect(Object.values(opinionatedCf.rules)).toEqual([
+      'error',
       'error',
       'error',
       'error',
@@ -137,6 +139,9 @@ describe('opt-in categories', () => {
       expect(spawnOutput.status).toBe(1);
       expect(`${spawnOutput.stdout}${spawnOutput.stderr}`).toContain(
         'exports multiple Durable Object classes'
+      );
+      expect(`${spawnOutput.stdout}${spawnOutput.stderr}`).toContain(
+        'route inbound fetch requests through a Hono app'
       );
     } finally {
       rmSync(directory, { recursive: true, force: true });

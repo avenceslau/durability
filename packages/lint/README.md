@@ -23,6 +23,7 @@ Add the JavaScript plugin and enable the rules in `.oxlintrc.json`:
     "durability/no-alarm-changes-in-constructor": "error",
     "durability/no-delete-all-in-transaction": "error",
     "durability/no-deferred-storage-writes": "error",
+    "durability/no-wait-until-in-durable-object": "error",
     "durability/transaction-sync-callback": "error",
     "durability/transform-next-once": "error"
   }
@@ -36,6 +37,7 @@ Add the JavaScript plugin and enable the rules in `.oxlintrc.json`:
 The `opinionated-cf` category groups optional rules for Cloudflare Workers, Durable Objects, and Workflows architecture preferences. These rules reflect team conventions rather than platform requirements, so they are opt-in and leave existing defaults unchanged:
 
 - [`one-durable-object-per-worker`](#one-durable-object-per-worker) (`error`)
+- [`require-hono`](#require-hono) (`error`)
 - [`workflow-await-promises`](#workflow-await-promises) (`error`)
 - [`no-zero-retries`](#no-zero-retries) (`error`)
 - [`service-worker-layout`](#service-worker-layout) (`error`)
@@ -215,6 +217,41 @@ this.ctx.waitUntil(
 
 A write issued before the request returns is held by the output gate even when it is not awaited, so `void this.ctx.storage.put('job', job)` and `this.ctx.waitUntil(this.ctx.storage.put('job', job))` are accepted. Await the work, or store what is needed before responding and finish the work from an alarm. Best-effort writes that may be lost can be exempted with an `oxlint-disable-next-line` comment. Storage is recognised by a receiver named `storage`. [Called functions](#called-functions) are followed: a call from deferred work to a function that writes is rejected, and so is a dropped call, such as `void this.save()`, to an async function that writes after an await.
 
+## `no-wait-until-in-durable-object`
+
+In a Worker, `ctx.waitUntil()` lets work continue after the response. In a Durable Object, `waitUntil()` on the object's state does not make that work durable. The [Durable Object state reference](https://developers.cloudflare.com/durable-objects/api/state/#waituntil) says it is available "for API compatibility with Workers Runtime APIs", and:
+
+> A promise passed to `waitUntil` prevents eviction until it settles or for up to 15 minutes, whichever comes first. This lets work continue after the client disconnects. It does not affect when a request or RPC completes.
+
+The [Workers context reference](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil) adds: "Do not use `waitUntil()` to keep a Durable Object alive during normal request or RPC handling." While the promise is pending the object stays in memory and cannot hibernate, but nothing retries the work: it is lost if the object is evicted after that limit, reset by a deploy or `ctx.abort()`, or crashes. Before the `durable_object_io_tasks_prevent_eviction` compatibility flag, on by default from compatibility date 2026-10-01, a pending `waitUntil()` did not prevent eviction at all.
+
+The rule rejects `waitUntil()` on a `ctx` or `state` receiver, including fields such as `this.ctx` and `this.#state`, inside a Durable Object class: one that extends `DurableObject` from `cloudflare:workers`, under any local name or through a namespace import, or one that holds a durability helper, as `alarm-runner-only` recognises. Await the work, or store it and finish it from an alarm, for example with a durable operation:
+
+```ts
+class Reports extends DurableObject<Env> {
+  private readonly durability = new Durability({
+    context: this.ctx,
+    handlers: {
+      publish: ({ id, payload }: DurableCall<Report>) =>
+        this.env.REPORTS.publish(payload, { idempotencyKey: id }),
+    },
+  });
+
+  submit(report: Report) {
+    return this.durability.publish({
+      id: `publish:${report.id}`,
+      payload: report,
+    });
+  }
+
+  alarm(info?: AlarmInvocationInfo) {
+    return this.durability.alarm(info);
+  }
+}
+```
+
+A call to a [function declared outside the class](#called-functions) that calls `waitUntil()` on a `ctx` or `state` receiver, such as `sendLater(this.ctx, job)`, is rejected at the call. `waitUntil()` in module Worker handlers, `WorkerEntrypoint` classes and other classes, and on other receivers, is accepted. There is no autofix: removing `waitUntil()` changes when the object can hibernate or be evicted. Best-effort work that may be lost can be exempted with an `oxlint-disable-next-line` comment.
+
 ## `transaction-sync-callback`
 
 `transactionSync()` commits when its callback returns. An async callback returns at its first `await`: the statements before it are committed, the rest run outside the transaction, and a later error rolls nothing back. The rule rejects an `async` function passed to `transactionSync()`, including a method passed by reference such as `transactionSync(this.reset)`. It also follows the [functions the callback calls](#called-functions) and rejects a call that leads to an async function writing to storage after an await, since those writes land outside the transaction.
@@ -383,6 +420,84 @@ await step.do(
 ```
 
 Local `const` config objects and object spreads are followed so `{ retries: { ...base, limit: 0 } }` is also caught. Non-retry step APIs (`step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) and unrelated `.do()` methods are ignored.
+
+## `require-hono`
+
+_Category: `opinionated-cf` (opt-in)_
+
+Requires Cloudflare Worker HTTP entrypoints to route inbound `fetch` requests through [Hono](https://hono.dev/) instead of hand-written `fetch` handlers.
+
+Raw Worker `fetch` handlers on a default export object or a `WorkerEntrypoint` subclass are rejected:
+
+```ts
+export default {
+  async fetch(request: Request, env: Env) {
+    const url = new URL(request.url);
+
+    if (url.pathname === '/health') {
+      return new Response('ok');
+    }
+
+    return new Response('Not found', { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+```ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+
+export default class ApiWorker extends WorkerEntrypoint<Env> {
+  override fetch(request: Request) {
+    return new Response('ok'); // rejected
+  }
+}
+```
+
+Export a Hono app directly, bind `fetch` to `app.fetch`, or delegate inbound requests directly to `app.fetch` in mixed Workers and `WorkerEntrypoint` classes:
+
+```ts
+import { Hono } from 'hono';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.get('/health', (c) => c.text('ok'));
+
+export default app;
+```
+
+```ts
+import { Hono } from 'hono';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.get('/health', (c) => c.text('ok'));
+
+export default {
+  fetch: app.fetch,
+  async scheduled(controller: ScheduledController, env: Env) {
+    // non-HTTP handler
+  },
+} satisfies ExportedHandler<Env>;
+```
+
+```ts
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import { Hono } from 'hono';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.get('/health', (c) => c.text('ok'));
+
+export default class ApiWorker extends WorkerEntrypoint<Env> {
+  override fetch(request: Request) {
+    return app.fetch(request, this.env, this.ctx);
+  }
+}
+```
+
+The rule checks for an actual `Hono` instance constructed from `hono` or `hono/*` (including fluent method chains, local subclasses, local factories, and relative-module exports), not merely an unused import or an arbitrary object with a `fetch` method. Durable Object `fetch()` methods, outbound `fetch()` calls, RPC-only `WorkerEntrypoint` classes, non-HTTP handlers (`queue`, `scheduled`, `tail`, `email`), and non-entrypoint helper or test files are ignored.
+
+**Analysis limits:** When a nearby `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml` declares `main`, only that entrypoint file is checked. Without a Wrangler `main`, test files (`*.test.*`, `*.spec.*`, `test/`, `tests/`, `__tests__/`, `__mocks__/`) are skipped, while a non-test file with an `export default { fetch(...) {} }` object is treated as a Worker entrypoint. Hono apps constructed inside external packages or re-exported verbatim through `export { default } from '...'` cannot be verified without cross-package type information, and reassigned variables are conservatively rejected.
 
 ## `service-worker-layout`
 

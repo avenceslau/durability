@@ -4,6 +4,7 @@
 import * as v from 'valibot';
 import { trace, traceMethods, traceStorage } from '../dev.js';
 import {
+  DurabilityDestroyedError,
   DurableRetryPolicyError,
   isErrorInstance,
   isNonRetryable,
@@ -96,6 +97,7 @@ export type SchedulerAttachment =
   | (DurabilitySchedulerConfig & { scheduler?: never });
 
 const minAlarmDelayMs = 1_000;
+const defaultDestroyWaitMs = 30_000;
 const failedRunRetryMs = 1_000;
 const defaultAlarmConcurrency = 10;
 
@@ -124,7 +126,6 @@ type PhysicalAlarm = Pick<
   'getAlarm' | 'setAlarm' | 'deleteAlarm'
 >;
 
-/** One record table attached to the scheduler: how to find and run its due work. */
 export type Participant = {
   table: DurableTable;
   runDue(now: number, info: AlarmInvocationInfo | undefined): Promise<void>;
@@ -138,6 +139,13 @@ export type Participant = {
    * arms the physical alarm as the eviction fallback.
    */
   holding?(): boolean;
+  /**
+   * Stops the participant from starting work and resolves once the work it
+   * has in flight has settled, for {@link Engine.destroy}. `abandoned` is
+   * aborted with a {@link DurabilityDestroyedError} when destroy stops
+   * waiting, as the running attempts are.
+   */
+  stop?(abandoned: AbortSignal): Promise<void>;
 };
 
 /** The channel every helper uses when it is not given one. */
@@ -223,6 +231,23 @@ type PendingTimes = {
   timer?: number | undefined;
 };
 
+const earliestOf = (times: Iterable<PendingTimes>): PendingTimes => {
+  let physical: number | undefined;
+  let timer: number | undefined;
+
+  for (const next of times) {
+    if (next.physical !== undefined) {
+      physical = Math.min(physical ?? Infinity, next.physical);
+    }
+
+    if (next.timer !== undefined) {
+      timer = Math.min(timer ?? Infinity, next.timer);
+    }
+  }
+
+  return { physical, timer };
+};
+
 type RetryDecision = {
   error: unknown;
   terminal: boolean;
@@ -283,12 +308,7 @@ const decideRetry = <Result>(
   }
 };
 
-/**
- * Shared machinery behind {@link DurabilityScheduler}: transactions, the physical
- * alarm, the concurrency pool, and the attempt lifecycle. Package-internal.
- */
 export class Engine {
-  readonly sql: SqlStorage;
   /** Holds the timeouts of every helper on the object behind one native timer. */
   readonly timer = new SharedTimer();
   private context: DurabilityContext;
@@ -314,6 +334,14 @@ export class Engine {
   private alarmRefreshRequested = false;
   private activeAlarms = 0;
   private failedRuns = 0;
+  private knownAlarm: number | null | undefined;
+  private checkingAlarm = false;
+  private alarmCheckRequested = false;
+  private commitDepth = 0;
+  private readonly executions = new Set<ActiveExecution>();
+  private readonly openTransactions = new Set<Promise<unknown>>();
+  private destroying: Promise<void> | undefined;
+  private destroyed = false;
   private earlyAlarm: { timestamp: number; cancel: () => void } | undefined;
   private readonly watchers = new Map<
     string,
@@ -326,8 +354,13 @@ export class Engine {
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
     this.context = context;
     this.storage = traceStorage(context.storage);
-    this.sql = this.storage.sql;
     this.configure(options);
+  }
+
+  get sql(): SqlStorage {
+    this.assertNotDestroyed();
+
+    return this.storage.sql;
   }
 
   /**
@@ -432,11 +465,6 @@ export class Engine {
     this.claimedChannels.set(kind, claimed);
   }
 
-  /**
-   * Attaches one channel of a table several helper instances share. The first
-   * attachment registers the table; each run then runs every attached
-   * channel's due rows and retains the rows of channels nothing attached.
-   */
   registerChannel(participant: ChannelParticipant): void {
     const { table, channel, helper } = participant;
     let channels = this.channelsByTable.get(table.name);
@@ -449,6 +477,11 @@ export class Engine {
           await this.postponeUnattachedChannels(table, created);
           await Promise.all(
             [...created.values()].map((attached) => attached.runDue(now, info))
+          );
+        },
+        stop: async (abandoned) => {
+          await Promise.all(
+            [...created.values()].map((attached) => attached.stop?.(abandoned))
           );
         },
       });
@@ -643,26 +676,270 @@ export class Engine {
     this.migrated.add(capability);
   }
 
-  /** Runs synchronous writes atomically without touching the physical alarm. */
   transactionSync<T>(write: (sql: SqlStorage) => T): T {
+    this.assertNotDestroyed();
+
     return this.storage.transactionSync(() => write(this.sql));
   }
 
-  /**
-   * Runs the writes and reconciles the physical alarm in one storage
-   * transaction, then publishes the in-memory timer only after commit.
-   */
+  private assertNotDestroyed(): void {
+    if (this.destroyed) {
+      throw new DurabilityDestroyedError();
+    }
+  }
+
+  assertAcceptingWork(): void {
+    if (this.destroying) {
+      throw new DurabilityDestroyedError();
+    }
+  }
+
+  destroy(waitMs = defaultDestroyWaitMs): Promise<void> {
+    assertPositiveInteger('waitMs', waitMs);
+
+    if (!this.destroying) {
+      // A participant's stop hook can synchronously call another helper.
+      let finish!: (deletion: Promise<void>) => void;
+      this.destroying = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+
+      finish(this.deleteEverything(waitMs));
+    }
+
+    return this.destroying;
+  }
+
+  private async deleteEverything(waitMs: number): Promise<void> {
+    this.scheduleEarlyAlarm(undefined);
+    const abandoned = new AbortController();
+
+    const settled = Promise.allSettled([
+      ...this.participants.map((participant) =>
+        participant.stop?.(abandoned.signal)
+      ),
+      ...[...this.executions].map((execution) => execution.settled),
+      this.alarmRefresh,
+    ]);
+
+    const waited = await this.timer
+      .withTimeout(settled, waitMs, () => new DurabilityDestroyedError())
+      .catch((error: unknown) => error);
+
+    if (isErrorInstance(waited, DurabilityDestroyedError)) {
+      abandoned.abort(waited);
+
+      for (const execution of this.executions) {
+        execution.controller?.abort(waited);
+      }
+
+      reportFailure(
+        'durability.destroy.work_abandoned',
+        { waitMs, attempts: this.executions.size },
+        waited
+      );
+    }
+
+    // The platform rejects deleteAll() inside a storage transaction, and one
+    // that committed afterwards would write into the emptied database.
+    while (this.openTransactions.size > 0) {
+      // eslint-disable-next-line no-await-in-loop
+      await Promise.allSettled([...this.openTransactions]);
+    }
+
+    this.destroyed = true;
+
+    // Made in one turn, the two deletions commit together.
+    const storageDeleted = this.storage.deleteAll();
+    const alarmDeleted = this.writeAlarm('delete');
+    await Promise.all([storageDeleted, alarmDeleted]);
+  }
+
   async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {
-    const result = await this.storage.transaction(async (transaction) => {
+    this.assertNotDestroyed();
+
+    const committed = this.storage.transaction(async (transaction) => {
       const value = write(this.sql);
-      await this.reconcile(transaction);
+      await this.reconcilePhysicalAlarm(transaction);
 
       return value;
     });
 
+    const committedValue = await this.trackTransaction(committed);
     this.refreshEarlyAlarm();
 
+    return committedValue;
+  }
+
+  /**
+   * Runs synchronous writes and arms the physical alarm for them in one
+   * synchronous transaction, without reading the alarm. On a SQLite-backed
+   * object the writes and the alarm change commit with everything else the
+   * object wrote in the same turn, and inside the caller's transaction they
+   * join it. A `write` that throws rolls back alone, alarm change included.
+   *
+   * The alarm is armed from the time this engine last read or wrote, so a call
+   * that leaves it where it is costs no alarm write. It is never deleted while
+   * an alarm handler runs.
+   */
+  commit<T>(write: (sql: SqlStorage) => T): T {
+    this.assertNotDestroyed();
+
+    if (this.commitDepth > 0) {
+      return this.transactionSync(write);
+    }
+
+    const alarmBefore = this.knownAlarm;
+    let timer: number | undefined;
+    let result: T;
+    this.commitDepth += 1;
+
+    try {
+      result = this.storage.transactionSync(() => {
+        const written = write(this.sql);
+        const pending = this.earliestPending();
+        timer = pending.timer;
+        this.armKnownAlarm(pending.physical);
+
+        return written;
+      });
+    } catch (error) {
+      this.knownAlarm = alarmBefore;
+      throw error;
+    } finally {
+      this.commitDepth -= 1;
+    }
+
+    this.scheduleEarlyAlarm(timer);
+    this.checkKnownAlarm();
+
     return result;
+  }
+
+  hasUndelivered(): boolean {
+    // A deployment can detach a channel or switch its mode while messages
+    // are still pending. Destruction must wait for those rows too.
+    return ['durability_outbox', 'durability_outbox_queue'].some((table) => {
+      const exists =
+        this.sql
+          .exec(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            table
+          )
+          .toArray().length > 0;
+
+      return (
+        exists &&
+        this.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).toArray().length > 0
+      );
+    });
+  }
+
+  private earliestPending(): PendingTimes {
+    return earliestOf(
+      this.participants.map((participant) => this.pendingTimes(participant))
+    );
+  }
+
+  private async writeAlarm(
+    change: number | 'delete',
+    via: PhysicalAlarm = this.storage
+  ): Promise<void> {
+    this.knownAlarm = change === 'delete' ? null : change;
+
+    try {
+      if (change === 'delete') {
+        await via.deleteAlarm();
+      } else {
+        await via.setAlarm(change);
+      }
+    } catch (error) {
+      this.knownAlarm = undefined;
+      throw error;
+    }
+  }
+
+  private armKnownAlarm(physicalNextAt: number | undefined): void {
+    const change = this.alarmChange(
+      this.knownAlarm,
+      physicalNextAt,
+      Date.now()
+    );
+
+    // Deleting a running alarm would cancel redelivery if the handler fails.
+    if (
+      change === undefined ||
+      (change === 'delete' && this.activeAlarms > 0)
+    ) {
+      return;
+    }
+
+    void this.writeAlarm(change).catch((error: unknown) =>
+      reportFailure('durability.alarm.arm_failed', {}, error)
+    );
+  }
+
+  /**
+   * A caller's transaction that rolls back after {@link commit} returned also
+   * undoes the alarm write, which nothing reports. Reading the alarm once the
+   * synchronous work around the commit is over finds that, and reconciles so
+   * that work committed since is not left without an alarm.
+   */
+  private checkKnownAlarm(): void {
+    this.alarmCheckRequested = true;
+
+    if (this.checkingAlarm) {
+      return;
+    }
+
+    this.checkingAlarm = true;
+
+    const onError = (error: unknown): void =>
+      reportFailure('durability.alarm.check_failed', {}, error);
+
+    const check = Promise.resolve()
+      .then(async () => {
+        this.alarmCheckRequested = false;
+        const alarm = await this.storage.getAlarm();
+
+        if (this.destroying || this.alarmCheckRequested) {
+          return;
+        }
+
+        // A rollback can change the earliest timer without changing the
+        // physical alarm: several deadlines can share its minimum delay.
+        if (alarm === this.knownAlarm || this.activeAlarms > 0) {
+          this.refreshEarlyAlarm();
+
+          return;
+        }
+
+        this.knownAlarm = alarm;
+        await this.scheduleNextAlarm();
+      })
+      .catch(onError)
+      .finally(() => {
+        this.checkingAlarm = false;
+
+        if (this.alarmCheckRequested && !this.destroying) {
+          this.checkKnownAlarm();
+        }
+      });
+
+    this.waitUntil(check, onError);
+  }
+
+  private trackTransaction<T>(committed: Promise<T>): Promise<T> {
+    this.openTransactions.add(committed);
+    const settled = () => this.openTransactions.delete(committed);
+
+    void committed.then(settled, () => {
+      // A rollback may have undone the physical alarm write.
+      this.knownAlarm = undefined;
+      settled();
+    });
+
+    return committed;
   }
 
   private trackActive(table: string, key: string): void {
@@ -706,22 +983,9 @@ export class Engine {
         (channel) => channel.nextPendingAt !== undefined
       )
     ) {
-      let physical: number | undefined;
-      let timer: number | undefined;
-
-      for (const channel of channels.values()) {
-        const next = this.pendingTimes(channel);
-
-        if (next.physical !== undefined) {
-          physical = Math.min(physical ?? Infinity, next.physical);
-        }
-
-        if (next.timer !== undefined) {
-          timer = Math.min(timer ?? Infinity, next.timer);
-        }
-      }
-
-      return { physical, timer };
+      return earliestOf(
+        [...channels.values()].map((channel) => this.pendingTimes(channel))
+      );
     }
 
     if (participant.nextPendingAt) {
@@ -768,43 +1032,39 @@ export class Engine {
     return { physical, timer: eligible?.next_attempt_at };
   }
 
-  /**
-   * Arms the physical alarm from the earliest pending time (the eviction
-   * fallback) and returns the earliest time the in-memory timer should fire.
-   */
-  private async reconcile(physicalAlarm: PhysicalAlarm): Promise<void> {
-    const physicalTimes: number[] = [];
-
-    for (const participant of this.participants) {
-      const { physical } = this.pendingTimes(participant);
-
-      if (physical !== undefined) {
-        physicalTimes.push(physical);
-      }
+  private alarmChange(
+    current: number | null | undefined,
+    next: number | undefined,
+    now: number
+  ): number | 'delete' | undefined {
+    if (next === undefined) {
+      return current === null ? undefined : 'delete';
     }
 
-    const physicalNextAt =
-      physicalTimes.length === 0 ? undefined : Math.min(...physicalTimes);
-
-    const currentAlarm = await physicalAlarm.getAlarm();
-
-    if (physicalNextAt === undefined) {
-      if (currentAlarm !== null) {
-        await physicalAlarm.deleteAlarm();
-      }
-
-      return;
-    }
-
-    const target = Math.max(physicalNextAt, Date.now() + this.alarmMinDelayMs);
+    const target = Math.max(next, now + this.alarmMinDelayMs);
 
     // Preserve a fallback inside this range so frequent reconciliation cannot push it later.
     if (
-      currentAlarm === null ||
-      currentAlarm < physicalNextAt ||
-      currentAlarm > target
+      current !== undefined &&
+      current !== null &&
+      current >= next &&
+      current <= target
     ) {
-      await physicalAlarm.setAlarm(target);
+      return undefined;
+    }
+
+    return target;
+  }
+
+  private async reconcilePhysicalAlarm(
+    physicalAlarm: PhysicalAlarm
+  ): Promise<void> {
+    const next = this.earliestPending().physical;
+    this.knownAlarm = await physicalAlarm.getAlarm();
+    const change = this.alarmChange(this.knownAlarm, next, Date.now());
+
+    if (change !== undefined) {
+      await this.writeAlarm(change, physicalAlarm);
     }
   }
 
@@ -818,7 +1078,7 @@ export class Engine {
       this.earlyAlarm = undefined;
     }
 
-    if (timestamp === undefined) {
+    if (timestamp === undefined || this.destroying) {
       return;
     }
 
@@ -854,23 +1114,14 @@ export class Engine {
   }
 
   refreshEarlyAlarm(): void {
-    const timerTimes: number[] = [];
-
-    for (const participant of this.participants) {
-      const { timer } = this.pendingTimes(participant);
-
-      if (timer !== undefined) {
-        timerTimes.push(timer);
-      }
-    }
-
-    this.scheduleEarlyAlarm(
-      timerTimes.length === 0 ? undefined : Math.min(...timerTimes)
-    );
+    this.scheduleEarlyAlarm(this.earliestPending().timer);
   }
 
-  /** Coalesces refreshes without dropping requests arriving after the pending-work read. */
   scheduleNextAlarm(): Promise<void> {
+    if (this.destroyed) {
+      return Promise.resolve();
+    }
+
     this.alarmRefreshRequested = true;
 
     if (this.alarmRefresh) {
@@ -1043,16 +1294,35 @@ export class Engine {
     );
   }
 
-  /**
-   * Runs due work and re-arms the physical alarm. A failure that would
-   * otherwise propagate to the platform is turned into a retry of our own,
-   * because the platform drops an alarm after a few failed deliveries.
-   */
   async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    if (this.destroying) {
+      return;
+    }
+
+    // The platform abandons an alarm after a fixed number of redeliveries of
+    // the same alarm time, counting runs that die without throwing, such as
+    // one that exceeds a memory or CPU limit. A new alarm time has a budget of
+    // its own, so a redelivered run arms one before doing anything else.
+    if (info?.isRetry && !(await this.armFallbackAlarm())) {
+      reportFailure(
+        'durability.alarm.renew_failed',
+        { retryCount: info.retryCount },
+        new Error('Could not arm a new alarm for a redelivered run')
+      );
+    }
+
+    if (this.destroying) {
+      return;
+    }
+
     try {
       await this.runAlarm(info);
       this.failedRuns = 0;
     } catch (error) {
+      if (this.destroying) {
+        return;
+      }
+
       // Throwing lets the platform retry, but it gives up after a few failures
       // and drops the alarm, stranding pending work. Keeping our own alarm
       // armed turns the failure into a retry we control instead.
@@ -1167,6 +1437,10 @@ export class Engine {
       this.activeAlarms -= 1;
     }
 
+    if (this.destroying) {
+      return;
+    }
+
     if (result === handoff) {
       await this.armForHandoff(Date.now());
 
@@ -1176,10 +1450,13 @@ export class Engine {
     await this.scheduleNextAlarm();
   }
 
-  /** Arms the physical alarm directly, outside any transaction; the next run reconciles properly. */
   private async armFallbackAlarm(): Promise<boolean> {
+    if (this.destroying) {
+      return false;
+    }
+
     try {
-      await this.storage.setAlarm(Date.now() + this.alarmMinDelayMs);
+      await this.writeAlarm(Date.now() + this.alarmMinDelayMs);
 
       return true;
     } catch {
@@ -1188,28 +1465,27 @@ export class Engine {
   }
 
   private armForHandoff(timestamp: number): Promise<void> {
-    return this.storage.transaction(async (physicalAlarm) => {
+    const committed = this.storage.transaction(async (physicalAlarm) => {
       const currentAlarm = await physicalAlarm.getAlarm();
       const target = Math.max(timestamp, Date.now() + this.alarmMinDelayMs);
+      this.knownAlarm = currentAlarm;
 
       if (currentAlarm === null || currentAlarm > target) {
-        await physicalAlarm.setAlarm(target);
+        await this.writeAlarm(target, physicalAlarm);
       }
     });
+
+    return this.trackTransaction(committed);
   }
 
-  /**
-   * Registers the execution in its active map synchronously, then claims and
-   * runs one attempt in the background. The returned promise settles when the
-   * attempt's outcome has been persisted. The key leaves the active map and
-   * its permit is released then too, whether or not a timed-out handler has
-   * settled: nothing can stop a handler, and one that never settles would
-   * otherwise keep its retry from ever starting.
-   */
   startExecution<Result>(
     spec: ExecutionSpec<Result>,
     eagerPermit?: () => void
   ): Promise<void> {
+    if (this.destroying) {
+      return Promise.resolve();
+    }
+
     const { key, row, policy } = spec;
     let settleActive!: () => void;
 
@@ -1224,12 +1500,17 @@ export class Engine {
     };
 
     spec.active.set(key, activeExecution);
+    this.executions.add(activeExecution);
     this.trackActive(spec.table.name, activeKey(spec.table.channel, key));
 
     let releasePermit = eagerPermit;
 
     const execution = (async (): Promise<void> => {
       releasePermit ??= await this.acquirePermit();
+
+      if (this.destroying) {
+        return;
+      }
 
       // An alarm pass lists due rows before it has permits for them, so by now
       // this row may have failed and been rescheduled by another execution.
@@ -1265,12 +1546,11 @@ export class Engine {
       let cancelTimeout: (() => void) | undefined;
 
       try {
-        const handlerResult = Promise.resolve().then(() =>
-          spec.invoke(attempt, controller.signal)
-        );
+        await Promise.resolve();
 
-        // After a timeout nothing awaits the handler, which may still reject.
-        void handlerResult.catch(() => undefined);
+        if (this.destroying) {
+          return;
+        }
 
         const timeoutResult = new Promise<never>((_resolve, reject) => {
           cancelTimeout = this.timer.schedule(() => {
@@ -1279,6 +1559,12 @@ export class Engine {
             reject(error);
           }, policy.attemptTimeoutMs);
         });
+
+        const handlerResult = Promise.resolve(
+          spec.invoke(attempt, controller.signal)
+        );
+
+        void handlerResult.catch(() => undefined);
 
         const result = await Promise.race([handlerResult, timeoutResult]);
 
@@ -1320,11 +1606,14 @@ export class Engine {
         cancelTimeout?.();
       }
     })().finally(() => {
+      // Waiting for a timed-out handler that never settles would block its retry.
       releasePermit?.();
       settleActive();
     });
 
     void settled.finally(() => {
+      this.executions.delete(activeExecution);
+
       if (spec.active.get(key) === activeExecution) {
         spec.active.delete(key);
       }
@@ -1546,6 +1835,24 @@ export class DurabilityScheduler {
     }
 
     return engineFor({ scheduler: this }).timer.schedule(callback, delayMs);
+  }
+
+  /**
+   * Deletes everything the Durable Object stores, including its alarm, for an
+   * object whose work is over. No new handler starts once this is called. It
+   * waits up to `waitMs` (default 30 seconds) for running operation and named
+   * alarm attempts to settle, aborts the ones still running, and then deletes
+   * the storage. Afterwards every write through a helper on this scheduler
+   * throws {@link DurabilityDestroyedError}; the next instance of the object
+   * starts empty.
+   *
+   * Outbox publications and deliveries in flight are waited for the same way,
+   * and a queue-mode delivery still running is aborted; no outbox starts
+   * another. Work in flight in other helpers, such as a fanout delivery, is
+   * not waited for: let it drain first.
+   */
+  destroy(options: { waitMs?: number } = {}): Promise<void> {
+    return engineFor({ scheduler: this }).destroy(options.waitMs);
   }
 }
 
