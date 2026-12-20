@@ -116,7 +116,7 @@ fn check(dir: &Path) -> Command {
         .env("PATH", dir.join("no-package-managers"))
         .env("XDG_CACHE_HOME", dir.join(".cache"))
         .env("TMPDIR", dir.join(".tmp"))
-        .args(["check", "HEAD"]);
+        .args(["check", "HEAD", "--ignore=.tmp/**", "--ignore=.cache/**"]);
     command
 }
 
@@ -896,4 +896,31 @@ fn callsites_only_filters_the_exit_status_and_package_report() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["summary"]["breaking_changes_count"], code);
     }
+}
+
+#[test]
+fn disabling_forwards_overrides_conservative_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("index.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+    fs::write(
+        dir.join("index.ts"),
+        SERVICE.replace("read()", "extra() {} read()"),
+    )
+    .unwrap();
+    let run = |disable| {
+        check(dir)
+            .args([
+                "--no-cache",
+                "--no-install",
+                "--no-callsite-analysis",
+                disable,
+            ])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run("--no-check-forwards=false").status.code(), Some(1));
+    let disabled = run("--no-check-forwards");
+    assert!(disabled.status.success(), "{disabled:?}");
 }
