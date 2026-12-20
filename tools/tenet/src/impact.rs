@@ -413,7 +413,8 @@ pub fn analyze_forwards_compat_impacts(
 ) -> crate::Result<Vec<ForwardsCompatImpact>> {
     let mut impacts = Vec::new();
 
-    let worker_name_to_package = worker_names(head_workspace, env)?;
+    let deployed_names = worker_names(base_workspace, env)?;
+    let proposed_names = worker_names(head_workspace, env)?;
 
     let mut seen_impacts: std::collections::HashSet<(
         String,
@@ -489,11 +490,16 @@ pub fn analyze_forwards_compat_impacts(
                 };
                 let callee_package = match script {
                     None => caller_package.clone(),
-                    Some(script) => worker_name_to_package
-                        .get(script)
-                        .copied()
-                        .map(str::to_owned)
-                        .ok_or_else(unresolved)?,
+                    Some(script) => match deployed_names.get(script) {
+                        Some(package) => (*package).to_owned(),
+                        None if proposed_names.get(script).is_some_and(|package| {
+                            !base_workspace.packages.contains_key(*package)
+                        }) =>
+                        {
+                            continue
+                        }
+                        None => return Err(unresolved()),
+                    },
                 };
                 if !base_workspace.packages.contains_key(&callee_package) {
                     continue;
@@ -537,8 +543,12 @@ pub fn analyze_forwards_compat_impacts(
                 else {
                     continue;
                 };
-                let mut affected_call_sites =
-                    find_affected_call_sites(Some(caller_detection), binding, Some(method));
+                let mut affected_call_sites: Vec<_> = caller_detection
+                    .call_sites
+                    .iter()
+                    .filter(|site| site.binding_name == binding && site.callee_method == method)
+                    .cloned()
+                    .collect();
                 if let (Some(deployed), ForwardsBreakingChange::SignatureMismatch { changes, .. }) =
                     (deployed, &breaking_change)
                 {

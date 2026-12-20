@@ -122,6 +122,7 @@ fn report_human_with_forwards_compat<W: Write>(
         let mut class_keys: Vec<_> = by_class.keys().collect();
         class_keys.sort();
 
+        let mut calls = CallSites::default();
         for class_name in class_keys {
             let impacts = &by_class[class_name];
             writeln!(writer, "{}:", class_name)?;
@@ -130,12 +131,18 @@ fn report_human_with_forwards_compat<W: Write>(
                 if impact.affected_call_sites.is_empty() {
                     format_forwards_compat_impact_simple(writer, impact)?;
                 } else {
-                    format_forwards_compat_impact(writer, impact)?;
+                    let exact = calls.group(
+                        &impact.caller_package,
+                        impact.environment.as_deref(),
+                        &impact.affected_call_sites,
+                    );
+                    format_forwards_compat_impact(writer, impact, &exact)?;
                 }
             }
 
             writeln!(writer)?;
         }
+        calls.format_ambiguous(writer)?;
     }
 
     // Summary
