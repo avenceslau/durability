@@ -1,7 +1,7 @@
 import calls from '../../../packages/durability/src/operations/store.ts?raw';
 import example from '../../../examples/image-jobs/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -12,7 +12,7 @@ import {
 const exampleFile = 'examples/image-jobs/worker.ts';
 const callsFile = 'packages/durability/src/operations/store.ts';
 const durabilityFile = 'packages/durability/src/operations/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 
 const imageJobs = sourceExcerpt(
   example,

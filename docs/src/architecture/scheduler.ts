@@ -1,3 +1,4 @@
+import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
@@ -7,6 +8,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
@@ -20,8 +22,8 @@ const subscription = sourceExcerpt(
 );
 
 const engineState = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'engine-state',
   'What the engine keeps in memory',
   'export class Engine {',
@@ -38,8 +40,8 @@ const attach = sourceExcerpt(
 );
 
 const configure = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'configure',
   'Merge scheduler options',
   '  attach(\n    context: DurabilityContext,',
@@ -47,8 +49,8 @@ const configure = sourceExcerpt(
 );
 
 const register = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'register',
   'Register a helper’s channel',
   '  register(participant: Participant): void {',
@@ -56,8 +58,8 @@ const register = sourceExcerpt(
 );
 
 const unattached = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'unattached',
   'Postpone channels nothing attached',
   '  private async postponeUnattachedChannels(',
@@ -65,8 +67,8 @@ const unattached = sourceExcerpt(
 );
 
 const transaction = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
@@ -74,8 +76,8 @@ const transaction = sourceExcerpt(
 );
 
 const reconcile = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'reconcile',
   'Set the object alarm from every table',
   '  private alarmChange(',
@@ -83,8 +85,8 @@ const reconcile = sourceExcerpt(
 );
 
 const earlyTimer = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'early-timer',
   'Start near-due work from memory',
   '  private scheduleEarlyAlarm(timestamp: number | undefined): void {',
@@ -92,8 +94,8 @@ const earlyTimer = sourceExcerpt(
 );
 
 const permits = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'permits',
   'Share one pool of permits',
   '  tryAcquirePermit(): (() => void) | undefined {',
@@ -101,8 +103,8 @@ const permits = sourceExcerpt(
 );
 
 const alarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
   '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
@@ -110,8 +112,8 @@ const alarm = sourceExcerpt(
 );
 
 const runAlarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'run-alarm',
   'Run every helper’s due work',
   '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
@@ -119,8 +121,8 @@ const runAlarm = sourceExcerpt(
 );
 
 const execute = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'execute',
   'Claim, run, and settle one attempt',
   '  startExecution<Result>(\n    spec: ExecutionSpec<Result>,',

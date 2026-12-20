@@ -1,3 +1,4 @@
+import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import worker from '../../../examples/document-review/worker.ts?raw';
 import definition from '../../../examples/document-review/machine.ts?raw';
 import actors from '../../../packages/durability/src/machine/runtime/actors.ts?raw';
@@ -18,6 +19,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const workerFile = 'examples/document-review/worker.ts';
 const definitionFile = 'examples/document-review/machine.ts';
 const machineDirectory = 'packages/durability/src/machine';
@@ -322,8 +324,8 @@ const deleteSettled = sourceExcerpt(
 );
 
 const schedulerCommit = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'scheduler-commit',
   'Write rows and set the alarm in one block',
   '  commit<T>(write: (sql: SqlStorage) => T): T {',
@@ -331,8 +333,8 @@ const schedulerCommit = sourceExcerpt(
 );
 
 const hasUndelivered = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'has-undelivered',
   'Check both outbox tables for undelivered messages',
   '  hasUndelivered(): boolean {',
@@ -340,8 +342,8 @@ const hasUndelivered = sourceExcerpt(
 );
 
 const deleteEverything = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'delete-everything',
   'Delete the storage and the alarm',
   '  private async deleteEverything(waitMs: number): Promise<void> {',

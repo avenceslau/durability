@@ -2,7 +2,7 @@ import worker from '../../../packages/durability/tests/outbox/worker.ts?raw';
 import config from '../../../packages/durability/src/outbox/config.ts?raw';
 import outbox from '../../../packages/durability/src/outbox/index.ts?raw';
 import replace from '../../../packages/durability/src/outbox/replace.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -14,7 +14,7 @@ const workerFile = 'packages/durability/tests/outbox/worker.ts';
 const configFile = 'packages/durability/src/outbox/config.ts';
 const outboxFile = 'packages/durability/src/outbox/index.ts';
 const replaceFile = 'packages/durability/src/outbox/replace.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 
 const outboxObject = sourceExcerpt(
   worker,

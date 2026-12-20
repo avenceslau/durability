@@ -2,7 +2,7 @@ import dashboard from '../../../examples/job-dashboard/dashboard.ts?raw';
 import pipeline from '../../../examples/job-dashboard/pipeline.ts?raw';
 import worker from '../../../examples/job-dashboard/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/tracking.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import tracker from '../../../packages/durability/src/tracker/index.ts?raw';
 import {
   sourceExcerpt,
@@ -15,7 +15,7 @@ const dashboardFile = 'examples/job-dashboard/dashboard.ts';
 const pipelineFile = 'examples/job-dashboard/pipeline.ts';
 const workerFile = 'examples/job-dashboard/worker.ts';
 const durabilityFile = 'packages/durability/src/operations/tracking.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 const trackerFile = 'packages/durability/src/tracker/index.ts';
 
 const pipelineObject = sourceExcerpt(

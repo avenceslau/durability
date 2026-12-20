@@ -1,7 +1,7 @@
 import publication from '../../../packages/durability/src/topology/publication.ts?raw';
 import coordinatorWorker from '../../../packages/durability/tests/topology/worker.ts?raw';
 import outbox from '../../../packages/durability/src/outbox/replace.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import client from '../../../packages/durability/src/topology/client.ts?raw';
 import snapshot from '../../../packages/durability/src/topology/snapshot.ts?raw';
 import topology from '../../../packages/durability/src/topology/index.ts?raw';
@@ -15,7 +15,7 @@ import {
 const publicationFile = 'packages/durability/src/topology/publication.ts';
 const workerFile = 'packages/durability/tests/topology/worker.ts';
 const outboxFile = 'packages/durability/src/outbox/replace.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 const clientFile = 'packages/durability/src/topology/client.ts';
 const snapshotFile = 'packages/durability/src/topology/snapshot.ts';
 const topologyFile = 'packages/durability/src/topology/index.ts';

@@ -33,4 +33,4 @@ Synchronous commits use the cached alarm to avoid redundant writes. A caller’s
 
 Because every helper on the object joins the same engine, no helper can move or delete the physical alarm another one set. Not every helper needs alarm work: the retained log uses the engine for storage operations but does not automatically schedule retention.
 
-Implementation: [`scheduler/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/index.ts) (`engineFor`, `Engine.attach`, `registerChannel`, `Engine.transaction`, `reconcilePhysicalAlarm`, `checkKnownAlarm`, `runAlarm`, `startExecution`).
+Implementation: [`scheduler/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/index.ts) (`engineFor`) and [`scheduler/engine.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/engine.ts) (`Engine.attach`, `registerChannel`, `Engine.transaction`, `reconcilePhysicalAlarm`, `checkKnownAlarm`, `runAlarm`, `startExecution`).

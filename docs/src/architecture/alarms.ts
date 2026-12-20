@@ -3,7 +3,7 @@ import alarmStore from '../../../packages/durability/src/alarms/store.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import durabilityAlarms from '../../../packages/durability/src/alarms/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -16,7 +16,7 @@ const exampleFile = 'examples/subscription-renewals/worker.ts';
 const durabilityFile = 'packages/durability/src/operations/store.ts';
 const alarmStoreFile = 'packages/durability/src/alarms/store.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 
 const subscription = sourceExcerpt(
   example,
