@@ -1,5 +1,4 @@
-import * as v from 'valibot';
-import { reportFailure, TopologyError } from '../shared/errors.js';
+import { TopologyError } from '../shared/errors.js';
 import type { LifecycleHook } from '../shared/lifecycle.js';
 import { durabilityTopologyMigrations } from './migrations.js';
 import { migrateCapability } from '../shared/migrations.js';
@@ -8,11 +7,8 @@ import {
   discardWithin,
   publishNow,
   stageWithin,
-  type DurabilityOutboxConfig,
-  type OutboxEntry,
 } from '../outbox/index.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isFunction, isNonEmptyString } from '../shared/predicates.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -22,16 +18,9 @@ import {
 } from '../scheduler/index.js';
 import { canonical, deserialize } from '../shared/serialization.js';
 import { TopologyClient, type TopologyClientConfig } from './client.js';
-import {
-  encodeSnapshot,
-  type TopologyMember,
-  type TopologySnapshot,
-} from './snapshot.js';
+import type { TopologyMember, TopologySnapshot } from './snapshot.js';
 import type {
   TopologyRole,
-  TopologyRetryOptions,
-  TopologyStateUpdate,
-  TopologyPublisher,
   TopologyChannel,
   DurabilityTopologyConfig,
   TopologyCurrent,
@@ -39,144 +28,26 @@ import type {
 } from './types.js';
 import {
   readGroup,
+  assertGroup,
   readStates,
   parseMembers,
   parseDraft,
   normalizeMembers,
   writeStates,
 } from './groups.js';
-
-type Publication<Meta> =
-  | { snapshot: TopologySnapshot<Meta> }
-  | { deleted: { group: string; version: number } };
-
-type Delivery<Meta> = {
-  group: string;
-  member: TopologyMember<Meta>;
-  topologyVersion: number;
-  value: unknown;
-};
+import {
+  type Publication,
+  type Delivery,
+  publicationChannelFor,
+  stateChannelFor,
+  timeoutOf,
+  outboxOptions,
+  TopologyPublication,
+} from './publication.js';
 
 type Channel<Meta> = {
   outbox: DurabilityOutbox<Delivery<Meta>>;
   role: TopologyRole;
-};
-
-const outboxChannelPrefix = 'durability.topology';
-
-// The default instance keeps the names it used before instance channels
-// existed, so outbox rows staged by an older version are still delivered.
-const publicationChannelFor = (ownerChannel: string): string =>
-  ownerChannel === defaultChannel
-    ? outboxChannelPrefix
-    : JSON.stringify([outboxChannelPrefix, ownerChannel, 'publication']);
-
-const stateChannelFor = (ownerChannel: string, state: string): string =>
-  ownerChannel === defaultChannel
-    ? `${outboxChannelPrefix}.${state}`
-    : JSON.stringify([outboxChannelPrefix, ownerChannel, 'state', state]);
-
-class TopologyTimeoutError extends Error {
-  constructor(label: string, timeoutMs: number) {
-    super(`Topology ${label} timed out after ${timeoutMs}ms`);
-    this.name = 'TopologyTimeoutError';
-  }
-}
-
-// setTimeout overflows past this, and the outbox enforces the same ceiling.
-const maxTimeoutMs = 2 ** 31 - 1;
-
-const timeoutOf = (
-  options: TopologyRetryOptions | undefined,
-  fallback: TopologyRetryOptions
-): number => {
-  const timeoutMs =
-    options?.attemptTimeoutMs ?? fallback.attemptTimeoutMs ?? 30_000;
-
-  assertPositiveInteger('attemptTimeoutMs', timeoutMs);
-
-  if (timeoutMs > maxTimeoutMs) {
-    throw new RangeError(`attemptTimeoutMs must be at most ${maxTimeoutMs}`);
-  }
-
-  return timeoutMs;
-};
-
-/**
- * Each write or delivery has its own deadline inside a batch, so the outbox's
- * batch deadline only bounds the callback itself.
- */
-const outboxOptions = (
-  timeoutMs: number,
-  options: TopologyRetryOptions | undefined,
-  fallback: TopologyRetryOptions
-) => {
-  const delay = options?.retries?.delay ?? fallback.retries?.delay;
-
-  const outboxConfig: Pick<
-    DurabilityOutboxConfig<unknown>,
-    'attemptTimeoutMs' | 'retries'
-  > = { attemptTimeoutMs: Math.min(timeoutMs * 2, maxTimeoutMs) };
-
-  if (delay !== undefined) {
-    outboxConfig.retries = { delay };
-  }
-
-  return outboxConfig;
-};
-
-/**
- * How long after its timeout an abandoned publisher write is assumed able to
- * land. KV has no conditional write, so some bound is required.
- */
-const landingWindowMs = 5 * 60_000;
-
-const forgetWrite = (
-  sql: SqlStorage,
-  ownerChannel: string,
-  id: string
-): void => {
-  sql.exec(
-    'DELETE FROM durability_topology_writes WHERE owner_channel = ? AND id = ?',
-    ownerChannel,
-    id
-  );
-};
-
-/** Drops expired records and returns when the group's last outstanding write can no longer land. */
-const outstandingWritesUntil = (
-  sql: SqlStorage,
-  ownerChannel: string,
-  group: string,
-  now: number
-): number | undefined => {
-  sql.exec(
-    `DELETE FROM durability_topology_writes
-     WHERE owner_channel = ? AND group_id = ? AND land_by <= ?`,
-    ownerChannel,
-    group,
-    now
-  );
-
-  const { until } = v.parse(
-    v.object({ until: v.nullable(v.pipe(v.number(), v.safeInteger())) }),
-    sql
-      .exec(
-        `SELECT MAX(land_by) AS until FROM durability_topology_writes
-           WHERE owner_channel = ? AND group_id = ?`,
-        ownerChannel,
-        group
-      )
-      .toArray()[0]
-  );
-
-  return until ?? undefined;
-};
-
-const assertGroup = (group: string): void => {
-  if (!isNonEmptyString(group)) {
-    throw new TopologyError('Group must be a non-empty string');
-  }
 };
 
 const deliveryKey = (group: string, member: string): string =>
@@ -277,6 +148,12 @@ export class DurabilityTopology<
     const lifecycle =
       onLifecycleEvent === undefined ? {} : { onLifecycleEvent };
 
+    const delivery = new TopologyPublication<Meta>(
+      this.#engine,
+      ownerChannel,
+      (sql, group) => this.#stageLatest(sql, group)
+    );
+
     if (publication !== undefined) {
       const { timeoutMs } = publication;
       this.#publication = new DurabilityOutbox<Publication<Meta>>({
@@ -285,7 +162,7 @@ export class DurabilityTopology<
         ...outboxOptions(timeoutMs, publication.publisher, config),
         ...lifecycle,
         publish: (entries) =>
-          this.#publishSnapshots(publication.publisher, entries, timeoutMs),
+          delivery.publishSnapshots(publication.publisher, entries, timeoutMs),
       });
     }
 
@@ -298,7 +175,7 @@ export class DurabilityTopology<
           ...outboxOptions(timeoutMs, channel, config),
           ...lifecycle,
           publish: (entries) =>
-            this.#deliver(name, channel, entries, timeoutMs),
+            delivery.deliver(name, channel, entries, timeoutMs),
         }),
       });
     }
@@ -509,124 +386,6 @@ export class DurabilityTopology<
     }
   }
 
-  /**
-   * Every write is recorded before it starts and forgotten once it settles.
-   * A record that outlives its write (a timeout, or eviction mid-write) means
-   * an older snapshot may still land, so a newer write is not acknowledged
-   * until that record's landing deadline passes and it has been written again.
-   * Records live in storage, so this survives eviction.
-   */
-  async #publishSnapshots(
-    publisher: TopologyPublisher<Meta>,
-    entries: OutboxEntry<Publication<Meta>>[],
-    timeoutMs: number
-  ): Promise<void> {
-    const landBy = Date.now() + timeoutMs + landingWindowMs;
-
-    const writes = entries.map((entry) => ({
-      entry,
-      id: crypto.randomUUID(),
-    }));
-
-    await this.#engine.transaction((sql) => {
-      for (const { entry, id } of writes) {
-        sql.exec(
-          `INSERT INTO durability_topology_writes
-             (owner_channel, id, group_id, land_by)
-           VALUES (?, ?, ?, ?)`,
-          this.#ownerChannel,
-          id,
-          entry.key,
-          landBy
-        );
-      }
-    });
-
-    await Promise.all(
-      writes.map(async ({ entry, id }) => {
-        const publication = entry.value;
-
-        const write = Promise.resolve().then(() =>
-          'deleted' in publication
-            ? publisher.delete(
-                publication.deleted.group,
-                publication.deleted.version
-              )
-            : publisher.write(
-                publication.snapshot,
-                encodeSnapshot(publication.snapshot)
-              )
-        );
-
-        try {
-          await this.#engine.timer.withTimeout(
-            write,
-            timeoutMs,
-            () => new TopologyTimeoutError('publish', timeoutMs)
-          );
-        } catch (error) {
-          if (error instanceof TopologyTimeoutError) {
-            this.#settleLate(entry.key, id, write);
-          } else {
-            // A rejected write settled before any newer write of this group started.
-            await this.#engine.transaction((sql) =>
-              forgetWrite(sql, this.#ownerChannel, id)
-            );
-          }
-
-          reportFailure(
-            'durability.topology.publish_failed',
-            { group: entry.key, attempt: entry.attempt },
-            error
-          );
-          entry.retry();
-
-          return;
-        }
-
-        const outstandingUntil = await this.#engine.transaction((sql) => {
-          forgetWrite(sql, this.#ownerChannel, id);
-
-          return outstandingWritesUntil(
-            sql,
-            this.#ownerChannel,
-            entry.key,
-            Date.now()
-          );
-        });
-
-        if (outstandingUntil !== undefined) {
-          entry.retry(Math.min(outstandingUntil - Date.now(), maxTimeoutMs));
-        }
-      })
-    );
-  }
-
-  /**
-   * An abandoned write that settles while this isolate lives may have landed
-   * over a newer one: forget it and restage the latest snapshot together. If
-   * the isolate dies first, its record makes the next publication wait instead.
-   */
-  #settleLate(group: string, id: string, write: Promise<unknown>): void {
-    const onError = (cause: unknown) =>
-      reportFailure('durability.topology.restage_failed', { group }, cause);
-
-    const settled = write
-      .then(
-        () => undefined,
-        () => undefined
-      )
-      .then(() =>
-        this.#engine.transaction((sql) => {
-          forgetWrite(sql, this.#ownerChannel, id);
-          this.#stageLatest(sql, group);
-        })
-      )
-      .catch(onError);
-
-    this.#engine.waitUntil(settled, onError);
-  }
-
   /** A fresh version fences any in-flight publication, so the latest snapshot is written again. */
   #stageLatest(sql: SqlStorage, group: string): void {
     const row = readGroup(sql, this.#ownerChannel, group);
@@ -648,43 +407,6 @@ export class DurabilityTopology<
               members: parseMembers<Meta>(row),
             },
           }
-    );
-  }
-
-  async #deliver(
-    name: string,
-    channel: TopologyChannel<unknown, Meta>,
-    entries: OutboxEntry<Delivery<Meta>>[],
-    timeoutMs: number
-  ): Promise<void> {
-    await Promise.all(
-      entries.map(async (entry) => {
-        const { group, member, topologyVersion, value } = entry.value;
-
-        const update: TopologyStateUpdate<unknown> = {
-          group,
-          channel: name,
-          version: entry.version,
-          topologyVersion,
-          value,
-        };
-
-        try {
-          // Members ignore versions they have passed, so an abandoned delivery landing late is harmless.
-          await this.#engine.timer.withTimeout(
-            Promise.resolve().then(() => channel.deliver(member, update)),
-            timeoutMs,
-            () => new TopologyTimeoutError('delivery', timeoutMs)
-          );
-        } catch (error) {
-          reportFailure(
-            'durability.topology.delivery_failed',
-            { group, channel: name, member: member.id, attempt: entry.attempt },
-            error
-          );
-          entry.retry();
-        }
-      })
     );
   }
 

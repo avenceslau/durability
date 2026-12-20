@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { TopologyError } from '../shared/errors.js';
-import { isObject } from '../shared/predicates.js';
+import { isObject, isNonEmptyString } from '../shared/predicates.js';
 import { canonical, serialize, type Json } from '../shared/serialization.js';
 import {
   memberInputSchema,
@@ -9,6 +9,12 @@ import {
   type TopologyMemberInput,
 } from './snapshot.js';
 import type { TopologyDraft } from './types.js';
+
+export const assertGroup = (group: string): void => {
+  if (!isNonEmptyString(group)) {
+    throw new TopologyError('Group must be a non-empty string');
+  }
+};
 
 type ParsedDraft<Meta, States> = {
   members: readonly TopologyMemberInput<Meta>[] | undefined;
