@@ -968,7 +968,17 @@ fn run_single_directory_analysis(
             .transpose()?;
         let old = WorkspaceInfo::single_worker(base, &name, base_config);
         let new = WorkspaceInfo::single_worker(head, &name, Some(config));
-        validate_environment(&new, None, env)?;
+        if let Some(environment) = env {
+            for workspace in [&old, &new] {
+                if !workspace
+                    .get_package(&name)
+                    .and_then(|worker| worker.wrangler_config.as_ref())
+                    .is_some_and(|config| config.environments.contains_key(environment))
+                {
+                    miette::bail!("Unknown Wrangler environment '{environment}' for {name}");
+                }
+            }
+        }
         let methods = head_classes
             .iter()
             .flat_map(|class| &class.methods)
@@ -1136,8 +1146,9 @@ fn select_environment(
             .is_some_and(|config| config.environments.contains_key(env))
     };
 
-    let mut callees = callee_packages(base, filter, Some(env));
-    callees.extend(callee_packages(head, filter, Some(env)));
+    let mut callees = callee_packages(base, base, filter, Some(env));
+    callees.extend(callee_packages(head, head, filter, Some(env)));
+    callees.extend(callee_packages(head, base, filter, Some(env)));
 
     let mut matched = false;
     for name in names {
@@ -1192,6 +1203,7 @@ fn binding_environments<'a>(
 
 fn callee_packages(
     workspace: &WorkspaceInfo,
+    base: &WorkspaceInfo,
     filter: Option<&[String]>,
     env: Option<&str>,
 ) -> HashSet<String> {
@@ -1214,8 +1226,7 @@ fn callee_packages(
             );
         }
     }
-    workspace
-        .worker_packages()
+    base.worker_packages()
         .into_iter()
         .filter_map(|pkg| {
             let config = pkg.wrangler_config.as_ref()?;
@@ -1236,7 +1247,7 @@ fn paired_workers<'a>(
     format: OutputFormat,
 ) -> Result<Vec<(&'a WorkspacePackage, &'a WorkspacePackage)>> {
     let mut pairs = Vec::new();
-    let callees = callee_packages(head, filter, env);
+    let callees = callee_packages(head, base, filter, env);
     for old in base.worker_packages() {
         if filter.is_some_and(|names| !names.contains(&old.name)) && !callees.contains(&old.name) {
             continue;

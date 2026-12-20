@@ -833,3 +833,23 @@ fn conservative_mode_checks_existing_signatures() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stdout).contains("new contract"));
 }
+
+#[test]
+fn renamed_script_is_not_assumed_deployed() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        worker(dir, "api", "", SERVICE);
+    }
+    fs::write(
+        head.path().join("workers/api/wrangler.toml"),
+        "name='new-api'\nmain='index.ts'",
+    )
+    .unwrap();
+    for (script, code) in [("api", 0), ("new-api", 2)] {
+        let binding = API_BINDING.replace("'api'", &format!("'{script}'"));
+        worker(head.path(), "gateway", &binding, CALLER);
+        let output = compare(base.path(), head.path(), &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
