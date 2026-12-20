@@ -92,7 +92,7 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   const server = new Miniflare({
     host: '127.0.0.1',
     cf: false,
-    workers: [worker('reader'), worker('writer')],
+    workers: [worker()],
   });
 
   const gateway = await access(root, server);
@@ -103,7 +103,7 @@ test('private R2 and exact Tenet comparisons', async (context) => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  const bucket = await server.getR2Bucket('RESULTS', 'reader');
+  const bucket = await server.getR2Bucket('RESULTS', 'cache');
   const edge = await (await server.getCaches()).open('tenet-results');
 
   fixture(root, 'base', 'forwards-compat/base');
@@ -192,6 +192,15 @@ test('private R2 and exact Tenet comparisons', async (context) => {
       output: cold.out,
     };
   }
+
+  const readOnly = await compare(['old', 'new'], {
+    ...gateway.readOnly,
+    TENET_CACHE_PUBLISH: '1',
+  });
+
+  assert.equal(readOnly.code, 1);
+  assert.deepEqual(gateway.results, [404, 403]);
+  assert.deepEqual(await keys(), []);
 
   const forward = await check('base', 'head', 1);
   const typed = await check('before', 'after', 1);

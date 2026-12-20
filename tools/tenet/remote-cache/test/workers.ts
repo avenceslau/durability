@@ -19,13 +19,9 @@ export function assertion(audience: string, expires = '5m', team = issuer) {
   return jwt.sign(privateKey);
 }
 
-export function worker(
-  role: 'reader' | 'writer',
-  name: string = role,
-  secondsAhead = 0
-) {
+export function worker(name = 'cache', secondsAhead = 0) {
   const bundle = buildSync({
-    entryPoints: [`${role}/index.ts`],
+    entryPoints: ['worker/index.ts'],
     bundle: true,
     format: 'esm',
     write: false,
@@ -44,7 +40,8 @@ export function worker(
     routes: [`${name}.test/*`],
     bindings: {
       ACCESS_ISSUER: issuer,
-      ACCESS_AUD: role,
+      ACCESS_READ_AUD: 'reader',
+      ACCESS_PUBLISH_AUD: 'writer',
       CACHE_NAMESPACE: 'fixture',
     },
     r2Buckets: { RESULTS: 'shared' },

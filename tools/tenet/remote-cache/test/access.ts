@@ -47,20 +47,20 @@ export async function access(root: string, workers: Miniflare) {
     async (request, response) => {
       const client = request.headers['cf-access-client-id'];
       const secret = request.headers['cf-access-client-secret'];
-      const write = request.method === 'PUT';
+      const write = request.url?.startsWith('/v1/publish/');
       const trusted = client === 'ci' && secret === publisher;
 
       if (!trusted && (write || client !== 'dev' || secret !== reader)) {
+        results.push(403);
         response.writeHead(403).end();
 
         return;
       }
 
-      const role = write ? 'writer' : 'reader';
-      const jwt = await assertion(role);
+      const jwt = await assertion(write ? 'writer' : 'reader');
 
       const upstream = await workers.dispatchFetch(
-        `https://${role}.test${request.url}`,
+        `https://cache.test${request.url}`,
         {
           method: request.method,
           headers: { 'Cf-Access-Jwt-Assertion': jwt },

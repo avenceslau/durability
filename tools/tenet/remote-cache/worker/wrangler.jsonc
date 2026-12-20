@@ -1,5 +1,5 @@
 {
-  "name": "tenet-cache-writer",
+  "name": "tenet-cache",
   "main": "./index.ts",
   "compatibility_date": "2026-07-01",
   "workers_dev": false,
@@ -8,7 +8,8 @@
   "vars": {
     "CACHE_NAMESPACE": "example-team-epoch-1",
     "ACCESS_ISSUER": "https://example-team.cloudflareaccess.com",
-    "ACCESS_AUD": "<writer Access application AUD>",
+    "ACCESS_READ_AUD": "<results Access application AUD>",
+    "ACCESS_PUBLISH_AUD": "<publish Access application AUD>",
   },
   "r2_buckets": [
     { "binding": "RESULTS", "bucket_name": "example-private-tenet-results" },

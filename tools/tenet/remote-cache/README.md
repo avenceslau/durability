@@ -25,16 +25,18 @@ Only opt in for isolated, immutable inputs with **all** dependencies inside the 
 
 ## Private deployment contract
 
-1. Bind **one private R2 bucket** as `RESULTS` in both Wrangler configs. Disable public bucket access, workers.dev and preview URLs. Set the same unique `CACHE_NAMESPACE` (1–63 lowercase letters, digits or hyphens) for the deployment and trust boundary. Use separate buckets and namespaces for different trust domains. Repository IDs partition keys, not permissions.
+1. Use **one Worker** (`worker/index.ts`, `worker/wrangler.jsonc`) for both paths. Bind one private R2 bucket as `RESULTS`. Disable public bucket access, workers.dev and preview URLs. Set a unique `CACHE_NAMESPACE` (1–63 lowercase letters, digits or hyphens) for the deployment and trust boundary. Use separate buckets and namespaces for different trust domains. Repository IDs partition keys, not permissions.
 2. Before routing traffic, protect both paths on the same HTTPS host with separate Cloudflare Access self-hosted applications. Use **Service Auth** policies restricted to the specified service tokens. No Bypass policies, unprotected aliases, fallback routes, or public HTTP caching. Do not log request headers or bodies.
-3. Set each Worker's `ACCESS_ISSUER` to the pinned team origin `https://<team>.cloudflareaccess.com` and `ACCESS_AUD` to its **own** application's audience tag. Workers verify the signed `Cf-Access-Jwt-Assertion` (team JWKS, RS256, issuer, audience and required expiry) before edge or R2 access. Client headers alone never authorize a Worker request.
+3. In `worker/wrangler.jsonc`, set `ACCESS_ISSUER` to the pinned team origin `https://<team>.cloudflareaccess.com` and supply the **distinct** application audience tags below. The Worker rejects missing or identical audiences. It verifies the signed `Cf-Access-Jwt-Assertion` (team JWKS, RS256, issuer, route-specific audience and required expiry) before edge or R2 access. Client headers alone never authorize a request.
 
-| Worker | Protected path             | Service Auth principals                   |
-| ------ | -------------------------- | ----------------------------------------- |
-| reader | `GET /v1/results/<sha256>` | approved readers and trusted CI           |
-| writer | `PUT /v1/publish/<sha256>` | trusted CI only, distinct application AUD |
+| Audience variable    | Protected path             | Service Auth principals         |
+| -------------------- | -------------------------- | ------------------------------- |
+| `ACCESS_READ_AUD`    | `GET /v1/results/<sha256>` | approved readers and trusted CI |
+| `ACCESS_PUBLISH_AUD` | `PUT /v1/publish/<sha256>` | trusted CI only                 |
 
-Issue individual service credentials. Separately distribute **one shared random 32-byte lowercase hex encryption key** to authorized clients in the domain, not to the Workers. Service credentials rotate independently. For encryption key rotation or a trust change, revoke old access as appropriate, switch both Workers to a new namespace and distribute a new shared key. Do not reuse the previous namespace or assume global purges.
+For example, route both `tenet-cache.example.org/v1/results/*` and `tenet-cache.example.org/v1/publish/*` to `tenet-cache`. CI uses the same service credentials for both paths; Access issues the assertion for the application covering each path.
+
+Issue individual service credentials. Separately distribute **one shared random 32-byte lowercase hex encryption key** to authorized clients in the domain, not to the Worker. Service credentials rotate independently. For encryption key rotation or a trust change, revoke old access as appropriate, switch the Worker to a new namespace and distribute a new shared key. Do not reuse the previous namespace or assume global purges.
 
 ## Storage and expiry
 
@@ -47,3 +49,5 @@ A named Workers Cache stores a separate encrypted response per location for at m
 ## Local validation
 
 Run `npm ci --ignore-scripts` here. With repository root lint dependencies, OpenSSL and `../target/debug/tenet` available, run `npm run lint`, `npm run typecheck` and `npm test`. Tests use Miniflare, a local TLS gateway, temporary signing keys and Git copies of Tenet fixtures. No account is needed.
+
+The single deployment conflicts with `durability/service-worker-layout`, which requires multiple sibling Workers. The rule remains enabled, so `npm run lint` reports that layout error.

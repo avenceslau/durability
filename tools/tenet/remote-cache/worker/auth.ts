@@ -7,20 +7,24 @@ export type TenetCache = {
     RESULTS: R2Bucket;
     CACHE_NAMESPACE: string;
     ACCESS_ISSUER: string;
-    ACCESS_AUD: string;
+    ACCESS_READ_AUD: string;
+    ACCESS_PUBLISH_AUD: string;
   };
 };
 
 let team: string | undefined;
 let keys: ReturnType<typeof createRemoteJWKSet> | undefined;
 
-export const authenticate = createMiddleware<TenetCache>(
-  async (context, next) => {
+export const authenticate = (
+  audience: 'ACCESS_READ_AUD' | 'ACCESS_PUBLISH_AUD'
+) =>
+  createMiddleware<TenetCache>(async (context, next) => {
     context.header('Cache-Control', 'private, no-store');
 
     const {
       ACCESS_ISSUER: issuer,
-      ACCESS_AUD: audience,
+      ACCESS_READ_AUD: readAudience,
+      ACCESS_PUBLISH_AUD: publishAudience,
       CACHE_NAMESPACE,
     } = context.env;
 
@@ -29,7 +33,9 @@ export const authenticate = createMiddleware<TenetCache>(
     if (
       !issuer ||
       !/^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/.test(issuer) ||
-      !audience ||
+      !readAudience ||
+      !publishAudience ||
+      readAudience === publishAudience ||
       !CACHE_NAMESPACE ||
       !/^[a-z0-9-]{1,63}$/.test(CACHE_NAMESPACE)
     ) {
@@ -48,7 +54,7 @@ export const authenticate = createMiddleware<TenetCache>(
     try {
       await jwtVerify(assertion, keys, {
         issuer,
-        audience,
+        audience: context.env[audience],
         algorithms: ['RS256'],
         requiredClaims: ['exp'],
       });
@@ -57,5 +63,4 @@ export const authenticate = createMiddleware<TenetCache>(
     }
 
     await next();
-  }
-);
+  });
