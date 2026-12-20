@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import grants from '../../../packages/durability/src/semaphore/grants.ts?raw';
 import semaphore from '../../../packages/durability/src/semaphore/index.ts?raw';
 import leases from '../../../packages/durability/src/semaphore/leases.ts?raw';
 import server from '../../../packages/durability/src/semaphore/server.ts?raw';
@@ -11,6 +12,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const grantsFile = 'packages/durability/src/semaphore/grants.ts';
 const semaphoreFile = 'packages/durability/src/semaphore/index.ts';
 const serverFile = 'packages/durability/src/semaphore/server.ts';
 const storeFile = 'packages/durability/src/semaphore/store.ts';
@@ -35,8 +37,8 @@ const route = sourceExcerpt(
 );
 
 const outstanding = sourceExcerpt(
-  server,
-  serverFile,
+  grants,
+  grantsFile,
   'outstanding',
   'Permits a grant still holds',
   '/** Unclaimed permits are reclaimed once the claim window passes. */',
@@ -89,21 +91,21 @@ const allocate = sourceExcerpt(
 );
 
 const applyReports = sourceExcerpt(
-  server,
-  serverFile,
+  grants,
+  grantsFile,
   'apply-reports',
   'Apply cumulative reports',
-  '  #applyReports(',
-  '    return results;\n  }'
+  'export const applyGrantReports = (',
+  '  return results;\n};'
 );
 
 const reclaim = sourceExcerpt(
-  server,
-  serverFile,
+  grants,
+  grantsFile,
   'reclaim',
   'Reclaim unclaimed permits',
-  '  #reclaim(',
-  '      this.#emit(event);\n    }\n  }'
+  'export const reclaimGrants = (',
+  '  return { grants: kept, events };\n};'
 );
 
 const nextPendingAt = sourceExcerpt(

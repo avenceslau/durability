@@ -20,7 +20,6 @@ import {
   applyLeaseReports,
   clientKey,
   leaseFootprint,
-  ownedBy,
   type LeaseCandidate,
   type LeaseEvent,
   type SemaphoreClientIdentity,
@@ -34,7 +33,6 @@ import {
 } from '../scheduler/index.js';
 import {
   semaphoreRequestSchema,
-  type GrantReport,
   type GrantResult,
   type LeaseGrant,
   type PermitGrant,
@@ -46,6 +44,12 @@ import {
   type SemaphoreResponse,
 } from './protocol.js';
 import { HolderStore, type GrantRow } from './store.js';
+import {
+  applyGrantReports,
+  outstanding,
+  reclaimGrants,
+  type GrantReclaimedEvent,
+} from './grants.js';
 import type { DurableTable } from '../shared/storage.js';
 
 const grantsTable: DurableTable = {
@@ -73,17 +77,7 @@ export type DurabilitySemaphoreEvent =
       count: number;
     }
   | LeaseEvent
-  | {
-      entityKind: 'semaphore';
-      type: 'grant_reclaimed';
-      timestamp: number;
-      grantId: string;
-      clientId: string;
-      clientChannel?: string;
-      group: string;
-      /** Unclaimed permits returned to the pool. */
-      permits: number;
-    };
+  | GrantReclaimedEvent;
 
 export type DurabilitySemaphoreConfig = SchedulerAttachment & {
   /**
@@ -145,14 +139,12 @@ type Allocation = {
   leases: LeaseGrant[];
 };
 
-type Reclaimed = { grants: GrantRow[]; events: DurabilitySemaphoreEvent[] };
-
 type RoundResult = {
   allocations: Map<Pending, Allocation>;
   usage: SemaphoreUsage;
   requested: number;
   granted: number;
-  reclaimed: DurabilitySemaphoreEvent[];
+  reclaimed: GrantReclaimedEvent[];
   leaseEvents: LeaseEvent[];
   /** Lease demand went unserved, or grants were blocked by lease footprint. */
   contended: boolean;
@@ -160,13 +152,6 @@ type RoundResult = {
 
 // setTimeout overflows past 2^31 - 1 ms.
 const maxDelayMs = 2 ** 31 - 1;
-
-/** Unclaimed permits are reclaimed once the claim window passes. */
-const effectivePermits = (grant: GrantRow, now: number): number =>
-  now >= grant.expires_at ? grant.claimed : grant.permits;
-
-const outstanding = (grant: GrantRow, now: number): number =>
-  Math.max(0, effectivePermits(grant, now) - grant.released);
 
 const clientOf = (message: SemaphoreRequest): SemaphoreClientIdentity => ({
   clientId: message.clientId,
@@ -523,7 +508,7 @@ export class DurabilitySemaphoreServer {
     const drawn = new Map<string, number>();
 
     for (const entry of pending) {
-      const grantResults = this.#applyReports(
+      const grantResults = applyGrantReports(
         store,
         entry.client,
         entry.request.grants,
@@ -554,7 +539,7 @@ export class DurabilitySemaphoreServer {
 
     const used = new Map<string, number>();
     let total = 0;
-    const reclaimed = this.#reclaim(store, now);
+    const reclaimed = reclaimGrants(store, now);
 
     for (const grant of reclaimed.grants) {
       const count = outstanding(grant, now);
@@ -743,7 +728,7 @@ export class DurabilitySemaphoreServer {
     const result = await this.#engine.transaction(() => {
       const store = this.#store;
 
-      const grantResults = this.#applyReports(
+      const grantResults = applyGrantReports(
         store,
         client,
         message.grants,
@@ -775,102 +760,9 @@ export class DurabilitySemaphoreServer {
     return synced;
   }
 
-  /**
-   * Applies cumulative claim/release reports. Counts only move forward and
-   * are clamped to what the grant can honor, so replays are harmless.
-   */
-  #applyReports(
-    store: HolderStore,
-    client: SemaphoreClientIdentity,
-    reports: GrantReport[],
-    now: number
-  ): GrantResult[] {
-    const results: GrantResult[] = [];
-
-    for (const report of reports) {
-      const grant = store.get(report.grantId);
-
-      if (!grant || !ownedBy(grant, client)) {
-        results.push({
-          grantId: report.grantId,
-          claimed: 0,
-          status: 'not_found',
-        });
-        continue;
-      }
-
-      const expired = now >= grant.expires_at;
-      const permits = effectivePermits(grant, now);
-
-      const claimed = Math.max(
-        grant.claimed,
-        Math.min(report.claimed, permits)
-      );
-
-      const released = Math.max(
-        grant.released,
-        Math.min(report.released, claimed)
-      );
-
-      const updated: GrantRow = { ...grant, permits, claimed, released };
-
-      if (released >= permits) {
-        store.remove(grant.grant_id);
-      } else {
-        store.update(updated);
-      }
-
-      results.push({
-        grantId: grant.grant_id,
-        claimed,
-        status: expired && report.claimed > claimed ? 'expired' : 'ok',
-      });
-    }
-
-    return results;
-  }
-
-  /**
-   * Returns every grant after reclaiming unclaimed permits past their window.
-   * Events are returned, not emitted: the caller emits them after commit.
-   */
-  #reclaim(store: HolderStore, now: number): Reclaimed {
-    const kept: GrantRow[] = [];
-    const events: DurabilitySemaphoreEvent[] = [];
-
-    for (const grant of store.list()) {
-      if (now < grant.expires_at || grant.claimed >= grant.permits) {
-        kept.push(grant);
-        continue;
-      }
-
-      const updated: GrantRow = { ...grant, permits: grant.claimed };
-
-      if (updated.released >= updated.permits) {
-        store.remove(grant.grant_id);
-      } else {
-        store.update(updated);
-        kept.push(updated);
-      }
-
-      events.push({
-        entityKind: 'semaphore',
-        type: 'grant_reclaimed',
-        timestamp: now,
-        grantId: grant.grant_id,
-        clientId: grant.client_id,
-        clientChannel: grant.client_channel,
-        group: grant.grp,
-        permits: grant.permits - grant.claimed,
-      });
-    }
-
-    return { grants: kept, events };
-  }
-
   async #reclaimExpired(): Promise<void> {
     const events = await this.#engine.transaction(
-      () => this.#reclaim(this.#store, Date.now()).events
+      () => reclaimGrants(this.#store, Date.now()).events
     );
 
     for (const event of events) {

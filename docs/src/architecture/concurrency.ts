@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import grantsSource from '../../../packages/durability/src/semaphore/grants.ts?raw';
 import queueSource from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
 import serverSource from '../../../packages/durability/src/semaphore/server.ts?raw';
 import {
@@ -9,6 +10,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const grantsFile = 'packages/durability/src/semaphore/grants.ts';
 const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
 const serverFile = 'packages/durability/src/semaphore/server.ts';
 
@@ -130,12 +132,12 @@ const runRound = sourceExcerpt(
 );
 
 const reclaim = sourceExcerpt(
-  serverSource,
-  serverFile,
+  grantsSource,
+  grantsFile,
   'reclaim',
   'Reclaim unclaimed grants',
-  '  #reclaim(store: HolderStore',
-  '    return { grants: kept, events };\n  }'
+  'export const reclaimGrants = (',
+  '  return { grants: kept, events };\n};'
 );
 
 export const walkthrough = validateWalkthrough({
