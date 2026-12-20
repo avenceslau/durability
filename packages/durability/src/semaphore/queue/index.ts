@@ -1,28 +1,28 @@
-import { traceLifecycle, traceMethods } from '../shared/dev.js';
+import { traceLifecycle, traceMethods } from '../../shared/dev.js';
 import {
   SemaphoreProtocolError,
   reportFailure,
   serializeError,
-} from '../shared/errors.js';
-import { durabilitySemaphoreQueueMigrations } from './migrations.js';
+} from '../../shared/errors.js';
+import { durabilitySemaphoreQueueMigrations } from '../migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
+} from '../../shared/migrations.js';
 import {
   DurabilityOutbox,
   stageWithin,
   type OutboxEntry,
-} from '../outbox/index.js';
+} from '../../outbox/index.js';
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
-} from '../shared/policy.js';
+} from '../../shared/policy.js';
 import {
   isFunction,
   isNonEmptyString,
   isString,
-} from '../shared/predicates.js';
+} from '../../shared/predicates.js';
 import {
   DurabilityScheduler,
   assertChannel,
@@ -30,8 +30,8 @@ import {
   engineFor,
   type Engine,
   type SchedulerAttachment,
-} from '../scheduler/index.js';
-import { maxDemandEntries, maxGrantReports } from './protocol.js';
+} from '../../scheduler/index.js';
+import { maxDemandEntries, maxGrantReports } from '../protocol.js';
 import type {
   GrantReport,
   GrantResult,
@@ -41,16 +41,16 @@ import type {
   PermitSync,
   PermitSyncResult,
   SemaphoreBlockedReason,
-} from './protocol.js';
-import { deserialize, serialize } from '../shared/serialization.js';
+} from '../protocol.js';
+import { deserialize, serialize } from '../../shared/serialization.js';
 import {
   QueueStore,
   type QueueGrantRow,
   type QueueItemRow,
   type QueueLeaseRow,
-} from './queue-store.js';
-import type { DurableTable } from '../shared/storage.js';
-import { exponential, jitter } from '../utils.js';
+} from './store.js';
+import type { DurableTable } from '../../shared/storage.js';
+import { exponential, jitter } from '../../utils.js';
 
 const queueItemsTable: DurableTable = {
   name: 'durability_semaphore_queue_items',

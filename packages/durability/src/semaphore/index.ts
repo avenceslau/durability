@@ -64,7 +64,7 @@ export {
   type SemaphoreHolder,
   type SemaphoreInput,
   type SemaphoreItemStatus,
-} from './queue.js';
+} from './queue/index.js';
 
 export type SemaphoreSession = {
   request(key: string, message: PermitRequest): Promise<PermitGrant>;
