@@ -1313,7 +1313,7 @@ fn run_monorepo_analysis(
                 &base_classes_by_package,
                 &caller_results,
                 env,
-            )
+            )?
         };
         info!(
             count = impacts.len(),
@@ -1623,7 +1623,7 @@ fn run_monorepo_analysis_traced(
                 &base_classes_by_package,
                 &caller_results,
                 env,
-            )
+            )?
         };
         info!(
             count = impacts.len(),

@@ -43,6 +43,14 @@ pub enum TenetError {
     #[diagnostic(code(tenet::analysis::no_classes))]
     NoRpcClasses,
 
+    #[error("Cannot resolve RPC binding {caller}.{binding} to a unique class in {target}")]
+    #[diagnostic(code(tenet::analysis::unresolved_binding))]
+    UnresolvedBinding {
+        caller: String,
+        binding: String,
+        target: String,
+    },
+
     #[error("Circular type reference detected: {type_name}")]
     #[diagnostic(code(tenet::resolve::circular))]
     CircularTypeReference { type_name: String },
