@@ -1108,3 +1108,26 @@ fn cached_missing_dependencies_are_not_treated_as_installed() {
     fs::create_dir(cached.join("node_modules")).unwrap();
     assert!(run().status.success());
 }
+
+#[test]
+fn overlapping_checks_keep_independent_worktrees() {
+    use tenet::git::{cleanup_worktree, prepare_worktree_temp};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+    let first = prepare_worktree_temp(dir, "HEAD", true, false).unwrap();
+    fs::write(first.path.join("in-use"), "first").unwrap();
+    let second = prepare_worktree_temp(dir, "HEAD", true, false).unwrap();
+    assert_ne!(first.path, second.path);
+    assert_ne!(first.worktree_name, second.worktree_name);
+    cleanup_worktree(dir, &second).unwrap();
+    assert_eq!(
+        fs::read_to_string(first.path.join("in-use")).unwrap(),
+        "first"
+    );
+    cleanup_worktree(dir, &first).unwrap();
+    assert!(!first.path.exists());
+    assert!(!second.path.exists());
+}
