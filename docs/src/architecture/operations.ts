@@ -244,7 +244,7 @@ export const walkthrough = validateWalkthrough({
       description:
         'The helper and its engine live only in this object instance: concurrency permits, the map of running attempts, and the in-memory timer for work due before the alarm. Eviction discards all of it.',
       href: '/primitives/scheduler/',
-      source: 'register',
+      source: 'insert',
     },
     handler: {
       description:

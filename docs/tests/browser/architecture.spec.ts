@@ -340,15 +340,15 @@ test('multi-file diagrams switch to the component’s owning file', async ({
   const root = await openExplorer(page);
   await root
     .getByLabel('Example source file')
-    .selectOption('packages/durability/src/scheduler/index.ts');
+    .selectOption('packages/durability/src/scheduler/engine.ts');
   await expect(
-    root.locator('[data-file="packages/durability/src/scheduler/index.ts"]')
+    root.locator('[data-file="packages/durability/src/scheduler/engine.ts"]')
   ).toBeVisible();
   await root
     .getByRole('button', { name: 'Inspect Durability', exact: true })
     .click();
   await expect(
-    root.locator('[data-file="packages/durability/src/operations/index.ts"]')
+    root.locator('[data-file="packages/durability/src/operations/store.ts"]')
   ).toBeVisible();
   await root
     .getByRole('button', { name: 'Inspect ImageJobs', exact: true })
