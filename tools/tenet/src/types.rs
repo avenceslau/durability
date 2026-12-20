@@ -991,6 +991,10 @@ pub struct MonorepoSummary {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
+    #[serde(skip)]
+    pub(crate) literal_arguments: Option<Vec<ResolvedType>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incompatibility: Option<String>,
     /// File where the call occurs (relative path)
     pub file_path: String,
     pub caller_function: String,

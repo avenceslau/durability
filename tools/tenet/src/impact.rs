@@ -548,16 +548,22 @@ pub fn analyze_forwards_compat_impacts(
                 else {
                     continue;
                 };
+                let mut affected_call_sites =
+                    find_affected_call_sites(Some(caller_detection), binding, Some(method));
+                if let (Some(deployed), ForwardsBreakingChange::SignatureMismatch { changes, .. }) =
+                    (deployed, &breaking_change)
+                {
+                    affected_call_sites.retain_mut(|site| call_at_risk(site, deployed, changes));
+                }
+                if affected_call_sites.is_empty() {
+                    continue;
+                }
                 impacts.push(ForwardsCompatImpact {
                     caller_package: caller_package.clone(),
                     callee_package,
                     binding_name: binding.to_string(),
                     breaking_change,
-                    affected_call_sites: find_affected_call_sites(
-                        Some(caller_detection),
-                        binding,
-                        Some(method),
-                    ),
+                    affected_call_sites,
                     environment: env_name.map(String::from),
                 });
             }
@@ -565,6 +571,45 @@ pub fn analyze_forwards_compat_impacts(
     }
 
     Ok(impacts)
+}
+
+fn call_at_risk(
+    site: &mut RpcCallSite,
+    method: &crate::types::MethodSignature,
+    changes: &[BreakingChange],
+) -> bool {
+    let (Some(args), Some(signature)) = (&site.literal_arguments, &method.implementation) else {
+        return true;
+    };
+    if !method.overloads.is_empty() || signature.parameters.iter().any(|param| param.rest) {
+        return true;
+    }
+    for (index, parameter) in signature.parameters.iter().enumerate() {
+        let Some(expected) = &parameter.type_ else {
+            return true;
+        };
+        let rejected = match args.get(index) {
+            None => !parameter.optional,
+            Some(actual) => {
+                crate::differ::check_contravariant_compatibility(actual, expected).is_some()
+            }
+        };
+        if rejected {
+            site.incompatibility = Some(format!(
+                "argument {} is not accepted by the deployed method",
+                index + 1
+            ));
+            return true;
+        }
+    }
+    changes.iter().any(|change| {
+        !matches!(
+            change,
+            BreakingChange::ParameterTypeChanged { .. }
+                | BreakingChange::ParameterBecameRequired { .. }
+                | BreakingChange::ParameterAdded { .. }
+        )
+    })
 }
 
 fn rpc_method<'a>(
@@ -773,6 +818,8 @@ mod tests {
 
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
+            literal_arguments: None,
+            incompatibility: None,
             file_path: "src/index.ts".to_string(),
             caller_function: func.to_string(),
             line: 10,

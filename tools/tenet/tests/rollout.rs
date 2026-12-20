@@ -739,3 +739,35 @@ fn existing_method_must_accept_the_new_contract() {
     );
     assert!(compare(base.path(), head.path(), &[]).status.success());
 }
+
+#[test]
+fn literal_arguments_distinguish_safe_calls_to_a_widened_method() {
+    let base = workspace();
+    let head = workspace();
+    worker(
+        base.path(),
+        "api",
+        "",
+        &SERVICE.replace("read()", "read(id: string)"),
+    );
+    worker(
+        head.path(),
+        "api",
+        "",
+        &SERVICE.replace("read()", "read(id: string | number)"),
+    );
+    for (argument, code) in [("'ok'", 0), ("42", 1)] {
+        let source = CALLER.replace("API.read()", &format!("API.read({argument})"));
+        worker(head.path(), "gateway", API_BINDING, &source);
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        if code == 1 {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let site = &report["forwards_compat_impacts"][0]["affected_call_sites"][0];
+            assert_eq!(
+                site["incompatibility"],
+                "argument 1 is not accepted by the deployed method"
+            );
+        }
+    }
+}

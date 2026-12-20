@@ -901,7 +901,11 @@ fn format_call_site<W: Write>(writer: &mut W, site: &RpcCallSite) -> std::io::Re
         writer,
         "      -> {} in {}(){}",
         location, site.caller_function, context
-    )
+    )?;
+    if let Some(reason) = &site.incompatibility {
+        writeln!(writer, "         {reason}")?;
+    }
+    Ok(())
 }
 
 fn format_forwards_compat_impact<W: Write>(
