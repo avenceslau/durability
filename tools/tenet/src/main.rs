@@ -1039,6 +1039,7 @@ fn run_monorepo_analysis(
         );
     }
 
+    let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let worker_packages: Vec<_> = if let Some(filter) = packages_filter {
         let filter_set: HashSet<&str> = filter.iter().map(|s| s.as_str()).collect();
         base_workspace
@@ -1098,7 +1099,10 @@ fn run_monorepo_analysis(
         let head_pkg_path = head_workspace.root.join(&worker_pkg.path);
 
         if !base_pkg_path.exists() || !head_pkg_path.exists() {
-            debug!(package = %worker_pkg.name, "Skipping package (not present in both versions)");
+            coverage.skipped_packages.insert(
+                worker_pkg.name.clone(),
+                "not present in both versions".into(),
+            );
             if format == OutputFormat::Human {
                 eprintln!(
                     "Skipping {} (not present in both versions)",
@@ -1114,7 +1118,9 @@ fn run_monorepo_analysis(
         if !has_typescript_files(&base_pkg_path, ignore_patterns)
             || !has_typescript_files(&head_pkg_path, ignore_patterns)
         {
-            debug!(package = %worker_pkg.name, "Skipping package (no TypeScript files)");
+            coverage
+                .skipped_packages
+                .insert(worker_pkg.name.clone(), "no TypeScript files".into());
             if format == OutputFormat::Human {
                 eprintln!("Skipping {} (no TypeScript files)", worker_pkg.name);
             }
@@ -1288,12 +1294,13 @@ fn run_monorepo_analysis(
     check_comparison_depth()?;
 
     // Create monorepo result
-    let result = create_monorepo_result(
+    let mut result = create_monorepo_result(
         package_results,
         service_binding_impacts,
         forwards_compat_impacts,
         env.map(String::from),
     );
+    result.coverage = Some(coverage);
 
     let mut stdout = std::io::stdout();
     report_monorepo(&mut stdout, &result, format).into_diagnostic()?;
@@ -1348,6 +1355,7 @@ fn run_monorepo_analysis_traced(
         );
     }
 
+    let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let worker_packages: Vec<_> = if let Some(filter) = packages_filter {
         let filter_set: HashSet<&str> = filter.iter().map(|s| s.as_str()).collect();
         base_workspace
@@ -1397,6 +1405,9 @@ fn run_monorepo_analysis_traced(
             let base_path = base_workspace.package_path(pkg);
             let head_path = head_workspace.root.join(&pkg.path);
             if !base_path.exists() || !head_path.exists() {
+                coverage
+                    .skipped_packages
+                    .insert(pkg.name.clone(), "not present in both versions".into());
                 if format == OutputFormat::Human {
                     eprintln!("Skipping {} (not present in both versions)", pkg.name);
                 }
@@ -1405,7 +1416,9 @@ fn run_monorepo_analysis_traced(
             if !has_typescript_files(&base_path, ignore_patterns)
                 || !has_typescript_files(&head_path, ignore_patterns)
             {
-                debug!(package = %pkg.name, "Skipping package (no TypeScript files)");
+                coverage
+                    .skipped_packages
+                    .insert(pkg.name.clone(), "no TypeScript files".into());
                 if format == OutputFormat::Human {
                     eprintln!("Skipping {} (no TypeScript files)", pkg.name);
                 }
@@ -1602,12 +1615,13 @@ fn run_monorepo_analysis_traced(
 
     // Create monorepo result
     timer.reset();
-    let result = create_monorepo_result(
+    let mut result = create_monorepo_result(
         package_results,
         service_binding_impacts,
         forwards_compat_impacts,
         env.map(String::from),
     );
+    result.coverage = Some(coverage);
     timer.trace("  create_monorepo_result");
 
     let mut stdout = std::io::stdout();

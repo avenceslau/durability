@@ -170,3 +170,28 @@ fn invalid_config_is_not_an_absent_config() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("tenet.json"));
 }
+
+#[test]
+fn json_distinguishes_skipped_workers_and_disabled_checks() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "python", "", "");
+    fs::remove_file(dir.join("workers/python/index.ts")).unwrap();
+    for (options, mode) in [
+        (vec!["--format=json"], "callsites"),
+        (
+            vec!["--format=json", "--no-callsite-analysis"],
+            "conservative",
+        ),
+    ] {
+        let output = compare(dir, dir, &options);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report["coverage"]["skipped_packages"]["python"],
+            "no TypeScript files"
+        );
+        assert_eq!(report["coverage"]["forward"], mode);
+    }
+}

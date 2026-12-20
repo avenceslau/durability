@@ -893,9 +893,32 @@ pub struct TypeOrigin {
     pub type_name: String,
 }
 
+/// The scope of a workspace comparison, separate from detected changes.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WorkspaceCoverage {
+    pub forward: String,
+    pub skipped_packages: std::collections::BTreeMap<String, String>,
+}
+
+impl WorkspaceCoverage {
+    pub fn new(check_forwards: bool, no_callsite_analysis: bool) -> Self {
+        let forward = match (check_forwards, no_callsite_analysis) {
+            (false, _) => "disabled",
+            (true, true) => "conservative",
+            (true, false) => "callsites",
+        };
+        Self {
+            forward: forward.to_string(),
+            skipped_packages: Default::default(),
+        }
+    }
+}
+
 /// Result of analyzing a monorepo.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MonorepoResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<WorkspaceCoverage>,
     /// Results for each analyzed package
     pub packages: Vec<PackageResult>,
     /// Service binding impacts (cross-worker breaking changes)
