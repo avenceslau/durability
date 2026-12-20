@@ -498,3 +498,21 @@ fn optional_inputs_still_accept_old_values() {
     assert_eq!(compare_sources(&wide, &narrow).status.code(), Some(1));
     assert!(compare_sources(&narrow, &wide).status.success());
 }
+
+#[test]
+fn changing_superclass_checks_the_inherited_contract() {
+    let source = r#"
+        import { DurableObject } from "cloudflare:workers";
+        class Reader extends DurableObject { read(): string { return "ok"; } }
+        class Empty extends DurableObject {}
+        export class App extends Reader {}
+    "#;
+    let lost = source.replace("App extends Reader", "App extends Empty");
+    let output = compare_sources(source, &lost);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let duplicate = source.replace(
+        "extends Reader {}",
+        "extends Reader { read(): string { return 'ok'; } }",
+    );
+    assert!(compare_sources(&duplicate, source).status.success());
+}

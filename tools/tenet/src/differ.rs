@@ -201,7 +201,7 @@ pub fn compare_classes(
         if let Some(head_class) = head_map.get(name) {
             // Class exists in both - compare methods
             debug!(class = %name, "Comparing class");
-            let class_changes = compare_class_methods(base_class, head_class);
+            let class_changes = compare_class_methods(base_class, head_class, &base_map, &head_map);
             if !class_changes.is_empty() {
                 debug!(class = %name, change_count = class_changes.len(), "Found breaking changes in class");
             }
@@ -219,16 +219,34 @@ pub fn compare_classes(
     changes
 }
 
-/// Compare methods between two versions of a class.
-#[instrument(level = "debug", skip(base, head), fields(class = %base.name))]
-fn compare_class_methods(base: &ClassDefinition, head: &ClassDefinition) -> Vec<BreakingChange> {
-    let mut changes = Vec::new();
+pub(crate) fn effective_methods<'a>(
+    class: &'a ClassDefinition,
+    classes: &FxHashMap<&str, &'a ClassDefinition>,
+) -> FxHashMap<&'a str, &'a MethodSignature> {
+    let mut methods = FxHashMap::default();
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut current = Some(class);
+    while let Some(owner) = current {
+        if !seen.insert(&owner.name) {
+            break;
+        }
+        for method in &owner.methods {
+            methods.entry(method.name.as_str()).or_insert(method);
+        }
+        current = classes.get(owner.extends_name.as_str()).copied();
+    }
+    methods
+}
 
-    // Build method maps
-    let base_methods: FxHashMap<&str, &MethodSignature> =
-        base.methods.iter().map(|m| (m.name.as_str(), m)).collect();
-    let head_methods: FxHashMap<&str, &MethodSignature> =
-        head.methods.iter().map(|m| (m.name.as_str(), m)).collect();
+fn compare_class_methods(
+    base: &ClassDefinition,
+    head: &ClassDefinition,
+    base_classes: &FxHashMap<&str, &ClassDefinition>,
+    head_classes: &FxHashMap<&str, &ClassDefinition>,
+) -> Vec<BreakingChange> {
+    let mut changes = Vec::new();
+    let base_methods = effective_methods(base, base_classes);
+    let head_methods = effective_methods(head, head_classes);
 
     trace!(
         base_method_count = base_methods.len(),
@@ -238,6 +256,16 @@ fn compare_class_methods(base: &ClassDefinition, head: &ClassDefinition) -> Vec<
 
     // Check each method in base
     for (name, base_method) in &base_methods {
+        // An unchanged inheritance edge is checked once at its declaring class.
+        if base.extends_name == head.extends_name
+            && !base
+                .methods
+                .iter()
+                .chain(&head.methods)
+                .any(|method| method.name == *name)
+        {
+            continue;
+        }
         match head_methods.get(name) {
             Some(head_method) => {
                 // Method exists in both - compare signatures
