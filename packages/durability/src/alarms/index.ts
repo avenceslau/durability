@@ -1,3 +1,5 @@
+import * as v from 'valibot';
+import { isFunction } from '../shared/predicates.js';
 import { traceFunction, traceMethods } from '../shared/dev.js';
 import { DurableAlarmTimeoutError } from './errors.js';
 import {
@@ -40,6 +42,7 @@ import {
   alarmsTable,
   upsertOccurrence,
   nextOccurrenceAssignments,
+  replaceFailedOccurrence,
   type ScheduledOccurrence,
   readAlarm,
   dueAlarms,
@@ -78,7 +81,18 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     );
     this.#table = { ...alarmsTable, channel: this.#channel };
     this.#engine = engineFor(config);
-    this.#occurrences = new AlarmOccurrences(this.#engine, this.#table, config);
+
+    const activity = v.parse(
+      v.optional(v.custom<() => string>(isFunction)),
+      config.activity
+    );
+
+    this.#occurrences = new AlarmOccurrences(
+      this.#engine,
+      this.#table,
+      config,
+      activity?.bind(this)
+    );
     this.#lifecycle = createLifecycleHooks(
       (hook) => this.#engine.emitter(hook),
       config.onLifecycleEvent
@@ -316,31 +330,6 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     const retryTimeouts = policy.method?.retryTimeouts ?? false;
     let next: ScheduledOccurrence | undefined;
 
-    const replaceWithNextOccurrence = (
-      replace: (
-        generation: string,
-        scheduledTime: number,
-        createdAt: number
-      ) => boolean
-    ): boolean => {
-      const createdAt = Date.now();
-      const scheduledTime = this.#occurrences.nextRunAt(name, createdAt);
-
-      if (scheduledTime === undefined) {
-        return false;
-      }
-
-      const generation = crypto.randomUUID();
-
-      if (!replace(generation, scheduledTime, createdAt)) {
-        return false;
-      }
-
-      next = { name, generation, scheduledTime, createdAt };
-
-      return true;
-    };
-
     const execution = this.#engine.startExecution({
       table: this.#table,
       key: row.name,
@@ -370,21 +359,23 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
           attempt,
         };
 
-        const replaced = replaceWithNextOccurrence(
-          (generation, scheduledTime, createdAt) =>
-            updateAttempt(
-              sql,
-              this.#table,
-              ref,
-              nextOccurrenceAssignments,
-              generation,
-              scheduledTime,
-              scheduledTime,
-              createdAt
-            )
-        );
+        const following = this.#occurrences.next(name);
 
-        if (replaced) {
+        if (
+          following &&
+          updateAttempt(
+            sql,
+            this.#table,
+            ref,
+            nextOccurrenceAssignments,
+            following.generation,
+            following.scheduledTime,
+            following.scheduledTime,
+            following.createdAt
+          )
+        ) {
+          next = following;
+
           return timestamp;
         }
 
@@ -393,23 +384,19 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       // A recurring alarm keeps its cadence: the next occurrence replaces the
       // failed one, whose error stays in the lifecycle events.
       failed: (sql) => {
-        replaceWithNextOccurrence(
-          (generation, scheduledTime, createdAt) =>
-            sql
-              .exec(
-                `UPDATE durability_alarms SET ${nextOccurrenceAssignments}
-                 WHERE channel = ? AND name = ? AND generation_id = ?
-                 RETURNING name`,
-                generation,
-                scheduledTime,
-                scheduledTime,
-                createdAt,
-                this.#channel,
-                name,
-                row.generation_id
-              )
-              .toArray().length > 0
-        );
+        const following = this.#occurrences.next(name);
+
+        if (
+          following &&
+          replaceFailedOccurrence(
+            sql,
+            this.#channel,
+            row.generation_id,
+            following
+          )
+        ) {
+          next = following;
+        }
       },
       isTerminal: (error) =>
         isErrorInstance(error, DurableAlarmTimeoutError) && !retryTimeouts,

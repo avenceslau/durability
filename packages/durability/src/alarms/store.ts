@@ -86,6 +86,32 @@ export const readAlarm = (
       .toArray()[0]
   );
 
+export function replaceFailedOccurrence(
+  sql: SqlStorage,
+  channel: string,
+  previousGeneration: string,
+  occurrence: ScheduledOccurrence
+): boolean {
+  const { generation, scheduledTime, createdAt, name } = occurrence;
+
+  return (
+    sql
+      .exec(
+        `UPDATE durability_alarms SET ${nextOccurrenceAssignments}
+                 WHERE channel = ? AND name = ? AND generation_id = ?
+                 RETURNING name`,
+        generation,
+        scheduledTime,
+        scheduledTime,
+        createdAt,
+        channel,
+        name,
+        previousGeneration
+      )
+      .toArray().length > 0
+  );
+}
+
 export function scheduleNoLaterThan(
   table: DurableTable & { channel: string },
   sql: SqlStorage,

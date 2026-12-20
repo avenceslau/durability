@@ -26,6 +26,7 @@ import type {
 import {
   type AlarmRow,
   type OccurrenceChange,
+  type ScheduledOccurrence,
   scheduleNoLaterThan,
 } from './store.js';
 
@@ -45,14 +46,12 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
   constructor(
     engine: Engine,
     table: DurableTable & { channel: string },
-    config: DurabilityAlarmsConfig<Names, Level>
+    config: DurabilityAlarmsConfig<Names, Level>,
+    activity: (() => string) | undefined
   ) {
     this.#engine = engine;
     this.#table = table;
-    this.#activity = v.parse(
-      v.optional(v.custom<() => string>(isFunction)),
-      config.activity
-    );
+    this.#activity = activity;
 
     const methods: NonNullable<DurabilityAlarmsOptions['methods']> = {
       ...config.methods,
@@ -145,7 +144,23 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
     });
   }
 
-  nextRunAt(name: string, now: number): number | undefined {
+  next(name: string): ScheduledOccurrence | undefined {
+    const createdAt = Date.now();
+    const scheduledTime = this.#nextRunAt(name, createdAt);
+
+    if (scheduledTime === undefined) {
+      return undefined;
+    }
+
+    return {
+      name,
+      generation: crypto.randomUUID(),
+      scheduledTime,
+      createdAt,
+    };
+  }
+
+  #nextRunAt(name: string, now: number): number | undefined {
     const recurring = this.#recurring.get(name);
 
     if (recurring === undefined) {
