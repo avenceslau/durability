@@ -1,3 +1,4 @@
+import connectionSource from '../../../packages/durability/src/socket/connection.ts?raw';
 import browserExample from '../../../examples/realtime-todos/client.ts?raw';
 import workerExample from '../../../examples/realtime-todos/worker.ts?raw';
 import client from '../../../packages/durability/src/socket/client.ts?raw';
@@ -10,6 +11,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const connectionSourceFile = 'packages/durability/src/socket/connection.ts';
 const browserFile = 'examples/realtime-todos/client.ts';
 const workerFile = 'examples/realtime-todos/worker.ts';
 const clientFile = 'packages/durability/src/socket/client.ts';
@@ -53,8 +55,8 @@ const clientClass = sourceExcerpt(
 );
 
 const state = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'state',
   'Connection state in browser memory',
   'class Connection {',
@@ -62,8 +64,8 @@ const state = sourceExcerpt(
 );
 
 const close = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'close',
   'Close the connection for good',
   '  close(): void {',
@@ -71,8 +73,8 @@ const close = sourceExcerpt(
 );
 
 const send = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'send',
   'Queue a call with a local timeout',
   '  #send(method: string, input: unknown): Promise<unknown> {',
@@ -80,8 +82,8 @@ const send = sourceExcerpt(
 );
 
 const subscribe = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'subscribe',
   'Subscribe and decide what to resync',
   '  #subscribe(): void {',
@@ -89,8 +91,8 @@ const subscribe = sourceExcerpt(
 );
 
 const flush = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'flush',
   'Send each call once',
   '  #flush(): void {',
@@ -98,8 +100,8 @@ const flush = sourceExcerpt(
 );
 
 const open = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'open',
   'Open the WebSocket',
   '  #connect(): void {',
@@ -107,8 +109,8 @@ const open = sourceExcerpt(
 );
 
 const receive = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'receive',
   'Handle frames from the object',
   '  #receive(text: string): void {',
@@ -116,8 +118,8 @@ const receive = sourceExcerpt(
 );
 
 const disconnected = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'disconnected',
   'Reject sent calls and back off',
   '  #disconnected(code: number): void {',
@@ -125,8 +127,8 @@ const disconnected = sourceExcerpt(
 );
 
 const ping = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'ping',
   'Keep-alive pings',
   '  #startPing(): void {',
