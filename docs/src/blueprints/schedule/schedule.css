@@ -1,0 +1,69 @@
+#schedule {
+  .steelLine {
+    fill: none;
+    stroke-width: 6;
+    stroke: var(--steel);
+  }
+  .small {
+    letter-spacing: 0.05em;
+  }
+  .caption {
+    font-size: 15px;
+    letter-spacing: normal;
+  }
+  .emboss {
+    stroke: var(--ink);
+    fill: none;
+    stroke-width: 1.2;
+  }
+  .ball-number {
+    font: 800 14px var(--mono);
+    letter-spacing: -0.02em;
+  }
+  .clock-number {
+    font: 650 10px var(--mono);
+  }
+  .microPlate {
+    font-size: 10px;
+    letter-spacing: 0.085em;
+  }
+  .ticket-time {
+    font-size: 15px;
+    letter-spacing: 0.015em;
+  }
+  .dialText {
+    font-size: 11px;
+    letter-spacing: 0.1em;
+  }
+  .rail {
+    fill: none;
+    stroke-width: 1.75;
+  }
+  .smallCaps {
+    font-size: 11px;
+    letter-spacing: 0.07em;
+  }
+  .time {
+    font-size: 23px;
+    letter-spacing: 0.05em;
+  }
+  .slot {
+    font-size: 16px;
+    letter-spacing: 0.06em;
+  }
+  #inlet {
+    cursor: pointer;
+    outline: none;
+  }
+  #inlet:is(:hover, :focus-visible) circle {
+    stroke-width: 2.5;
+    stroke: var(--ok);
+  }
+  #sound[aria-pressed='true'] {
+    background: var(--ok);
+    border-color: var(--ok);
+  }
+  #summary {
+    letter-spacing: 0.045em;
+  }
+}

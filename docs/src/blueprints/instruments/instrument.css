@@ -1,0 +1,228 @@
+.instrument {
+  #room {
+    stroke: var(--ink);
+    fill: var(--paper);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    margin: 6px auto;
+  }
+  text {
+    font: 700 15px var(--mono);
+    text-anchor: middle;
+    fill: var(--deep);
+    stroke: none;
+  }
+  .cap {
+    font-size: 14px;
+    letter-spacing: 1px;
+  }
+  .title {
+    letter-spacing: 0.13em;
+  }
+  .caption {
+    font-size: 14px;
+    letter-spacing: 0.08em;
+  }
+  .small,
+  .micro {
+    font-size: 12px;
+    letter-spacing: 0.04em;
+  }
+  .label {
+    font-size: 13px;
+    letter-spacing: 0.065em;
+  }
+  .tiny {
+    font-size: 10px;
+    letter-spacing: 0.07em;
+  }
+  .left {
+    text-anchor: start;
+  }
+  .right {
+    text-anchor: end;
+  }
+  .num,
+  .number {
+    font-size: 19px;
+  }
+  .number {
+    letter-spacing: -0.03em;
+  }
+  .count {
+    font-size: 24px;
+    letter-spacing: 0.055em;
+  }
+  .badge,
+  .foil,
+  .sealText {
+    fill: var(--paper);
+    stroke: none;
+  }
+  .muted {
+    fill: var(--muted);
+  }
+  .okText {
+    fill: var(--ok);
+  }
+  .outline,
+  .line,
+  .fine,
+  .heavy,
+  .leader,
+  .thin,
+  .faint {
+    fill: none;
+  }
+  .thin,
+  .fine,
+  .leader {
+    stroke-width: 1;
+  }
+  .fine {
+    stroke-opacity: 0.55;
+  }
+  .heavy {
+    stroke-width: 1.9;
+  }
+  .faint {
+    stroke-dasharray: 3 5;
+    stroke-opacity: 0.55;
+  }
+  .glass,
+  .stock {
+    fill: url(#glass);
+  }
+  .engraving {
+    fill: url(#mesh);
+  }
+  .etched {
+    fill: url(#section);
+  }
+  .wash,
+  .dial-face {
+    fill: var(--wash);
+  }
+  .dial-face,
+  .stock {
+    stroke-width: 1.5;
+  }
+  .steel,
+  .joint {
+    fill: var(--steel);
+  }
+  .joint {
+    stroke-width: 1.7;
+  }
+  .solid {
+    fill: var(--ink);
+  }
+  .hot {
+    stroke: var(--warn);
+    fill: var(--warm);
+  }
+  .green {
+    stroke: var(--ok);
+    fill: var(--ok-tint);
+  }
+  .feed {
+    fill: none;
+    stroke-width: 3.3;
+  }
+  .glint,
+  .hollow,
+  .glassLine,
+  .sealFace,
+  .belt-marks {
+    stroke: var(--paper);
+    stroke-width: 2;
+    fill: none;
+  }
+  .glassLine {
+    stroke-width: 2.5;
+  }
+  .focus {
+    stroke-width: 2.5;
+    stroke: var(--ok);
+    fill: none;
+  }
+  #summary {
+    font: 700 12px var(--mono);
+    white-space: pre;
+  }
+  .buttons {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .timeline[hidden] {
+    display: none;
+  }
+  .plate:not(.is-expanded) .timeline-header {
+    min-height: 4.5em;
+  }
+  @media (max-width: 1100px) {
+    .controls {
+      justify-content: center;
+    }
+    .buttons :is(button, select) {
+      padding: 6px;
+      font-size: 11px;
+    }
+    .plate:not(.is-expanded) .timeline-header {
+      min-height: 6em;
+    }
+  }
+  @media (max-width: 640px) {
+    .plate:not(.is-expanded) .timeline-header {
+      min-height: 8em;
+    }
+  }
+}
+#outbox {
+  .drive-belt {
+    stroke-width: 6;
+    fill: none;
+  }
+  .belt-marks {
+    stroke-dasharray: 3 10;
+  }
+  .sealText {
+    font-size: 13px;
+    letter-spacing: 0.03em;
+  }
+  .sealFace {
+    stroke-width: 1.75;
+  }
+  .print {
+    font-size: 12.5px;
+    letter-spacing: 0.015em;
+  }
+  .dieKey {
+    cursor: pointer;
+    outline: none;
+  }
+  .dieKey:hover .socket,
+  .dieKey:focus-visible .socket {
+    stroke-width: 3;
+    stroke: var(--ok);
+  }
+  .dieKey:focus-visible .socket {
+    stroke-dasharray: 4 3;
+  }
+  #steam {
+    border-color: var(--ok);
+    color: var(--ok);
+  }
+  #steam[aria-pressed='true'] {
+    color: var(--warn);
+    background: var(--warm);
+    border-color: var(--warn);
+  }
+  #summary:empty {
+    display: none;
+  }
+  .buttons button {
+    padding-inline: 8px;
+  }
+}

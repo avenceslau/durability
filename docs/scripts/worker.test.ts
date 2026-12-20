@@ -23,7 +23,7 @@ for (const path of [
     assert.equal(response.status, 308);
     assert.equal(
       response.headers.get('Location'),
-      `https://durability.shirei.dev${path}`
+      `https://durability.build${path}`
     );
   });
 }
@@ -36,11 +36,12 @@ test('redirect normalizes protocol and removes the incoming port', async () => {
 
   assert.equal(
     response.headers.get('Location'),
-    'https://durability.shirei.dev/concepts/?a=1'
+    'https://durability.build/concepts/?a=1'
   );
 });
 
 for (const host of [
+  'https://durability.build',
   'https://durability.shirei.dev',
   'http://durability.shirei.dev',
   // A pull request's preview: only the apex itself redirects.
@@ -66,7 +67,7 @@ for (const host of [
   });
 }
 
-test('Wrangler routes both domains through the Worker before matching assets', async () => {
+test('Wrangler routes all three domains through the Worker before matching assets', async () => {
   const source = await readFile(
     new URL('../wrangler.jsonc', import.meta.url),
     'utf8'
@@ -83,10 +84,10 @@ test('Wrangler routes both domains through the Worker before matching assets', a
   assert.equal(config.assets.run_worker_first, true);
   assert.equal(config.assets.not_found_handling, '404-page');
   assert.equal(config.workers_dev, false);
-  // A pull request's preview is reached on workers.dev, and nothing of
-  // shirei.dev is given to previews.
+  // Preview URLs must not claim any production domains.
   assert.equal(config.preview_urls, true);
   assert.deepEqual(config.routes, [
+    { pattern: 'durability.build', custom_domain: true },
     { pattern: 'durability.shirei.dev', custom_domain: true },
     { pattern: 'shirei.dev', custom_domain: true },
   ]);

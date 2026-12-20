@@ -3,7 +3,7 @@ title: DurabilitySemaphoreQueue
 description: Queue and admit work against a shared semaphore budget.
 ---
 
-Import `DurabilitySemaphoreQueue` from `durability/experimental/semaphore`. Experimental APIs may change in a minor release; pin an exact version of `durability`. It is the durable client-side admission queue for a [`DurabilitySemaphore`](/primitives/semaphore/) holder. Looking for local queue/grant tables, internal outbox reporting, and the interactive code walkthrough? See [DurabilitySemaphoreQueue internals](/internals/semaphore-queue/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -136,3 +136,5 @@ Records of a queue channel that no instance attached are kept unchanged until it
 ## Related
 
 See the [account concurrency composition](/compositions/account-concurrency/) and [`examples/account-concurrency`](https://github.com/avenceslau/durability/blob/main/examples/account-concurrency) for the complete system.
+
+The interactive walkthrough in [DurabilitySemaphoreQueue internals](/internals/semaphore-queue/) shows how clients store queued jobs and grants locally and report claims and releases through the Outbox.

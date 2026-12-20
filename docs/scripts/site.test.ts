@@ -3,8 +3,11 @@ import { access, readFile, readdir, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import sharp from 'sharp';
 
 const output = fileURLToPath(new URL('../dist/', import.meta.url));
+
+const origin = 'https://durability.build';
 
 const routes = (await readdir(output, { recursive: true }))
   .filter((file) => file === 'index.html' || file.endsWith('/index.html'))
@@ -35,6 +38,29 @@ for (const route of routes) {
     assert.match(html, /Durability/u);
     assert.match(html, /<main/u);
   });
+
+  test(`/${route} links its own social card on durability.build`, async () => {
+    const url = route ? `${origin}/${route}/` : `${origin}/`;
+    const image = `og/${route || 'index'}.png`;
+
+    const [html, metadata] = await Promise.all([
+      readFile(resolve(output, route, 'index.html'), 'utf8'),
+      sharp(resolve(output, image)).metadata(),
+    ]);
+
+    assert.ok(html.includes(`rel="canonical" href="${url}"`));
+    assert.ok(html.includes(`property="og:url" content="${url}"`));
+    assert.ok(
+      html.includes(`property="og:image" content="${origin}/${image}"`)
+    );
+    assert.ok(
+      html.includes(`name="twitter:image" content="${origin}/${image}"`)
+    );
+    assert.match(html, /name="twitter:card" content="summary_large_image"/u);
+    assert.equal(metadata.format, 'png');
+    assert.equal(metadata.width, 1200);
+    assert.equal(metadata.height, 630);
+  });
 }
 
 test('includes the search index and a real 404 page', async () => {
@@ -48,16 +74,14 @@ test('internal page links and anchors resolve in the built site', async () => {
     routes.map(async (route) => {
       const html = await readFile(resolve(output, route, 'index.html'), 'utf8');
 
-      const origin = new URL(
-        `https://durability.shirei.dev/${route}${route ? '/' : ''}`
-      );
+      const page = new URL(route ? `/${route}/` : '/', origin);
 
       await Promise.all(
         [...html.matchAll(/href="([^"\s]+)"/gu)].map(async (match) => {
           const href = match[1];
-          const target = new URL(href, origin);
+          const target = new URL(href, page);
 
-          if (target.origin !== origin.origin) {
+          if (target.origin !== origin) {
             return;
           }
 
@@ -91,25 +115,30 @@ test('internal page links and anchors resolve in the built site', async () => {
   );
 });
 
-test('canonical URLs and the sitemap use the docs domain', async () => {
-  const html = await readFile(
-    resolve(output, 'getting-started/index.html'),
-    'utf8'
-  );
+for (const file of ['worker.ts', 'wrangler.jsonc']) {
+  test(`the quickstart includes the complete ${file}`, async () => {
+    const [guide, source] = await Promise.all([
+      readFile(resolve(output, 'getting-started/index.md'), 'utf8'),
+      readFile(
+        new URL(`../../examples/getting-started/${file}`, import.meta.url),
+        'utf8'
+      ),
+    ]);
 
-  assert.match(
-    html,
-    /rel="canonical" href="https:\/\/durability\.shirei\.dev\/getting-started\/"/u
-  );
+    assert.ok(
+      guide.includes(source.trim()),
+      `Quickstart is out of sync with ${file}`
+    );
+  });
+}
+
+test('the sitemap uses the docs domain', async () => {
   const sitemap = await readFile(resolve(output, 'sitemap-0.xml'), 'utf8');
-  assert.match(
-    sitemap,
-    /https:\/\/durability\.shirei\.dev\/getting-started\//u
-  );
-  assert.doesNotMatch(sitemap, /https:\/\/shirei\.dev\//u);
+  assert.match(sitemap, /https:\/\/durability\.build\/getting-started\//u);
+  assert.doesNotMatch(sitemap, /https:\/\/(?:durability\.)?shirei\.dev\//u);
 });
 
-function assertLeadingSections(guide, page) {
+function assertLeadingSections(guide: string, page: string) {
   const whenIndex = guide.search(/^## When should you use it\?$/mu);
   const exampleIndex = guide.search(/^## Example$/mu);
   const whyIndex = guide.search(/^## Why does it exist\?$/mu);
@@ -170,7 +199,7 @@ for (const [page, references] of [
   ['transforms', ['transforms']],
   ['storage', ['migrations', 'storage']],
   ['lint', ['lint']],
-]) {
+] as const) {
   test(`${page} guide leads with When/Example/Why and links its reference`, async () => {
     const guide = await readFile(
       new URL(`../src/content/docs/${page}.md`, import.meta.url),
