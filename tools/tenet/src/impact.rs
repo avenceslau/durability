@@ -348,38 +348,16 @@ pub fn get_package_services(
         .unwrap_or_default()
 }
 
-/// The visitor records declared methods only, so empty subclasses need their parents
-/// for forwards checks. This does not cover other packages or backwards comparisons.
 fn collect_effective_method_names(
     class: &ClassDefinition,
     by_name: &FxHashMap<&str, &ClassDefinition>,
 ) -> FxHashSet<String> {
-    let mut names = FxHashSet::default();
-    let mut visited: FxHashSet<String> = FxHashSet::default();
-    let mut current = Some(class);
-
-    while let Some(cls) = current {
-        // Guard against inheritance cycles.
-        if !visited.insert(cls.name.clone()) {
-            break;
-        }
-
-        for method in &cls.methods {
-            names.insert(method.name.clone());
-        }
-
-        // Follow the direct parent, if it is another extracted class in this package.
-        // `extends_name` falls back to the framework base name (e.g. "DurableObject")
-        // when there is no named user superclass; those are absent from `by_name`,
-        // which naturally terminates the walk.
-        current = by_name.get(cls.extends_name.as_str()).copied();
-    }
-
-    names
+    crate::differ::effective_methods(class, by_name)
+        .into_keys()
+        .map(String::from)
+        .collect()
 }
 
-/// Analyze forwards compatibility impacts.
-///
 fn default_entrypoint<'a>(
     workspace: &WorkspaceInfo,
     package: &str,
