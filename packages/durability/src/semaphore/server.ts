@@ -154,6 +154,7 @@ type RoundResult = {
   leaseEvents: LeaseEvent[];
   /** Lease demand went unserved, or grants were blocked by lease footprint. */
   contended: boolean;
+  leasingDisabledAndStorageEmpty: boolean;
 };
 
 // setTimeout overflows past 2^31 - 1 ms.
@@ -244,6 +245,8 @@ export class DurabilitySemaphoreServer {
   #lastRoundAt = -Infinity;
   // From the last round; tells clients in later syncs to return idle lease headroom.
   #contended = false;
+  // Non-leasing holders never insert leases; once committed storage is empty, skip scanning it.
+  #noStoredLeases = false;
 
   constructor(config: DurabilitySemaphoreConfig) {
     const channel = assertChannel(
@@ -349,7 +352,7 @@ export class DurabilitySemaphoreServer {
     const now = Date.now();
     const limit = await this.#resolveLimit();
     const grants = this.#store.list();
-    const leases = this.#store.listLeases();
+    const leases = this.#storedLeases();
     const groups = new Map<string, { granted: number; limit?: number }>();
     let granted = 0;
 
@@ -462,6 +465,7 @@ export class DurabilitySemaphoreServer {
 
     const nextRequestAt = now + this.#roundPeriodMs;
     this.#contended = round.contended;
+    this.#noStoredLeases ||= round.leasingDisabledAndStorageEmpty;
 
     for (const [entry, allocation] of round.allocations) {
       const { leases, ...rest } = allocation;
@@ -507,6 +511,12 @@ export class DurabilitySemaphoreServer {
         count,
       });
     }
+  }
+
+  #storedLeases() {
+    return this.#leases || !this.#noStoredLeases
+      ? this.#store.listLeases()
+      : [];
   }
 
   #allocate(
@@ -568,7 +578,9 @@ export class DurabilitySemaphoreServer {
     // which the lease pass reads as grants only.
     const leasedByGroup = new Map<string, number>();
 
-    for (const lease of store.listLeases()) {
+    const storedLeases = this.#storedLeases();
+
+    for (const lease of storedLeases) {
       const footprint = leaseFootprint(lease);
       leased += footprint;
       leasedByGroup.set(
@@ -724,6 +736,8 @@ export class DurabilitySemaphoreServer {
       reclaimed: reclaimed.events,
       leaseEvents,
       contended,
+      leasingDisabledAndStorageEmpty:
+        !this.#leases && storedLeases.length === 0,
       usage: {
         limit,
         granted: total + granted,
