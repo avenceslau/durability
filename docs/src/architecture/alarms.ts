@@ -1,3 +1,4 @@
+import alarmStore from '../../../packages/durability/src/alarms/store.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import durabilityAlarms from '../../../packages/durability/src/alarms/index.ts?raw';
@@ -11,6 +12,7 @@ import {
 
 const exampleFile = 'examples/subscription-renewals/worker.ts';
 const durabilityFile = 'packages/durability/src/operations/store.ts';
+const alarmStoreFile = 'packages/durability/src/alarms/store.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
@@ -60,12 +62,12 @@ const cancel = sourceExcerpt(
 );
 
 const runDue = sourceExcerpt(
-  durabilityAlarms,
-  alarmsFile,
+  alarmStore,
+  alarmStoreFile,
   'run-due',
   'Find due occurrences',
-  '  async #runDue(',
-  '      throw failures[0];\n    }\n  }'
+  'export function dueAlarms(',
+  '  );\n}'
 );
 
 const execute = sourceExcerpt(

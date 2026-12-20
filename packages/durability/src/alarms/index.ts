@@ -44,19 +44,13 @@ import {
   createMemoize,
   deleteMemos,
   deleteMemosOfDroppedTable,
-  memoizedKeys,
 } from '../memoize/index.js';
 import {
   deleteAttempt,
-  listCreated,
   updateAttempt,
   type DurableTable,
 } from '../shared/storage.js';
-import {
-  registerTrackedSource,
-  type UntypedRecord,
-  type UntypedSource,
-} from '../tracker/source.js';
+import { registerTrackedSource } from '../tracker/source.js';
 import type {
   DurableAlarmInfo,
   DurableAlarmHandler,
@@ -65,6 +59,18 @@ import type {
   DurabilityAlarmEvent,
   DurableNamedAlarm,
 } from './types.js';
+import {
+  type AlarmRow,
+  alarmsTable,
+  upsertOccurrence,
+  nextOccurrenceAssignments,
+  type ScheduledOccurrence,
+  type OccurrenceChange,
+  readAlarm,
+  scheduleNoLaterThan,
+  dueAlarms,
+} from './store.js';
+import { trackedAlarms } from './tracking.js';
 
 export {
   every,
@@ -74,120 +80,10 @@ export {
   type RecurringAlarmInfo,
 } from './every.js';
 
-const alarmRowSchema = v.object({
-  name: v.string(),
-  channel: v.string(),
-  generation_id: v.string(),
-  status: v.picklist(['pending', 'failed']),
-  scheduled_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_attempt_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  last_error: v.nullable(v.string()),
-  last_error_name: v.nullable(v.string()),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-type AlarmRow = v.InferOutput<typeof alarmRowSchema>;
-
-const alarmsTable: DurableTable = { name: 'durability_alarms', key: 'name' };
-
 const alarmHandlerSchema = v.union([
   v.custom<DurableAlarmHandler>(isFunction),
   recurringAlarmSchema,
 ]);
-
-const upsertOccurrence = (
-  sql: SqlStorage,
-  occurrence: {
-    channel: string;
-    name: string;
-    generation: string;
-    scheduledTime: number;
-    createdAt: number;
-  }
-): void => {
-  sql.exec(
-    `INSERT INTO durability_alarms
-       (name, channel, generation_id, status, scheduled_at,
-        next_attempt_at, attempt, last_error, last_error_name, created_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, 0, NULL, NULL, ?)
-     ON CONFLICT(channel, name) DO UPDATE SET
-       generation_id = excluded.generation_id,
-       status = excluded.status,
-       scheduled_at = excluded.scheduled_at,
-       next_attempt_at = excluded.next_attempt_at,
-       attempt = excluded.attempt,
-       last_error = excluded.last_error,
-       last_error_name = excluded.last_error_name,
-       created_at = excluded.created_at`,
-    occurrence.name,
-    occurrence.channel,
-    occurrence.generation,
-    occurrence.scheduledTime,
-    occurrence.scheduledTime,
-    occurrence.createdAt
-  );
-};
-
-// Turns a settled occurrence into the next one in place, so no moment exists
-// where a recurring alarm has no row.
-const nextOccurrenceAssignments = `generation_id = ?, status = 'pending',
-  scheduled_at = ?, next_attempt_at = ?, attempt = 0, last_error = NULL,
-  last_error_name = NULL, created_at = ?`;
-
-type ScheduledOccurrence = {
-  name: string;
-  generation: string;
-  scheduledTime: number;
-  createdAt: number;
-};
-
-type OccurrenceChange = ScheduledOccurrence & { replaced: boolean };
-
-const readAlarm = (
-  sql: SqlStorage,
-  channel: string,
-  name: string
-): AlarmRow | undefined =>
-  v.parse(
-    v.optional(alarmRowSchema),
-    sql
-      .exec(
-        'SELECT * FROM durability_alarms WHERE channel = ? AND name = ?',
-        channel,
-        name
-      )
-      .toArray()[0]
-  );
-
-const alarmRecord = (sql: SqlStorage, row: AlarmRow): UntypedRecord => ({
-  id: row.name,
-  name: row.name,
-  generation: row.generation_id,
-  createdAt: row.created_at,
-  state:
-    row.status === 'pending'
-      ? {
-          status: 'pending',
-          attempt: row.attempt,
-          nextAttemptAt: row.next_attempt_at,
-          lastError: row.last_error,
-          memoized: memoizedKeys(
-            sql,
-            { ...alarmsTable, channel: row.channel },
-            row.name,
-            row.generation_id
-          ),
-        }
-      : {
-          status: 'failed',
-          attempt: row.attempt,
-          error: {
-            name: row.last_error_name ?? 'Error',
-            message: row.last_error ?? 'Durable alarm failed',
-          },
-        },
-});
 
 const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   entityKind: 'named_alarm',
@@ -199,7 +95,7 @@ const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
 class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
   readonly #engine: Engine;
   readonly #channel: string;
-  readonly #table: DurableTable;
+  readonly #table: DurableTable & { channel: string };
   readonly #handlers = new Map<string, DurableAlarmHandler>();
   readonly #recurring = new Map<string, RecurringAlarmEntry>();
   readonly #activity: (() => string) | undefined;
@@ -280,7 +176,7 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       helper: 'DurabilityAlarms',
       runDue: (now, info) => this.#runDue(now, info),
     });
-    registerTrackedSource(this, this.#trackedSource());
+    registerTrackedSource(this, trackedAlarms(this.#engine, this.#table));
   }
 
   /** Applies or reverts the `durability_alarms` schema; see {@link migrateCapability}. */
@@ -364,7 +260,8 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
           continue;
         }
 
-        const change = this.#scheduleNoLaterThan(
+        const change = scheduleNoLaterThan(
+          this.#table,
           sql,
           name,
           nextRunAt(period, now),
@@ -386,57 +283,6 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
 
       this.#emitScheduled(occurrence);
     }
-  }
-
-  #scheduleNoLaterThan(
-    sql: SqlStorage,
-    name: string,
-    scheduledTime: number,
-    now: number
-  ): OccurrenceChange | undefined {
-    const row = readAlarm(sql, this.#channel, name);
-
-    if (row?.status === 'pending') {
-      if (row.attempt > 0 || row.next_attempt_at <= scheduledTime) {
-        return undefined;
-      }
-
-      sql.exec(
-        `UPDATE durability_alarms SET scheduled_at = ?, next_attempt_at = ?
-         WHERE channel = ? AND name = ? AND generation_id = ?`,
-        scheduledTime,
-        scheduledTime,
-        this.#channel,
-        name,
-        row.generation_id
-      );
-
-      return {
-        name,
-        generation: row.generation_id,
-        scheduledTime,
-        createdAt: now,
-        replaced: false,
-      };
-    }
-
-    const generation = crypto.randomUUID();
-    upsertOccurrence(sql, {
-      channel: this.#channel,
-      name,
-      generation,
-      scheduledTime,
-      createdAt: now,
-    });
-    deleteMemos(sql, this.#table, name);
-
-    return {
-      name,
-      generation,
-      scheduledTime,
-      createdAt: now,
-      replaced: row !== undefined,
-    };
   }
 
   /**
@@ -474,69 +320,11 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     return count;
   }
 
-  /** Success deletes an occurrence, so only pending and failed ones are listed. */
-  #trackedSource(): UntypedSource {
-    const sql = this.#engine.sql;
-
-    return {
-      get: async (name) => {
-        const row = readAlarm(sql, this.#channel, name);
-
-        return row && alarmRecord(sql, row);
-      },
-      list: async ({ limit, cursor, status, name }) => {
-        const page = listCreated(sql, this.#table, 'name', {
-          limit,
-          after: cursor,
-          status,
-          name,
-        });
-
-        const records = v
-          .parse(v.array(alarmRowSchema), page.rows)
-          .map((row) => alarmRecord(sql, row));
-
-        return page.next === undefined
-          ? { records }
-          : { records, cursor: page.next };
-      },
-      watch: (name, listener) => {
-        return this.#engine.watch(this.#table, name, (completed) => {
-          if (!completed) {
-            listener();
-
-            return;
-          }
-
-          listener({
-            id: name,
-            name,
-            generation: completed.generation_id,
-            createdAt: completed.created_at,
-            state: { status: 'completed', result: undefined },
-          });
-        });
-      },
-    };
-  }
-
   async #runDue(
     now: number,
     info: AlarmInvocationInfo | undefined
   ): Promise<void> {
-    const due = v.parse(
-      v.array(alarmRowSchema),
-      this.#engine.sql
-        .exec(
-          `SELECT * FROM durability_alarms
-             WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
-             ORDER BY next_attempt_at ASC
-             LIMIT 100`,
-          this.#channel,
-          now
-        )
-        .toArray()
-    );
+    const due = dueAlarms(this.#engine.sql, this.#channel, now);
 
     // With liveTimers a running occurrence re-arms itself when it settles, so
     // skipping it keeps a long handler from blocking a concurrent alarm pass.
