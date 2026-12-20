@@ -12,7 +12,6 @@ const machineRowSchema = v.object({
 export type MachineRow = v.InferOutput<typeof machineRowSchema>;
 
 const timerRowSchema = v.object({
-  start_id: v.string(),
   machine: v.string(),
   source: v.string(),
   timer: v.string(),
@@ -244,23 +243,40 @@ export const postponeTimer = (
   sql: SqlStorage,
   channel: string,
   timer: TimerRow,
-  dueAt: number
+  dueAt: number,
+  expectedStartId?: string
 ): void => {
+  if (expectedStartId !== undefined) {
+    sql.exec(
+      `UPDATE durability_machine_timers SET due_at = ?
+       WHERE channel = ? AND machine = ? AND source = ? AND timer = ?
+         AND occurrence IS ?
+         AND EXISTS (SELECT 1 FROM durability_machines
+                     WHERE channel = ? AND key = ? AND start_id = ?)`,
+      dueAt,
+      channel,
+      timer.machine,
+      timer.source,
+      timer.timer,
+      timer.occurrence,
+      channel,
+      timer.machine,
+      expectedStartId
+    );
+
+    return;
+  }
+
   sql.exec(
     `UPDATE durability_machine_timers SET due_at = ?
      WHERE channel = ? AND machine = ? AND source = ? AND timer = ?
-       AND occurrence IS ?
-       AND EXISTS (SELECT 1 FROM durability_machines
-                   WHERE channel = ? AND key = ? AND start_id = ?)`,
+       AND occurrence IS ?`,
     dueAt,
     channel,
     timer.machine,
     timer.source,
     timer.timer,
-    timer.occurrence,
-    channel,
-    timer.machine,
-    timer.start_id
+    timer.occurrence
   );
 };
 
@@ -275,10 +291,9 @@ export const dueTimers = (
     v.array(timerRowSchema),
     sql
       .exec(
-        `SELECT m.start_id, t.machine, t.source, t.timer, t.occurrence, t.due_at
-         FROM durability_machine_timers t
-         JOIN durability_machines m ON m.channel = t.channel AND m.key = t.machine
-         WHERE t.channel = ? AND t.due_at <= ?
+        `SELECT machine, source, timer, occurrence, due_at
+         FROM durability_machine_timers
+         WHERE channel = ? AND due_at <= ?
          ORDER BY due_at, machine, timer
          LIMIT ?`,
         channel,

@@ -108,6 +108,24 @@ export class Transitions {
     const { target: instance } = input;
     this.#instances.sync(instance);
 
+    const firedTimer = input.kind === 'timer' ? input.row : undefined;
+
+    if (firedTimer !== undefined) {
+      const deletedStartId = this.#instances.deletedStartDuringTimerPass(
+        instance.key
+      );
+
+      if (deletedStartId !== undefined && instance.startId !== deletedStartId) {
+        // A rolled_back listener during sync() can delete this key inside a
+        // transaction that rolls back; re-sync before rejecting as stale.
+        this.#instances.sync(instance);
+
+        if (instance.startId !== deletedStartId) {
+          return false;
+        }
+      }
+    }
+
     const { execution, snapshot: previous } = instance;
 
     if (execution === undefined || previous === undefined) {
@@ -118,20 +136,13 @@ export class Transitions {
       return false;
     }
 
-    const firedTimer = input.kind === 'timer' ? input.row : undefined;
-
-    if (firedTimer !== undefined) {
-      // A previous firing in the batch can replace this instance. XState
-      // starts counting occurrences from zero on each new start.
-      if (firedTimer.start_id !== instance.startId) {
-        return false;
-      }
-
-      if (firedTimer.source !== execution.rootAddress) {
-        throw new MachineUnsupportedError(
-          `The timer ${firedTimer.timer} of machine "${this.#options.machine.id}" was set by the actor "${firedTimer.source}", which is not the machine`
-        );
-      }
+    if (
+      firedTimer !== undefined &&
+      firedTimer.source !== execution.rootAddress
+    ) {
+      throw new MachineUnsupportedError(
+        `The timer ${firedTimer.timer} of machine "${this.#options.machine.id}" was set by the actor "${firedTimer.source}", which is not the machine`
+      );
     }
 
     if (

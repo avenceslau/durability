@@ -39,26 +39,40 @@ const fireTimer = (
     row,
   });
 
+  const deletedStartId = instances.deletedStartDuringTimerPass(row.machine);
+
+  if (deletedStartId !== undefined && instance.startId !== deletedStartId) {
+    return;
+  }
+
   emit(instance.key, { type: 'timer_fired', timer: row.timer, accepted });
 };
 
 export const fireDueTimers = (modules: MachineModules, now: number): void => {
-  const { engine, options } = modules;
+  const { engine, instances, options } = modules;
   const { channel } = options;
 
-  for (const row of dueTimers(engine.sql, channel, now)) {
-    try {
-      fireTimer(modules, row);
-    } catch (error) {
-      reportFailure(
-        'durability.machine.timer_failed',
-        { machine: options.machine.id, timer: row.timer },
-        error
-      );
+  instances.withDeletedStartTracking(() => {
+    for (const row of dueTimers(engine.sql, channel, now)) {
+      try {
+        fireTimer(modules, row);
+      } catch (error) {
+        reportFailure(
+          'durability.machine.timer_failed',
+          { machine: options.machine.id, timer: row.timer },
+          error
+        );
 
-      engine.commit((sql) => {
-        postponeTimer(sql, channel, row, Date.now() + failedDeliveryRetryMs);
-      });
+        engine.commit((sql) => {
+          postponeTimer(
+            sql,
+            channel,
+            row,
+            Date.now() + failedDeliveryRetryMs,
+            instances.deletedStartDuringTimerPass(row.machine)
+          );
+        });
+      }
     }
-  }
+  });
 };

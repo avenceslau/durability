@@ -1,25 +1,27 @@
 const lastTick = 2;
+const lastStart = 3;
 
 let now = 0;
 let start = 1;
 let occurrence = 1;
 let deadline = 1;
-let listedStart = 0;
+let listed = false;
 let listedOccurrence = 0;
+let deletedStart = 0;
 let running = true;
 let interrupted = false;
 let expiredEarly = false;
 let expiredRestart = false;
 
 export function tick(): void {
-  if (now < lastTick && listedStart === 0) {
+  if (now < lastTick && !listed) {
     now += 1;
   }
 }
 
 export function listDue(): void {
-  if (deadline !== 0 && deadline <= now && listedStart === 0) {
-    listedStart = start;
+  if (deadline !== 0 && deadline <= now && !listed) {
+    listed = true;
     listedOccurrence = occurrence;
   }
 }
@@ -31,6 +33,12 @@ function enter(): void {
   running = true;
 }
 
+function recordDeletion(): void {
+  if (listed && deletedStart === 0) {
+    deletedStart = start;
+  }
+}
+
 export function reenter(): void {
   if (deadline !== 0 && occurrence === 1) {
     enter();
@@ -38,26 +46,35 @@ export function reenter(): void {
 }
 
 export function deleteAndStart(): void {
-  if (start === 1) {
+  if (start < lastStart) {
+    recordDeletion();
     start += 1;
     occurrence = 0;
     enter();
   }
 }
 
+export function rollbackDelete(): void {
+  if (listed && deadline !== 0) {
+    recordDeletion();
+  }
+}
+
 export function evict(): void {
-  if (listedStart === 0) {
+  if (!listed) {
     running = false;
     interrupted = deadline !== 0;
   }
 }
 
 export function fire(): void {
-  if (listedStart === 0) {
+  if (!listed) {
     return;
   }
 
-  if (listedStart === start && listedOccurrence === occurrence) {
+  const stale = deletedStart !== 0 && start !== deletedStart;
+
+  if (!stale && listedOccurrence === occurrence) {
     if (deadline > now) {
       expiredEarly = true;
     }
@@ -68,8 +85,9 @@ export function fire(): void {
     interrupted = false;
   }
 
-  listedStart = 0;
+  listed = false;
   listedOccurrence = 0;
+  deletedStart = 0;
 }
 
 export function recover(shouldLeaveOnInterruption: boolean): void {
