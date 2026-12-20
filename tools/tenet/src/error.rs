@@ -63,6 +63,14 @@ pub enum TenetError {
     #[diagnostic(code(tenet::config::invalid))]
     InvalidConfig { path: PathBuf, reason: String },
 
+    #[error("Worker name '{name}' is ambiguous between {first} and {second}")]
+    #[diagnostic(code(tenet::analysis::duplicate_worker))]
+    DuplicateWorker {
+        name: String,
+        first: String,
+        second: String,
+    },
+
     #[error("Circular type reference detected: {type_name}")]
     #[diagnostic(code(tenet::resolve::circular))]
     CircularTypeReference { type_name: String },

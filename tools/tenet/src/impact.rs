@@ -7,7 +7,7 @@
 //! - Generating service binding impact reports
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use tracing::{debug, trace};
+use tracing::debug;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, ClassDefinition, ForwardsBreakingChange,
@@ -32,7 +32,7 @@ pub fn analyze_service_binding_impacts(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
     env: Option<&str>,
-) -> Vec<ServiceBindingImpact> {
+) -> crate::Result<Vec<ServiceBindingImpact>> {
     analyze_service_binding_impacts_with_callers(
         workspace,
         package_results,
@@ -63,7 +63,7 @@ pub fn analyze_service_binding_impacts_with_callers(
     package_results: &[PackageResult],
     caller_results: &FxHashMap<String, CallerDetectionResult>,
     env: Option<&str>,
-) -> Vec<ServiceBindingImpact> {
+) -> crate::Result<Vec<ServiceBindingImpact>> {
     let mut impacts = Vec::new();
 
     // Build a map of worker name -> package result
@@ -73,32 +73,7 @@ pub fn analyze_service_binding_impacts_with_callers(
         worker_results.insert(&result.package_name, result);
     }
 
-    // A binding may refer to the environment-specific worker name rather than
-    // the package name. Both must lead to the same set of RPC classes.
-    let mut worker_name_to_package: FxHashMap<String, &str> = FxHashMap::default();
-    for pkg in workspace.packages.values() {
-        if let Some(config) = &pkg.wrangler_config {
-            // Register base/default name
-            if !config.default_env.effective_name.is_empty() {
-                worker_name_to_package.insert(config.default_env.effective_name.clone(), &pkg.name);
-            }
-
-            // Register all environment-specific names
-            for env_config in config.environments.values() {
-                if !env_config.effective_name.is_empty() {
-                    worker_name_to_package.insert(env_config.effective_name.clone(), &pkg.name);
-                }
-            }
-        }
-    }
-
-    debug!(
-        worker_name_count = worker_name_to_package.len(),
-        "Built worker name to package map"
-    );
-    for (worker_name, pkg_name) in &worker_name_to_package {
-        trace!(worker_name, pkg_name, "Worker name mapping");
-    }
+    let worker_name_to_package = worker_names(workspace, env)?;
 
     // For each worker package, check its service bindings and DO bindings
     for caller_pkg in workspace.packages.values() {
@@ -243,7 +218,40 @@ pub fn analyze_service_binding_impacts_with_callers(
         }
     }
 
-    impacts
+    Ok(impacts)
+}
+
+fn worker_names<'a>(
+    workspace: &'a WorkspaceInfo,
+    env: Option<&str>,
+) -> crate::Result<FxHashMap<String, &'a str>> {
+    let mut names = FxHashMap::default();
+    let mut workers = workspace.worker_packages();
+    workers.sort_by_key(|pkg| &pkg.name);
+    for package in workers {
+        let Some(config) = &package.wrangler_config else {
+            continue;
+        };
+        let environments = std::iter::once(config.get_env_config(env))
+            .chain(config.environments.values().filter(|_| env.is_none()));
+        for environment in environments {
+            let name = &environment.effective_name;
+            if name.is_empty() {
+                continue;
+            }
+            let Some(other) = names.insert(name.clone(), package.name.as_str()) else {
+                continue;
+            };
+            if other != package.name {
+                return Err(crate::TenetError::DuplicateWorker {
+                    name: name.clone(),
+                    first: other.to_string(),
+                    second: package.name.clone(),
+                });
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Find call sites in a caller that match a specific binding and method.
@@ -466,28 +474,7 @@ pub fn analyze_forwards_compat_impacts(
 ) -> crate::Result<Vec<ForwardsCompatImpact>> {
     let mut impacts = Vec::new();
 
-    // Build worker name -> package name mapping for both base and head
-    // This allows resolving service/DO bindings that reference workers by name
-    let mut worker_name_to_package: FxHashMap<String, &str> = FxHashMap::default();
-    for pkg in head_workspace.packages.values() {
-        if let Some(config) = &pkg.wrangler_config {
-            // Register base/default name
-            if !config.default_env.effective_name.is_empty() {
-                worker_name_to_package.insert(config.default_env.effective_name.clone(), &pkg.name);
-            }
-            // Register all environment-specific names
-            for env_config in config.environments.values() {
-                if !env_config.effective_name.is_empty() {
-                    worker_name_to_package.insert(env_config.effective_name.clone(), &pkg.name);
-                }
-            }
-        }
-    }
-
-    debug!(
-        worker_name_count = worker_name_to_package.len(),
-        "Built worker name to package map for forwards compat"
-    );
+    let worker_name_to_package = worker_names(head_workspace, env)?;
 
     // Precompute a name -> ClassDefinition lookup per package so inherited
     // methods can be resolved via collect_effective_method_names.

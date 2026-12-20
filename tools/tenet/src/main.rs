@@ -1297,7 +1297,7 @@ fn run_monorepo_analysis(
         &package_results,
         &caller_results,
         env,
-    );
+    )?;
 
     // Filter to only impacts with call sites if requested
     let service_binding_impacts = if callsites_only {
@@ -1575,7 +1575,7 @@ fn run_monorepo_analysis_traced(
         &package_results,
         &caller_results,
         env,
-    );
+    )?;
     timer.trace("  analyze_service_binding_impacts");
 
     // Filter to only impacts with call sites if requested
