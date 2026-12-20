@@ -1030,3 +1030,65 @@ fn workspace_tsconfig_is_relative_to_each_revision() {
     fs::remove_file(head.path().join("rpc.json")).unwrap();
     assert_eq!(run().status.code(), Some(2));
 }
+
+fn cached_baseline(dir: &Path) -> std::path::PathBuf {
+    let output = check(dir).arg("--no-install").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let cache = dir.join(".cache/tenet/worktrees");
+    let repo = fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
+    let hash = git2::Repository::open(dir)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    repo.join(hash.to_string())
+}
+
+#[test]
+fn dirty_baseline_is_not_used_or_overwritten() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+    let cached = cached_baseline(dir);
+    let run = || check(dir).arg("--no-install").output().unwrap();
+    assert!(run().status.success());
+    let dependency = cached.join("workers/api/node_modules/lib");
+    fs::create_dir_all(&dependency).unwrap();
+    fs::write(dependency.join("index.ts"), "export {};").unwrap();
+    assert!(run().status.success());
+    fs::write(cached.join("api.ts"), "export {};").unwrap();
+    let dirty = run();
+    assert_eq!(dirty.status.code(), Some(2), "{dirty:?}");
+    assert_eq!(
+        fs::read_to_string(cached.join("api.ts")).unwrap(),
+        "export {};"
+    );
+}
+
+#[test]
+fn clean_worktree_at_wrong_commit_is_not_the_requested_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let cached = cached_baseline(dir.path());
+    let repo = git2::Repository::open(&cached).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = git2::Signature::now("test", "test@example.org").unwrap();
+    repo.commit(
+        Some("HEAD"),
+        &author,
+        &author,
+        "different revision",
+        &parent.tree().unwrap(),
+        &[&parent],
+    )
+    .unwrap();
+    let result = check(dir.path()).arg("--no-install").output().unwrap();
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("revision"),
+        "{result:?}"
+    );
+}
