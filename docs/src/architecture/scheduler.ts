@@ -1,3 +1,4 @@
+import permitSource from '../../../packages/durability/src/scheduler/permits.ts?raw';
 import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import alarmSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
 import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
@@ -13,6 +14,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const permitSourceFile = 'packages/durability/src/scheduler/permits.ts';
 const physicalSourceFile =
   'packages/durability/src/scheduler/physical-alarm.ts';
 const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
@@ -106,11 +108,11 @@ const earlyTimer = sourceExcerpt(
 );
 
 const permits = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  permitSource,
+  permitSourceFile,
   'permits',
   'Share one pool of permits',
-  '  tryAcquirePermit(): (() => void) | undefined {',
+  '  function tryAcquirePermit(): (() => void) | undefined {',
   '    };\n  }'
 );
 
@@ -485,8 +487,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:scheduler'],
           source: sourceFocus(
             permits,
-            'tryAcquirePermit(): (() => void) | undefined {',
-            'this.permitWaiters.push(resolve);'
+            'function tryAcquirePermit(): (() => void) | undefined {',
+            'permitWaiters.push(resolve);'
           ),
           durable: 'The chargeInvoice row is committed either way.',
           volatile: 'Permits and waiters exist only in this instance.',

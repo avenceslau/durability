@@ -43,6 +43,7 @@ import {
 } from './attempts.js';
 import { AlarmRuns } from './alarm-run.js';
 import { PhysicalAlarms } from './physical-alarm.js';
+import { createPermitPool } from './permits.js';
 
 const defaultDestroyWaitMs = 30_000;
 
@@ -66,8 +67,7 @@ export class Engine {
   private readonly participants: Participant[] = [];
   private readonly claimedChannels = new Map<string, Set<string>>();
   private readonly migrated = new Set<MigrationCapability>();
-  private availablePermits = this.options.alarmConcurrency;
-  private readonly permitWaiters: Array<(release: () => void) => void> = [];
+  private readonly permits = createPermitPool(this.options.alarmConcurrency);
   private alarmRefresh: Promise<void> | undefined;
   private alarmRefreshRequested = false;
   private readonly runs: AlarmRuns;
@@ -138,17 +138,8 @@ export class Engine {
   }
 
   private configure(options: DurabilitySchedulerOptions): void {
-    const previous = this.options.alarmConcurrency;
     this.options.merge(options);
-
-    // Permits already handed out stay out; raising the limit frees more now.
-    this.availablePermits += this.options.alarmConcurrency - previous;
-
-    while (this.availablePermits > 0 && this.permitWaiters.length > 0) {
-      const waiter = this.permitWaiters.shift()!;
-      this.availablePermits -= 1;
-      waiter(this.createRelease());
-    }
+    this.permits.resize(this.options.alarmConcurrency);
   }
 
   register(participant: Participant): void {
@@ -498,73 +489,9 @@ export class Engine {
     }
   }
 
-  tryAcquirePermit(): (() => void) | undefined {
-    if (this.availablePermits <= 0) {
-      return undefined;
-    }
-
-    this.availablePermits -= 1;
-
-    return this.createRelease();
-  }
-
-  acquirePermit(): Promise<() => void> {
-    const release = this.tryAcquirePermit();
-
-    if (release) {
-      return Promise.resolve(release);
-    }
-
-    return new Promise((resolve) => {
-      this.permitWaiters.push(resolve);
-    });
-  }
-
-  private createRelease(): () => void {
-    let released = false;
-
-    return () => {
-      if (released) {
-        return;
-      }
-
-      released = true;
-      this.availablePermits += 1;
-
-      if (this.availablePermits <= 0) {
-        return;
-      }
-
-      const waiter = this.permitWaiters.shift();
-
-      if (waiter) {
-        this.availablePermits -= 1;
-        waiter(this.createRelease());
-      }
-    };
-  }
-
-  async runConcurrent<Item>(
-    items: Item[],
-    worker: (item: Item) => Promise<void>
-  ): Promise<void> {
-    let nextIndex = 0;
-    await Promise.all(
-      Array.from(
-        { length: Math.min(this.options.alarmConcurrency, items.length) },
-        async () => {
-          while (nextIndex < items.length) {
-            const item = items[nextIndex++];
-
-            if (item !== undefined) {
-              // eslint-disable-next-line no-await-in-loop
-              await worker(item);
-            }
-          }
-        }
-      )
-    );
-  }
+  readonly tryAcquirePermit = this.permits.tryAcquirePermit;
+  readonly acquirePermit = this.permits.acquirePermit;
+  readonly runConcurrent = this.permits.runConcurrent;
 
   alarm(info?: AlarmInvocationInfo): Promise<void> {
     if (this.destroying) {
