@@ -1,6 +1,7 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
+import cursors from '../../../packages/durability/src/log/cursors.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -10,6 +11,7 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 
 const partition = sourceExcerpt(
@@ -76,11 +78,11 @@ const rehydrate = sourceExcerpt(
 );
 
 const commitCursor = sourceExcerpt(
-  log,
-  logFile,
+  cursors,
+  cursorsFile,
   'commit-cursor',
   'Advance a cursor, never rewind it',
-  'const commitCursor = (',
+  'export const commitCursor = (',
   '    committedAt\n  );\n};'
 );
 

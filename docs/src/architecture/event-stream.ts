@@ -1,5 +1,6 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import logSource from '../../../packages/durability/src/log/index.ts?raw';
+import cursorsSource from '../../../packages/durability/src/log/cursors.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
 import schedulerSource from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
@@ -11,6 +12,7 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
@@ -69,11 +71,11 @@ const appendRecords = sourceExcerpt(
 );
 
 const commitCursor = sourceExcerpt(
-  logSource,
-  logFile,
+  cursorsSource,
+  cursorsFile,
   'commit-cursor',
   'Store a group cursor',
-  'const commitCursor = (',
+  'export const commitCursor = (',
   '  );\n};'
 );
 
