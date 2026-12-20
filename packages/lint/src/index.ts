@@ -16,7 +16,7 @@ import {
   type ScopeVariable,
   type TemplateElementValue,
 } from './ast.ts';
-import type { CategoryConfig } from './categories.ts';
+import { buildCategory, type CategoryConfig } from './categories.ts';
 import {
   opinionatedCfCategory,
   opinionatedCfRules,
@@ -184,7 +184,7 @@ const isDurabilityAlarmCall = (
 
 const alarmRunnerRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       delegateOnly:
@@ -334,7 +334,7 @@ const staticStringValue = (node: AstNode | undefined): string | undefined => {
 
 const transformNextOnceRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       nextOnce: 'A transform must not call next() more than once.',
@@ -493,7 +493,7 @@ const transformNextOnceRule = {
 
 const durabilityMigrationsRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       tableCreation:
@@ -1077,7 +1077,7 @@ const mayWriteStorage = (
 
 const abortAfterSyncRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       abortAfterSync:
@@ -1178,7 +1178,7 @@ const abortAfterSyncRule = {
 
 const transactionSyncCallbackRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       asyncTransactionSync:
@@ -1551,7 +1551,7 @@ const isAlarmChange = (call: AstNode) => {
 
 const deferredStorageWritesRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       deferredWrite:
@@ -1652,7 +1652,7 @@ const deferredStorageWritesRule = {
 
 const alarmHandlerRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       alarmChangeInAlarm:
@@ -1748,7 +1748,7 @@ const runsDuringConstruction = (node: AstNode) => {
 
 const alarmConstructorRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       alarmChangeInConstructor:
@@ -1908,7 +1908,7 @@ const isDeleteAll = (call: AstNode) =>
 
 const deleteAllInTransactionRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       deleteAllInTransaction:
@@ -1977,7 +1977,7 @@ const isStateWaitUntil = (call: AstNode) =>
 
 const waitUntilRule = {
   meta: {
-    type: 'problem',
+    type: 'problem' as const,
     schema: [],
     messages: {
       waitUntilInDurableObject:
@@ -2027,19 +2027,49 @@ export const categories: LintCategories = {
   workflows: workflowsCategory,
 };
 
+const coreRules = {
+  'abort-after-sync': abortAfterSyncRule,
+  'alarm-runner-only': alarmRunnerRule,
+  'no-alarm-changes-in-alarm-handler': alarmHandlerRule,
+  'no-alarm-changes-in-constructor': alarmConstructorRule,
+  'durability-migrations-only': durabilityMigrationsRule,
+  'no-delete-all-in-transaction': deleteAllInTransactionRule,
+  'no-deferred-storage-writes': deferredStorageWritesRule,
+  'no-wait-until-in-durable-object': waitUntilRule,
+  'transaction-sync-callback': transactionSyncCallbackRule,
+  'transform-next-once': transformNextOnceRule,
+};
+
+export type DurabilityOptions = {
+  all?: boolean;
+  core?: boolean;
+  workflows?: boolean;
+  opinionatedCf?: boolean;
+};
+
+export const durability = ({
+  all = false,
+  core = true,
+  workflows = all,
+  opinionatedCf = all,
+}: DurabilityOptions = {}): CategoryConfig => {
+  const config = buildCategory(core ? coreRules : {});
+
+  if (workflows) {
+    Object.assign(config.rules, workflowsCategory.rules);
+  }
+
+  if (opinionatedCf) {
+    Object.assign(config.rules, opinionatedCfCategory.rules);
+  }
+
+  return config;
+};
+
 export default {
   meta: { name: 'durability' },
   rules: {
-    'abort-after-sync': abortAfterSyncRule,
-    'alarm-runner-only': alarmRunnerRule,
-    'no-alarm-changes-in-alarm-handler': alarmHandlerRule,
-    'no-alarm-changes-in-constructor': alarmConstructorRule,
-    'durability-migrations-only': durabilityMigrationsRule,
-    'no-delete-all-in-transaction': deleteAllInTransactionRule,
-    'no-deferred-storage-writes': deferredStorageWritesRule,
-    'no-wait-until-in-durable-object': waitUntilRule,
-    'transaction-sync-callback': transactionSyncCallbackRule,
-    'transform-next-once': transformNextOnceRule,
+    ...coreRules,
     ...opinionatedCfRules,
     ...workflowsRules,
   },

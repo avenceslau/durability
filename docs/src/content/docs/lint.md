@@ -9,6 +9,16 @@ Install `@durability/lint` as an Oxlint JavaScript plugin (Oxlint 1.73.0 or newe
 npm install --save-dev oxlint @durability/lint
 ```
 
+Create `oxlint.config.ts` at the project root:
+
+```ts
+import { durability } from '@durability/lint';
+
+export default durability();
+```
+
+Run `oxlint` to check the core rules as errors. The [Workflows and architecture checks](#opt-in-categories) are off by default.
+
 ## When should you use it?
 
 Use `@durability/lint` in any Worker that uses Durability or writes Durable Object storage directly. Its rules catch mistakes that compile, pass ordinary tests, and only fail after an eviction, a deploy, or a reset: a lost alarm retry, a write dropped after a response, or a schema created outside its migration history. These are the core rules; two [opt-in categories](#opt-in-categories) add Workflows and architecture checks.
@@ -19,6 +29,7 @@ Use `@durability/lint` in any Worker that uses Durability or writes Durable Obje
 | [`no-alarm-changes-in-alarm-handler`](/reference/lint/#no-alarm-changes-in-alarm-handler) | `setAlarm()` or `deleteAlarm()` inside `alarm()`, which replaces its retry        |
 | [`no-alarm-changes-in-constructor`](/reference/lint/#no-alarm-changes-in-constructor)     | Alarm changes or Durability scheduling in a constructor, which runs on every load |
 | [`no-deferred-storage-writes`](/reference/lint/#no-deferred-storage-writes)               | Storage writes in work the request does not await                                 |
+| [`no-wait-until-in-durable-object`](/reference/lint/#no-wait-until-in-durable-object)     | `waitUntil()` on Durable Object state, which does not make work durable           |
 | [`transaction-sync-callback`](/reference/lint/#transaction-sync-callback)                 | An async callback passed to `transactionSync()`                                   |
 | [`no-delete-all-in-transaction`](/reference/lint/#no-delete-all-in-transaction)           | `deleteAll()` inside a transaction                                                |
 | [`abort-after-sync`](/reference/lint/#abort-after-sync)                                   | `ctx.abort()` before pending writes are flushed with `storage.sync()`             |
@@ -29,26 +40,7 @@ If an object uses neither Durability nor Durable Object storage APIs, the plugin
 
 ## Example
 
-Register the plugin and enable the rules in `.oxlintrc.json`:
-
-```json
-{
-  "jsPlugins": [{ "name": "durability", "specifier": "@durability/lint" }],
-  "rules": {
-    "durability/abort-after-sync": "error",
-    "durability/alarm-runner-only": "error",
-    "durability/durability-migrations-only": "error",
-    "durability/no-alarm-changes-in-alarm-handler": "error",
-    "durability/no-alarm-changes-in-constructor": "error",
-    "durability/no-delete-all-in-transaction": "error",
-    "durability/no-deferred-storage-writes": "error",
-    "durability/transaction-sync-callback": "error",
-    "durability/transform-next-once": "error"
-  }
-}
-```
-
-Then run `oxlint`. This object has three mistakes the rules report:
+With the default config, Oxlint flags the following mistakes:
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -75,6 +67,7 @@ export class Subscription extends DurableObject<Env> {
   }
 
   render(job: Job) {
+    // no-wait-until-in-durable-object: a reset can interrupt this work.
     this.ctx.waitUntil(
       (async () => {
         const result = await this.env.RENDERER.render(job);
@@ -137,18 +130,27 @@ Two more rule sets ship as presets and are off unless you enable them:
 - **`workflows`** checks Cloudflare Workflows code against the platform's rules of Workflows, such as no nested steps, deterministic step names, awaited steps, and no nondeterminism outside a step.
 - **`opinionated-cf`** applies architecture conventions rather than platform requirements: one Durable Object class per Worker, routing Worker HTTP entrypoints through Hono, awaited Workflow promises, no Workflow steps with `retries.limit: 0`, and a service and Worker directory layout.
 
-Extend one or both presets next to the core rules:
+Choose groups in `oxlint.config.ts`:
 
-```json
-{
-  "extends": [
-    "./node_modules/@durability/lint/workflows.json",
-    "./node_modules/@durability/lint/opinionated-cf.json"
-  ]
-}
+- `durability({ workflows: true, opinionatedCf: true })` adds both optional groups to the core rules.
+- `durability({ all: true })` enables every group. Explicit group settings take precedence, so `durability({ all: true, opinionatedCf: false })` skips the architecture checks.
+- `durability({ core: false, workflows: true })` enables only the Workflows rules.
+
+`no-console-outside-step` is a warning. All other rules are errors. Overlapping checks report each issue once. To override a single rule, extend the config and use its `durability/<rule>` name:
+
+```ts
+import { durability } from '@durability/lint';
+import { defineConfig } from 'oxlint';
+
+export default defineConfig({
+  extends: [durability({ all: true })],
+  rules: {
+    'durability/service-worker-layout': 'off',
+  },
+});
 ```
 
-In `oxlint.config.ts`, the same presets are exported as `categories.workflows` and `categories['opinionated-cf']` from `@durability/lint`. Rules that overlap between the two report each issue once, and any rule can also be enabled on its own. Each rule's behavior and options, such as `service-worker-layout`'s `roots` and `mode`, are in the [rule reference](/reference/lint/#categories).
+Each rule's behavior and options, such as `service-worker-layout`'s `roots` and `mode`, are in the [rule reference](/reference/lint/#categories).
 
 ## Related
 
