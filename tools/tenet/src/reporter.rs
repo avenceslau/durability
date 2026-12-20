@@ -124,7 +124,11 @@ fn report_human_with_forwards_compat<W: Write>(
             writeln!(writer, "{}:", class_name)?;
 
             for impact in impacts {
-                format_forwards_compat_impact_simple(writer, impact)?;
+                if impact.affected_call_sites.is_empty() {
+                    format_forwards_compat_impact_simple(writer, impact)?;
+                } else {
+                    format_forwards_compat_impact(writer, impact)?;
+                }
             }
 
             writeln!(writer)?;

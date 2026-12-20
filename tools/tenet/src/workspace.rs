@@ -33,6 +33,7 @@ pub enum WorkspaceManager {
     Pnpm,
     Npm,
     Yarn,
+    Standalone,
 }
 
 impl std::fmt::Display for WorkspaceManager {
@@ -41,6 +42,7 @@ impl std::fmt::Display for WorkspaceManager {
             WorkspaceManager::Pnpm => write!(f, "pnpm"),
             WorkspaceManager::Npm => write!(f, "npm"),
             WorkspaceManager::Yarn => write!(f, "yarn"),
+            WorkspaceManager::Standalone => write!(f, "standalone"),
         }
     }
 }
@@ -100,6 +102,22 @@ enum WorkspacesField {
 }
 
 impl WorkspaceInfo {
+    pub fn single_worker(root: &Path, name: &str, config: Option<WranglerConfig>) -> Self {
+        let worker = WorkspacePackage {
+            name: name.to_owned(),
+            path: PathBuf::new(),
+            entry_point: None,
+            dependencies: HashMap::new(),
+            is_worker: true,
+            wrangler_config: config,
+        };
+        Self {
+            root: root.to_owned(),
+            manager: WorkspaceManager::Standalone,
+            packages: HashMap::from([(worker.name.clone(), worker)]),
+        }
+    }
+
     /// Detect workspace configuration from a directory.
     ///
     /// Checks for:

@@ -465,7 +465,17 @@ fn local_object_calls_use_the_same_worker() {
     let changed = source
         .replace("read() {", "next() { return 1; } read() {")
         .replace(".read()", ".next()");
+    let standalone = || {
+        compare(
+            &base.path().join("workers/api"),
+            &head.path().join("workers/api"),
+            &[],
+        )
+    };
+    assert!(standalone().status.success());
     worker(head.path(), "api", binding, &changed);
+    let direct = standalone();
+    assert_eq!(direct.status.code(), Some(1), "{direct:?}");
     let output = compare(base.path(), head.path(), &[]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
