@@ -275,6 +275,9 @@ fn report_human<W: Write>(
 /// Format a single breaking change for human output.
 fn format_change<W: Write>(writer: &mut W, change: &BreakingChange) -> std::io::Result<()> {
     match change {
+        BreakingChange::ClassRemoved { class_name, .. } => {
+            writeln!(writer, "  X RPC class '{class_name}' removed")?;
+        }
         BreakingChange::MethodRemoved { method_name, .. } => {
             writeln!(writer, "  X Method '{}' removed", method_name)?;
             writeln!(writer, "    Callers of this method will fail")?;

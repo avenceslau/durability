@@ -424,3 +424,17 @@ fn filtered_caller_keeps_callee_context() {
         assert_eq!(report["packages"][0]["package_name"], "gateway");
     }
 }
+
+#[test]
+fn removed_rpc_class_is_a_break() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    fs::write(base.path().join("index.ts"), SERVICE).unwrap();
+    fs::write(head.path().join("index.ts"), "export {};").unwrap();
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["breaking_changes"][0]["type"], "ClassRemoved");
+    assert_eq!(report["breaking_changes"][0]["class_name"], "Api");
+    assert!(compare(head.path(), base.path(), &[]).status.success());
+}

@@ -207,10 +207,12 @@ pub fn compare_classes(
             }
             changes.extend(class_changes);
         } else {
-            trace!(class = %name, "Class only in base (not checking removal)");
+            changes.push(BreakingChange::ClassRemoved {
+                class_name: base_class.name.clone(),
+                file_path: base_class.file_path.clone(),
+                package_name: None,
+            });
         }
-        // Note: Class removal could be a breaking change, but the design doc
-        // focuses on method-level changes, so we skip class-level removal
     }
 
     info!(total_changes = changes.len(), "Class comparison complete");
