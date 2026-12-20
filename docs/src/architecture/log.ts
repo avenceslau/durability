@@ -1,6 +1,7 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
+import retention from '../../../packages/durability/src/log/retention.ts?raw';
 import reader from '../../../packages/durability/src/log/reader.ts?raw';
 import records from '../../../packages/durability/src/log/records.ts?raw';
 import leaseStore from '../../../packages/durability/src/log/lease-store.ts?raw';
@@ -14,6 +15,7 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const retentionFile = 'packages/durability/src/log/retention.ts';
 const readerFile = 'packages/durability/src/log/reader.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
 const leaseStoreFile = 'packages/durability/src/log/lease-store.ts';
@@ -93,12 +95,21 @@ const commitCursor = sourceExcerpt(
 );
 
 const trim = sourceExcerpt(
-  log,
-  logFile,
+  retention,
+  retentionFile,
   'trim',
-  'Flush or delete the oldest records',
-  '  async trim(): Promise<number> {',
-  '        (cutoff !== undefined && row.appended_at < cutoff)\n      );\n    });\n  }'
+  'Select the oldest records for removal',
+  '  #expiring(',
+  '        (this.#cutoff !== undefined && row.appended_at < this.#cutoff)\n      );\n    });\n  }'
+);
+
+const flush = sourceExcerpt(
+  retention,
+  retentionFile,
+  'flush',
+  'Flush the oldest records to cold storage',
+  '  async flushExpired<Body>(',
+  '    return flush;\n  }'
 );
 
 const claimExpired = sourceExcerpt(
@@ -307,6 +318,7 @@ export const walkthrough = validateWalkthrough({
     rehydrate,
     commitCursor,
     trim,
+    flush,
     lease,
     claimExpired,
     settle,
@@ -602,7 +614,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             trim,
             'return takeWhile(oldest, (row, index) => {',
-            '(cutoff !== undefined && row.appended_at < cutoff)'
+            '(this.#cutoff !== undefined && row.appended_at < this.#cutoff)'
           ),
           durable: 'Rows are read, not changed.',
           volatile: 'The run of records about to leave.',
@@ -615,9 +627,9 @@ export const walkthrough = validateWalkthrough({
             'With cold storage, a range left by an unfinished flush is flushed again exactly as recorded. Otherwise the selected run, capped at 64 MiB of payload, has its first and last offsets written to durability_log_pending_flushes before anything is written, so a retry cannot widen the run.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            trim,
-            'const pending = readPendingFlush(sql, this.#channel);',
-            'this.#recordNextFlush(retention, cutoff, oldest, hotOffset);'
+            flush,
+            'const pending = readPendingFlush(sql, this.channel);',
+            'this.#recordNextFlush(oldest, hotOffset);'
           ),
           durable:
             'The range in durability_log_pending_flushes; the records are still hot.',
@@ -631,7 +643,7 @@ export const walkthrough = validateWalkthrough({
             'The run goes to cold.write with the log’s channel and its first and last offsets. The example puts it under the object ID and first offset, refusing to overwrite. If the write fails, trim() throws with every record still in the object and the range still recorded, and the named alarm retries.',
           stage: ['focus:r2'],
           source: sourceFocus(
-            trim,
+            flush,
             'const locator = await cold.write({',
             "throw new TypeError('Cold storage must return a non-empty locator');"
           ),
@@ -646,8 +658,8 @@ export const walkthrough = validateWalkthrough({
             'The locator goes into durability_log_segments, the hot records are deleted, and the recorded range is cleared in one transaction, so a crash leaves either the records hot with their range recorded or a readable segment. If an overlapping trim() finished the range or discardBefore() cancelled it, the transaction changes nothing.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            trim,
-            'insertSegment(transaction, this.#channel, {',
+            flush,
+            'insertSegment(transaction, this.channel, {',
             'return trimThrough('
           ),
           durable:
