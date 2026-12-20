@@ -37,7 +37,7 @@ function checkMetadata(path: string) {
 }
 
 function checkout(directory: string) {
-  const root = realpathSync(directory);
+  const root = realpathSync.native(directory);
 
   if (
     root !== resolve(directory) ||

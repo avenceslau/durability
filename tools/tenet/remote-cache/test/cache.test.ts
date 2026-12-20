@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -310,6 +311,16 @@ test('identity includes actual source, config, dependencies and tool bytes', (co
 
   assert.ok(original);
   assert.notEqual(identity(binary, input, 'fixture'), original);
+
+  const other = join(root, 'other');
+  const nested = join(other, 'nested');
+  mkdirSync(nested, { recursive: true });
+  fixture(other, 'head', 'method_removed/base');
+  symlinkSync(nested, join(root, 'link'), 'dir');
+
+  const ambiguous = { ...input, head: `${root}/link/../head` };
+
+  assert.equal(identity(process.execPath, ambiguous, 'fixture'), null);
 
   appendFileSync(join(head, 'worker.ts'), '\n');
   assert.equal(key(), null);
