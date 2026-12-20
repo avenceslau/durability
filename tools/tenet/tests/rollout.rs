@@ -222,6 +222,8 @@ fn new_gateway_calls_deployed_service() {
             API_BINDING,
             &CALLER.replace("API.read", &format!("API.{method}")),
         );
+        let filtered = compare(base.path(), dir, &["--packages", "gateway"]);
+        assert_eq!(filtered.status.code(), Some(code), "{filtered:?}");
         let direct = compare(base.path(), dir, &[]);
         assert_eq!(direct.status.code(), Some(code), "{direct:?}");
         let output = check(dir)
@@ -397,5 +399,25 @@ fn workspace_patterns_select_package_directories() {
         let mut names: Vec<_> = info.packages.into_keys().collect();
         names.sort();
         assert_eq!(names, expected, "{pattern}");
+    }
+}
+
+#[test]
+fn filtered_caller_keeps_callee_context() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    for (name, code) in [("read", 0), ("extra", 1)] {
+        worker(
+            dir,
+            "gateway",
+            API_BINDING,
+            &CALLER.replace("API.read", &format!("API.{name}")),
+        );
+        let output = compare(dir, dir, &["--packages", "gateway", "--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["packages"].as_array().unwrap().len(), 1);
+        assert_eq!(report["packages"][0]["package_name"], "gateway");
     }
 }
