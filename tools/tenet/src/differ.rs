@@ -17,7 +17,6 @@ thread_local! {
     static DEPTH_EXCEEDED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Check the comparisons performed on this thread since the last check.
 pub fn check_comparison_depth() -> crate::Result<()> {
     if DEPTH_EXCEEDED.take() {
         return Err(crate::TenetError::ComparisonDepthExceeded);
@@ -218,6 +217,15 @@ pub fn class_count(base: &[ClassDefinition], head: &[ClassDefinition]) -> usize 
     base.len() + head.len() - matched
 }
 
+pub(crate) fn class_index<'a>(
+    classes: impl IntoIterator<Item = &'a ClassDefinition>,
+) -> FxHashMap<&'a str, &'a ClassDefinition> {
+    classes
+        .into_iter()
+        .map(|class| (class.name.as_str(), class))
+        .collect()
+}
+
 /// Compare two sets of class definitions and detect breaking changes.
 #[instrument(level = "info", skip(base_classes, head_classes), fields(base_count = base_classes.len(), head_count = head_classes.len()))]
 pub fn compare_classes(
@@ -226,11 +234,8 @@ pub fn compare_classes(
 ) -> Vec<BreakingChange> {
     let mut changes = Vec::new();
 
-    // Build lookup maps
-    let base_map: FxHashMap<&str, &ClassDefinition> =
-        base_classes.iter().map(|c| (c.name.as_str(), c)).collect();
-    let head_map: FxHashMap<&str, &ClassDefinition> =
-        head_classes.iter().map(|c| (c.name.as_str(), c)).collect();
+    let base_map = class_index(base_classes);
+    let head_map = class_index(head_classes);
 
     // Check each class in base
     for (base_class, matched) in matched_classes(base_classes, head_classes) {
