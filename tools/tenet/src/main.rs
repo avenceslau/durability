@@ -348,6 +348,11 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                         format,
                     )
                 } else {
+                    if callsites_only {
+                        miette::bail!(
+                            "--callsites-only requires workspace caller and binding information"
+                        );
+                    }
                     info!("Running in single directory mode");
                     run_single_directory_analysis(
                         &base,
@@ -584,6 +589,9 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         timer.trace("run_monorepo_analysis");
         r
     } else {
+        if callsites_only {
+            miette::bail!("--callsites-only requires workspace caller and binding information");
+        }
         info!("Running in single directory mode");
         timer.reset();
         let r = run_single_directory_analysis(
@@ -1026,6 +1034,20 @@ fn run_single_directory_analysis(
     Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
 }
 
+fn retain_called_changes(
+    packages: &mut [PackageResult],
+    impacts: &mut Vec<tenet::ServiceBindingImpact>,
+) {
+    impacts.retain(|impact| !impact.affected_call_sites.is_empty());
+    for package in packages {
+        package.breaking_changes.retain(|change| {
+            impacts.iter().any(|impact| {
+                impact.callee_package == package.package_name && impact.breaking_change == *change
+            })
+        });
+    }
+}
+
 fn validate_workspace_coverage(
     packages: &mut Vec<PackageResult>,
     packages_filter: Option<&[String]>,
@@ -1369,6 +1391,9 @@ fn run_monorepo_analysis(
     ignore_patterns: &[String],
     format: OutputFormat,
 ) -> Result<bool> {
+    if callsites_only && no_callsite_analysis {
+        miette::bail!("--callsites-only requires call site analysis");
+    }
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let (base_workspace, head_workspace) = load_workspaces(
         base,
@@ -1521,7 +1546,7 @@ fn run_monorepo_analysis(
     };
 
     // Analyze service binding impacts with caller detection results
-    let service_binding_impacts = analyze_service_binding_impacts_with_callers(
+    let mut service_binding_impacts = analyze_service_binding_impacts_with_callers(
         &base_workspace,
         &package_results,
         &base_callers,
@@ -1529,15 +1554,9 @@ fn run_monorepo_analysis(
         env,
     )?;
 
-    // Filter to only impacts with call sites if requested
-    let service_binding_impacts = if callsites_only {
-        service_binding_impacts
-            .into_iter()
-            .filter(|impact| !impact.affected_call_sites.is_empty())
-            .collect()
-    } else {
-        service_binding_impacts
-    };
+    if callsites_only {
+        retain_called_changes(&mut package_results, &mut service_binding_impacts);
+    }
 
     // Analyze forwards compatibility impacts if enabled
     let forwards_compat_impacts = if check_forwards {
@@ -1614,6 +1633,9 @@ fn run_monorepo_analysis_traced(
 ) -> Result<bool> {
     let mut timer = Timer::new(trace);
 
+    if callsites_only && no_callsite_analysis {
+        miette::bail!("--callsites-only requires call site analysis");
+    }
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let (base_workspace, head_workspace) = load_workspaces(
         base,
@@ -1786,7 +1808,7 @@ fn run_monorepo_analysis_traced(
 
     // Analyze service binding impacts with caller detection results
     timer.reset();
-    let service_binding_impacts = analyze_service_binding_impacts_with_callers(
+    let mut service_binding_impacts = analyze_service_binding_impacts_with_callers(
         &base_workspace,
         &package_results,
         &base_callers,
@@ -1795,15 +1817,9 @@ fn run_monorepo_analysis_traced(
     )?;
     timer.trace("  analyze_service_binding_impacts");
 
-    // Filter to only impacts with call sites if requested
-    let service_binding_impacts = if callsites_only {
-        service_binding_impacts
-            .into_iter()
-            .filter(|impact| !impact.affected_call_sites.is_empty())
-            .collect()
-    } else {
-        service_binding_impacts
-    };
+    if callsites_only {
+        retain_called_changes(&mut package_results, &mut service_binding_impacts);
+    }
 
     // Analyze forwards compatibility impacts if enabled
     timer.reset();

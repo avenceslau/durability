@@ -870,3 +870,30 @@ fn sibling_bindings_do_not_count_toward_caller_coverage() {
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }
+
+#[test]
+fn callsites_only_filters_the_exit_status_and_package_report() {
+    for (body, code) in [
+        (CALLER.replace("this.env.API.read()", "0"), 0),
+        (CALLER.to_string(), 1),
+    ] {
+        let root = workspace();
+        let dir = root.path();
+        worker(dir, "api", "", SERVICE);
+        worker(dir, "gateway", API_BINDING, &body);
+        commit_fixture(dir);
+        worker(dir, "api", "", &SERVICE.replace("read()", "extra()"));
+        let output = check(dir)
+            .args([
+                "--no-install",
+                "--no-cache",
+                "--callsites-only",
+                "--format=json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["summary"]["breaking_changes_count"], code);
+    }
+}
