@@ -420,6 +420,50 @@ fn collect_effective_method_names(
 
 /// Analyze forwards compatibility impacts.
 ///
+fn default_entrypoint<'a>(
+    workspace: &WorkspaceInfo,
+    package: &str,
+    classes: &'a [ClassDefinition],
+) -> Option<&'a ClassDefinition> {
+    use crate::types::ClassKind;
+    use oxc::ast::ast::{ExportDefaultDeclarationKind, Statement};
+
+    let mut workers = classes
+        .iter()
+        .filter(|class| class.extends == ClassKind::WorkerEntrypoint);
+    let first = workers.next()?;
+    if workers.next().is_none() {
+        return Some(first);
+    }
+    let package = workspace.get_package(package)?;
+    let dir = workspace.package_path(package).canonicalize().ok()?;
+    let path = dir
+        .join(&package.wrangler_config.as_ref()?.main)
+        .canonicalize()
+        .ok()?;
+    let relative = path.strip_prefix(&dir).ok()?;
+    let source = std::fs::read_to_string(&path).ok()?;
+    let allocator = oxc::allocator::Allocator::default();
+    let parsed = crate::parser::parse_typescript(&source, &path, &allocator).ok()?;
+    let name = parsed.program.body.iter().find_map(|statement| {
+        let Statement::ExportDefaultDeclaration(export) = statement else {
+            return None;
+        };
+        match &export.declaration {
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                Some(class.id.as_ref()?.name.as_str())
+            }
+            ExportDefaultDeclarationKind::Identifier(id) => Some(id.name.as_str()),
+            _ => None,
+        }
+    })?;
+    classes.iter().find(|class| {
+        class.extends == ClassKind::WorkerEntrypoint
+            && class.name == name
+            && std::path::Path::new(&class.file_path).ends_with(relative)
+    })
+}
+
 /// Detects when new callers (HEAD version) call methods that don't exist in the
 /// base implementation. This catches issues during gradual rollouts where new
 /// caller code may run against old service implementations.
@@ -555,10 +599,9 @@ pub fn analyze_forwards_compat_impacts(
                 let base_classes = base_classes_by_package
                     .get(&callee_package)
                     .ok_or_else(unresolved)?;
-                let target_class_def = match (target_class, base_classes.as_slice()) {
-                    (Some(name), classes) => classes.iter().find(|class| class.name == name),
-                    (None, [only]) => Some(only),
-                    _ => None,
+                let target_class_def = match target_class {
+                    Some(name) => base_classes.iter().find(|class| class.name == name),
+                    None => default_entrypoint(base_workspace, &callee_package, base_classes),
                 }
                 .ok_or_else(unresolved)?;
 
