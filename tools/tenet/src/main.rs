@@ -1247,6 +1247,15 @@ fn paired_workers<'a>(
     Ok(pairs)
 }
 
+fn caller_checker(checker: &Checker, root: &Path) -> Result<RefCell<TypeCheckerClient>> {
+    let mut client = TypeCheckerClient::new(checker)
+        .map_err(|error| miette::miette!("Cannot start tsrs for caller detection: {error}"))?;
+    client
+        .initialize_at(root)
+        .map_err(|error| miette::miette!("Cannot initialize tsrs for caller detection: {error}"))?;
+    Ok(RefCell::new(client))
+}
+
 fn detect_workspace_callers(
     workspace: &WorkspaceInfo,
     filter: Option<&[String]>,
@@ -1383,7 +1392,7 @@ fn run_monorepo_analysis(
         debug!(count = base_classes.len(), "Found classes in base");
 
         // Store base classes for forwards compat analysis
-        if check_forwards && !base_classes.is_empty() {
+        if (check_forwards || !no_callsite_analysis) && !base_classes.is_empty() {
             base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
         }
 
@@ -1446,19 +1455,13 @@ fn run_monorepo_analysis(
     // set avoids a type checker hover for ordinary member calls (`.map`, `.then`, ...).
     if !no_callsite_analysis {
         let rpc_method_names = collect_rpc_method_names(&head_classes_by_package);
-        // One checker for every package, so each project is loaded only once.
-        let client = TypeCheckerClient::new(checker)
-            .and_then(|mut client| client.initialize_at(&head_workspace.root).map(|_| client))
-            .map_err(|error| {
-                miette::miette!("Cannot initialize tsrs for caller detection: {error}")
-            })?;
-        let caller_checker = RefCell::new(client);
+        let head_checker = caller_checker(checker, &head_workspace.root)?;
         caller_results = detect_workspace_callers(
             &head_workspace,
             packages_filter,
             env,
             ignore_patterns,
-            &caller_checker,
+            &head_checker,
             &rpc_method_names,
         )?;
     }
@@ -1471,11 +1474,28 @@ fn run_monorepo_analysis(
         check_forwards,
     )?;
 
+    let base_callers = if !no_callsite_analysis
+        && package_results
+            .iter()
+            .any(|pkg| !pkg.breaking_changes.is_empty())
+    {
+        detect_workspace_callers(
+            &base_workspace,
+            None,
+            env,
+            ignore_patterns,
+            &caller_checker(checker, &base_workspace.root)?,
+            &collect_rpc_method_names(&base_classes_by_package),
+        )?
+    } else {
+        Default::default()
+    };
+
     // Analyze service binding impacts with caller detection results
     let service_binding_impacts = analyze_service_binding_impacts_with_callers(
-        &head_workspace,
+        &base_workspace,
         &package_results,
-        &caller_results,
+        &base_callers,
         env,
     )?;
 
@@ -1636,7 +1656,8 @@ fn run_monorepo_analysis_traced(
         || extract_all_packages_for_side(head_input, &checker_owned, &ignore_patterns_owned),
     );
 
-    let base_classes_by_package = base_result?.classes_by_package;
+    let base_result = base_result?;
+    let base_classes_by_package = base_result.classes_by_package;
     let head_result = head_result?;
     let head_classes_by_package = head_result.classes_by_package;
     let head_checker = RefCell::new(head_result.checker_client);
@@ -1725,12 +1746,29 @@ fn run_monorepo_analysis_traced(
         check_forwards,
     )?;
 
+    let base_callers = if !no_callsite_analysis
+        && package_results
+            .iter()
+            .any(|pkg| !pkg.breaking_changes.is_empty())
+    {
+        detect_workspace_callers(
+            &base_workspace,
+            None,
+            env,
+            ignore_patterns,
+            &RefCell::new(base_result.checker_client),
+            &collect_rpc_method_names(&base_classes_by_package),
+        )?
+    } else {
+        Default::default()
+    };
+
     // Analyze service binding impacts with caller detection results
     timer.reset();
     let service_binding_impacts = analyze_service_binding_impacts_with_callers(
-        &head_workspace,
+        &base_workspace,
         &package_results,
-        &caller_results,
+        &base_callers,
         env,
     )?;
     timer.trace("  analyze_service_binding_impacts");

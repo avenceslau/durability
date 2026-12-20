@@ -438,3 +438,37 @@ fn removed_rpc_class_is_a_break() {
     assert_eq!(report["breaking_changes"][0]["class_name"], "Api");
     assert!(compare(head.path(), base.path(), &[]).status.success());
 }
+
+#[test]
+fn migrated_caller_does_not_hide_deployed_call_sites() {
+    let base = workspace();
+    let head = workspace();
+    worker(base.path(), "api", "", SERVICE);
+    worker(
+        head.path(),
+        "api",
+        "",
+        &SERVICE.replace("read()", "other()"),
+    );
+    worker(
+        head.path(),
+        "gateway",
+        "",
+        &CALLER.replace("this.env.API.read()", "0"),
+    );
+    for (body, count) in [
+        (CALLER.replace("this.env.API.read()", "0"), 0),
+        (CALLER.to_string(), 1),
+    ] {
+        worker(base.path(), "gateway", API_BINDING, &body);
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let impact = &report["service_binding_impacts"][0];
+        assert_eq!(impact["caller_package"], "gateway");
+        assert_eq!(
+            impact["affected_call_sites"].as_array().map_or(0, Vec::len),
+            count
+        );
+    }
+}
