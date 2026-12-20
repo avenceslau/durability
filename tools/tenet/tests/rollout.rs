@@ -312,3 +312,15 @@ fn local_object_calls_use_the_same_worker() {
     let output = compare(base.path(), head.path(), &[]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
+
+#[test]
+fn explicit_environment_must_exist() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "[env.production]", SERVICE);
+    let run = |env| compare(dir, dir, &["--env", env]);
+    assert!(run("production").status.success());
+    let typo = run("prodution");
+    assert_eq!(typo.status.code(), Some(2), "{typo:?}");
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("prodution"));
+}
