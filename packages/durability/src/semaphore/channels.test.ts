@@ -332,8 +332,11 @@ describe('semaphore pools on one object', () => {
     const leaseId = await issueDrawnLease(storage);
     const disabled = holderFor({ limit: 3 }, storage);
 
-    const commitBarrier = Promise.withResolvers<void>();
-    storage.transactionCommitBarrier = commitBarrier.promise;
+    let rejectCommit!: (error: Error) => void;
+
+    storage.transactionCommitBarrier = new Promise<void>((_resolve, reject) => {
+      rejectCommit = reject;
+    });
 
     const pendingSync = disabled.handle({
       type: 'sync',
@@ -358,8 +361,8 @@ describe('semaphore pools on one object', () => {
       available: 3,
     });
 
-    storage.transactionCommitBarrier = undefined;
-    commitBarrier.reject(new Error('commit aborted'));
+    delete storage.transactionCommitBarrier;
+    rejectCommit(new Error('commit aborted'));
     await expect(pendingSync).rejects.toThrow('commit aborted');
 
     expect(await disabled.usage()).toMatchObject({
