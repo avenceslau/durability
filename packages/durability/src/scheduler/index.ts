@@ -159,12 +159,7 @@ export const engineFor = (attachment: SchedulerAttachment): Engine => {
   return engine;
 };
 
-export {
-  Engine,
-  type ActiveExecution,
-  type SettlementListener,
-  type ExecutionSpec,
-} from './engine.js';
+export { Engine, type SettlementListener } from './engine.js';
 
 export {
   assertChannel,
@@ -172,3 +167,5 @@ export {
   type ChannelParticipant,
   type Participant,
 } from './participants.js';
+
+export type { ActiveExecution, ExecutionSpec } from './attempts.js';

@@ -1,3 +1,4 @@
+import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
 import optionsSource from '../../../packages/durability/src/scheduler/options.ts?raw';
 import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
@@ -10,6 +11,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const participantsSourceFile =
   'packages/durability/src/scheduler/participants.ts';
 const optionsSourceFile = 'packages/durability/src/scheduler/options.ts';
@@ -126,12 +128,12 @@ const runAlarm = sourceExcerpt(
 );
 
 const execute = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  attemptsSource,
+  attemptsSourceFile,
   'execute',
   'Claim, run, and settle one attempt',
-  '  startExecution<Result>(\n    spec: ExecutionSpec<Result>,',
-  '    return execution;\n  }'
+  '  run<Result>(\n    spec: ExecutionSpec<Result>,',
+  '      settleActive();\n    });\n  }'
 );
 
 export const walkthrough = validateWalkthrough({

@@ -1,3 +1,4 @@
+import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import dashboard from '../../../examples/job-dashboard/dashboard.ts?raw';
 import pipeline from '../../../examples/job-dashboard/pipeline.ts?raw';
 import worker from '../../../examples/job-dashboard/worker.ts?raw';
@@ -11,6 +12,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const dashboardFile = 'examples/job-dashboard/dashboard.ts';
 const pipelineFile = 'examples/job-dashboard/pipeline.ts';
 const workerFile = 'examples/job-dashboard/worker.ts';
@@ -100,12 +102,12 @@ const watchers = sourceExcerpt(
 );
 
 const settle = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  attemptsSource,
+  attemptsSourceFile,
   'settle',
   'Notify after the completion commits',
   '        // One transaction: a failed memo cleanup must undo the completion, not orphan the memos.',
-  '          this.notify(spec.table, key, row);'
+  '          this.engine.notify(spec.table, key, row);'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -476,8 +478,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:durability'],
           source: sourceFocus(
             settle,
-            'const timestamp = this.transactionSync((sql) => {',
-            'this.notify(spec.table, key, row);'
+            'const timestamp = this.engine.transactionSync((sql) => {',
+            'this.engine.notify(spec.table, key, row);'
           ),
           durable: 'The row is completed with its JSON result.',
           volatile: 'The listener runs once, then is removed.',

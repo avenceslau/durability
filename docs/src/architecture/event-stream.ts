@@ -4,7 +4,7 @@ import retentionSource from '../../../packages/durability/src/log/retention.ts?r
 import recordsSource from '../../../packages/durability/src/log/records.ts?raw';
 import cursorsSource from '../../../packages/durability/src/log/cursors.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
-import schedulerSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
+import schedulerSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -18,7 +18,7 @@ const retentionFile = 'packages/durability/src/log/retention.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
 const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
+const schedulerFile = 'packages/durability/src/scheduler/attempts.ts';
 
 const partition = sourceExcerpt(
   example,

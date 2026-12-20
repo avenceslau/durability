@@ -1,3 +1,4 @@
+import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import calls from '../../../packages/durability/src/operations/store.ts?raw';
 import example from '../../../examples/image-jobs/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/index.ts?raw';
@@ -9,6 +10,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const exampleFile = 'examples/image-jobs/worker.ts';
 const callsFile = 'packages/durability/src/operations/store.ts';
 const durabilityFile = 'packages/durability/src/operations/index.ts';
@@ -96,12 +98,12 @@ const runAlarm = sourceExcerpt(
 );
 
 const execute = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  attemptsSource,
+  attemptsSourceFile,
   'execute',
   'Claim, run, and settle one attempt',
-  '  startExecution<Result>(\n    spec: ExecutionSpec<Result>,',
-  '    return execution;\n  }'
+  '  run<Result>(\n    spec: ExecutionSpec<Result>,',
+  '      settleActive();\n    });\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -409,7 +411,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             execute,
-            'const timestamp = this.transactionSync((sql) => {',
+            'const timestamp = this.engine.transactionSync((sql) => {',
             'deleteMemos(sql, spec.table, key);'
           ),
           durable: 'The row is completed with its JSON result.',
