@@ -605,9 +605,17 @@ describe('DurabilitySchedule', () => {
     ]);
   });
 
-  it.each(['acknowledgement', 'retry'])(
-    'redelivers after a rolled-back %s while the timed-out handler is still running',
-    async (operation) => {
+  it.each([
+    { operation: 'acknowledgement', firstOutcome: () => undefined },
+    {
+      operation: 'retry',
+      firstOutcome: () => {
+        throw new Error('sink failed');
+      },
+    },
+  ])(
+    'redelivers after a rolled-back $operation while the timed-out handler is still running',
+    async ({ firstOutcome }) => {
       start();
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const storage = new FakeStorage();
@@ -620,9 +628,7 @@ describe('DurabilitySchedule', () => {
             new Error('rollback')
           );
 
-          if (operation === 'retry') {
-            throw new Error('sink failed');
-          }
+          return firstOutcome();
         });
 
       const { schedule } = setup(
