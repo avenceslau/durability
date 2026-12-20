@@ -148,6 +148,7 @@ pub struct WorktreeResult {
     pub temporary: bool,
     /// The worktree name (for cleanup).
     pub worktree_name: Option<String>,
+    _temp_root: Option<tempfile::TempDir>,
 }
 
 /// Detect the package manager used in a directory.
@@ -318,20 +319,6 @@ fn delete_stale_worktree_ref(repo: &Repository, wt_name: &str) {
     }
 }
 
-/// Generate a unique temporary worktree name.
-fn temp_worktree_name(commit_hash: &str) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!(
-        "tenet-tmp-{}-{}",
-        &commit_hash[..8.min(commit_hash.len())],
-        timestamp
-    )
-}
-
 fn verify_cached_worktree(repo: &Repository, path: &Path, commit: &str) -> Result<(), TenetError> {
     let invalid = |reason: &str| {
         TenetError::internal(format!(
@@ -415,6 +402,7 @@ pub fn prepare_worktree(
             cached: true,
             temporary: false,
             worktree_name: None,
+            _temp_root: None,
         });
     }
 
@@ -496,6 +484,7 @@ pub fn prepare_worktree(
         cached: false,
         temporary: false,
         worktree_name: Some(wt_name),
+        _temp_root: None,
     })
 }
 
@@ -517,21 +506,19 @@ pub fn prepare_worktree_temp(
         start = std::time::Instant::now();
     }
 
-    // Create temp directory
-    let temp_dir = std::env::temp_dir()
-        .join("tenet-worktrees")
-        .join(&commit_hash[..12.min(commit_hash.len())]);
-
-    // Remove if exists
-    if temp_dir.exists() {
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    // Create parent directories
-    if let Some(parent) = temp_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| TenetError::internal(format!("Failed to create temp directory: {}", e)))?;
-    }
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| TenetError::read_dir(&parent, error))?;
+    let temp_root = tempfile::Builder::new()
+        .prefix("tenet-tmp-")
+        .tempdir_in(&parent)
+        .map_err(|error| TenetError::read_dir(parent, error))?;
+    let temp_dir = temp_root.path().join("checkout");
+    let wt_name = temp_root
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
 
     tracing::info!(
         commit = %commit_hash,
@@ -547,19 +534,6 @@ pub fn prepare_worktree_temp(
     let _commit = repo
         .find_commit(oid)
         .map_err(|e| TenetError::internal(format!("Commit not found: {}", e)))?;
-
-    // Create the worktree with a unique name
-    let wt_name = temp_worktree_name(&commit_hash);
-
-    // Remove any existing worktree with this name (shouldn't exist, but just in case)
-    if let Ok(wt) = repo.find_worktree(&wt_name) {
-        let _ = wt.prune(Some(
-            git2::WorktreePruneOptions::new()
-                .valid(true)
-                .working_tree(true),
-        ));
-    }
-    delete_stale_worktree_ref(&repo, &wt_name);
 
     // Create worktree
     let worktree = repo
@@ -603,6 +577,7 @@ pub fn prepare_worktree_temp(
         cached: false,
         temporary: true,
         worktree_name: Some(wt_name),
+        _temp_root: Some(temp_root),
     })
 }
 

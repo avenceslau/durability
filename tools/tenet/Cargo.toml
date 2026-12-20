@@ -41,5 +41,4 @@ tsrs_lsproto = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92
 tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
 tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "5f92808bc92bb97b06212153ab73d28d551c0b9b", optional = true }
 
-[dev-dependencies]
 tempfile = "3.26.0"
