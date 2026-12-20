@@ -10,18 +10,20 @@ import { assertPositiveInteger } from '../shared/policy.js';
 import { isFunction, isNumber } from '../shared/predicates.js';
 import { grantRoom, leaseCapacity } from './capacity.js';
 import {
+  budgets,
+  resolveLeasePolicy,
+  type LeasePolicy,
+  type SemaphoreLeaseOptions,
+} from './provisioning.js';
+import {
   allocateLeases,
   applyLeaseReports,
-  budgets,
   clientKey,
   leaseFootprint,
   ownedBy,
-  resolveLeasePolicy,
   type LeaseCandidate,
   type LeaseEvent,
-  type LeasePolicy,
   type SemaphoreClientIdentity,
-  type SemaphoreLeaseOptions,
 } from './leases.js';
 import {
   assertChannel,

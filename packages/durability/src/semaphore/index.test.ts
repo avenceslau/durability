@@ -14,7 +14,7 @@ import {
   type DurabilitySemaphoreConfig,
   type DurabilitySemaphoreEvent,
 } from './server';
-import type { SemaphoreProvisioning } from './leases';
+import type { SemaphoreProvisioning } from './provisioning';
 import { FakeStorage } from '../test-fakes';
 
 /** What an RPC peer can send without following the protocol. */

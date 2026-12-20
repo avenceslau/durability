@@ -54,7 +54,10 @@ export type {
   SemaphoreUsage,
 } from './server.js';
 
-export type { SemaphoreLeaseOptions, SemaphoreProvisioning } from './leases.js';
+export type {
+  SemaphoreLeaseOptions,
+  SemaphoreProvisioning,
+} from './provisioning.js';
 
 export {
   DurabilitySemaphoreQueue,
