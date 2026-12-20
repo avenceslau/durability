@@ -30,6 +30,7 @@ const relatedArt = new Map([
   ['transforms', 'routing'],
   ['vite', 'routing'],
   ['migrations', 'log'],
+  ['lint', 'broken-clock'],
 ]);
 
 const captions = new Map([
