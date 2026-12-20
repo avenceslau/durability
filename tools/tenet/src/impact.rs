@@ -546,7 +546,7 @@ pub fn analyze_forwards_compat_impacts(
                 let mut affected_call_sites: Vec<_> = caller_detection
                     .call_sites
                     .iter()
-                    .filter(|site| site.binding_name == binding && site.callee_method == method)
+                    .filter(|site| site.binding_name == binding && &site.callee_method == method)
                     .cloned()
                     .collect();
                 if let (Some(deployed), ForwardsBreakingChange::SignatureMismatch { changes, .. }) =

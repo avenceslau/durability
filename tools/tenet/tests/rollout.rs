@@ -853,3 +853,17 @@ fn renamed_script_is_not_assumed_deployed() {
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }
+
+#[test]
+fn sibling_bindings_do_not_count_toward_caller_coverage() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "sibling", API_BINDING, SERVICE);
+    let source = "export function read(env: any) { return env.API.read(); }";
+    for (name, code) in [("API", 0), ("OTHER", 2)] {
+        worker(dir, "gateway", &API_BINDING.replace("API", name), source);
+        let output = compare(dir, dir, &["--packages", "gateway"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
