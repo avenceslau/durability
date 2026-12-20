@@ -342,3 +342,16 @@ fn all_environments_include_production_only_bindings() {
         assert_eq!(output.status.code(), Some(1), "{output:?}");
     }
 }
+
+#[test]
+fn duplicate_script_names_are_not_resolved_by_iteration_order() {
+    let root = workspace();
+    let dir = root.path();
+    for name in ["one", "two"] {
+        worker(dir, name, "[env.prod]\nname='same'\n[env.dev]", SERVICE);
+    }
+    assert!(compare(dir, dir, &["--env", "dev"]).status.success());
+    let output = compare(dir, dir, &["--env", "prod"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("same"));
+}
