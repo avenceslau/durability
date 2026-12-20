@@ -231,3 +231,23 @@ fn new_gateway_calls_deployed_service() {
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }
+
+#[test]
+fn worker_paths_are_resolved_by_package_name() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        worker(dir, "stable", "", SERVICE);
+        worker(dir, "api", "", SERVICE);
+    }
+    let moved = head.path().join("workers/moved");
+    fs::rename(head.path().join("workers/api"), &moved).unwrap();
+    let run = || compare(base.path(), head.path(), &[]);
+    assert!(run().status.success());
+    fs::write(moved.join("index.ts"), SERVICE.replace("read()", "other()")).unwrap();
+    assert_eq!(run().status.code(), Some(1));
+    fs::remove_dir_all(moved).unwrap();
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("api"));
+}

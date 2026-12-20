@@ -986,15 +986,6 @@ fn run_single_directory_analysis(
     Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
 }
 
-fn matching_worker_path(head: &WorkspaceInfo, base: &WorkspacePackage) -> Option<PathBuf> {
-    let package = head.get_package(&base.name)?;
-    if !package.is_worker || package.path != base.path {
-        return None;
-    }
-
-    Some(head.package_path(package))
-}
-
 fn validate_workspace_coverage(
     packages: &[PackageResult],
     packages_filter: Option<&[String]>,
@@ -1021,6 +1012,45 @@ fn validate_workspace_coverage(
         return Err(TenetError::NoRpcClasses.into());
     }
     Ok(())
+}
+
+fn paired_workers<'a>(
+    base: &'a WorkspaceInfo,
+    head: &'a WorkspaceInfo,
+    filter: Option<&[String]>,
+    ignore_patterns: &[String],
+    coverage: &mut tenet::types::WorkspaceCoverage,
+    format: OutputFormat,
+) -> Result<Vec<(&'a WorkspacePackage, &'a WorkspacePackage)>> {
+    let mut pairs = Vec::new();
+    for old in base.worker_packages() {
+        if filter.is_some_and(|names| !names.contains(&old.name)) {
+            continue;
+        }
+        let new = head.get_package(&old.name).filter(|pkg| pkg.is_worker);
+        let had_typescript = has_typescript_files(&base.package_path(old), ignore_patterns);
+        let has_typescript =
+            new.is_some_and(|pkg| has_typescript_files(&head.package_path(pkg), ignore_patterns));
+        if !had_typescript && !has_typescript {
+            coverage
+                .skipped_packages
+                .insert(old.name.clone(), "no TypeScript files".into());
+            if format == OutputFormat::Human {
+                eprintln!("Skipping {} (no TypeScript files)", old.name);
+            }
+            continue;
+        }
+        if !had_typescript || !has_typescript {
+            miette::bail!(
+                "Cannot compare {}: TypeScript worker not present in both versions",
+                old.name
+            );
+        }
+        if let Some(new) = new {
+            pairs.push((old, new));
+        }
+    }
+    Ok(pairs)
 }
 
 fn detect_workspace_callers(
@@ -1091,16 +1121,14 @@ fn run_monorepo_analysis(
     }
 
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
-    let worker_packages: Vec<_> = if let Some(filter) = packages_filter {
-        let filter_set: HashSet<&str> = filter.iter().map(|s| s.as_str()).collect();
-        base_workspace
-            .worker_packages()
-            .into_iter()
-            .filter(|p| filter_set.contains(p.name.as_str()))
-            .collect()
-    } else {
-        base_workspace.worker_packages()
-    };
+    let worker_packages = paired_workers(
+        &base_workspace,
+        &head_workspace,
+        packages_filter,
+        ignore_patterns,
+        &mut coverage,
+        format,
+    )?;
 
     info!(
         worker_count = worker_packages.len(),
@@ -1140,38 +1168,11 @@ fn run_monorepo_analysis(
         rustc_hash::FxHashMap::default();
     let type_tracker = TypeOriginTracker::new();
 
-    for worker_pkg in &worker_packages {
+    for (worker_pkg, head_pkg) in &worker_packages {
         let _span = tracing::info_span!("analyze_package", package = %worker_pkg.name).entered();
 
         let base_pkg_path = base_workspace.package_path(worker_pkg);
-        let Some(head_pkg_path) = matching_worker_path(&head_workspace, worker_pkg) else {
-            coverage.skipped_packages.insert(
-                worker_pkg.name.clone(),
-                "not present in both versions".into(),
-            );
-            if format == OutputFormat::Human {
-                eprintln!(
-                    "Skipping {} (not present in both versions)",
-                    worker_pkg.name
-                );
-            }
-            continue;
-        };
-
-        // A worker package can carry a wrangler config but have no analyzable
-        // TypeScript (e.g. Python Workers). Skip it rather than aborting the
-        // whole run with a "no TypeScript files" error.
-        if !has_typescript_files(&base_pkg_path, ignore_patterns)
-            || !has_typescript_files(&head_pkg_path, ignore_patterns)
-        {
-            coverage
-                .skipped_packages
-                .insert(worker_pkg.name.clone(), "no TypeScript files".into());
-            if format == OutputFormat::Human {
-                eprintln!("Skipping {} (no TypeScript files)", worker_pkg.name);
-            }
-            continue;
-        }
+        let head_pkg_path = head_workspace.package_path(head_pkg);
 
         let base_tsconfig = find_package_tsconfig(&base_pkg_path);
         let head_tsconfig = find_package_tsconfig(&head_pkg_path);
@@ -1236,7 +1237,7 @@ fn run_monorepo_analysis(
 
         package_results.push(PackageResult {
             package_name: worker_pkg.name.clone(),
-            package_path: worker_pkg.path.to_string_lossy().to_string(),
+            package_path: head_pkg.path.to_string_lossy().to_string(),
             breaking_changes,
             classes_checked,
         });
@@ -1387,16 +1388,14 @@ fn run_monorepo_analysis_traced(
     }
 
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
-    let worker_packages: Vec<_> = if let Some(filter) = packages_filter {
-        let filter_set: HashSet<&str> = filter.iter().map(|s| s.as_str()).collect();
-        base_workspace
-            .worker_packages()
-            .into_iter()
-            .filter(|p| filter_set.contains(p.name.as_str()))
-            .collect()
-    } else {
-        base_workspace.worker_packages()
-    };
+    let worker_packages = paired_workers(
+        &base_workspace,
+        &head_workspace,
+        packages_filter,
+        ignore_patterns,
+        &mut coverage,
+        format,
+    )?;
 
     info!(
         worker_count = worker_packages.len(),
@@ -1425,62 +1424,27 @@ fn run_monorepo_analysis_traced(
         .map(|pkg| (pkg.name.clone(), head_workspace.root.join(&pkg.path)))
         .collect();
 
-    // Build package paths for extraction (filter to only packages that exist in
-    // both versions and actually contain analyzable TypeScript). A worker
-    // package can carry a wrangler config but have no `.ts` sources (e.g. Python
-    // Workers); analyzing it would abort the run with a "no TypeScript files"
-    // error, so skip it here.
-    let package_paths: Vec<_> = worker_packages
-        .iter()
-        .filter_map(|pkg| {
-            let base_path = base_workspace.package_path(pkg);
-            let Some(head_path) = matching_worker_path(&head_workspace, pkg) else {
-                coverage
-                    .skipped_packages
-                    .insert(pkg.name.clone(), "not present in both versions".into());
-                if format == OutputFormat::Human {
-                    eprintln!("Skipping {} (not present in both versions)", pkg.name);
-                }
-                return None;
-            };
-            if !has_typescript_files(&base_path, ignore_patterns)
-                || !has_typescript_files(&head_path, ignore_patterns)
-            {
-                coverage
-                    .skipped_packages
-                    .insert(pkg.name.clone(), "no TypeScript files".into());
-                if format == OutputFormat::Human {
-                    eprintln!("Skipping {} (no TypeScript files)", pkg.name);
-                }
-                return None;
-            }
-            Some((pkg.name.clone(), pkg.path.clone()))
-        })
-        .collect();
-
-    // Prepare inputs for parallel extraction
     let base_input = SideExtractionInput {
         workspace: base_workspace.clone(),
         workspace_packages: base_workspace_packages,
-        package_paths: package_paths
+        package_paths: worker_packages
             .iter()
-            .map(|(name, path)| {
-                let pkg_path = base_workspace.root.join(path);
-                let tsconfig = find_package_tsconfig(&pkg_path);
-                (name.clone(), pkg_path, tsconfig)
+            .map(|(old, _)| {
+                let path = base_workspace.package_path(old);
+                let config = find_package_tsconfig(&path);
+                (old.name.clone(), path, config)
             })
             .collect(),
     };
-
     let head_input = SideExtractionInput {
         workspace: head_workspace.clone(),
-        workspace_packages: head_workspace_packages.clone(),
-        package_paths: package_paths
+        workspace_packages: head_workspace_packages,
+        package_paths: worker_packages
             .iter()
-            .map(|(name, path)| {
-                let pkg_path = head_workspace.root.join(path);
-                let tsconfig = find_package_tsconfig(&pkg_path);
-                (name.clone(), pkg_path, tsconfig)
+            .map(|(_, new)| {
+                let path = head_workspace.package_path(new);
+                let config = find_package_tsconfig(&path);
+                (new.name.clone(), path, config)
             })
             .collect(),
     };
@@ -1515,7 +1479,8 @@ fn run_monorepo_analysis_traced(
         rustc_hash::FxHashMap::default();
     let type_tracker = TypeOriginTracker::new();
 
-    for (pkg_name, pkg_path) in &package_paths {
+    for (_, pkg) in &worker_packages {
+        let pkg_name = &pkg.name;
         let _span = tracing::info_span!("analyze_package", package = %pkg_name).entered();
 
         let base_classes = base_classes_by_package
@@ -1557,7 +1522,7 @@ fn run_monorepo_analysis_traced(
 
         package_results.push(PackageResult {
             package_name: pkg_name.clone(),
-            package_path: pkg_path.to_string_lossy().to_string(),
+            package_path: pkg.path.to_string_lossy().to_string(),
             breaking_changes,
             classes_checked,
         });
