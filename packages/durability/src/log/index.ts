@@ -1,4 +1,29 @@
+import {
+  RoutingLoad,
+  type EnqueueResult,
+  type LoadSnapshot,
+} from '../routing/load.js';
+import {
+  assertChannel,
+  defaultChannel,
+  engineFor,
+  type Engine,
+} from '../scheduler/index.js';
+import { traceMethods } from '../shared/dev.js';
+import { serializeError } from '../shared/errors.js';
+import { migrateCapability } from '../shared/migrations.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import { isNonEmptyString } from '../shared/predicates.js';
+import { serialize } from '../shared/serialization.js';
+import { commitCursor, readCursor, readCursors } from './cursors.js';
 import { LogAppendError, LogLeaseError, LogTruncatedError } from './errors.js';
+import { listLeases, settleLease, type LogLeaseRow } from './lease-store.js';
+import { LogLeases } from './leases.js';
+import {
+  durabilityLogLeaseMigrations,
+  durabilityLogMigrations,
+} from './migrations.js';
+import { LogReader } from './reader.js';
 import {
   appendRecords,
   readBounds,
@@ -6,63 +31,17 @@ import {
   utf8Bytes,
   type LogAppendRow,
 } from './records.js';
-import { discardBelow, forgetSegmentsBefore } from './segments.js';
 import { assertRetention, RetentionPass } from './retention.js';
-import { traceMethods } from '../shared/dev.js';
-import { reportFailure, serializeError } from '../shared/errors.js';
-import {
-  RoutingLoad,
-  type EnqueueResult,
-  type LoadSnapshot,
-} from '../routing/load.js';
-import {
-  durabilityLogLeaseMigrations,
-  durabilityLogMigrations,
-} from './migrations.js';
-import { retainedRanges } from './ranges.js';
-import {
-  claimExpired,
-  claimHotLease,
-  countActiveLeases,
-  deleteActiveLease,
-  deleteSettledBefore,
-  findClaimable,
-  insertLease,
-  leasesFrom,
-  listLeases,
-  renewLease,
-  settleLease,
-  type LogLeaseRow,
-} from './lease-store.js';
-import { migrateCapability } from '../shared/migrations.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isNonEmptyString } from '../shared/predicates.js';
-import {
-  assertChannel,
-  defaultChannel,
-  engineFor,
-  type Engine,
-} from '../scheduler/index.js';
-import { serialize } from '../shared/serialization.js';
-import { LogReader } from './reader.js';
-import {
-  commitCursor,
-  readAllocation,
-  readCursor,
-  readCursors,
-  setAllocation,
-} from './cursors.js';
+import { discardBelow, forgetSegmentsBefore } from './segments.js';
 import type {
   DurabilityLogConfig,
   LogAppendInput,
   LogBounds,
   LogColdStorage,
   LogLease,
-  LogLeaseOptions,
   LogLeaseReadOptions,
   LogPage,
   LogReadOptions,
-  LogRecord,
   LogRetention,
 } from './types.js';
 
@@ -92,9 +71,7 @@ export class DurabilityLog<Body = unknown> {
   readonly #retention: LogRetention | undefined;
   readonly #cold: LogColdStorage<Body> | undefined;
   readonly #reader: LogReader<Body>;
-  readonly #leases: LogLeaseOptions | undefined;
-  #maxParallelism = 1;
-  #leaseMs = 30_000;
+  readonly #leases: LogLeases | undefined;
   readonly #maxBatchSize: number;
   readonly #encoder = new TextEncoder();
 
@@ -112,17 +89,11 @@ export class DurabilityLog<Body = unknown> {
     this.#routing = config.routing ?? new RoutingLoad();
     this.#retention = config.retention;
     this.#cold = config.cold;
-    this.#leases = config.leases;
 
-    if (this.#leases) {
-      this.#maxParallelism = this.#leases.maxParallelism ?? 1;
-      assertPositiveInteger('leases.maxParallelism', this.#maxParallelism);
-      this.#leaseMs = this.#leases.leaseMs ?? 30_000;
-      assertPositiveInteger('leases.leaseMs', this.#leaseMs);
+    const leases = config.leases;
 
-      if (this.#leases.maxAttempts !== undefined) {
-        assertPositiveInteger('leases.maxAttempts', this.#leases.maxAttempts);
-      }
+    if (leases) {
+      this.#leases = new LogLeases(this.#channel, this.#maxBatchSize, leases);
     }
 
     this.#engine = engineFor(config);
@@ -132,6 +103,7 @@ export class DurabilityLog<Body = unknown> {
       this.#cold,
       this.#encoder
     );
+
     this.#engine.migrateSchema('log', durabilityLogMigrations);
 
     if (this.#leases) {
@@ -374,275 +346,47 @@ export class DurabilityLog<Body = unknown> {
 
     assertConsumer(consumer);
     assertUnicode(consumer);
+
     const sql = this.#engine.sql;
 
     // Bound retries if other pollers keep changing the selection during reads.
-    for (let attempt = 0; attempt <= this.#maxParallelism; attempt += 1) {
-      const now = Date.now();
+    for (let attempt = 0; attempt <= leases.maxParallelism; attempt += 1) {
+      const selection = leases.select(sql, consumer);
 
-      if (this.#atCapacity(sql, consumer, now)) {
+      if (!selection) {
         return undefined;
       }
 
-      const candidate = findClaimable(sql, this.#channel, consumer, now);
+      if ('candidate' in selection) {
+        const skip = (batchId: string) => {
+          this.#engine.transactionSync(() => {
+            this.#settle(consumer, batchId, 'skipped');
+            leases.advanceCursor(this.#engine.sql, consumer);
+          });
+        };
 
-      if (candidate) {
-        return this.#claimRedelivery(leases, consumer, candidate, now);
+        return leases.claimRedelivery(
+          this.#engine,
+          this.#reader,
+          selection,
+          skip
+        );
       }
 
-      const committed = readCursor(sql, this.#channel, consumer);
-      const allocated = readAllocation(sql, this.#channel, consumer);
-      const start = Math.max(committed ?? 0, allocated ?? 0);
-      const bounds = readBounds(sql, this.#channel, start);
-      const from = Math.max(bounds.oldestOffset, start);
-      const coldRead = from < bounds.hotOffset && from < bounds.nextOffset;
-
-      const records = coldRead
+      const records = selection.coldRead
         ? // eslint-disable-next-line no-await-in-loop
-          await this.#reader.rehydrate(from, size, maxBytes)
-        : this.#reader.readHot(from, size, maxBytes);
+          await this.#reader.rehydrate(selection.from, size, maxBytes)
+        : this.#reader.readHot(selection.from, size, maxBytes);
 
       if (records.length === 0) {
         return undefined;
       }
 
-      const first = records[0]!.offset;
-      const last = records[records.length - 1]!.offset;
-      const batchId = crypto.randomUUID();
-      const claimedAt = coldRead ? Date.now() : now;
-      const expiresAt = claimedAt + this.#leaseMs;
-
-      const claimed = this.#engine.transactionSync((transaction) => {
-        if (coldRead) {
-          const changed =
-            readAllocation(transaction, this.#channel, consumer) !==
-              allocated ||
-            readCursor(transaction, this.#channel, consumer) !== committed ||
-            this.#atCapacity(transaction, consumer, claimedAt);
-
-          if (changed) {
-            return false;
-          }
-        }
-
-        insertLease(transaction, this.#channel, {
-          batch_id: batchId,
-          consumer,
-          first_offset: first,
-          last_offset: last,
-          state: 'active',
-          attempt: 1,
-          expires_at: expiresAt,
-          created_at: claimedAt,
-        });
-        setAllocation(transaction, this.#channel, consumer, last + 1);
-
-        return true;
-      });
+      const claimed = leases.claim(this.#engine, selection, records);
 
       if (claimed) {
-        return {
-          batchId,
-          consumer,
-          records,
-          firstOffset: first,
-          lastOffset: last,
-          attempt: 1,
-          expiresAt,
-        };
+        return claimed;
       }
-    }
-
-    return undefined;
-  }
-
-  #atCapacity(sql: SqlStorage, consumer: string, now: number): boolean {
-    return (
-      countActiveLeases(sql, this.#channel, consumer, now) >=
-      this.#maxParallelism
-    );
-  }
-
-  async #claimRedelivery(
-    leases: LogLeaseOptions,
-    consumer: string,
-    candidate: LogLeaseRow,
-    now: number
-  ): Promise<LogLease<Body> | undefined> {
-    const sql = this.#engine.sql;
-    const bounds = readBounds(sql, this.#channel, candidate.first_offset);
-    const expected = candidate.last_offset - candidate.first_offset + 1;
-
-    const hotRange =
-      candidate.first_offset >= bounds.hotOffset &&
-      candidate.last_offset < bounds.nextOffset;
-
-    const records = hotRange
-      ? this.#reader.readHot(candidate.first_offset, expected)
-      : [];
-
-    const first = records[0];
-    const last = records[expected - 1];
-
-    const complete =
-      records.length === expected &&
-      first !== undefined &&
-      last !== undefined &&
-      first.offset === candidate.first_offset &&
-      last.offset === candidate.last_offset;
-
-    if (complete) {
-      const batchId = crypto.randomUUID();
-      const expiresAt = now + this.#leaseMs;
-
-      const attempt = claimHotLease(
-        sql,
-        this.#channel,
-        candidate.batch_id,
-        batchId,
-        expiresAt
-      );
-
-      return this.#deliverOrPoison(
-        leases,
-        consumer,
-        candidate,
-        batchId,
-        records,
-        attempt,
-        expiresAt
-      );
-    }
-
-    const reclaimed = claimExpired(
-      sql,
-      this.#channel,
-      consumer,
-      now,
-      crypto.randomUUID(),
-      now + this.#leaseMs
-    );
-
-    if (!reclaimed) {
-      return undefined;
-    }
-
-    return this.#redeliver(leases, consumer, reclaimed);
-  }
-
-  async #redeliver(
-    leases: LogLeaseOptions,
-    consumer: string,
-    reclaimed: LogLeaseRow
-  ): Promise<LogLease<Body> | undefined> {
-    const sql = this.#engine.sql;
-    let records: LogRecord<Body>[] | LogTruncatedError;
-
-    try {
-      records = await this.#reader.readLeasedRange(reclaimed);
-    } catch (error) {
-      const released = settleLease(
-        sql,
-        this.#channel,
-        consumer,
-        reclaimed.batch_id,
-        'pending',
-        0
-      );
-
-      if (!released) {
-        return undefined;
-      }
-
-      throw error;
-    }
-
-    if (records instanceof LogTruncatedError) {
-      if (this.#dropTrimmed(reclaimed, records)) {
-        throw records;
-      }
-
-      return undefined;
-    }
-
-    // Reading can outlive the claim. Only the current holder may count a
-    // delivery, and time spent fetching records is not processing time.
-    const now = Date.now();
-
-    if (reclaimed.expires_at <= now && this.#atCapacity(sql, consumer, now)) {
-      return undefined;
-    }
-
-    const expiresAt = now + this.#leaseMs;
-
-    const attempt = renewLease(
-      sql,
-      this.#channel,
-      reclaimed.batch_id,
-      expiresAt
-    );
-
-    return this.#deliverOrPoison(
-      leases,
-      consumer,
-      reclaimed,
-      reclaimed.batch_id,
-      records,
-      attempt,
-      expiresAt
-    );
-  }
-
-  async #deliverOrPoison(
-    leases: LogLeaseOptions,
-    consumer: string,
-    row: LogLeaseRow,
-    batchId: string,
-    records: LogRecord<Body>[],
-    attempt: number | undefined,
-    expiresAt: number
-  ): Promise<LogLease<Body> | undefined> {
-    if (attempt === undefined) {
-      return undefined;
-    }
-
-    const lease: LogLease<Body> = {
-      batchId,
-      consumer,
-      records,
-      firstOffset: row.first_offset,
-      lastOffset: row.last_offset,
-      attempt,
-      expiresAt,
-    };
-
-    const onPoison = leases.onPoison;
-
-    const poisoned =
-      leases.maxAttempts !== undefined &&
-      onPoison !== undefined &&
-      lease.attempt > leases.maxAttempts;
-
-    if (!poisoned) {
-      return lease;
-    }
-
-    // Terminal intent is durable before the callback runs, so a failing
-    // handler cannot resurrect a range that already exhausted its attempts.
-    // A skipped range counts as settled, so the cursor moves past it as for an ack.
-    this.#engine.transactionSync(() => {
-      this.#settle(consumer, lease.batchId, 'skipped');
-      this.#advanceCursorPastSettledAndDiscardedRanges(consumer);
-    });
-
-    try {
-      await onPoison(lease);
-    } catch (error) {
-      reportFailure(
-        'durability.log.poison_handler.failed',
-        { channel: this.#channel, consumer },
-        error
-      );
     }
 
     return undefined;
@@ -654,10 +398,11 @@ export class DurabilityLog<Body = unknown> {
    * skipping offsets another worker is still holding.
    */
   async ack(consumer: string, batchId: string): Promise<void> {
-    this.#requireLeases();
+    const leases = this.#requireLeases();
+
     this.#engine.transactionSync(() => {
       this.#settle(consumer, batchId, 'acked');
-      this.#advanceCursorPastSettledAndDiscardedRanges(consumer);
+      leases.advanceCursor(this.#engine.sql, consumer);
     });
   }
 
@@ -698,88 +443,7 @@ export class DurabilityLog<Body = unknown> {
     throw new LogLeaseError(batchId);
   }
 
-  #dropTrimmed(lease: LogLeaseRow, gap: LogTruncatedError): boolean {
-    return this.#engine.transactionSync((sql) => {
-      if (!deleteActiveLease(sql, this.#channel, lease.batch_id)) {
-        return false;
-      }
-
-      const ranges = retainedRanges(
-        lease,
-        gap.requestedOffset,
-        gap.oldestOffset
-      );
-
-      for (const range of ranges) {
-        insertLease(sql, this.#channel, {
-          ...lease,
-          ...range,
-          batch_id: crypto.randomUUID(),
-          state: 'pending',
-          expires_at: 0,
-        });
-      }
-
-      this.#advanceCursorPastSettledAndDiscardedRanges(lease.consumer);
-
-      return true;
-    });
-  }
-
-  #advanceCursorPastSettledAndDiscardedRanges(consumer: string): void {
-    const sql = this.#engine.sql;
-
-    // Offsets below the retained window are gone for everyone; a cursor
-    // stranded there could never meet the ranges leased after them.
-    const from = Math.max(
-      readCursor(sql, this.#channel, consumer) ?? 0,
-      readBounds(sql, this.#channel).oldestOffset
-    );
-
-    let cursor = from;
-
-    // Ranges settled while an earlier one was outstanding wait behind it; when
-    // it settles the cursor must pass all of them, however many pages that is.
-    for (let page = true; page; ) {
-      const candidates = leasesFrom(
-        sql,
-        this.#channel,
-        consumer,
-        cursor,
-        this.#maxBatchSize
-      );
-
-      page = candidates.length === this.#maxBatchSize;
-
-      for (const row of candidates) {
-        if (row.first_offset > cursor) {
-          const bounds = readBounds(sql, this.#channel, cursor);
-          cursor = Math.max(cursor, bounds.oldestOffset);
-        }
-
-        const contiguous = row.first_offset <= cursor;
-        const done = row.state === 'acked' || row.state === 'skipped';
-
-        if (!contiguous || !done) {
-          page = false;
-          break;
-        }
-
-        cursor = Math.max(cursor, row.last_offset + 1);
-      }
-    }
-
-    if (cursor > from) {
-      commitCursor(sql, this.#channel, consumer, cursor, Date.now());
-    }
-
-    // A consumer's ranges never overlap and the walk stopped at the first gap
-    // or unsettled range, so every settled range past that ends beyond the
-    // cursor and stays.
-    deleteSettledBefore(sql, this.#channel, consumer, cursor);
-  }
-
-  #requireLeases(): LogLeaseOptions {
+  #requireLeases(): LogLeases {
     if (!this.#leases) {
       throw new TypeError('Leases require the leases option');
     }

@@ -1,6 +1,7 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
+import leases from '../../../packages/durability/src/log/leases.ts?raw';
 import retention from '../../../packages/durability/src/log/retention.ts?raw';
 import reader from '../../../packages/durability/src/log/reader.ts?raw';
 import records from '../../../packages/durability/src/log/records.ts?raw';
@@ -15,6 +16,7 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const leasesFile = 'packages/durability/src/log/leases.ts';
 const retentionFile = 'packages/durability/src/log/retention.ts';
 const readerFile = 'packages/durability/src/log/reader.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
@@ -122,12 +124,12 @@ const claimExpired = sourceExcerpt(
 );
 
 const lease = sourceExcerpt(
-  log,
-  logFile,
+  leases,
+  leasesFile,
   'lease',
   'Record a range before returning it',
-  '  async lease(',
-  '    return undefined;\n  }'
+  '  select(',
+  '      expiresAt,\n    };\n  }'
 );
 
 const settle = sourceExcerpt(
@@ -486,7 +488,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             'this.#routing = config.routing ?? new RoutingLoad();',
-            'this.#leases = config.leases;'
+            'const leases = config.leases;'
           ),
           durable: 'Records, offsets, and cursors as committed.',
           volatile: 'A fresh helper with the same configuration.',
@@ -744,8 +746,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:sqlite'],
           source: sourceFocus(
             lease,
-            'const allocated = readAllocation(sql, this.#channel, consumer);',
-            'setAllocation(transaction, this.#channel, consumer, last + 1);'
+            'const allocated = readAllocation(sql, this.channel, consumer);',
+            'setAllocation(transaction, this.channel, consumer, last + 1);'
           ),
           durable: 'The lease row with its batch ID and expiry.',
           volatile: 'The records on their way to the poller.',
@@ -789,7 +791,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             settle,
             "this.#settle(consumer, batchId, 'acked');",
-            'this.#advanceCursorPastSettledAndDiscardedRanges(consumer);'
+            'leases.advanceCursor(this.#engine.sql, consumer);'
           ),
           durable: 'The cursor advances and settled lease rows are deleted.',
           volatile: 'Nothing.',
