@@ -959,7 +959,7 @@ fn run_single_directory_analysis(
     } else {
         None
     };
-    let forwards_compat_impacts = if no_callsite_analysis {
+    let forwards_compat_impacts = if check_forwards && no_callsite_analysis {
         let package_name = head
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1018,7 +1018,7 @@ fn run_single_directory_analysis(
 
     // Generate report
     let mut stdout = std::io::stdout();
-    if no_callsite_analysis || worker_config.is_some() {
+    if check_forwards && (no_callsite_analysis || worker_config.is_some()) {
         report_with_forwards_compat(
             &mut stdout,
             &breaking_changes,
