@@ -125,7 +125,7 @@ const alarm = sourceExcerpt(
   alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
-  '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  async alarm(invocation?: AlarmInvocationInfo): Promise<void> {',
   '    this.scheduleEarlyAlarm(Date.now() + delay);\n  }'
 );
 
@@ -134,7 +134,7 @@ const runAlarm = sourceExcerpt(
   alarmSourceFile,
   'run-alarm',
   'Run every helper’s due work',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  private async runAlarm(invocation?: AlarmInvocationInfo): Promise<void> {',
   '    await this.engine.scheduleNextAlarm();\n  }'
 );
 
@@ -399,7 +399,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             configure,
             'for (const key of schedulerOptionKeys) {',
-            'Object.assign(merged, { [key]: value });'
+            'Object.assign(merged, { [key]: supplied });'
           ),
           durable: 'Nothing is written yet.',
           volatile:
@@ -477,7 +477,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'const execution = Promise.all(',
-            'participant.runDue(startedAt, info)'
+            'participant.runDue(startedAt, invocation)'
           ),
           durable: 'Due rows are read from both tables.',
           volatile: 'The alarm pass and its running attempts.',
@@ -560,7 +560,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'this.participants.map((participant) =>',
-            'participant.runDue(startedAt, info)'
+            'participant.runDue(startedAt, invocation)'
           ),
           durable: 'Due rows are read from both tables.',
           volatile: 'The due lists for this pass.',
@@ -625,7 +625,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:scheduler'],
           source: sourceFocus(
             alarm,
-            'this.notifyAlarmRetry(serializeError(error), info);'
+            'this.notifyAlarmRetry(serializeError(error), invocation);'
           ),
           durable: 'Nothing beyond the fallback alarm.',
           volatile: 'The hook call and its promise.',
@@ -665,7 +665,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:run'],
           source: sourceFocus(
             runAlarm,
-            'if (result === handoff) {',
+            'if (outcome === handoff) {',
             'await this.physical.armForHandoff(Date.now());'
           ),
           durable: 'The next alarm is stored before the pass returns.',

@@ -90,7 +90,7 @@ const alarm = sourceExcerpt(
   alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
-  '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  async alarm(invocation?: AlarmInvocationInfo): Promise<void> {',
   '    this.scheduleEarlyAlarm(Date.now() + delay);\n  }'
 );
 
@@ -99,7 +99,7 @@ const runAlarm = sourceExcerpt(
   alarmSourceFile,
   'run-alarm',
   'Hand off before the alarm wall-time limit',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  private async runAlarm(invocation?: AlarmInvocationInfo): Promise<void> {',
   '    await this.engine.scheduleNextAlarm();\n  }'
 );
 
@@ -531,7 +531,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:recover'],
           source: sourceFocus(
             runAlarm,
-            'if (result === handoff) {',
+            'if (outcome === handoff) {',
             'await this.physical.armForHandoff(Date.now());'
           ),
           durable: 'The next alarm is stored before the pass returns.',

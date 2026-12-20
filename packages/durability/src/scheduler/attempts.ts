@@ -210,13 +210,14 @@ export class Attempts {
           spec.invoke(attempt, controller.signal)
         );
 
+        // The race handles failure; observe the handler even if the timeout wins.
         void handlerResult.catch(() => undefined);
 
-        const result = await Promise.race([handlerResult, timeoutResult]);
+        const handlerValue = await Promise.race([handlerResult, timeoutResult]);
 
         // One transaction: a failed memo cleanup must undo the completion, not orphan the memos.
         const timestamp = this.engine.transactionSync((sql) => {
-          const completedAt = spec.complete(result, attempt);
+          const completedAt = spec.complete(handlerValue, attempt);
 
           if (completedAt !== undefined) {
             deleteMemos(sql, spec.table, key);
@@ -241,7 +242,7 @@ export class Attempts {
           };
 
           if (spec.includeResult) {
-            completed.result = result;
+            completed.result = handlerValue;
           }
 
           spec.emit(completed);

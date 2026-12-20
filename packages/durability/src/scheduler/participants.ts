@@ -57,9 +57,9 @@ export const activeKey = (channel: string | undefined, key: string): string =>
   JSON.stringify([channel ?? null, key]);
 
 /** Rejects a channel name a helper would otherwise store rows under. */
-export const assertChannel = (helper: string, channel: string): string => {
+export const assertChannel = (helperName: string, channel: string): string => {
   if (!isNonEmptyString(channel)) {
-    throw new TypeError(`${helper} channel must be a non-empty string`);
+    throw new TypeError(`${helperName} channel must be a non-empty string`);
   }
 
   return channel;
@@ -113,10 +113,12 @@ export class ChannelParticipants {
       const created = new Map<string, ChannelParticipant>();
       this.engine.register({
         table: { name: table.name, key: table.key },
-        runDue: async (now, info) => {
+        runDue: async (now, invocation) => {
           await this.postponeUnattachedChannels(table, created);
           await Promise.all(
-            [...created.values()].map((attached) => attached.runDue(now, info))
+            [...created.values()].map((attached) =>
+              attached.runDue(now, invocation)
+            )
           );
         },
         stop: async (abandoned) => {

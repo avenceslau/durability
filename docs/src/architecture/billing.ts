@@ -129,7 +129,7 @@ const runAlarm = sourceExcerpt(
   schedulerFile,
   'run-alarm',
   'One alarm pass for every table',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  private async runAlarm(invocation?: AlarmInvocationInfo): Promise<void> {',
   '    await this.engine.scheduleNextAlarm();\n  }'
 );
 
@@ -500,7 +500,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'this.participants.map((participant) =>',
-            'participant.runDue(startedAt, info)'
+            'participant.runDue(startedAt, invocation)'
           ),
           durable:
             'Rows are read; each attempt is claimed before its handler runs.',

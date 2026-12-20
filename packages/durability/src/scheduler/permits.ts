@@ -60,19 +60,19 @@ export function createPermitPool(limit: number) {
     };
   }
 
-  async function runConcurrent<Item>(
-    items: Item[],
-    worker: (item: Item) => Promise<void>
+  async function runConcurrent<Row>(
+    dueRows: Row[],
+    worker: (row: Row) => Promise<void>
   ): Promise<void> {
     let nextIndex = 0;
     await Promise.all(
-      Array.from({ length: Math.min(limit, items.length) }, async () => {
-        while (nextIndex < items.length) {
-          const item = items[nextIndex++];
+      Array.from({ length: Math.min(limit, dueRows.length) }, async () => {
+        while (nextIndex < dueRows.length) {
+          const row = dueRows[nextIndex++];
 
-          if (item !== undefined) {
+          if (row !== undefined) {
             // eslint-disable-next-line no-await-in-loop
-            await worker(item);
+            await worker(row);
           }
         }
       })

@@ -61,11 +61,13 @@ const schedulerOptionKeys = [
 ] as const satisfies ReadonlyArray<keyof DurabilitySchedulerOptions>;
 
 const maxAlarmDelayMs = 15_000;
+const defaultAlarmMinDelayMs = 15_000;
+const defaultAlarmHandoffMs = 14 * 60_000;
 
 export class SchedulerOptions {
   alarmConcurrency = defaultAlarmConcurrency;
-  alarmMinDelayMs = 15_000;
-  alarmHandoffMs = 14 * 60_000;
+  alarmMinDelayMs = defaultAlarmMinDelayMs;
+  alarmHandoffMs = defaultAlarmHandoffMs;
   liveTimers = false;
   onAlarmRetry: DurabilitySchedulerOptions['onAlarmRetry'];
   // Only options someone set can conflict; an omitted one takes any value.
@@ -75,26 +77,26 @@ export class SchedulerOptions {
     const merged: DurabilitySchedulerOptions = { ...this.explicitOptions };
 
     for (const key of schedulerOptionKeys) {
-      const value = options[key];
+      const supplied = options[key];
 
-      if (value === undefined) {
+      if (supplied === undefined) {
         continue;
       }
 
       const current = this.explicitOptions[key];
 
-      if (current !== undefined && current !== value) {
+      if (current !== undefined && current !== supplied) {
         throw new Error(
           `Scheduler option "${key}" is already set to a different value for this Durable Object`
         );
       }
 
-      Object.assign(merged, { [key]: value });
+      Object.assign(merged, { [key]: supplied });
     }
 
     const alarmConcurrency = merged.alarmConcurrency ?? defaultAlarmConcurrency;
-    const alarmMinDelayMs = merged.alarmMinDelayMs ?? 15_000;
-    const alarmHandoffMs = merged.alarmHandoffMs ?? 14 * 60_000;
+    const alarmMinDelayMs = merged.alarmMinDelayMs ?? defaultAlarmMinDelayMs;
+    const alarmHandoffMs = merged.alarmHandoffMs ?? defaultAlarmHandoffMs;
 
     if (merged.onAlarmRetry !== undefined && !isFunction(merged.onAlarmRetry)) {
       throw new TypeError('onAlarmRetry must be a function');

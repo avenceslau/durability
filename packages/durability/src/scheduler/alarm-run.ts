@@ -132,15 +132,15 @@ export class AlarmRuns {
     this.earlyAlarm = { timestamp, cancel };
   }
 
-  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+  async alarm(invocation?: AlarmInvocationInfo): Promise<void> {
     // The platform abandons an alarm after a fixed number of redeliveries of
     // the same alarm time, counting runs that die without throwing, such as
     // one that exceeds a memory or CPU limit. A new alarm time has a budget of
     // its own, so a redelivered run arms one before doing anything else.
-    if (info?.isRetry && !(await this.armFallbackAlarm())) {
+    if (invocation?.isRetry && !(await this.armFallbackAlarm())) {
       reportFailure(
         'durability.alarm.renew_failed',
-        { retryCount: info.retryCount },
+        { retryCount: invocation.retryCount },
         new Error('Could not arm a new alarm for a redelivered run')
       );
     }
@@ -150,7 +150,7 @@ export class AlarmRuns {
     }
 
     try {
-      await this.runAlarm(info);
+      await this.runAlarm(invocation);
       this.failedRuns = 0;
     } catch (error) {
       if (this.stopping()) {
@@ -169,7 +169,7 @@ export class AlarmRuns {
         { retryInMs: this.options.alarmMinDelayMs },
         error
       );
-      this.notifyAlarmRetry(serializeError(error), info);
+      this.notifyAlarmRetry(serializeError(error), invocation);
       this.retryFailedRun();
     }
   }
@@ -203,32 +203,35 @@ export class AlarmRuns {
 
     const objectId = this.engine.objectId();
 
-    const info: AlarmRetryInfo = {
+    const retryInfo: AlarmRetryInfo = {
       error,
       retryInMs: this.options.alarmMinDelayMs,
     };
 
     if (invocation !== undefined) {
-      info.retryCount = invocation.retryCount;
-      info.isRetry = invocation.isRetry;
+      retryInfo.retryCount = invocation.retryCount;
+      retryInfo.isRetry = invocation.isRetry;
     }
 
     if (objectId !== undefined) {
-      info.objectId = objectId;
+      retryInfo.objectId = objectId;
     }
 
     const report = (cause: unknown): void =>
       reportFailure(
         'durability.alarm.retry_hook_failed',
-        { retryInMs: info.retryInMs },
+        { retryInMs: retryInfo.retryInMs },
         cause
       );
 
     try {
-      const result = hook(info);
+      const hookCompletion = hook(retryInfo);
 
-      if (result !== undefined) {
-        this.engine.waitUntil(Promise.resolve(result).catch(report), report);
+      if (hookCompletion !== undefined) {
+        this.engine.waitUntil(
+          Promise.resolve(hookCompletion).catch(report),
+          report
+        );
       }
     } catch (hookError) {
       report(hookError);
@@ -239,25 +242,26 @@ export class AlarmRuns {
    * Runs every participant's due work, hands off to a fresh alarm if the
    * invocation approaches its wall-time limit, and re-arms the physical alarm.
    */
-  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {
+  private async runAlarm(invocation?: AlarmInvocationInfo): Promise<void> {
     const startedAt = Date.now();
     const handoff = Symbol('alarm handoff');
     let cancelTimeout: (() => void) | undefined;
-    let result: void | typeof handoff;
+    let outcome: void | typeof handoff;
     this.activeAlarms += 1;
 
     try {
       const execution = Promise.all(
         this.participants.map((participant) =>
-          participant.runDue(startedAt, info)
+          participant.runDue(startedAt, invocation)
         )
       ).then(() => undefined);
 
+      // Timer setup can throw before Promise.race observes the participant failures.
       void execution.catch(() => undefined);
 
       const remaining = this.options.alarmHandoffMs - (Date.now() - startedAt);
 
-      result = await Promise.race([
+      outcome = await Promise.race([
         execution,
         new Promise<typeof handoff>((resolve) => {
           cancelTimeout = this.engine.timer.schedule(
@@ -275,7 +279,7 @@ export class AlarmRuns {
       return;
     }
 
-    if (result === handoff) {
+    if (outcome === handoff) {
       await this.physical.armForHandoff(Date.now());
 
       return;

@@ -54,10 +54,7 @@ export class Engine {
   private readonly runs: AlarmRuns;
   private readonly physical: PhysicalAlarms;
   private commitDepth = 0;
-  private readonly attempts = new Attempts(
-    this,
-    () => this.destroying !== undefined
-  );
+  private readonly attempts: Attempts;
   private readonly executions = new Set<ActiveExecution>();
   private destroying: Promise<void> | undefined;
   private destroyed = false;
@@ -68,6 +65,7 @@ export class Engine {
     this.context = context;
     this.storage = traceStorage(context.storage);
     const stopping = () => this.destroying !== undefined;
+    this.attempts = new Attempts(this, stopping);
     this.physical = new PhysicalAlarms(
       this.storage,
       this,
@@ -131,12 +129,12 @@ export class Engine {
   }
 
   /** Reserves an instance identity, including for helpers that do not schedule work. */
-  claimChannel(kind: string, channel: string, helper: string): void {
+  claimChannel(kind: string, channel: string, helperName: string): void {
     const claimed = this.claimedChannels.get(kind) ?? new Set<string>();
 
     if (claimed.has(channel)) {
       throw new Error(
-        `${helper} for channel "${channel}" is already attached to this scheduler`
+        `${helperName} for channel "${channel}" is already attached to this scheduler`
       );
     }
 
@@ -289,10 +287,10 @@ export class Engine {
     this.assertNotDestroyed();
 
     const committed = this.storage.transaction(async (transaction) => {
-      const value = write(this.sql);
+      const written = write(this.sql);
       await this.physical.reconcilePhysicalAlarm(transaction);
 
-      return value;
+      return written;
     });
 
     const committedValue = await this.physical.trackTransaction(committed);
@@ -393,12 +391,12 @@ export class Engine {
   readonly acquirePermit = this.permits.acquirePermit;
   readonly runConcurrent = this.permits.runConcurrent;
 
-  alarm(info?: AlarmInvocationInfo): Promise<void> {
+  alarm(invocation?: AlarmInvocationInfo): Promise<void> {
     if (this.destroying) {
       return Promise.resolve();
     }
 
-    return this.runs.alarm(info);
+    return this.runs.alarm(invocation);
   }
 
   startExecution<Result>(

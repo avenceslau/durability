@@ -525,8 +525,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             registerChannel,
-            'runDue: async (now, info) => {',
-            '[...created.values()].map((attached) => attached.runDue(now, info))'
+            'runDue: async (now, invocation) => {',
+            'attached.runDue(now, invocation)'
           ),
           durable:
             'Due rows of unattached channels move 60 seconds later; nothing is deleted.',
