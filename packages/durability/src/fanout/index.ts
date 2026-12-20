@@ -13,7 +13,6 @@ import {
 } from '../shared/errors.js';
 import {
   createLifecycleHooks,
-  type DurabilityLifecycleEvent,
   type FanoutLifecycleEntity,
   type LifecycleHook,
   type LifecycleHooks,
@@ -24,12 +23,7 @@ import {
   type LoadSnapshot,
 } from '../routing/load.js';
 import type { MessageWrite, StoredMessage } from './stored-message.js';
-import {
-  createMemoize,
-  deleteMemos,
-  deleteMemosOfDroppedTable,
-  type DurableMemoize,
-} from '../memoize/index.js';
+import { createMemoize, deleteMemosOfDroppedTable } from '../memoize/index.js';
 import { durabilityFanoutMigrations } from './migrations.js';
 import { durabilityMemoMigrations } from '../memoize/migrations.js';
 import { migrateCapability } from '../shared/migrations.js';
@@ -38,166 +32,40 @@ import {
   createPolicyResolver,
   methodOptionsSchema,
   type AttemptPolicy,
-  type ExecutionPolicyOptions,
 } from '../shared/policy.js';
-import { isFunction, isNonEmptyString } from '../shared/predicates.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
-  type SchedulerAttachment,
 } from '../scheduler/index.js';
-import { deserialize, serialize } from '../shared/serialization.js';
+import { deserialize } from '../shared/serialization.js';
 import {
   claimAttempt,
-  deleteAttempt,
   updateAttempt,
-  type AttemptRef,
   type DurableTable,
 } from '../shared/storage.js';
-
-const fanoutMessageRowSchema = v.object({
-  key: v.string(),
-  id: v.string(),
-  payload: v.string(),
-  targets: v.string(),
-  remaining: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  seq: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  generation_id: v.string(),
-});
-
-type FanoutMessageRow = v.InferOutput<typeof fanoutMessageRowSchema>;
-
-const deliveryRowSchema = v.object({
-  id: v.string(),
-  message_key: v.string(),
-  target_id: v.string(),
-  seq: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  status: v.literal('pending'),
-  phase: v.picklist(['delivery', 'dead_letter']),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_attempt_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  last_error: v.nullable(v.string()),
-  last_error_name: v.nullable(v.string()),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  generation_id: v.string(),
-  dead_lettered_at: v.nullable(
-    v.pipe(v.number(), v.safeInteger(), v.minValue(0))
-  ),
-  dead_letter_reason: v.nullable(v.picklist(['explicit', 'exhausted'])),
-});
-
-type DeliveryRow = v.InferOutput<typeof deliveryRowSchema>;
-
-const deliveriesTable: DurableTable = {
-  name: 'durability_fanout_deliveries',
-  key: 'id',
-};
-
-const countRowSchema = v.object({
-  count: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-const seqRowSchema = v.object({
-  seq: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-const readManifest = (
-  sql: SqlStorage,
-  channel: string,
-  key: string
-): FanoutMessageRow | undefined =>
-  v.parse(
-    v.optional(fanoutMessageRowSchema),
-    sql
-      .exec(
-        'SELECT * FROM durability_fanout_messages WHERE channel = ? AND key = ?',
-        channel,
-        key
-      )
-      .toArray()[0]
-  );
-
-const attemptOf = (row: DeliveryRow): AttemptRef => ({
-  key: row.id,
-  generation: row.generation_id,
-  attempt: row.attempt,
-});
-
-export type FanoutInput<Body = unknown> = {
-  id?: string;
-  body: Body;
-  /** Defaults to id. Redrive uses the DLQ entry ID to register fresh attempts. */
-  deduplicationKey?: string;
-};
-
-/** Each target receives its own settlement capability for each message. */
-export type DurabilityFanoutMessage<Body = unknown> = {
-  id: string;
-  deliveryId: string;
-  target: string;
-  body: Body;
-  attempt: number;
-  enqueuedAt: number;
-  /**
-   * Persists a callback's result by key for this message and target, so a
-   * retried delivery reuses it. Deleted when the delivery is acked or dead-lettered.
-   */
-  memoize: DurableMemoize;
-  ack(): Promise<void>;
-  retry(delayMs?: number): Promise<void>;
-  deadLetter(): Promise<void>;
-};
-
-export type FanoutTarget<Body> = ExecutionPolicyOptions &
-  (
-    | {
-        deliver(
-          messages: DurabilityFanoutMessage<Body>[]
-        ): void | Promise<void>;
-        /**
-         * Acks every message the consumer leaves unsettled when `deliver`
-         * returns without throwing, in one transaction instead of one call
-         * per message. Explicit `retry()` and `deadLetter()` still apply.
-         */
-        ackOnReturn?: boolean;
-        storage?: never;
-      }
-    | { storage: MessageWrite<Body>; deliver?: never; ackOnReturn?: never }
-  );
-
-export type FanoutEnqueueOptions = {
-  /** Omit for all static targets. Redrive specifies only the failed target. */
-  targets?: readonly string[];
-};
-
-export type DurabilityFanoutConfig<Body> = SchedulerAttachment &
-  ExecutionPolicyOptions & {
-    /**
-     * Stable channel ID. Instances on one scheduler share storage, partitioned
-     * by channel; target IDs and deduplication keys are independent in each
-     * channel, so a library can attach its own fanout beside the application's.
-     * Defaults to `default`.
-     */
-    channel?: string;
-    targets: Record<string, FanoutTarget<Body>>;
-    routing?: RoutingLoad;
-    /** Receives terminal failures. Without it, terminal deliveries are dropped. */
-    dlq?: MessageWrite<Body>;
-    maxBatchSize?: number;
-    /**
-     * Holds first deliveries for up to this many milliseconds so messages
-     * arriving together share a batch. Defaults to 0 (deliver immediately).
-     */
-    batchDelayMs?: number;
-    onLifecycleEvent?: LifecycleHook;
-  };
+import type {
+  FanoutInput,
+  DurabilityFanoutMessage,
+  FanoutTarget,
+  FanoutEnqueueOptions,
+  DurabilityFanoutConfig,
+  DurabilityFanoutEvent,
+} from './types.js';
+import { prepareRegistration, type Registration } from './registration.js';
+import {
+  deliveriesTable,
+  deliveryRowSchema,
+  type DeliveryRow,
+  readManifest,
+  attemptOf,
+  type Claim,
+  FanoutStore,
+} from './store.js';
 
 type DeadLetterReason = NonNullable<StoredMessage['failure']>['reason'];
-
-type Claim = { row: DeliveryRow; message: FanoutMessageRow };
 
 type Settlement = {
   claim: Claim;
@@ -220,11 +88,6 @@ const entity = (claim: Claim): FanoutLifecycleEntity => ({
 const deliveryIdentity = (row: DeliveryRow): string =>
   JSON.stringify([row.generation_id, row.target_id]);
 
-/** A lifecycle event for one of this instance's deliveries. */
-export type DurabilityFanoutEvent =
-  | Extract<DurabilityLifecycleEvent, { entityKind: 'fanout_delivery' }>
-  | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;
-
 /**
  * A composable DO capability: durable, independent delivery to static named
  * targets. Share a scheduler with operations/alarms on the same object.
@@ -233,7 +96,7 @@ export type DurabilityFanoutEvent =
 export class DurabilityFanout<Body = unknown> {
   readonly #engine: Engine;
   readonly #channel: string;
-  readonly #table: DurableTable;
+  readonly #table: DurableTable & { channel: string };
   readonly #routing: RoutingLoad;
   readonly #targets: Map<string, FanoutTarget<Body>>;
   readonly #policies: Map<string, AttemptPolicy>;
@@ -243,13 +106,7 @@ export class DurabilityFanout<Body = unknown> {
   readonly #lifecycle: LifecycleHooks;
   readonly #emit: LifecycleHooks['emit'];
   readonly #running = new Map<string, Promise<void>>();
-  /**
-   * Cached pending-delivery count. Counting the table on every enqueue costs
-   * O(backlog), which made a shard that fell behind fall further behind. It is
-   * hydrated once and kept exact by inserts and removals; a failed transaction
-   * may leave it wrong, so it is discarded and recounted on the next read.
-   */
-  #pending: number | undefined;
+  readonly #store: FanoutStore;
 
   constructor(config: DurabilityFanoutConfig<Body>) {
     this.#channel = assertChannel(
@@ -287,6 +144,11 @@ export class DurabilityFanout<Body = unknown> {
     }
 
     this.#engine = engineFor(config);
+    this.#store = new FanoutStore(
+      this.#engine,
+      this.#table,
+      this.#maxBatchSize
+    );
     this.#routing = config.routing ?? new RoutingLoad();
     this.#dlq = config.dlq;
     this.#lifecycle = createLifecycleHooks(
@@ -337,7 +199,7 @@ export class DurabilityFanout<Body = unknown> {
   }
 
   async load(): Promise<LoadSnapshot> {
-    return this.#routing.snapshot(this.#pendingCount());
+    return this.#routing.snapshot(this.#store.pendingCount());
   }
 
   /**
@@ -351,36 +213,10 @@ export class DurabilityFanout<Body = unknown> {
     options: FanoutEnqueueOptions = {}
   ): Promise<EnqueueResult<string[]>> {
     const finish = this.#routing.begin('inbound');
-    let entries: Array<{ key: string; id: string; payload: string }>;
-    let targets: string[];
+    let batch: Registration;
 
     try {
-      targets = [...(options.targets ?? this.#targets.keys())].sort();
-
-      if (
-        targets.length === 0 ||
-        new Set(targets).size !== targets.length ||
-        targets.some((id) => !this.#targets.has(id))
-      ) {
-        throw new FanoutEnqueueError(
-          'Enqueue targets must be distinct configured target IDs'
-        );
-      }
-
-      entries = (Array.isArray(messages) ? messages : [messages]).map(
-        (message) => {
-          const id = message.id ?? crypto.randomUUID();
-          const key = message.deduplicationKey ?? id;
-
-          if (!isNonEmptyString(id) || !isNonEmptyString(key)) {
-            throw new FanoutEnqueueError(
-              'Message IDs and deduplication keys must be non-empty strings'
-            );
-          }
-
-          return { key, id, payload: serialize(message.body) };
-        }
-      );
+      batch = prepareRegistration(messages, options, this.#targets);
     } catch (error) {
       finish();
 
@@ -394,112 +230,9 @@ export class DurabilityFanout<Body = unknown> {
     let registered: Claim[];
 
     try {
-      registered = await this.#transaction((sql) => {
-        const claims: Claim[] = [];
-
-        for (const entry of entries) {
-          const existing = readManifest(sql, this.#channel, entry.key);
-
-          if (existing) {
-            if (
-              existing.id !== entry.id ||
-              existing.payload !== entry.payload ||
-              existing.targets !== JSON.stringify(targets)
-            ) {
-              throw new FanoutEnqueueError(
-                `Deduplication key "${entry.key}" already identifies different work`
-              );
-            }
-
-            continue;
-          }
-
-          const { seq } = v.parse(
-            seqRowSchema,
-            sql
-              .exec(
-                `UPDATE durability_fanout_seq
-                 SET next_seq = next_seq + 1
-                 WHERE id = 1
-                 RETURNING next_seq - 1 AS seq`
-              )
-              .toArray()[0]
-          );
-
-          const message: FanoutMessageRow = {
-            ...entry,
-            targets: JSON.stringify(targets),
-            remaining: targets.length,
-            seq,
-            created_at: Date.now(),
-            generation_id: crypto.randomUUID(),
-          };
-
-          sql.exec(
-            `INSERT INTO durability_fanout_messages
-               (channel, key, id, payload, targets, remaining, seq,
-                created_at, generation_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            this.#channel,
-            message.key,
-            message.id,
-            message.payload,
-            message.targets,
-            message.remaining,
-            message.seq,
-            message.created_at,
-            message.generation_id
-          );
-
-          for (const target of targets) {
-            const row: DeliveryRow = {
-              id: JSON.stringify([entry.key, target]),
-              message_key: entry.key,
-              target_id: target,
-              seq: message.seq,
-              generation_id: message.generation_id,
-              created_at: message.created_at,
-              status: 'pending',
-              phase: 'delivery',
-              attempt: 0,
-              next_attempt_at: this.#firstAttemptAt(message.created_at),
-              last_error: null,
-              last_error_name: null,
-              dead_lettered_at: null,
-              dead_letter_reason: null,
-            };
-
-            const inserted =
-              sql
-                .exec(
-                  `INSERT INTO durability_fanout_deliveries
-                     (channel, id, message_key, target_id, seq, status, phase,
-                      attempt, next_attempt_at, created_at, generation_id)
-                   VALUES (?, ?, ?, ?, ?, 'pending', 'delivery', 0, ?, ?, ?)
-                   ON CONFLICT(channel, id) DO NOTHING
-                   RETURNING id`,
-                  this.#channel,
-                  row.id,
-                  row.message_key,
-                  row.target_id,
-                  row.seq,
-                  row.next_attempt_at,
-                  row.created_at,
-                  row.generation_id
-                )
-                .toArray().length > 0;
-
-            if (!inserted) {
-              throw new Error('Fanout manifest and delivery state disagree');
-            }
-
-            this.#adjustPending(1);
-            claims.push({ row, message });
-          }
-        }
-
-        return claims;
-      });
+      registered = await this.#store.transaction((sql) =>
+        this.#store.register(sql, batch, this.#batchDelayMs)
+      );
     } catch (error) {
       if (!(error instanceof FanoutEnqueueError)) {
         throw error;
@@ -539,16 +272,7 @@ export class DurabilityFanout<Body = unknown> {
       this.#engine.waitUntil(work, onError);
     }
 
-    return { success: true, value: entries.map(({ id }) => id), load };
-  }
-
-  // Rounding up to a shared boundary makes every message in the window due together.
-  #firstAttemptAt(createdAt: number): number {
-    if (this.#batchDelayMs === 0) {
-      return createdAt;
-    }
-
-    return Math.ceil(createdAt / this.#batchDelayMs) * this.#batchDelayMs;
+    return { success: true, value: batch.entries.map(({ id }) => id), load };
   }
 
   async #runDue(): Promise<void> {
@@ -591,7 +315,7 @@ export class DurabilityFanout<Body = unknown> {
     const release = await this.#engine.acquirePermit();
 
     try {
-      const due = this.#listDue(id, Date.now());
+      const due = this.#store.listDue(id, Date.now());
 
       if (due.length === 0) {
         return;
@@ -613,7 +337,7 @@ export class DurabilityFanout<Body = unknown> {
 
       // One transaction claims the whole batch: per-message transactions made the
       // pass cost O(batch) commits, which capped a shard's throughput.
-      const { claims, terminal } = await this.#transaction((sql) => {
+      const { claims, terminal } = await this.#store.transaction((sql) => {
         const claimed: Claim[] = [];
         const exhausted: Claim[] = [];
         const deadline = Date.now() + policy.attemptTimeoutMs;
@@ -669,7 +393,7 @@ export class DurabilityFanout<Body = unknown> {
   }
 
   async #postpone(rows: DeliveryRow[]): Promise<void> {
-    await this.#transaction((sql) => {
+    await this.#store.transaction((sql) => {
       for (const row of rows) {
         updateAttempt(
           sql,
@@ -868,11 +592,11 @@ export class DurabilityFanout<Body = unknown> {
       return unsettled;
     }
 
-    const removed = this.#transaction((sql) => {
+    const removed = this.#store.transaction((sql) => {
       const ids = new Set<string>();
 
       for (const { claim } of unsettled) {
-        if (this.#removeDelivery(sql, claim.row)) {
+        if (this.#store.removeDelivery(sql, claim.row)) {
           ids.add(claim.row.id);
         }
       }
@@ -1011,37 +735,11 @@ export class DurabilityFanout<Body = unknown> {
   }
 
   async #remove(row: DeliveryRow): Promise<void> {
-    await this.#transaction((sql) => {
-      if (!this.#removeDelivery(sql, row)) {
+    await this.#store.transaction((sql) => {
+      if (!this.#store.removeDelivery(sql, row)) {
         throw new FanoutSettlementError(row.id);
       }
     });
-  }
-
-  /** Deletes a delivery the attempt still owns and releases its manifest share. */
-  #removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {
-    if (!deleteAttempt(sql, this.#table, attemptOf(row))) {
-      return false;
-    }
-
-    deleteMemos(sql, this.#table, row.id);
-
-    this.#adjustPending(-1);
-    sql.exec(
-      `UPDATE durability_fanout_messages
-       SET remaining = remaining - 1
-       WHERE channel = ? AND key = ?`,
-      this.#channel,
-      row.message_key
-    );
-    sql.exec(
-      `DELETE FROM durability_fanout_messages
-       WHERE channel = ? AND key = ? AND remaining = 0`,
-      this.#channel,
-      row.message_key
-    );
-
-    return true;
   }
 
   async #retry(
@@ -1079,7 +777,7 @@ export class DurabilityFanout<Body = unknown> {
       return;
     }
 
-    await this.#transaction((sql) => {
+    await this.#store.transaction((sql) => {
       const updated = updateAttempt(
         sql,
         this.#table,
@@ -1131,7 +829,7 @@ export class DurabilityFanout<Body = unknown> {
 
     // Persist intent BEFORE external I/O: eviction or timeout must never turn
     // a terminal decision into another consumer delivery.
-    await this.#transaction((sql) => {
+    await this.#store.transaction((sql) => {
       const updated = updateAttempt(
         sql,
         this.#table,
@@ -1194,82 +892,6 @@ export class DurabilityFanout<Body = unknown> {
     });
   }
 
-  async #transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {
-    try {
-      return await this.#engine.transaction(write);
-    } catch (error) {
-      this.#pending = undefined;
-      throw error;
-    }
-  }
-
-  #pendingCount(): number {
-    this.#pending ??= v.parse(
-      countRowSchema,
-      this.#engine.sql
-        .exec(
-          `SELECT COUNT(*) AS count FROM durability_fanout_deliveries
-           WHERE channel = ? AND status = 'pending'`,
-          this.#channel
-        )
-        .toArray()[0]
-    ).count;
-
-    return this.#pending;
-  }
-
-  #adjustPending(delta: number): void {
-    if (this.#pending !== undefined) {
-      this.#pending += delta;
-    }
-  }
-
-  /**
-   * First deliveries (attempt = 0) in sequence, then retries: two indexed
-   * queries instead of one sort over every pending row.
-   */
-  #listDue(target: string, now: number): DeliveryRow[] {
-    const first = v.parse(
-      v.array(deliveryRowSchema),
-      this.#engine.sql
-        .exec(
-          `SELECT * FROM durability_fanout_deliveries
-           WHERE channel = ? AND target_id = ? AND phase = 'delivery'
-             AND status = 'pending' AND attempt = 0 AND next_attempt_at <= ?
-           ORDER BY seq ASC
-           LIMIT ?`,
-          this.#channel,
-          target,
-          now,
-          this.#maxBatchSize
-        )
-        .toArray()
-    );
-
-    if (first.length >= this.#maxBatchSize) {
-      return first;
-    }
-
-    const retries = v.parse(
-      v.array(deliveryRowSchema),
-      this.#engine.sql
-        .exec(
-          `SELECT * FROM durability_fanout_deliveries
-           WHERE channel = ? AND target_id = ? AND status = 'pending'
-             AND attempt > 0 AND next_attempt_at <= ?
-           ORDER BY seq ASC
-           LIMIT ?`,
-          this.#channel,
-          target,
-          now,
-          this.#maxBatchSize - first.length
-        )
-        .toArray()
-    );
-
-    return [...first, ...retries];
-  }
-
   #deadline<Result>(
     run: () => Promise<Result>,
     timeoutMs: number,
@@ -1288,3 +910,12 @@ export class DurabilityFanout<Body = unknown> {
 }
 
 traceMethods(DurabilityFanout.prototype, 'DurabilityFanout');
+
+export type {
+  FanoutInput,
+  DurabilityFanoutMessage,
+  FanoutTarget,
+  FanoutEnqueueOptions,
+  DurabilityFanoutConfig,
+  DurabilityFanoutEvent,
+} from './types.js';

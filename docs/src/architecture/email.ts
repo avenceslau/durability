@@ -1,3 +1,4 @@
+import fanoutStore from '../../../packages/durability/src/fanout/store.ts?raw';
 import emailSource from '../../../examples/email-queue/worker.ts?raw';
 import fanoutSource from '../../../packages/durability/src/fanout/index.ts?raw';
 import {
@@ -7,6 +8,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const fanoutStoreFile = 'packages/durability/src/fanout/store.ts';
 const file = 'examples/email-queue/worker.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
 
@@ -56,12 +58,12 @@ const fetchHandler = sourceExcerpt(
 );
 
 const enqueue = sourceExcerpt(
-  fanoutSource,
-  fanoutFile,
+  fanoutStore,
+  fanoutStoreFile,
   'fanout-enqueue',
   'Accept the batch in one transaction',
-  '  async enqueue(',
-  '    return { success: true, value: entries.map(({ id }) => id), load };\n  }'
+  '  register(sql:',
+  '    return claims;\n  }'
 );
 
 const runDue = sourceExcerpt(
@@ -83,11 +85,11 @@ const runTarget = sourceExcerpt(
 );
 
 const removeDelivery = sourceExcerpt(
-  fanoutSource,
-  fanoutFile,
+  fanoutStore,
+  fanoutStoreFile,
   'fanout-remove',
   'Settle one delivery',
-  '  #removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {',
+  '  removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {',
   '    return true;\n  }'
 );
 
@@ -429,7 +431,7 @@ export const walkthrough = validateWalkthrough({
           ],
           source: sourceFocus(
             enqueue,
-            'registered = await this.#transaction((sql) => {',
+            'const claims: Claim[] = [];',
             'INSERT INTO durability_fanout_deliveries'
           ),
           durable:

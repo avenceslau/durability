@@ -1,3 +1,4 @@
+import fanoutStore from '../../../packages/durability/src/fanout/store.ts?raw';
 import example from '../../../examples/email-queue/worker.ts?raw';
 import fanout from '../../../packages/durability/src/fanout/index.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
@@ -8,6 +9,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const fanoutStoreFile = 'packages/durability/src/fanout/store.ts';
 const exampleFile = 'examples/email-queue/worker.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
@@ -54,7 +56,16 @@ const enqueue = sourceExcerpt(
   'enqueue',
   'Accept a batch',
   '  async enqueue(',
-  '    return { success: true, value: entries.map(({ id }) => id), load };\n  }'
+  '    return { success: true, value: batch.entries.map(({ id }) => id), load };\n  }'
+);
+
+const insert = sourceExcerpt(
+  fanoutStore,
+  fanoutStoreFile,
+  'register',
+  'Insert the manifest and deliveries',
+  '  register(sql:',
+  '    return claims;\n  }'
 );
 
 const runTarget = sourceExcerpt(
@@ -76,11 +87,11 @@ const deliver = sourceExcerpt(
 );
 
 const remove = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  fanoutStore,
+  fanoutStoreFile,
   'remove',
   'Delete one settled delivery',
-  '  #removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {',
+  '  removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {',
   '    return true;\n  }'
 );
 
@@ -103,11 +114,11 @@ const deadLetter = sourceExcerpt(
 );
 
 const listDue = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  fanoutStore,
+  fanoutStoreFile,
   'list-due',
   'First deliveries, then retries',
-  '  #listDue(target: string, now: number): DeliveryRow[] {',
+  '  listDue(target: string, now: number): DeliveryRow[] {',
   '    return [...first, ...retries];\n  }'
 );
 
@@ -288,6 +299,7 @@ export const walkthrough = validateWalkthrough({
     fetchHandler,
     construct,
     enqueue,
+    insert,
     runTarget,
     listDue,
     deliver,
@@ -358,8 +370,8 @@ export const walkthrough = validateWalkthrough({
             'One transaction inserts a manifest per message, with its sorted target list, and one pending delivery row per target, all under the fanout’s channel. A repeated deduplication key in this channel with the same ID, payload, and targets is skipped; different work under it rejects the whole batch.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            enqueue,
-            'registered = await this.#transaction((sql) => {',
+            insert,
+            'const claims: Claim[] = [];',
             'ON CONFLICT(channel, id) DO NOTHING'
           ),
           durable:
@@ -406,7 +418,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             runTarget,
-            'const { claims, terminal } = await this.#transaction((sql) => {',
+            'const { claims, terminal } = await this.#store.transaction((sql) => {',
             '            deadline\n          );'
           ),
           durable:
@@ -541,7 +553,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:consumer'],
           source: sourceFocus(
             retry,
-            'await this.#transaction((sql) => {',
+            'await this.#store.transaction((sql) => {',
             "'next_attempt_at = ?, last_error = ?, last_error_name = ?',"
           ),
           durable:
@@ -572,7 +584,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             deadLetter,
-            'await this.#transaction((sql) => {',
+            'await this.#store.transaction((sql) => {',
             'Date.now() + infrastructureRetryMs,'
           ),
           durable: 'phase = dead_letter, with its reason and timestamp.',
