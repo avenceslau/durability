@@ -1,4 +1,5 @@
 import type { Engine } from '../scheduler/index.js';
+import { assertPositiveInteger } from '../shared/policy.js';
 import { isNonEmptyString } from '../shared/predicates.js';
 import { decodeRecord } from './reader.js';
 import {
@@ -19,9 +20,41 @@ import {
   type LogRecordMetadata,
   type PendingFlushRow,
 } from './segments.js';
-import type { LogColdStorage, LogRetention } from './types.js';
+import type {
+  DurabilityLogConfig,
+  LogColdStorage,
+  LogRetention,
+} from './types.js';
 
 const maxSegmentPayloadBytes = 64 * 1024 * 1024;
+
+/**
+ * A single object holds a hot window, not an unbounded log, so the byte
+ * budget is capped well below the platform's per-object limit.
+ */
+export const maxLogBytes = 1_073_741_824;
+
+export const assertRetention = (
+  config: Pick<DurabilityLogConfig, 'retention'>
+): void => {
+  if (config.retention?.maxAgeMs !== undefined) {
+    assertPositiveInteger('retention.maxAgeMs', config.retention.maxAgeMs);
+  }
+
+  if (config.retention?.maxRecords !== undefined) {
+    assertPositiveInteger('retention.maxRecords', config.retention.maxRecords);
+  }
+
+  if (config.retention?.maxBytes !== undefined) {
+    assertPositiveInteger('retention.maxBytes', config.retention.maxBytes);
+
+    if (config.retention.maxBytes > maxLogBytes) {
+      throw new RangeError(
+        `retention.maxBytes must not exceed ${maxLogBytes} bytes`
+      );
+    }
+  }
+};
 
 export class RetentionPass {
   readonly #cutoff: number | undefined;

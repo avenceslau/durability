@@ -7,7 +7,7 @@ import {
   type LogAppendRow,
 } from './records.js';
 import { discardBelow, forgetSegmentsBefore } from './segments.js';
-import { RetentionPass } from './retention.js';
+import { assertRetention, RetentionPass } from './retention.js';
 import { traceMethods } from '../shared/dev.js';
 import { reportFailure, serializeError } from '../shared/errors.js';
 import {
@@ -83,11 +83,7 @@ export type {
   LogSegment,
 } from './types.js';
 
-/**
- * A single object holds a hot window, not an unbounded log, so the byte
- * budget is capped well below the platform's per-object limit.
- */
-export const maxLogBytes = 1_073_741_824;
+export { maxLogBytes } from './retention.js';
 
 export class DurabilityLog<Body = unknown> {
   readonly #engine: Engine;
@@ -111,26 +107,7 @@ export class DurabilityLog<Body = unknown> {
     this.#maxBatchSize = config.maxBatchSize ?? 100;
     assertPositiveInteger('maxBatchSize', this.#maxBatchSize);
 
-    if (config.retention?.maxAgeMs !== undefined) {
-      assertPositiveInteger('retention.maxAgeMs', config.retention.maxAgeMs);
-    }
-
-    if (config.retention?.maxRecords !== undefined) {
-      assertPositiveInteger(
-        'retention.maxRecords',
-        config.retention.maxRecords
-      );
-    }
-
-    if (config.retention?.maxBytes !== undefined) {
-      assertPositiveInteger('retention.maxBytes', config.retention.maxBytes);
-
-      if (config.retention.maxBytes > maxLogBytes) {
-        throw new RangeError(
-          `retention.maxBytes must not exceed ${maxLogBytes} bytes`
-        );
-      }
-    }
+    assertRetention(config);
 
     this.#routing = config.routing ?? new RoutingLoad();
     this.#retention = config.retention;
