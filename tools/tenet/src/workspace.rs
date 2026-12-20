@@ -6,7 +6,7 @@
 //! - Building package name -> path mappings
 //! - Discovering worker and shared packages
 
-use glob::glob;
+use glob::{MatchOptions, Pattern};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -188,39 +188,44 @@ impl WorkspaceInfo {
         debug!(pattern_count = patterns.len(), "Discovering packages");
         let mut packages = HashMap::new();
 
+        let mut includes = Vec::new();
+        let mut excludes = Vec::new();
         for pattern in patterns {
-            trace!(pattern = %pattern, "Processing workspace pattern");
-            // Convert workspace pattern to glob pattern for package.json
-            // Handle patterns like "packages/*" or "packages/**"
-            let cleaned = pattern
-                .trim_end_matches('/')
-                .trim_end_matches("/*")
-                .trim_end_matches("/**");
+            let (list, path) = match pattern.strip_prefix('!') {
+                Some(path) => (&mut excludes, path),
+                None => (&mut includes, pattern.as_str()),
+            };
+            let path = path.trim_start_matches("./").trim_end_matches('/');
+            let glob = Pattern::new(&format!("{path}/package.json")).map_err(|error| {
+                TenetError::parse_error(
+                    root,
+                    format!("Invalid workspace pattern {pattern}: {error}"),
+                )
+            })?;
+            list.push(glob);
+        }
 
-            // Use glob to find matching directories, then look for package.json
-            let dir_pattern = format!("{}/{}", root.display(), cleaned);
-
-            // First, try the pattern as a direct directory glob
-            let glob_pattern = format!("{}/*", dir_pattern);
-            let full_pattern = PathBuf::from(&glob_pattern);
-
-            for entry in glob(&glob_pattern).map_err(|e| {
-                TenetError::parse_error(&full_pattern, format!("Invalid glob pattern: {}", e))
-            })? {
-                let dir_path = entry.map_err(|e| {
-                    TenetError::parse_error(&full_pattern, format!("Glob error: {}", e))
-                })?;
-
-                // Check if this directory has a package.json
-                if dir_path.is_dir() {
-                    let package_json_path = dir_path.join("package.json");
-                    if package_json_path.exists() {
-                        if let Some(pkg) = Self::parse_package(&package_json_path, root)? {
-                            trace!(package = %pkg.name, path = %pkg.path.display(), "Found package");
-                            packages.insert(pkg.name.clone(), pkg);
-                        }
-                    }
-                }
+        let options = MatchOptions {
+            require_literal_separator: true,
+            ..Default::default()
+        };
+        let entries = walkdir::WalkDir::new(root)
+            .into_iter()
+            .filter_entry(|entry| {
+                entry.file_name() != "node_modules" && entry.file_name() != ".git"
+            });
+        for entry in entries {
+            let entry = entry.map_err(|error| TenetError::read_dir(root, error.into()))?;
+            if !entry.file_type().is_file() || entry.file_name() != "package.json" {
+                continue;
+            }
+            let relative = entry.path().strip_prefix(root).unwrap_or(entry.path());
+            let matches = |pattern: &Pattern| pattern.matches_path_with(relative, options);
+            if !includes.iter().any(matches) || excludes.iter().any(matches) {
+                continue;
+            }
+            if let Some(pkg) = Self::parse_package(entry.path(), root)? {
+                packages.insert(pkg.name.clone(), pkg);
             }
         }
 

@@ -372,3 +372,30 @@ fn package_name_is_not_a_deployed_script() {
     let output = run();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
+
+#[test]
+fn workspace_patterns_select_package_directories() {
+    let root = workspace();
+    let dir = root.path();
+    for name in ["api", "ignored", "group/nested"] {
+        worker(dir, name, "", SERVICE);
+    }
+    for (pattern, expected) in [
+        ("'workers/*'", vec!["api", "ignored"]),
+        ("'workers/api'", vec!["api"]),
+        (
+            "'workers/**', '!workers/ignored'",
+            vec!["api", "group/nested"],
+        ),
+    ] {
+        fs::write(
+            dir.join("pnpm-workspace.yaml"),
+            format!("packages: [{pattern}]"),
+        )
+        .unwrap();
+        let info = tenet::WorkspaceInfo::detect(dir).unwrap().unwrap();
+        let mut names: Vec<_> = info.packages.into_keys().collect();
+        names.sort();
+        assert_eq!(names, expected, "{pattern}");
+    }
+}
