@@ -198,3 +198,36 @@ fn json_distinguishes_skipped_workers_and_disabled_checks() {
         assert_eq!(report["coverage"]["forward"], mode);
     }
 }
+
+const API_BINDING: &str = "[[services]]\nbinding = 'API'\nservice = 'api'";
+
+#[test]
+fn new_gateway_calls_deployed_service() {
+    let base = workspace();
+    worker(base.path(), "api", "", SERVICE);
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    commit_fixture(dir);
+    worker(
+        dir,
+        "api",
+        "",
+        &SERVICE.replace("read()", "extra(): string { return 'new'; } read()"),
+    );
+    for (method, code) in [("read", 0), ("extra", 1)] {
+        worker(
+            dir,
+            "gateway",
+            API_BINDING,
+            &CALLER.replace("API.read", &format!("API.{method}")),
+        );
+        let direct = compare(base.path(), dir, &[]);
+        assert_eq!(direct.status.code(), Some(code), "{direct:?}");
+        let output = check(dir)
+            .args(["--no-install", "--no-cache", "--trace"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
