@@ -19,7 +19,7 @@ use tenet::differ::{check_comparison_depth, compare_classes, compare_type_defini
 use tenet::dts_generator::generate_dts;
 use tenet::error::TenetError;
 use tenet::extractor::{
-    extract_all_packages_for_side, extract_classes_from_directory, extract_classes_with_registry,
+    extract_all_packages_for_side, extract_classes_from_directory, extract_snapshot_classes,
     SideExtractionInput,
 };
 use tenet::git::{
@@ -692,9 +692,13 @@ fn run_snapshot(args: SnapshotArgs) -> Result<bool> {
 
     let checker = resolve_checker(args.checker_args, &config)?;
 
-    // Extract classes from directory
-    let (classes, registry) =
-        extract_classes_with_registry(&args.dir, args.tsconfig.as_deref(), &checker)?;
+    let ignore_patterns = resolve_ignore_patterns(&args.ignore_patterns, &config);
+    let (classes, registry) = extract_snapshot_classes(
+        &args.dir,
+        args.tsconfig.as_deref(),
+        &checker,
+        &ignore_patterns,
+    )?;
 
     if classes.is_empty() {
         eprintln!(
@@ -771,11 +775,12 @@ fn generate_snapshot_data_from_directory(
     dir: &Path,
     tsconfig: Option<&Path>,
     checker: &Checker,
+    ignore_patterns: &[String],
 ) -> Result<SnapshotData> {
     debug!(dir = %dir.display(), "Generating snapshot data from directory");
 
     // Extract classes with registry (same as dump command)
-    let (classes, registry) = extract_classes_with_registry(dir, tsconfig, checker)?;
+    let (classes, registry) = extract_snapshot_classes(dir, tsconfig, checker, ignore_patterns)?;
 
     // Parse all external imports to find types from node_modules
     registry.parse_all_external_imports();
@@ -807,6 +812,7 @@ fn load_snapshot_data_from_path(
     path: &Path,
     tsconfig: Option<&Path>,
     checker: &Checker,
+    ignore_patterns: &[String],
 ) -> Result<SnapshotData> {
     if path.is_file() && is_snapshot_file(path) {
         // Load from .d.ts snapshot
@@ -815,7 +821,7 @@ fn load_snapshot_data_from_path(
     } else if path.is_dir() {
         // Generate snapshot data from source directory
         debug!(path = %path.display(), "Generating snapshot data from directory");
-        generate_snapshot_data_from_directory(path, tsconfig, checker)
+        generate_snapshot_data_from_directory(path, tsconfig, checker, ignore_patterns)
     } else if path.is_file() {
         Err(TenetError::internal(format!(
             "File '{}' is not a recognized tenet snapshot (missing 'Tenet API Snapshot' header)",
@@ -896,7 +902,7 @@ fn run_single_directory_analysis(
         // Generate full snapshot data from both to ensure consistent type representation
         debug!("Mixed mode: comparing snapshot with directory (generating internal snapshot)");
 
-        let base_data = load_snapshot_data_from_path(base, tsconfig, checker)?;
+        let base_data = load_snapshot_data_from_path(base, tsconfig, checker, ignore_patterns)?;
         info!(
             classes = base_data.classes.len(),
             interfaces = base_data.interfaces.len(),
@@ -905,7 +911,7 @@ fn run_single_directory_analysis(
             "Loaded base snapshot data"
         );
 
-        let head_data = load_snapshot_data_from_path(head, tsconfig, checker)?;
+        let head_data = load_snapshot_data_from_path(head, tsconfig, checker, ignore_patterns)?;
         info!(
             classes = head_data.classes.len(),
             interfaces = head_data.interfaces.len(),

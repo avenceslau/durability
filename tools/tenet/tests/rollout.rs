@@ -924,3 +924,30 @@ fn disabling_forwards_overrides_conservative_mode() {
     let disabled = run("--no-check-forwards");
     assert!(disabled.status.success(), "{disabled:?}");
 }
+
+fn snapshot(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    command
+        .arg("snapshot")
+        .arg("--dir")
+        .arg(dir)
+        .arg("--out")
+        .arg(dir.join("api.d.ts"));
+    command
+}
+
+#[test]
+fn snapshot_excludes_ignored_classes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("api.ts"), SERVICE).unwrap();
+    fs::write(dir.join("helper.ts"), SERVICE.replace("Api", "TestHelper")).unwrap();
+    let output = snapshot(dir)
+        .args(["--ignore", "helper.ts"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let declarations = fs::read_to_string(dir.join("api.d.ts")).unwrap();
+    assert!(declarations.contains("class Api"));
+    assert!(!declarations.contains("TestHelper"));
+}
