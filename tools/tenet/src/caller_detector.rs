@@ -2,7 +2,7 @@
 //! behind variables, wrappers or factories. Track those paths back to bindings.
 
 use crate::type_checker::TypeCheckerClient;
-use crate::types::{CallerDetectionResult, RpcCallSite, StubSource};
+use crate::types::{CallerDetectionResult, ResolvedType, RpcCallSite, StubSource};
 use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
 use oxc::ast_visit::Visit;
@@ -610,12 +610,13 @@ impl<'a> CallerDetector<'a> {
 
     fn record_call_site(
         &mut self,
-        span_start: u32,
+        call: &CallExpression,
         binding_name: String,
         ambiguous_bindings: Vec<String>,
         callee_method: String,
         stub_source: StubSource,
     ) {
+        let span_start = call.span.start;
         // Dedup so the type-driven and heuristic paths don't record the same call twice.
         if !self
             .recorded
@@ -636,7 +637,25 @@ impl<'a> CallerDetector<'a> {
             "Detected RPC call site"
         );
 
+        let literal_arguments = call
+            .arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::StringLiteral(value) => {
+                    Some(ResolvedType::StringLiteral(value.value.to_string()))
+                }
+                Argument::NumericLiteral(value) => {
+                    Some(ResolvedType::NumberLiteral(value.value.to_string()))
+                }
+                Argument::BooleanLiteral(value) => Some(ResolvedType::BooleanLiteral(value.value)),
+                Argument::NullLiteral(_) => Some(ResolvedType::Null),
+                _ => None,
+            })
+            .collect();
+
         self.call_sites.push(RpcCallSite {
+            literal_arguments,
+            incompatibility: None,
             file_path: self.file_path.clone(),
             caller_function: self.current_function_name(),
             line,
@@ -1104,13 +1123,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
                 };
 
                 if !should_skip {
-                    self.record_call_site(
-                        call.span.start,
-                        binding_name,
-                        Vec::new(),
-                        method_name,
-                        stub_source,
-                    );
+                    self.record_call_site(call, binding_name, Vec::new(), method_name, stub_source);
                 }
             }
 
@@ -1130,7 +1143,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
 
                 for (binding, method, source) in resolved {
                     self.record_call_site(
-                        call.span.start,
+                        call,
                         binding,
                         ambiguous_bindings.clone(),
                         method,
