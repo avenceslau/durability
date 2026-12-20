@@ -1,5 +1,4 @@
 import { traceLifecycle, traceMethods } from '../../shared/dev.js';
-import { reportFailure, serializeError } from '../../shared/errors.js';
 import { durabilitySemaphoreQueueMigrations } from '../migrations.js';
 import {
   migrateCapability,
@@ -20,16 +19,16 @@ import {
   type Engine,
 } from '../../scheduler/index.js';
 import type { PermitRequest } from '../protocol.js';
-import { deserialize, serialize } from '../../shared/serialization.js';
+import { serialize } from '../../shared/serialization.js';
 import { QueueStore, type QueueItemRow } from './store.js';
 import type { DurableTable } from '../../shared/storage.js';
 import { exponential, jitter } from '../../utils.js';
+import { QueueAdmission } from './admission.js';
 import { QueueAttempts, maxDelayMs } from './attempts.js';
 import { QueueClaims } from './claims.js';
 import { outboxChannelFor, QueueReports, type Report } from './reports.js';
 import { QueueRequests } from './requests.js';
 import type {
-  AdmittedItem,
   DurabilitySemaphoreQueueConfig,
   DurabilitySemaphoreQueueEvent,
   SemaphoreInput,
@@ -64,16 +63,11 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   readonly #engine: Engine;
   readonly #store: QueueStore;
   readonly #requests: QueueRequests;
-  readonly #admit: DurabilitySemaphoreQueueConfig<Body>['admit'];
-  readonly #finished: DurabilitySemaphoreQueueConfig<Body>['finished'];
-  readonly #finishedCheckMs: number;
-  readonly #maxAdmitBatch: number;
+  readonly #admission: QueueAdmission<Body>;
   readonly #attempts: QueueAttempts;
   readonly #emit: (event: DurabilitySemaphoreQueueEvent) => void;
   readonly #reports: QueueReports;
   readonly #claims: QueueClaims;
-  #notifying: Promise<void> | undefined;
-  #checking: Promise<void> | undefined;
 
   constructor(config: DurabilitySemaphoreQueueConfig<Body>) {
     const channel = assertChannel(
@@ -100,22 +94,22 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             clientChannel: channel,
           };
 
-    this.#admit = config.admit;
+    const admit = config.admit;
 
     if (config.finished !== undefined && !isFunction(config.finished)) {
       throw new TypeError('finished must be a function');
     }
 
-    this.#finished = config.finished;
-    this.#finishedCheckMs = config.finishedCheckMs ?? 60_000;
-    assertPositiveInteger('finishedCheckMs', this.#finishedCheckMs);
+    const finished = config.finished;
+    const finishedCheckMs = config.finishedCheckMs ?? 60_000;
+    assertPositiveInteger('finishedCheckMs', finishedCheckMs);
 
-    if (this.#finishedCheckMs > maxDelayMs) {
+    if (finishedCheckMs > maxDelayMs) {
       throw new RangeError(`finishedCheckMs must be at most ${maxDelayMs}`);
     }
 
-    this.#maxAdmitBatch = config.maxAdmitBatch ?? 100;
-    assertPositiveInteger('maxAdmitBatch', this.#maxAdmitBatch);
+    const maxAdmitBatch = config.maxAdmitBatch ?? 100;
+    assertPositiveInteger('maxAdmitBatch', maxAdmitBatch);
 
     const attemptTimeoutMs = config.attemptTimeoutMs ?? 60_000;
     assertPositiveInteger('attemptTimeoutMs', attemptTimeoutMs);
@@ -149,11 +143,24 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       (attempt) => delay.call(this, attempt)
     );
 
+    this.#admission = new QueueAdmission<Body>(
+      this.#engine,
+      this.#store,
+      this.#attempts,
+      {
+        admit: (items) => admit.call(this, items),
+        finished,
+        finishedCheckMs,
+        maxAdmitBatch,
+      },
+      this.#emit
+    );
+
     const outbox = new DurabilityOutbox<Report>({
       scheduler,
       channel: outboxChannelFor(channel),
       publish: (entries) =>
-        this.#requests.publishReports(entries, () => this.#notify()),
+        this.#requests.publishReports(entries, () => this.#admission.notify()),
       // A claim the holder has not heard about within its grant window is
       // reclaimed, so reports retry well inside it instead of backing off for minutes.
       retries: {
@@ -187,14 +194,9 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       nextPendingAt: () =>
         this.#store.nextPendingAt({
           unnotified: true,
-          notified: this.#finished !== undefined,
+          notified: finished !== undefined,
         }),
-      nextTimerAt: () =>
-        this.#store.nextPendingAt({
-          unnotified: this.#notifying === undefined,
-          notified:
-            this.#finished !== undefined && this.#checking === undefined,
-        }),
+      nextTimerAt: () => this.#admission.nextTimerAt(),
     });
   }
 
@@ -415,207 +417,15 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     this.#engine.transactionSync(() => {
       this.#store.removeSpentLeases(now - this.#attempts.timeoutMs);
     });
+
     const keys = this.#store.listDueKeys(now);
+
     await Promise.all([
-      this.#notify(),
-      this.#releaseFinished(now),
+      this.#admission.notify(),
+      this.#admission.releaseFinished(now, (id) => this.release(id)),
       this.#claims.renewLeases(now),
       ...this.#requests.requestDue(keys),
     ]);
-  }
-
-  /** Releases admitted items `finished` reports done, one check at a time. */
-  async #releaseFinished(now: number): Promise<void> {
-    if (this.#checking) {
-      return this.#checking;
-    }
-
-    const finished = this.#finished;
-
-    if (!finished || this.#store.listCheckDue(now, 1).length === 0) {
-      return;
-    }
-
-    this.#checking = this.#checkFinished(now, finished).finally(() => {
-      this.#checking = undefined;
-
-      return this.#engine.scheduleNextAlarm();
-    });
-
-    return this.#checking;
-  }
-
-  async #checkFinished(
-    now: number,
-    finished: NonNullable<DurabilitySemaphoreQueueConfig<Body>['finished']>
-  ): Promise<void> {
-    // Schedule the next check before asking, as admit() claims its batch: rows
-    // left due while finished() runs would re-arm the alarm at once.
-    const later = now + this.#finishedCheckMs;
-
-    const due = await this.#engine.transaction(() => {
-      const rows = this.#store.listCheckDue(now, this.#maxAdmitBatch);
-
-      for (const row of rows) {
-        this.#store.updateItem({ ...row, next_attempt_at: later });
-      }
-
-      return rows;
-    });
-
-    if (due.length === 0) {
-      return;
-    }
-
-    let done: string[] = [];
-
-    try {
-      done = await this.#attempts.deadline('finished', () =>
-        finished(due.map((row) => row.id))
-      );
-    } catch (error) {
-      reportFailure(
-        'durability.semaphore_queue.finished_failed',
-        { count: due.length },
-        error
-      );
-    }
-
-    const asked = new Set(due.map((row) => row.id));
-
-    for (const id of new Set(done)) {
-      if (asked.has(id)) {
-        // eslint-disable-next-line no-await-in-loop
-        await this.release(id);
-      }
-    }
-  }
-
-  /** Hands admitted, unnotified items to `admit()`, one batch at a time. */
-  async #notify(): Promise<void> {
-    if (this.#notifying) {
-      return this.#notifying;
-    }
-
-    const due = this.#store.listUnnotified(Date.now(), this.#maxAdmitBatch);
-
-    if (due.length === 0) {
-      return;
-    }
-
-    this.#notifying = this.#notifyBatch(due).finally(() => {
-      this.#notifying = undefined;
-
-      return this.#engine.scheduleNextAlarm();
-    });
-
-    return this.#notifying;
-  }
-
-  async #notifyBatch(due: QueueItemRow[]): Promise<void> {
-    const release = await this.#engine.acquirePermit();
-
-    try {
-      const deadline = Date.now() + this.#attempts.timeoutMs;
-
-      // Claim the batch so a concurrent alarm cannot notify the same items.
-      const claimed = await this.#engine.transaction(() => {
-        const rows: QueueItemRow[] = [];
-
-        for (const item of due) {
-          const current = this.#store.getItem(item.id);
-
-          if (!current || current.status !== 'admitted' || current.notified) {
-            continue;
-          }
-
-          const row = {
-            ...current,
-            attempt: current.attempt + 1,
-            next_attempt_at: deadline,
-          };
-
-          this.#store.updateItem(row);
-          rows.push(row);
-        }
-
-        return rows;
-      });
-
-      if (claimed.length === 0) {
-        return;
-      }
-
-      const admitted = claimed.map(
-        (row): AdmittedItem<Body> => ({
-          id: row.id,
-          key: row.key,
-          group: row.grp,
-          // SAFETY: enqueue is the only writer of item payloads, each
-          // serialized from a Body.
-          body: deserialize(row.payload) as Body,
-          enqueuedAt: row.created_at,
-          admittedAt: row.admitted_at ?? row.created_at,
-          via: row.lease_id === null ? 'grant' : 'lease',
-        })
-      );
-
-      let failure: unknown;
-
-      try {
-        await this.#attempts.deadline('admit', () => this.#admit(admitted));
-      } catch (error) {
-        failure = error;
-      }
-
-      await this.#engine.transaction(() => {
-        for (const row of claimed) {
-          const current = this.#store.getItem(row.id);
-
-          if (!current || current.attempt !== row.attempt) {
-            continue;
-          }
-
-          this.#store.updateItem(
-            failure === undefined
-              ? {
-                  ...current,
-                  notified: 1,
-                  next_attempt_at: Date.now() + this.#finishedCheckMs,
-                }
-              : {
-                  ...current,
-                  next_attempt_at:
-                    Date.now() + this.#attempts.retryDelay(row.attempt),
-                }
-          );
-        }
-      });
-
-      if (failure !== undefined) {
-        reportFailure(
-          'durability.semaphore_queue.admit_failed',
-          { count: claimed.length, error: serializeError(failure).message },
-          failure
-        );
-
-        return;
-      }
-
-      for (const item of admitted) {
-        this.#emit({
-          entityKind: 'semaphore_item',
-          type: 'admitted',
-          timestamp: item.admittedAt,
-          id: item.id,
-          key: item.key,
-          group: item.group,
-          waitMs: Math.max(0, item.admittedAt - item.enqueuedAt),
-        });
-      }
-    } finally {
-      release();
-    }
   }
 }
 

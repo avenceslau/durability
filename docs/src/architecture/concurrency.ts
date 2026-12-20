@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import admissionSource from '../../../packages/durability/src/semaphore/queue/admission.ts?raw';
 import requestsSource from '../../../packages/durability/src/semaphore/queue/requests.ts?raw';
 import claimsSource from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
 import grantsSource from '../../../packages/durability/src/semaphore/grants.ts?raw';
@@ -12,6 +13,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const admissionFile = 'packages/durability/src/semaphore/queue/admission.ts';
 const requestsFile = 'packages/durability/src/semaphore/queue/requests.ts';
 const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
 const grantsFile = 'packages/durability/src/semaphore/grants.ts';
@@ -82,11 +84,11 @@ const claim = sourceExcerpt(
 );
 
 const notify = sourceExcerpt(
-  queueSource,
-  queueFile,
+  admissionSource,
+  admissionFile,
   'notify',
   'Hand admitted items to admit()',
-  '  async #notify(): Promise<void> {',
+  '  async notify(): Promise<void> {',
   '    } finally {\n      release();\n    }\n  }'
 );
 
@@ -100,12 +102,12 @@ const release = sourceExcerpt(
 );
 
 const checkFinished = sourceExcerpt(
-  queueSource,
-  queueFile,
+  admissionSource,
+  admissionFile,
   'check-finished',
   'Ask finished() about admitted items',
-  '  async #releaseFinished(now: number): Promise<void> {',
-  '        await this.release(id);\n      }\n    }\n  }'
+  '  async releaseFinished(',
+  '      await release(id);\n    }\n  }'
 );
 
 const publish = sourceExcerpt(
@@ -496,8 +498,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['jobs', 'focus:shard-sql'],
           source: sourceFocus(
             notify,
-            'const claimed = await this.#engine.transaction(() => {',
-            "await this.#attempts.deadline('admit', () => this.#admit(admitted));"
+            'const claimed = await this.engine.transaction(() => {',
+            'this.options.admit(admitted)'
           ),
           durable:
             'Each row’s attempt and deadline commit before admit() is called.',
@@ -721,8 +723,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:recover'],
           source: sourceFocus(
             checkFinished,
-            'const later = now + this.#finishedCheckMs;',
-            'done = await this.#attempts.deadline('
+            'const later = now + this.options.finishedCheckMs;',
+            'done = await this.attempts.deadline('
           ),
           durable: 'The next check time is written before finished() runs.',
           volatile: 'A fresh queue helper with nothing in memory.',
