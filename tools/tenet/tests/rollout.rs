@@ -251,3 +251,27 @@ fn worker_paths_are_resolved_by_package_name() {
     assert_eq!(missing.status.code(), Some(2), "{missing:?}");
     assert!(String::from_utf8_lossy(&missing.stderr).contains("api"));
 }
+
+#[test]
+fn explicit_service_entrypoint_selects_its_own_methods() {
+    let root = workspace();
+    let dir = root.path();
+    let source =
+        format!("{SERVICE}\nexport class Admin extends WorkerEntrypoint {{ audit() {{}} }}");
+    worker(dir, "api", "", &source);
+    for (entrypoint, method, code) in [
+        ("Admin", "audit", 0),
+        ("Admin", "read", 1),
+        ("Missing", "read", 2),
+    ] {
+        let binding = format!("{API_BINDING}\nentrypoint = '{entrypoint}'");
+        worker(
+            dir,
+            "gateway",
+            &binding,
+            &CALLER.replace("API.read", &format!("API.{method}")),
+        );
+        let output = compare(dir, dir, &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
