@@ -55,6 +55,10 @@ pub enum TenetError {
     #[diagnostic(code(tenet::analysis::depth_limit))]
     ComparisonDepthExceeded,
 
+    #[error("Invalid Tenet configuration at {path}: {reason}")]
+    #[diagnostic(code(tenet::config::invalid))]
+    InvalidConfig { path: PathBuf, reason: String },
+
     #[error("Circular type reference detected: {type_name}")]
     #[diagnostic(code(tenet::resolve::circular))]
     CircularTypeReference { type_name: String },

@@ -158,3 +158,15 @@ while read -r line; do :; done
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("caller detection"));
 }
+
+#[test]
+fn invalid_config_is_not_an_absent_config() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("index.ts"), SERVICE).unwrap();
+    let run = || compare(dir.path(), dir.path(), &[]);
+    assert!(run().status.success());
+    fs::write(dir.path().join("tenet.json"), "{ packages: [").unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("tenet.json"));
+}

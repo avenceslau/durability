@@ -10,11 +10,11 @@ use miette::{IntoDiagnostic, Result};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tracing::{debug, info, instrument, trace, warn};
+use tracing::{debug, info, instrument, trace};
 
 use std::cell::RefCell;
 use tenet::caller_detector::{build_interface_binding_map, detect_callers_full};
-use tenet::config::{load_tenet_config, resolve, resolve_ignore_patterns, TenetProjectConfig};
+use tenet::config::{resolve, resolve_ignore_patterns, try_load_tenet_config, TenetProjectConfig};
 use tenet::differ::{check_comparison_depth, compare_classes, compare_type_definitions};
 use tenet::dts_generator::generate_dts;
 use tenet::error::TenetError;
@@ -297,12 +297,9 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                 let config_dir = if head.is_dir() {
                     head.clone()
                 } else {
-                    std::env::current_dir().unwrap_or_else(|e| {
-                        warn!(error = %e, "Failed to get current directory for config loading");
-                        PathBuf::new()
-                    })
+                    std::env::current_dir().into_diagnostic()?
                 };
-                let config = load_tenet_config(&config_dir);
+                let config = try_load_tenet_config(&config_dir)?;
 
                 info!(
                     base = %base.display(),
@@ -483,7 +480,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     }
 
     // Load tenet.json from cwd and merge with CLI args
-    let config = load_tenet_config(&current_dir);
+    let config = try_load_tenet_config(&current_dir)?;
     // Resolve the checker before creating a worktree, so a bad checker setup fails
     // without leaving a temporary worktree behind.
     let checker = resolve_checker(args.checker_args, &config)?;
@@ -671,7 +668,7 @@ fn find_untyped_parameters(classes: &[ClassDefinition]) -> Vec<(String, String, 
 
 fn run_snapshot(args: SnapshotArgs) -> Result<bool> {
     // Load tenet.json from the snapshot source directory
-    let config = load_tenet_config(&args.dir);
+    let config = try_load_tenet_config(&args.dir)?;
 
     // Determine output path: use --out if provided, otherwise derive from wrangler config
     let output_path = match args.out {
