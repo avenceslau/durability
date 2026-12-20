@@ -121,6 +121,10 @@ enum SetupEditor {
 /// Arguments for the `check` subcommand
 #[derive(Args, Debug)]
 struct CheckArgs {
+    /// Resolve imports using this tsconfig relative to each revision.
+    #[arg(long)]
+    tsconfig: Option<PathBuf>,
+
     /// Git commit, branch, or tag to compare against (default: auto-detect main/master)
     #[arg(default_value = None)]
     commit: Option<String>,
@@ -271,6 +275,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
     match cli.command {
         Some(Commands::Check(mut args)) => {
             args.checker_args = args.checker_args.or(cli.checker_args);
+            args.tsconfig = args.tsconfig.or(cli.tsconfig);
             run_check(args)
         }
         Some(Commands::Snapshot(mut args)) => {
@@ -565,7 +570,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         let r = run_monorepo_analysis_traced(
             &worktree.path,
             &current_dir,
-            None, // tsconfig
+            args.tsconfig.as_deref(),
             &checker,
             env.as_deref(),
             packages.as_deref(),
@@ -587,7 +592,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         let r = run_single_directory_analysis(
             &worktree.path,
             &current_dir,
-            None, // tsconfig
+            args.tsconfig.as_deref(),
             &checker,
             &ignore_patterns,
             format,
@@ -1374,12 +1379,12 @@ fn detect_workspace_callers(
 #[allow(clippy::too_many_arguments)]
 #[instrument(
     level = "debug",
-    skip(_tsconfig, checker, packages_filter, ignore_patterns, format)
+    skip(tsconfig, checker, packages_filter, ignore_patterns, format)
 )]
 fn run_monorepo_analysis(
     base: &PathBuf,
     head: &PathBuf,
-    _tsconfig: Option<&Path>,
+    tsconfig: Option<&Path>,
     checker: &Checker,
     env: Option<&str>,
     packages_filter: Option<&[String]>,
@@ -1436,14 +1441,20 @@ fn run_monorepo_analysis(
         rustc_hash::FxHashMap::default();
     let type_tracker = TypeOriginTracker::new();
 
+    let base_config = workspace_config(base, tsconfig)?;
+    let head_config = workspace_config(head, tsconfig)?;
     for (worker_pkg, head_pkg) in &worker_packages {
         let _span = tracing::info_span!("analyze_package", package = %worker_pkg.name).entered();
 
         let base_pkg_path = base_workspace.package_path(worker_pkg);
         let head_pkg_path = head_workspace.package_path(head_pkg);
 
-        let base_tsconfig = find_package_tsconfig(&base_pkg_path);
-        let head_tsconfig = find_package_tsconfig(&head_pkg_path);
+        let base_tsconfig = base_config
+            .clone()
+            .or_else(|| find_package_tsconfig(&base_pkg_path));
+        let head_tsconfig = head_config
+            .clone()
+            .or_else(|| find_package_tsconfig(&head_pkg_path));
 
         debug!("Extracting classes from base");
         let base_classes = extract_classes_from_directory(
@@ -1618,7 +1629,7 @@ fn run_monorepo_analysis(
 fn run_monorepo_analysis_traced(
     base: &Path,
     head: &Path,
-    _tsconfig: Option<&Path>,
+    tsconfig: Option<&Path>,
     checker: &Checker,
     env: Option<&str>,
     packages_filter: Option<&[String]>,
@@ -1668,6 +1679,7 @@ fn run_monorepo_analysis_traced(
         .collect();
 
     let base_input = SideExtractionInput {
+        tsconfig: workspace_config(base, tsconfig)?,
         workspace: base_workspace.clone(),
         workspace_packages: base_workspace_packages,
         package_paths: worker_packages
@@ -1680,6 +1692,7 @@ fn run_monorepo_analysis_traced(
             .collect(),
     };
     let head_input = SideExtractionInput {
+        tsconfig: workspace_config(head, tsconfig)?,
         workspace: head_workspace.clone(),
         workspace_packages: head_workspace_packages,
         package_paths: worker_packages
@@ -1878,6 +1891,20 @@ fn run_monorepo_analysis_traced(
     Ok(result.summary.breaking_changes_count > 0
         || result.summary.service_binding_impacts_count > 0
         || result.summary.forwards_compat_impacts_count > 0)
+}
+
+fn workspace_config(root: &Path, config: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    let path = root.join(config);
+    let absolute = path
+        .canonicalize()
+        .map_err(|error| TenetError::read_file(path, error))?;
+    oxc_resolver::Resolver::default()
+        .resolve_tsconfig(&absolute)
+        .map_err(|error| miette::miette!("Invalid tsconfig {}: {error}", absolute.display()))?;
+    Ok(Some(absolute))
 }
 
 fn find_package_tsconfig(package_path: &Path) -> Option<PathBuf> {

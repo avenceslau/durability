@@ -979,3 +979,51 @@ fn mixed_comparison_rejects_an_incomplete_source_snapshot() {
         assert_eq!(output.status.code(), Some(2), "{signature}: {output:?}");
     }
 }
+
+#[test]
+fn workspace_tsconfig_is_relative_to_each_revision() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        let api = SERVICE.replace("read()", "read(input: Payload)");
+        worker(
+            dir,
+            "api",
+            "",
+            &format!("import {{ Payload }} from '@contract';\n{api}"),
+        );
+        fs::write(
+            dir.join("rpc.json"),
+            r#"{"compilerOptions":{"paths":{"@contract":["./workers/api/input.ts"]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("workers/api/input.ts"),
+            "export interface Payload { id: string }",
+        )
+        .unwrap();
+    }
+    commit_fixture(head.path());
+    let run = || compare(base.path(), head.path(), &["--tsconfig", "rpc.json"]);
+    assert!(run().status.success());
+    fs::write(
+        head.path().join("workers/api/input.ts"),
+        "export interface Payload { id: string; tag: string }",
+    )
+    .unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let traced = check(head.path())
+        .args([
+            "--no-install",
+            "--no-cache",
+            "--trace",
+            "--tsconfig",
+            "rpc.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(traced.status.code(), Some(1), "{traced:?}");
+    fs::remove_file(head.path().join("rpc.json")).unwrap();
+    assert_eq!(run().status.code(), Some(2));
+}

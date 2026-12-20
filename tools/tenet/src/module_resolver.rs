@@ -96,6 +96,16 @@ impl ModuleResolver {
         resolver
     }
 
+    pub(crate) fn with_packages(&self, workspace_packages: FxHashMap<String, PathBuf>) -> Self {
+        Self {
+            resolver: self
+                .resolver
+                .clone_with_options(self.resolver.options().clone()),
+            project_root: self.project_root.clone(),
+            workspace_packages,
+        }
+    }
+
     /// Add a workspace package mapping.
     pub fn add_workspace_package(&mut self, name: String, path: PathBuf) {
         self.workspace_packages.insert(name, path);
