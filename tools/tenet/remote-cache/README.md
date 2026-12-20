@@ -9,7 +9,8 @@ Use Node 22.18+ and this revision's bundled-tsrs Tenet build. The companion need
 ```sh
 export TENET_BIN=/absolute/path/to/tenet
 export TENET_CACHE_URL=https://tenet-cache.example.org
-export TENET_CACHE_REPO=example.org/team/project
+# Optional override, otherwise discovered from Actions or head's origin:
+export TENET_CACHE_REPO=github.com/acme/payments
 # Inject TENET_CACHE_CLIENT_ID, TENET_CACHE_CLIENT_SECRET and
 # TENET_CACHE_ENCRYPTION_KEY from your secret manager.
 node /path/to/tools/tenet/remote-cache/compare.ts base head --env production
@@ -23,26 +24,42 @@ Use the same relative directory names, repository identifier and executable acro
 
 Only opt in for isolated, immutable inputs with **all** dependencies inside the checkouts. Dirty or non-root checkouts, symlinks (including linked dependencies), ambient parent projects, suspicious external references and logging overrides bypass the cache. These guards are conservative, not a sandbox. Never give credentials or encryption keys to untrusted jobs.
 
+## Repository identity
+
+A single deployment serves all repositories in the same team. No repository registration is needed. The CLI uses the **first configured** source:
+
+1. `TENET_CACHE_REPO` as `host/owner/project` (not a URL).
+2. `GITHUB_REPOSITORY=owner/project` with the host from `GITHUB_SERVER_URL` (default `https://github.com`). For example, `https://git.example.org` and `acme/payments` produce `git.example.org/acme/payments`.
+3. The single local `remote.origin.url` of the **head checkout**, not the base or the directory running the CLI. This is a local Git config read, not network discovery.
+
+`https://github.com/acme/payments.git`, `ssh://git@github.com/acme/payments.git` and `git@github.com:acme/payments.git` map to `github.com/acme/payments`. Only the dotted DNS host is lowercased. Keep owner and project case consistent: case-sensitive forges must not collide. Origin user info and the transport suffix are stripped. The readable repository name appears in request paths and storage keys; origin credentials, full Git URLs and local checkout paths do not.
+
+Both client and Worker require two literal ASCII path segments after the host. Each is 1–128 characters, starts with a letter, digit or underscore, and may also contain dots and hyphens. No trailing or consecutive dots, encoded paths or final `.git` suffix. Missing or invalid identities cause local analysis, **not** fallback to another configured source. For local remotes, aliases, non-default ports or nested groups, use an explicit unique canonical override or leave caching off.
+
 ## Private deployment contract
 
-1. Use **one Worker** (`worker/index.ts`, `worker/wrangler.jsonc`) for both paths. Bind one private R2 bucket as `RESULTS`. Disable public bucket access, workers.dev and preview URLs. Set a unique `CACHE_NAMESPACE` (1–63 lowercase letters, digits or hyphens) for the deployment and trust boundary. Use separate buckets and namespaces for different trust domains. Repository IDs partition keys, not permissions.
+1. Use **one Worker** (`worker/index.ts`, `worker/wrangler.jsonc`) for both paths. Bind one private R2 bucket as `RESULTS`. Disable public bucket access, workers.dev and preview URLs. Set a unique `CACHE_NAMESPACE` (1–63 lowercase letters, digits or hyphens) for the deployment and trust boundary. This namespace is a server-side setting, not a CLI argument or HTTP header.
 2. Before routing traffic, protect both paths on the same HTTPS host with separate Cloudflare Access self-hosted applications. Use **Service Auth** policies restricted to the specified service tokens. No Bypass policies, unprotected aliases, fallback routes, or public HTTP caching. Do not log request headers or bodies.
 3. In `worker/wrangler.jsonc`, set `ACCESS_ISSUER` to the pinned team origin `https://<team>.cloudflareaccess.com` and supply the **distinct** application audience tags below. The Worker rejects missing or identical audiences. It verifies the signed `Cf-Access-Jwt-Assertion` (team JWKS, RS256, issuer, route-specific audience and required expiry) before edge or R2 access. Client headers alone never authorize a request.
 
-| Audience variable    | Protected path             | Service Auth principals         |
-| -------------------- | -------------------------- | ------------------------------- |
-| `ACCESS_READ_AUD`    | `GET /v1/results/<sha256>` | approved readers and trusted CI |
-| `ACCESS_PUBLISH_AUD` | `PUT /v1/publish/<sha256>` | trusted CI only                 |
+| Audience variable    | Protected path                                      | Service Auth principals         |
+| -------------------- | --------------------------------------------------- | ------------------------------- |
+| `ACCESS_READ_AUD`    | `GET /v1/results/<host>/<owner>/<project>/<sha256>` | approved readers and trusted CI |
+| `ACCESS_PUBLISH_AUD` | `PUT /v1/publish/<host>/<owner>/<project>/<sha256>` | trusted CI only                 |
 
 For example, route both `tenet-cache.example.org/v1/results/*` and `tenet-cache.example.org/v1/publish/*` to `tenet-cache`. CI uses the same service credentials for both paths; Access issues the assertion for the application covering each path.
+
+**Team scope comes from Access.** The pinned issuer and paired application audiences map to one server-configured `CACHE_NAMESPACE` for both verified routes. Access does not provide a universal per-user team claim. Users authorized by the shared applications share that scope; repo names partition keys, not permissions. Neither Git owner nor email selects a team. Isolated teams require separate trusted mappings, namespaces and keys, never a client choice.
 
 Issue individual service credentials. Separately distribute **one shared random 32-byte lowercase hex encryption key** to authorized clients in the domain, not to the Worker. Service credentials rotate independently. For encryption key rotation or a trust change, revoke old access as appropriate, switch the Worker to a new namespace and distribute a new shared key. Do not reuse the previous namespace or assume global purges.
 
 ## Storage and expiry
 
-Only a digest and an encrypted result (AES-256-GCM bound to that digest, 256 KiB maximum including overhead) go to storage. Trusted writers attest results; the CLI authenticates and validates reports before replay. No source files or stderr are uploaded. Publication requires unchanged inputs, a consistent exit 0/1 report and no stderr, including checker fallback diagnostics.
+Only a canonical repository name, a digest and an encrypted result (AES-256-GCM bound to that digest, 256 KiB maximum including overhead) go to storage. Trusted writers attest results; the CLI authenticates and validates reports before replay. No source files or stderr are uploaded. Publication requires unchanged inputs, a consistent exit 0/1 report and no stderr, including checker fallback diagnostics.
 
-R2 keys are `<CACHE_NAMESPACE>/v1/<digest>`. Configure an R2 lifecycle rule **per prefix** (e.g. `example-team-epoch-1/v1/`): delete objects **7 days after upload**. Retain cleanup rules for retired prefixes. Reads enforce expiry at 604800 seconds from R2 upload regardless of deletion lag. Conditional PUT keeps the first result until expiry; duplicates do not extend it.
+The canonical repository is included in the comparison digest **and** in both R2 and internal edge keys: `<CACHE_NAMESPACE>/v1/<host>/<owner>/<project>/<digest>`. For example, `GET /v1/results/github.com/acme/payments/<digest>` looks up `example-team-epoch-1/v1/github.com/acme/payments/<digest>`. The old digest-only routes return 404 for authorized requests. Old entries are never consulted or migrated; they age out. Update clients and Worker together; mismatched versions fall back to local analysis.
+
+Configure an R2 lifecycle rule **per prefix** (e.g. `example-team-epoch-1/v1/`): delete objects **7 days after upload**. Retain cleanup rules for retired prefixes. Reads enforce expiry at 604800 seconds from R2 upload regardless of deletion lag. Conditional PUT keeps the first result until expiry; duplicates do not extend it.
 
 A named Workers Cache stores a separate encrypted response per location for at most five minutes or the remaining lifetime, whichever is shorter. Only positive hits populate it. Access is checked on every request. Outward responses are private, no-store. Cache API failures fall back to R2. Early object deletion does not evict already cached copies.
 

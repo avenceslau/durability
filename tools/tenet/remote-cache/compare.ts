@@ -43,8 +43,9 @@ function argumentsForTenet() {
 async function compare() {
   const input = argumentsForTenet();
   const binary = process.env.TENET_BIN ?? 'tenet';
-  const config = configuration();
+  const config = configuration(input.head);
 
+  delete process.env.TENET_CACHE_REPO;
   delete process.env.TENET_CACHE_CLIENT_ID;
   delete process.env.TENET_CACHE_CLIENT_SECRET;
   delete process.env.TENET_CACHE_ENCRYPTION_KEY;

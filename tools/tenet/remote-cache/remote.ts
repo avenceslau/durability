@@ -6,13 +6,13 @@ import {
 } from 'node:crypto';
 import { envelopeBytes, maxBytes, nonceBytes, readBody } from './protocol.ts';
 import { status } from './report.ts';
+import { repositoryName } from './repository.ts';
 
 const timeoutMs = 1500;
 
-export function configuration() {
+export function configuration(head: string) {
   const {
     TENET_CACHE_URL: origin,
-    TENET_CACHE_REPO: repository,
     TENET_CACHE_CLIENT_ID: clientId,
     TENET_CACHE_CLIENT_SECRET: clientSecret,
     TENET_CACHE_ENCRYPTION_KEY: secret,
@@ -21,13 +21,18 @@ export function configuration() {
   if (
     !origin ||
     !/^https:\/\/[\w.-]+(:\d+)?$/.test(origin) ||
-    !repository ||
     !clientId ||
     !clientSecret ||
     !secret ||
     !/^[a-f0-9]{64}$/.test(secret) ||
     secret === clientSecret
   ) {
+    return null;
+  }
+
+  const repository = repositoryName(head, process.env);
+
+  if (!repository) {
     return null;
   }
 
@@ -53,11 +58,14 @@ function encryptionKey(secret: string, key: string) {
 
 export async function lookup(config: Config, key: string) {
   try {
-    const response = await fetch(`${config.origin}/v1/results/${key}`, {
-      headers: config.headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const response = await fetch(
+      `${config.origin}/v1/results/${config.repository}/${key}`,
+      {
+        headers: config.headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
 
     if (response.status !== 200) {
       await response.body?.cancel();
@@ -117,13 +125,16 @@ export async function publish(
 
     const ciphertext = Buffer.concat([cipher.update(output), cipher.final()]);
 
-    const response = await fetch(`${config.origin}/v1/publish/${key}`, {
-      method: 'PUT',
-      headers: config.headers,
-      body: Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]),
-      redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const response = await fetch(
+      `${config.origin}/v1/publish/${config.repository}/${key}`,
+      {
+        method: 'PUT',
+        headers: config.headers,
+        body: Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]),
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
 
     await response.body?.cancel();
   } catch {

@@ -31,7 +31,8 @@ test('Access, immutable R2 publication, edge isolation and expiry', async (conte
   const bucket = await server.getR2Bucket('RESULTS', 'cache');
   const edge = await (await server.getCaches()).open('tenet-results');
   const digest = 'f'.repeat(64);
-  const object = `fixture/v1/${digest}`;
+  const repository = 'github.com/acme/payments';
+  const object = `fixture/v1/${repository}/${digest}`;
   const internal = `https://tenet-cache.invalid/${object}`;
   const reader = await assertion('reader');
   const writer = await assertion('writer');
@@ -39,16 +40,22 @@ test('Access, immutable R2 publication, edge isolation and expiry', async (conte
   const replacement = new Uint8Array(64).fill(2);
 
   const get = (jwt: string, host = 'cache', query = '') =>
-    server.dispatchFetch(`https://${host}.test/v1/results/${digest}${query}`, {
-      headers: { 'Cf-Access-Jwt-Assertion': jwt },
-    });
+    server.dispatchFetch(
+      `https://${host}.test/v1/results/${repository}/${digest}${query}`,
+      {
+        headers: { 'Cf-Access-Jwt-Assertion': jwt },
+      }
+    );
 
   const put = (jwt: string, bytes: Uint8Array<ArrayBuffer>, host = 'cache') =>
-    server.dispatchFetch(`https://${host}.test/v1/publish/${digest}`, {
-      method: 'PUT',
-      headers: { 'Cf-Access-Jwt-Assertion': jwt },
-      body: bytes,
-    });
+    server.dispatchFetch(
+      `https://${host}.test/v1/publish/${repository}/${digest}`,
+      {
+        method: 'PUT',
+        headers: { 'Cf-Access-Jwt-Assertion': jwt },
+        body: bytes,
+      }
+    );
 
   assert.equal((await get(reader)).status, 404);
   assert.equal((await put(reader, ciphertext)).status, 401);
@@ -98,7 +105,7 @@ test('Access, immutable R2 publication, edge isolation and expiry', async (conte
   assert.equal((await get(reader, 'isolated')).status, 404);
 
   const unsigned = await server.dispatchFetch(
-    `https://cache.test/v1/results/${digest}`,
+    `https://cache.test/v1/results/${repository}/${digest}`,
     {
       headers: {
         'CF-Access-Client-Id': 'ci',
@@ -142,4 +149,87 @@ test('Access, immutable R2 publication, edge isolation and expiry', async (conte
 
   assert.ok(replaced);
   assert.deepEqual(new Uint8Array(await replaced.arrayBuffer()), replacement);
+});
+
+test('one Access scope isolates the same digest by repository in R2 and on warm reads', async (context) => {
+  const server = new Miniflare({
+    host: '127.0.0.1',
+    cf: false,
+    workers: [worker(), { ...worker('no-bucket'), r2Buckets: {} }],
+  });
+
+  context.after(() => server.dispose());
+
+  const bucket = await server.getR2Bucket('RESULTS', 'cache');
+  const digest = 'a'.repeat(64);
+  const first = `github.com/acme/payments/${digest}`;
+  const second = `github.com/other/payments/${digest}`;
+  const read = await assertion('reader');
+  const publish = await assertion('writer');
+
+  const get = (path: string, host = 'cache') =>
+    server.dispatchFetch(
+      `https://${host}.test/v1/results/${path}?team=ignored`,
+      {
+        headers: {
+          'Cf-Access-Jwt-Assertion': read,
+          'X-Tenet-Team': 'ignored',
+        },
+      }
+    );
+
+  const put = (path: string, value: number) =>
+    server.dispatchFetch(`https://cache.test/v1/publish/${path}`, {
+      method: 'PUT',
+      headers: { 'Cf-Access-Jwt-Assertion': publish },
+      body: new Uint8Array(64).fill(value),
+    });
+
+  assert.equal((await put(first, 1)).status, 204);
+  assert.equal((await get(first)).status, 200);
+  assert.equal((await get(second)).status, 404);
+  assert.equal((await put(second, 2)).status, 204);
+  assert.equal((await get(second)).status, 200);
+
+  const firstHot = await get(first, 'no-bucket');
+  const secondHot = await get(second, 'no-bucket');
+
+  assert.deepEqual(
+    new Uint8Array(await firstHot.arrayBuffer()),
+    new Uint8Array(64).fill(1)
+  );
+  assert.deepEqual(
+    new Uint8Array(await secondHot.arrayBuffer()),
+    new Uint8Array(64).fill(2)
+  );
+  assert.equal((await get(`github.com/Acme/payments/${digest}`)).status, 404);
+  assert.equal(
+    (await get(`git.example.org/acme/payments/${digest}`)).status,
+    404
+  );
+
+  const malformed = [
+    digest,
+    `acme/payments/${digest}`,
+    `GITHUB.com/acme/payments/${digest}`,
+    `github.com/%61cme/payments/${digest}`,
+    `github.com/acme%2Fother/payments/${digest}`,
+    `github.com/acme/payments.git/${digest}`,
+    `github.com/acme/payments/${digest.toUpperCase()}`,
+  ];
+
+  const rejected = await Promise.all(
+    malformed.flatMap((path) => [get(path), put(path, 3)])
+  );
+
+  for (const response of rejected) {
+    assert.equal(response.status, 404);
+  }
+
+  const stored = await bucket.list();
+
+  assert.deepEqual(
+    stored.objects.map((item) => item.key),
+    [`fixture/v1/${first}`, `fixture/v1/${second}`]
+  );
 });

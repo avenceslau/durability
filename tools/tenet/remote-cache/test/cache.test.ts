@@ -19,6 +19,7 @@ import { access } from './access.ts';
 import { worker } from './workers.ts';
 
 const binary = process.env.TENET_BIN ?? resolve('../target/debug/tenet');
+const repository = 'github.com/acme/payments';
 
 function commit(cwd: string) {
   const git = (...args: string[]) => execFileSync('git', args, { cwd });
@@ -107,7 +108,14 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   const edge = await (await server.getCaches()).open('tenet-results');
 
   fixture(root, 'base', 'forwards-compat/base');
-  fixture(root, 'head', 'forwards-compat/head');
+  const headCheckout = fixture(root, 'head', 'forwards-compat/head');
+  execFileSync(
+    'git',
+    ['remote', 'add', 'origin', 'git@github.com:acme/payments.git'],
+    {
+      cwd: headCheckout,
+    }
+  );
   fixture(root, 'old', 'method_removed/base');
   fixture(root, 'new', 'method_removed/head');
   fixture(root, 'before', 'forwards_compat_typed_stub/base');
@@ -121,7 +129,7 @@ test('private R2 and exact Tenet comparisons', async (context) => {
     PATH: process.env.PATH,
     TENET_BIN: binary,
     TENET_CACHE_URL: gateway.origin,
-    TENET_CACHE_REPO: 'fixture',
+    TENET_CACHE_REPO: repository,
     ...gateway.env,
   };
 
@@ -181,6 +189,7 @@ test('private R2 and exact Tenet comparisons', async (context) => {
 
     assert.deepEqual(gateway.results, [404, 204, 200]);
     assert.ok(entry && stored);
+    assert.ok(entry.startsWith(`fixture/v1/${repository}/`));
 
     const bytes = await stored.arrayBuffer();
 
@@ -233,7 +242,39 @@ test('private R2 and exact Tenet comparisons', async (context) => {
 
   await compare([...args, '--env', 'preview']);
   await compare([...args, '--no-callsite-analysis']);
-  await compare(args, { TENET_CACHE_REPO: 'other' });
+  gateway.results.length = 0;
+
+  const detected = await compare(args, {
+    TENET_CACHE_REPO: undefined,
+    ...gateway.readOnly,
+  });
+
+  assert.equal(detected.out, forward.output);
+  assert.deepEqual(gateway.results, [200]);
+
+  const invalidRepo = await compare(args, {
+    TENET_CACHE_REPO: '../unsafe',
+    GITHUB_REPOSITORY: 'acme/payments',
+  });
+
+  assert.equal(invalidRepo.code, 1);
+  assert.deepEqual(gateway.results, [200]);
+
+  const other = await compare(args, {
+    TENET_CACHE_REPO: undefined,
+    GITHUB_REPOSITORY: 'acme/payments',
+    GITHUB_SERVER_URL: 'https://git.example.org',
+  });
+
+  assert.deepEqual(gateway.results, [200, 404, 204]);
+  assert.deepEqual(diagnostics(other.out), diagnostics(forward.output));
+
+  const enterprise = (await keys()).find((key) =>
+    key.startsWith('fixture/v1/git.example.org/acme/payments/')
+  );
+
+  assert.ok(enterprise);
+  assert.notEqual(enterprise.split('/').at(-1), forward.key.split('/').at(-1));
   assert.equal((await keys()).length, 7);
 
   await edge.delete(`https://tenet-cache.invalid/${forward.key}`);
@@ -277,11 +318,11 @@ test('identity includes actual source, config, dependencies and tool bytes', (co
     options: ['--format', 'json'],
   };
 
-  const key = () => identity(process.execPath, input, 'fixture');
+  const key = () => identity(process.execPath, input, repository);
   const original = key();
 
   assert.ok(original);
-  assert.notEqual(identity(binary, input, 'fixture'), original);
+  assert.notEqual(identity(binary, input, repository), original);
 
   const other = join(root, 'other');
   const nested = join(other, 'nested');
@@ -291,7 +332,7 @@ test('identity includes actual source, config, dependencies and tool bytes', (co
 
   const ambiguous = { ...input, head: `${root}/link/../head` };
 
-  assert.equal(identity(process.execPath, ambiguous, 'fixture'), null);
+  assert.equal(identity(process.execPath, ambiguous, repository), null);
 
   appendFileSync(join(head, 'worker.ts'), '\n');
   assert.equal(key(), null);

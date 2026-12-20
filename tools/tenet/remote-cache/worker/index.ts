@@ -59,13 +59,14 @@ async function populate(request: Request, bytes: ArrayBuffer, expires: number) {
 }
 
 app.get(
-  '/v1/results/:key{[0-9a-f]{64}}',
+  '/v1/results/:host/:owner/:project/:digest',
   authenticate('ACCESS_READ_AUD'),
   async (context) => {
-    const key = objectKey(
-      context.env.CACHE_NAMESPACE,
-      context.req.param('key')
-    );
+    const key = objectKey(context.env.CACHE_NAMESPACE, context.req.url);
+
+    if (!key) {
+      return context.body(null, 404);
+    }
 
     const request = new Request(`https://tenet-cache.invalid/${key}`);
     const headers = { 'Content-Type': 'application/octet-stream' };
@@ -109,9 +110,15 @@ app.get(
 );
 
 app.put(
-  '/v1/publish/:key{[0-9a-f]{64}}',
+  '/v1/publish/:host/:owner/:project/:digest',
   authenticate('ACCESS_PUBLISH_AUD'),
   async (context) => {
+    const key = objectKey(context.env.CACHE_NAMESPACE, context.req.url);
+
+    if (!key) {
+      return context.body(null, 404);
+    }
+
     const bytes = await readBody(context.req.raw);
 
     if (!bytes) {
@@ -121,11 +128,6 @@ app.put(
     if (bytes.length <= envelopeBytes) {
       return context.body(null, 400);
     }
-
-    const key = objectKey(
-      context.env.CACHE_NAMESPACE,
-      context.req.param('key')
-    );
 
     // If-Unmodified-Since admits missing or expired objects atomically.
     // Losing a race to another publisher is an idempotent success.
