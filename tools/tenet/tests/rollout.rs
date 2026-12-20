@@ -951,3 +951,15 @@ fn snapshot_excludes_ignored_classes() {
     assert!(declarations.contains("class Api"));
     assert!(!declarations.contains("TestHelper"));
 }
+
+#[test]
+fn snapshot_rejects_check_only_options() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    for flag in ["--callsites-only", "--no-check-forwards"] {
+        let output = snapshot(dir.path()).arg(flag).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!dir.path().join("api.d.ts").exists());
+    }
+    assert!(snapshot(dir.path()).output().unwrap().status.success());
+}
