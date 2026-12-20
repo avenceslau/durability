@@ -1,11 +1,12 @@
 // The scheduler owns the object's physical alarm, so its own alarm() is the
 // one place allowed to set it.
 /* oxlint-disable durability/no-alarm-changes-in-alarm-handler */
-import type {
-  AlarmRetryInfo,
-  DurabilityContext,
-  DurabilitySchedulerOptions,
-} from './index.js';
+import {
+  SchedulerOptions,
+  type AlarmRetryInfo,
+  type DurabilityContext,
+  type DurabilitySchedulerOptions,
+} from './options.js';
 import * as v from 'valibot';
 import { trace, traceStorage } from '../shared/dev.js';
 import {
@@ -30,7 +31,7 @@ import {
   type MigrationCapability,
 } from '../shared/migrations.js';
 import { assertPositiveInteger, type AttemptPolicy } from '../shared/policy.js';
-import { isFunction, isNonEmptyString } from '../shared/predicates.js';
+import { isNonEmptyString } from '../shared/predicates.js';
 import { deleteMemos, deleteStaleMemos } from '../memoize/index.js';
 import { SharedTimer } from '../shared/timer.js';
 import {
@@ -45,20 +46,8 @@ import {
 } from '../shared/storage.js';
 import type { DurableMigrations } from '@durability/storage';
 
-const minAlarmDelayMs = 1_000;
 const defaultDestroyWaitMs = 30_000;
 const failedRunRetryMs = 1_000;
-const defaultAlarmConcurrency = 10;
-
-const schedulerOptionKeys = [
-  'alarmConcurrency',
-  'alarmMinDelayMs',
-  'alarmHandoffMs',
-  'liveTimers',
-  'onAlarmRetry',
-] as const satisfies ReadonlyArray<keyof DurabilitySchedulerOptions>;
-
-const maxAlarmDelayMs = 15_000;
 
 const pendingHeadRowSchema = v.object({
   pk: v.string(),
@@ -262,13 +251,7 @@ export class Engine {
   readonly timer = new SharedTimer();
   private context: DurabilityContext;
   private readonly storage: DurableObjectStorage;
-  private alarmConcurrency = defaultAlarmConcurrency;
-  private alarmMinDelayMs = 15_000;
-  private alarmHandoffMs = 14 * 60_000;
-  liveTimers = false;
-  private onAlarmRetry: DurabilitySchedulerOptions['onAlarmRetry'];
-  // Only options someone set can conflict; an omitted one takes any value.
-  private explicitOptions: DurabilitySchedulerOptions = {};
+  private readonly options = new SchedulerOptions();
   private readonly participants: Participant[] = [];
   private readonly channelsByTable = new Map<
     string,
@@ -277,7 +260,7 @@ export class Engine {
   private readonly claimedChannels = new Map<string, Set<string>>();
   private readonly reportedMissingChannels = new Set<string>();
   private readonly migrated = new Set<MigrationCapability>();
-  private availablePermits = defaultAlarmConcurrency;
+  private availablePermits = this.options.alarmConcurrency;
   private readonly permitWaiters: Array<(release: () => void) => void> = [];
   private alarmRefresh: Promise<void> | undefined;
   private alarmRefreshRequested = false;
@@ -332,57 +315,16 @@ export class Engine {
     this.configure(options);
   }
 
+  get liveTimers(): boolean {
+    return this.options.liveTimers;
+  }
+
   private configure(options: DurabilitySchedulerOptions): void {
-    const merged: DurabilitySchedulerOptions = { ...this.explicitOptions };
-
-    for (const key of schedulerOptionKeys) {
-      const value = options[key];
-
-      if (value === undefined) {
-        continue;
-      }
-
-      const current = this.explicitOptions[key];
-
-      if (current !== undefined && current !== value) {
-        throw new Error(
-          `Scheduler option "${key}" is already set to a different value for this Durable Object`
-        );
-      }
-
-      Object.assign(merged, { [key]: value });
-    }
-
-    const alarmConcurrency = merged.alarmConcurrency ?? defaultAlarmConcurrency;
-    const alarmMinDelayMs = merged.alarmMinDelayMs ?? 15_000;
-    const alarmHandoffMs = merged.alarmHandoffMs ?? 14 * 60_000;
-
-    if (merged.onAlarmRetry !== undefined && !isFunction(merged.onAlarmRetry)) {
-      throw new TypeError('onAlarmRetry must be a function');
-    }
-
-    assertPositiveInteger('alarmConcurrency', alarmConcurrency);
-    assertPositiveInteger('alarmMinDelayMs', alarmMinDelayMs);
-
-    if (
-      alarmMinDelayMs < minAlarmDelayMs ||
-      alarmMinDelayMs > maxAlarmDelayMs
-    ) {
-      throw new RangeError(
-        `alarmMinDelayMs must be between ${minAlarmDelayMs} and ${maxAlarmDelayMs}`
-      );
-    }
-
-    assertPositiveInteger('alarmHandoffMs', alarmHandoffMs);
+    const previous = this.options.alarmConcurrency;
+    this.options.merge(options);
 
     // Permits already handed out stay out; raising the limit frees more now.
-    this.availablePermits += alarmConcurrency - this.alarmConcurrency;
-    this.alarmConcurrency = alarmConcurrency;
-    this.alarmMinDelayMs = alarmMinDelayMs;
-    this.alarmHandoffMs = alarmHandoffMs;
-    this.liveTimers = merged.liveTimers ?? false;
-    this.onAlarmRetry = merged.onAlarmRetry;
-    this.explicitOptions = merged;
+    this.availablePermits += this.options.alarmConcurrency - previous;
 
     while (this.availablePermits > 0 && this.permitWaiters.length > 0) {
       const waiter = this.permitWaiters.shift()!;
@@ -475,7 +417,7 @@ export class Engine {
 
           if (
             !this.liveTimers &&
-            nextAt >= now + this.alarmMinDelayMs &&
+            nextAt >= now + this.options.alarmMinDelayMs &&
             currentAlarm === nextAt
           ) {
             return undefined;
@@ -1007,7 +949,7 @@ export class Engine {
       return current === null ? undefined : 'delete';
     }
 
-    const target = Math.max(next, now + this.alarmMinDelayMs);
+    const target = Math.max(next, now + this.options.alarmMinDelayMs);
 
     // Preserve a fallback inside this range so frequent reconciliation cannot push it later.
     if (
@@ -1064,7 +1006,7 @@ export class Engine {
     // Without liveTimers the in-memory timer only covers the sub-min-delay
     // window; the physical alarm handles everything beyond it. With liveTimers
     // it fires at the exact due time no matter how far out.
-    if (!this.liveTimers && delay >= this.alarmMinDelayMs) {
+    if (!this.liveTimers && delay >= this.options.alarmMinDelayMs) {
       return;
     }
 
@@ -1256,7 +1198,7 @@ export class Engine {
     let nextIndex = 0;
     await Promise.all(
       Array.from(
-        { length: Math.min(this.alarmConcurrency, items.length) },
+        { length: Math.min(this.options.alarmConcurrency, items.length) },
         async () => {
           while (nextIndex < items.length) {
             const item = items[nextIndex++];
@@ -1309,7 +1251,7 @@ export class Engine {
 
       reportFailure(
         'durability.alarm.failed',
-        { retryInMs: this.alarmMinDelayMs },
+        { retryInMs: this.options.alarmMinDelayMs },
         error
       );
       this.notifyAlarmRetry(serializeError(error), info);
@@ -1328,7 +1270,7 @@ export class Engine {
 
     const delay = Math.min(
       failedRunRetryMs * 2 ** (this.failedRuns - 1),
-      this.alarmMinDelayMs
+      this.options.alarmMinDelayMs
     );
 
     this.scheduleEarlyAlarm(Date.now() + delay);
@@ -1338,7 +1280,7 @@ export class Engine {
     error: SerializedError,
     invocation: AlarmInvocationInfo | undefined
   ): void {
-    const hook = this.onAlarmRetry;
+    const hook = this.options.onAlarmRetry;
 
     if (!hook) {
       return;
@@ -1348,7 +1290,7 @@ export class Engine {
 
     const info: AlarmRetryInfo = {
       error,
-      retryInMs: this.alarmMinDelayMs,
+      retryInMs: this.options.alarmMinDelayMs,
     };
 
     if (invocation !== undefined) {
@@ -1398,7 +1340,7 @@ export class Engine {
 
       void execution.catch(() => undefined);
 
-      const remaining = this.alarmHandoffMs - (Date.now() - startedAt);
+      const remaining = this.options.alarmHandoffMs - (Date.now() - startedAt);
 
       result = await Promise.race([
         execution,
@@ -1433,7 +1375,7 @@ export class Engine {
     }
 
     try {
-      await this.writeAlarm(Date.now() + this.alarmMinDelayMs);
+      await this.writeAlarm(Date.now() + this.options.alarmMinDelayMs);
 
       return true;
     } catch {
@@ -1444,7 +1386,12 @@ export class Engine {
   private armForHandoff(timestamp: number): Promise<void> {
     const committed = this.storage.transaction(async (physicalAlarm) => {
       const currentAlarm = await physicalAlarm.getAlarm();
-      const target = Math.max(timestamp, Date.now() + this.alarmMinDelayMs);
+
+      const target = Math.max(
+        timestamp,
+        Date.now() + this.options.alarmMinDelayMs
+      );
+
       this.knownAlarm = currentAlarm;
 
       if (currentAlarm === null || currentAlarm > target) {

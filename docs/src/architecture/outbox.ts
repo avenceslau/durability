@@ -743,7 +743,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable:

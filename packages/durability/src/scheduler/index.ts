@@ -1,54 +1,14 @@
 import { Engine } from './engine.js';
 import { traceMethods } from '../shared/dev.js';
-import type { SerializedError } from '../shared/errors.js';
+import type { DurabilitySchedulerConfig } from './options.js';
 import { isFunction } from '../shared/predicates.js';
 
-/** The Durable Object state durability needs: storage plus optional `waitUntil`. */
-export type DurabilityContext = Pick<DurableObjectState, 'storage'> &
-  Partial<Pick<DurableObjectState, 'waitUntil'>>;
-
-/** Options for the scheduler shared by every durability helper in one Durable Object. */
-export type DurabilitySchedulerOptions = {
-  /** Maximum handlers running at once across eager operations and alarm work. Defaults to 10. */
-  alarmConcurrency?: number;
-  /** Physical-alarm delay from 1 to 15 seconds. Defaults to 15 seconds. */
-  alarmMinDelayMs?: number;
-  /** Time before a running alarm hands unfinished work to a new alarm. Defaults to 14 minutes. */
-  alarmHandoffMs?: number;
-  /**
-   * Experimental. Start due work from in-memory timers at its exact scheduled
-   * time, independent of `alarmMinDelayMs`, and let newly due work run without
-   * waiting behind long-running handlers. The physical alarm stays armed as the
-   * eviction fallback. Off by default.
-   */
-  liveTimers?: boolean;
-  /**
-   * Called each time an alarm run fails and the scheduler re-arms its own
-   * fallback alarm instead of letting the platform retry, for example to send
-   * the error to an external service. Best effort: it runs after the fallback is
-   * armed, a returned promise is passed to `waitUntil`, and a throw or rejection
-   * is only logged, so it never changes scheduling.
-   */
-  onAlarmRetry?: (info: AlarmRetryInfo) => void | Promise<void>;
-};
-
-/** Details of a failed alarm run passed to `onAlarmRetry`. */
-export type AlarmRetryInfo = {
-  error: SerializedError;
-  /** Delay until the re-armed fallback alarm fires. */
-  retryInMs: number;
-  /** The platform's retry count for this alarm invocation, when it provided one. */
-  retryCount?: number;
-  /** Whether the platform marked this invocation as a retry, when it provided one. */
-  isRetry?: boolean;
-  /** The owning Durable Object's ID, when the context carries one. */
-  objectId?: string;
-};
-
-/** Configuration for a scheduler shared by several helpers. */
-export type DurabilitySchedulerConfig = DurabilitySchedulerOptions & {
-  context: DurabilityContext;
-};
+export type {
+  DurabilityContext,
+  DurabilitySchedulerConfig,
+  DurabilitySchedulerOptions,
+  AlarmRetryInfo,
+} from './options.js';
 
 /**
  * How a helper attaches to the object's scheduler: through a

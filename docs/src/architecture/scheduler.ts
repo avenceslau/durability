@@ -1,3 +1,4 @@
+import optionsSource from '../../../packages/durability/src/scheduler/options.ts?raw';
 import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
@@ -8,6 +9,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const optionsSourceFile = 'packages/durability/src/scheduler/options.ts';
 const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
@@ -40,12 +42,12 @@ const attach = sourceExcerpt(
 );
 
 const configure = sourceExcerpt(
-  engineSource,
-  engineSourceFile,
+  optionsSource,
+  optionsSourceFile,
   'configure',
   'Merge scheduler options',
-  '  attach(\n    context: DurabilityContext,',
-  '      waiter(this.createRelease());\n    }\n  }'
+  '  merge(options: DurabilitySchedulerOptions): void {',
+  '    this.explicitOptions = merged;\n  }'
 );
 
 const register = sourceExcerpt(
@@ -443,7 +445,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:timer'],
           source: sourceFocus(
             earlyTimer,
-            'if (!this.liveTimers && delay >= this.alarmMinDelayMs) {',
+            'if (!this.liveTimers && delay >= this.options.alarmMinDelayMs) {',
             'const execution = this.alarm().catch(onError);'
           ),
           durable: 'The alarm stays set as the fallback.',
@@ -512,7 +514,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);'
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);'
           ),
           durable: 'The alarm time.',
           volatile: 'The timer is gone.',
