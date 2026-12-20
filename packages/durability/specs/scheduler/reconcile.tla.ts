@@ -12,6 +12,7 @@ let snapshot = noAlarm;
 let physical = noAlarm;
 let cached = noAlarm;
 let timer = noAlarm;
+
 // Only the read can admit savepoints. Clear the count on exit so equivalent histories merge.
 let savepoints = 0;
 let isDelivering = false;
