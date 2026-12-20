@@ -26,6 +26,7 @@ import {
 import { LogReader } from './reader.js';
 import {
   appendRecords,
+  assertUnicode,
   readBounds,
   splitPayload,
   utf8Bytes,
@@ -358,19 +359,7 @@ export class DurabilityLog<Body = unknown> {
       }
 
       if ('candidate' in selection) {
-        const skip = (batchId: string) => {
-          this.#engine.transactionSync(() => {
-            this.#settle(consumer, batchId, 'skipped');
-            leases.advanceCursor(this.#engine.sql, consumer);
-          });
-        };
-
-        return leases.claimRedelivery(
-          this.#engine,
-          this.#reader,
-          selection,
-          skip
-        );
+        return leases.claimRedelivery(this.#engine, this.#reader, selection);
       }
 
       const records = selection.coldRead
@@ -400,16 +389,26 @@ export class DurabilityLog<Body = unknown> {
   async ack(consumer: string, batchId: string): Promise<void> {
     const leases = this.#requireLeases();
 
-    this.#engine.transactionSync(() => {
-      this.#settle(consumer, batchId, 'acked');
-      leases.advanceCursor(this.#engine.sql, consumer);
-    });
+    leases.settleAndAdvance(this.#engine, consumer, batchId, 'acked');
   }
 
   /** Returns a leased range for redelivery under a fresh batch id. */
   async nack(consumer: string, batchId: string): Promise<void> {
     this.#requireLeases();
-    this.#settle(consumer, batchId, 'pending');
+    assertUnicode(consumer);
+
+    if (
+      !settleLease(
+        this.#engine.sql,
+        this.#channel,
+        consumer,
+        batchId,
+        'pending',
+        0
+      )
+    ) {
+      throw new LogLeaseError(batchId);
+    }
   }
 
   async leases(consumer: string): Promise<LogLeaseRow[]> {
@@ -417,30 +416,6 @@ export class DurabilityLog<Body = unknown> {
     assertUnicode(consumer);
 
     return listLeases(this.#engine.sql, this.#channel, consumer);
-  }
-
-  #settle(
-    consumer: string,
-    batchId: string,
-    state: 'acked' | 'pending' | 'skipped'
-  ): void {
-    assertUnicode(consumer);
-
-    // Pending ranges are immediately claimable, so their expiry is in the past.
-    const settled = settleLease(
-      this.#engine.sql,
-      this.#channel,
-      consumer,
-      batchId,
-      state,
-      state === 'pending' ? 0 : Date.now()
-    );
-
-    if (settled) {
-      return;
-    }
-
-    throw new LogLeaseError(batchId);
   }
 
   #requireLeases(): LogLeases {
@@ -473,13 +448,6 @@ export class DurabilityLog<Body = unknown> {
 }
 
 traceMethods(DurabilityLog.prototype, 'DurabilityLog');
-
-// SQLite text bindings cannot round-trip lone UTF-16 surrogates.
-const assertUnicode = (key: string): void => {
-  if (/[\uD800-\uDFFF]/u.test(key)) {
-    throw new LogAppendError('Log identifiers must be well-formed Unicode');
-  }
-};
 
 const assertConsumer = (consumer: string): void => {
   if (!isNonEmptyString(consumer)) {

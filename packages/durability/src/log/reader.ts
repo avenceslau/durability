@@ -12,6 +12,12 @@ import {
 import { findSegment } from './segments.js';
 import type { LogBounds, LogColdStorage, LogRecord } from './types.js';
 
+export type LeaseGap = { requestedOffset: number; oldestOffset: number };
+
+export type LeaseRead<Body> =
+  | { records: LogRecord<Body>[] }
+  | { gap: LeaseGap };
+
 export const decodeRecord = <Body>(row: LogRecordRow): LogRecord<Body> => {
   return {
     offset: row.offset,
@@ -97,9 +103,7 @@ export class LogReader<Body> {
     );
   }
 
-  async readLeasedRange(
-    lease: LogLeaseRow
-  ): Promise<LogRecord<Body>[] | LogTruncatedError> {
+  async readLeasedRange(lease: LogLeaseRow): Promise<LeaseRead<Body>> {
     const records: LogRecord<Body>[] = [];
     let from = lease.first_offset;
 
@@ -110,7 +114,9 @@ export class LogReader<Body> {
       if (from < bounds.oldestOffset) {
         // Only a gap in the local index justifies dropping offsets. A failed
         // external read throws instead and leaves the entire range retryable.
-        return new LogTruncatedError(from, bounds.oldestOffset);
+        return {
+          gap: { requestedOffset: from, oldestOffset: bounds.oldestOffset },
+        };
       }
 
       const remaining = lease.last_offset - from + 1;
@@ -125,6 +131,6 @@ export class LogReader<Body> {
       from += page.length;
     }
 
-    return records;
+    return { records };
   }
 }

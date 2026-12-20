@@ -133,12 +133,12 @@ const lease = sourceExcerpt(
 );
 
 const settle = sourceExcerpt(
-  log,
-  logFile,
+  leases,
+  leasesFile,
   'settle',
   'Settle a range by batch ID',
-  '  async ack(consumer: string, batchId: string): Promise<void> {',
-  '    throw new LogLeaseError(batchId);\n  }'
+  '  settleAndAdvance(',
+  '      this.#advanceCursor(sql, consumer);\n    });\n  }'
 );
 
 const schedule = sourceExcerpt(
@@ -790,8 +790,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:consume'],
           source: sourceFocus(
             settle,
-            "this.#settle(consumer, batchId, 'acked');",
-            'leases.advanceCursor(this.#engine.sql, consumer);'
+            'engine.transactionSync((sql) => {',
+            'this.#advanceCursor(sql, consumer);'
           ),
           durable: 'The cursor advances and settled lease rows are deleted.',
           volatile: 'Nothing.',

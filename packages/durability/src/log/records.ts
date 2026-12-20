@@ -1,5 +1,13 @@
 import * as v from 'valibot';
+import { LogAppendError } from './errors.js';
 import type { LogBounds } from './types.js';
+
+// SQLite text bindings cannot round-trip lone UTF-16 surrogates.
+export const assertUnicode = (key: string): void => {
+  if (/[\uD800-\uDFFF]/u.test(key)) {
+    throw new LogAppendError('Log identifiers must be well-formed Unicode');
+  }
+};
 
 export const logRecordRowSchema = v.object({
   offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
