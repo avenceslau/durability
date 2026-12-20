@@ -6,7 +6,6 @@ import {
   ScheduledRunInterruptedError,
   ScheduledRunTimeoutError,
   serializeError,
-  type SerializedError,
 } from '../shared/errors.js';
 import { nextTick } from './cursor.js';
 import { isHeld } from './holds.js';
@@ -15,10 +14,7 @@ import {
   migrateCapability,
   type DurabilityMigrationResult,
 } from '../shared/migrations.js';
-import {
-  assertPositiveInteger,
-  type DurabilityRetryOptions,
-} from '../shared/policy.js';
+import { assertPositiveInteger } from '../shared/policy.js';
 import {
   isFunction,
   isNonEmptyString,
@@ -30,10 +26,28 @@ import {
   defaultChannel,
   engineFor,
   type Engine,
-  type SchedulerAttachment,
 } from '../scheduler/index.js';
 import type { DurableTable } from '../shared/storage.js';
 import { exponential, jitter } from '../utils.js';
+import type {
+  ScheduleDefinition,
+  ScheduleState,
+  ScheduledRun,
+  ScheduledRunOutcome,
+  ScheduledRunEntity,
+  DurabilityScheduleEvent,
+  DurabilityScheduleConfig,
+} from './types.js';
+import {
+  runRowSchema,
+  dueRowSchema,
+  timedRowSchema,
+  readSchedule,
+  writeSchedule,
+  firesAt,
+  scheduledTimes,
+  outcomeOf,
+} from './store.js';
 
 const runsTable: DurableTable = {
   name: 'durability_schedule_runs',
@@ -43,262 +57,6 @@ const runsTable: DurableTable = {
 // setTimeout overflows past 2^31 - 1 ms.
 const maxDelayMs = 2 ** 31 - 1;
 const fallbackRetryMs = 60_000;
-
-const scheduleRowSchema = v.object({
-  version: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  expression: v.nullable(v.string()),
-  next_at: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
-  start_after: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  jitter_ms: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-const runStateSchema = v.picklist(['queued', 'running', 'complete', 'errored']);
-
-const runRowSchema = v.object({
-  scheduled_time: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  due_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  state: runStateSchema,
-  next_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  error: v.nullable(v.string()),
-});
-
-type RunRow = v.InferOutput<typeof runRowSchema>;
-
-const timeRowSchema = v.object({
-  scheduled_time: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-const dueRowSchema = v.object({
-  scheduled_time: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  due_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-const timedRowSchema = v.pick(runRowSchema, [
-  'attempt',
-  'scheduled_time',
-  'next_at',
-]);
-
-const serializedErrorSchema = v.object({
-  name: v.string(),
-  message: v.string(),
-});
-
-/** A schedule as passed to {@link DurabilitySchedule.set}. */
-export type ScheduleDefinition = {
-  /** Opaque to durability: only `nextOccurrence` interprets it. */
-  expression: string;
-  /**
-   * Orders updates: `set` stores only a version higher than the stored one,
-   * and the same version only re-arms a lost alarm.
-   */
-  version: number;
-  /**
-   * Delays every tick by one fixed offset after its nominal time, to spread
-   * objects that share an expression. A number is the offset; `{ maxMs }`
-   * picks one uniformly in `[0, maxMs]` when the version is stored, so
-   * resending that version keeps it. Defaults to 0, at most 2^31 - 1. Keep
-   * it below the expression's interval.
-   */
-  jitterMs?: number | { maxMs: number };
-};
-
-/** The stored schedule returned by {@link DurabilitySchedule.get}. */
-export type ScheduleState = {
-  expression: string;
-  version: number;
-  /** The stored offset, including one picked from `{ maxMs }`. */
-  jitterMs: number;
-  /**
-   * The next tick's nominal time, or `undefined` once `nextOccurrence`
-   * returned none. It fires at `nextAt + jitterMs`.
-   */
-  nextAt: number | undefined;
-};
-
-/** One tick's run. */
-export type ScheduledRun = {
-  /** The tick's nominal time, as `nextOccurrence` returned it. */
-  scheduledTime: number;
-  /**
-   * When the tick fired: `scheduledTime` plus the schedule's `jitterMs`. A run
-   * that waited for a slot starts later.
-   */
-  dueAt: number;
-  /**
-   * `<objectId>:<scheduledTime>`, or the bare scheduled time when the context
-   * has no object ID. A named channel appends `:` and its JSON-encoded name.
-   * A tick fires at most once per channel, so the key is unique per run.
-   */
-  idempotencyKey: string;
-};
-
-/** What `run` receives. */
-export type ScheduledRunContext = ScheduledRun & {
-  /** Aborted when the run exceeds `runTimeoutMs`. */
-  signal: AbortSignal;
-};
-
-/** What a run ended with, as passed to `onOutcome`. */
-export type ScheduledRunOutcome =
-  | { status: 'complete' }
-  | { status: 'errored'; error: SerializedError };
-
-/** The run an `onOutcome` call reports. */
-export type ScheduledOutcomeDelivery = ScheduledRun & {
-  /** One-based delivery attempt of this outcome. */
-  attempt: number;
-};
-
-type ScheduledRunEntity = {
-  entityKind: 'scheduled_run';
-  /** The run's idempotency key. */
-  id: string;
-  scheduledTime: number;
-  timestamp: number;
-};
-
-/** Best-effort lifecycle signal for one scheduled run. */
-export type DurabilityScheduleEvent = ScheduledRunEntity &
-  (
-    | {
-        /** A tick recorded the run; `queued` when no run slot was free. */
-        type: 'due';
-        queued: boolean;
-      }
-    | { type: 'started' }
-    | {
-        /**
-         * The outcome was recorded. An interrupted run has no `durationMs` and
-         * a `ScheduledRunInterruptedError`.
-         */
-        type: 'settled';
-        outcome: ScheduledRunOutcome['status'];
-        error?: SerializedError;
-        durationMs?: number;
-      }
-    | {
-        type: 'outcome_retry';
-        attempt: number;
-        error: SerializedError;
-        nextAttemptAt: number;
-      }
-    | {
-        /** `onOutcome` failed `maxAttempts` times; the run's row is deleted. */
-        type: 'dead_lettered';
-        attempt: number;
-        error: SerializedError;
-      }
-  );
-
-export type DurabilityScheduleConfig = SchedulerAttachment & {
-  /**
-   * Stable channel ID. Instances on one scheduler share storage, partitioned
-   * by channel; each has its own schedule, runs and hooks. A library should
-   * use its own channel so its schedule never meets the application's.
-   * Defaults to `default`.
-   */
-  channel?: string;
-  /**
-   * Returns the first tick strictly after `after`, or `undefined` for none.
-   * Both the tick and its jittered firing time must be safe integers.
-   * Must be synchronous; durability ships no cron parser. When its answers
-   * change, call {@link DurabilitySchedule.reschedule}.
-   */
-  nextOccurrence(expression: string, after: number): number | undefined;
-  /** The work of one tick. Throwing or timing out makes the run `errored`. */
-  run(run: ScheduledRunContext): void | Promise<void>;
-  /**
-   * Receives each run's outcome at least once. Returning acknowledges it and
-   * deletes the run's row; throwing retries it with `outcomeRetries`.
-   */
-  onOutcome(
-    run: ScheduledOutcomeDelivery,
-    outcome: ScheduledRunOutcome
-  ): void | Promise<void>;
-  /** Runs in flight at once; later runs wait durably in order. Defaults to 10. */
-  maxConcurrentRuns?: number;
-  /** Maximum duration of one run. Defaults to 15 minutes. */
-  runTimeoutMs?: number;
-  /** Maximum duration of one `onOutcome` call. Defaults to 60 seconds. */
-  outcomeTimeoutMs?: number;
-  /** `onOutcome` retries. `maxAttempts` defaults to 10, counting the first. */
-  outcomeRetries?: DurabilityRetryOptions;
-  onLifecycleEvent?: (event: DurabilityScheduleEvent) => void | Promise<void>;
-};
-
-type StoredSchedule = v.InferOutput<typeof scheduleRowSchema>;
-
-const readSchedule = (
-  sql: SqlStorage,
-  channel: string
-): StoredSchedule | undefined =>
-  v.parse(
-    v.optional(scheduleRowSchema),
-    sql
-      .exec(
-        `SELECT
-             version,
-             expression,
-             next_at,
-             start_after,
-             jitter_ms
-           FROM durability_schedule
-           WHERE channel = ? AND id = 1`,
-        channel
-      )
-      .toArray()[0]
-  );
-
-const writeSchedule = (
-  sql: SqlStorage,
-  channel: string,
-  schedule: StoredSchedule
-): void => {
-  sql.exec(
-    `INSERT INTO durability_schedule (
-       channel,
-       id,
-       version,
-       expression,
-       next_at,
-       start_after,
-       jitter_ms
-     )
-     VALUES (?, 1, ?, ?, ?, ?, ?)
-     ON CONFLICT (channel, id) DO UPDATE SET
-       version = excluded.version,
-       expression = excluded.expression,
-       next_at = excluded.next_at,
-       start_after = excluded.start_after,
-       jitter_ms = excluded.jitter_ms`,
-    channel,
-    schedule.version,
-    schedule.expression,
-    schedule.next_at,
-    schedule.start_after,
-    schedule.jitter_ms
-  );
-};
-
-const firesAt = (schedule: StoredSchedule | undefined): number | undefined =>
-  schedule === undefined || schedule.next_at === null
-    ? undefined
-    : schedule.next_at + schedule.jitter_ms;
-
-const scheduledTimes = (cursor: { toArray(): unknown[] }): number[] =>
-  v
-    .parse(v.array(timeRowSchema), cursor.toArray())
-    .map((row) => row.scheduled_time);
-
-const outcomeOf = (row: RunRow): ScheduledRunOutcome =>
-  row.state === 'errored'
-    ? {
-        status: 'errored',
-        error: v.parse(serializedErrorSchema, JSON.parse(row.error ?? '{}')),
-      }
-    : { status: 'complete' };
 
 const assertNonNegative = (name: string, value: number): void => {
   if (!Number.isSafeInteger(value) || value < 0) {
@@ -1236,3 +994,14 @@ export class DurabilitySchedule {
 }
 
 traceMethods(DurabilitySchedule.prototype, 'DurabilitySchedule');
+
+export type {
+  ScheduleDefinition,
+  ScheduleState,
+  ScheduledRun,
+  ScheduledRunContext,
+  ScheduledRunOutcome,
+  ScheduledOutcomeDelivery,
+  DurabilityScheduleEvent,
+  DurabilityScheduleConfig,
+} from './types.js';
