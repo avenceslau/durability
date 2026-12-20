@@ -15,7 +15,7 @@ use tracing::{debug, info, instrument, trace, warn};
 use std::cell::RefCell;
 use tenet::caller_detector::{build_interface_binding_map, detect_callers_full};
 use tenet::config::{load_tenet_config, resolve, resolve_ignore_patterns, TenetProjectConfig};
-use tenet::differ::{compare_classes, compare_type_definitions};
+use tenet::differ::{check_comparison_depth, compare_classes, compare_type_definitions};
 use tenet::dts_generator::generate_dts;
 use tenet::error::TenetError;
 use tenet::extractor::{
@@ -978,6 +978,8 @@ fn run_single_directory_analysis(
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
 
+    check_comparison_depth()?;
+
     // Analyze forwards compatibility if requested
     let forwards_compat_impacts = if no_callsite_analysis {
         let package_name = head
@@ -1324,6 +1326,8 @@ fn run_monorepo_analysis(
         Vec::new()
     };
 
+    check_comparison_depth()?;
+
     // Create monorepo result
     let result = create_monorepo_result(
         package_results,
@@ -1634,6 +1638,8 @@ fn run_monorepo_analysis_traced(
         Vec::new()
     };
     timer.trace("  analyze_forwards_compat_impacts");
+
+    check_comparison_depth()?;
 
     // Create monorepo result
     timer.reset();

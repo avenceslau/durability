@@ -51,6 +51,10 @@ pub enum TenetError {
         target: String,
     },
 
+    #[error("Type comparison exceeded the depth limit; compatibility is unknown")]
+    #[diagnostic(code(tenet::analysis::depth_limit))]
+    ComparisonDepthExceeded,
+
     #[error("Circular type reference detected: {type_name}")]
     #[diagnostic(code(tenet::resolve::circular))]
     CircularTypeReference { type_name: String },
