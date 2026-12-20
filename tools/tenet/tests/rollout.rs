@@ -472,3 +472,21 @@ fn migrated_caller_does_not_hide_deployed_call_sites() {
         );
     }
 }
+
+fn compare_sources(base: &str, head: &str) -> Output {
+    let old = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    fs::write(old.path().join("index.ts"), base).unwrap();
+    fs::write(new.path().join("index.ts"), head).unwrap();
+    compare(old.path(), new.path(), &["--format=json"])
+}
+
+#[test]
+fn required_output_cannot_become_optional() {
+    let required = SERVICE
+        .replace("read(): string", "read(): { id: string }")
+        .replace("return \"ok\";", "throw 0;");
+    let optional = required.replace("id:", "id?:");
+    assert_eq!(compare_sources(&required, &optional).status.code(), Some(1));
+    assert!(compare_sources(&optional, &required).status.success());
+}

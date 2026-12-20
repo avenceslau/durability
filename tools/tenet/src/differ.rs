@@ -1030,9 +1030,11 @@ fn check_object_covariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<
                 {
                     return Some(format!("Property `{}`: {}", old_prop.name, reason));
                 }
-                // Check if property became optional (OK) or required (breaking if was optional)
-                if old_prop.optional && !new_prop.optional {
-                    // This is actually fine for return types - property is always there
+                if !old_prop.optional && new_prop.optional {
+                    return Some(format!(
+                        "Required property `{}` became optional",
+                        old_prop.name
+                    ));
                 }
             }
         }
