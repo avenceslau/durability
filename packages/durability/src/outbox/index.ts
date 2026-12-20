@@ -15,7 +15,7 @@ import {
 } from './config.js';
 import { entityOf, type Staging } from './entries.js';
 import { ReplaceMode } from './replace.js';
-import { QueueMode } from './queue.js';
+import { QueueMode } from './queue/index.js';
 
 export type { DurabilityOutboxConfig } from './config.js';
 

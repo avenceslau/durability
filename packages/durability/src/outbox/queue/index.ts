@@ -6,14 +6,14 @@ import {
   retryAfterMsOf,
   serializeError,
   type SerializedError,
-} from '../errors.js';
-import type { Emit } from '../lifecycle.js';
-import { isNonEmptyString, isThenable } from '../predicates.js';
-import type { Engine } from '../scheduler/index.js';
-import { deserialize, serialize } from '../serialization.js';
-import type { DurableTable } from '../storage.js';
-import type { QueueSettings } from './config.js';
-import { entityOf, type QueuedOutboxEntry, type Staging } from './entries.js';
+} from '../../errors.js';
+import type { Emit } from '../../lifecycle.js';
+import { isNonEmptyString, isThenable } from '../../predicates.js';
+import type { Engine } from '../../scheduler/index.js';
+import { deserialize, serialize } from '../../serialization.js';
+import type { DurableTable } from '../../storage.js';
+import type { QueueSettings } from '../config.js';
+import { entityOf, type QueuedOutboxEntry, type Staging } from '../entries.js';
 import * as v from 'valibot';
 
 const queueTable: DurableTable = {

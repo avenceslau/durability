@@ -9,7 +9,7 @@ import migrations from '../../../packages/durability/src/machine/persistence/mig
 import snapshot from '../../../packages/durability/src/machine/persistence/snapshot.ts?raw';
 import timers from '../../../packages/durability/src/machine/runtime/timers.ts?raw';
 import transitions from '../../../packages/durability/src/machine/runtime/transitions.ts?raw';
-import queue from '../../../packages/durability/src/outbox/queue.ts?raw';
+import queue from '../../../packages/durability/src/outbox/queue/index.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
   sourceExcerpt,
@@ -30,7 +30,7 @@ const migrationsFile = `${machineDirectory}/persistence/migrations.ts`;
 const snapshotFile = `${machineDirectory}/persistence/snapshot.ts`;
 const timersFile = `${machineDirectory}/runtime/timers.ts`;
 const transitionsFile = `${machineDirectory}/runtime/transitions.ts`;
-const queueFile = 'packages/durability/src/outbox/queue.ts';
+const queueFile = 'packages/durability/src/outbox/queue/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
 const reviewObject = sourceExcerpt(
