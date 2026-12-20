@@ -553,7 +553,8 @@ pub fn analyze_forwards_compat_impacts(
                 if let (Some(deployed), ForwardsBreakingChange::SignatureMismatch { changes, .. }) =
                     (deployed, &breaking_change)
                 {
-                    affected_call_sites.retain_mut(|site| call_at_risk(site, deployed, changes));
+                    affected_call_sites
+                        .retain_mut(|site| call_at_risk(site, deployed, proposed, changes));
                 }
                 if affected_call_sites.is_empty() {
                     continue;
@@ -573,11 +574,48 @@ pub fn analyze_forwards_compat_impacts(
     Ok(impacts)
 }
 
+fn result_object(method: &crate::types::MethodSignature) -> Option<&crate::types::ObjectType> {
+    use crate::types::ResolvedType;
+    if !method.overloads.is_empty() {
+        return None;
+    }
+    let mut result = method.implementation.as_ref()?.return_type.as_deref()?;
+    loop {
+        match crate::differ::unwrap_named(result) {
+            ResolvedType::Promise(inner) => result = inner,
+            ResolvedType::Object(object) => return Some(object),
+            _ => return None,
+        }
+    }
+}
+
 fn call_at_risk(
     site: &mut RpcCallSite,
     method: &crate::types::MethodSignature,
+    proposed: Option<&crate::types::MethodSignature>,
     changes: &[BreakingChange],
 ) -> bool {
+    if let ([BreakingChange::ReturnTypeChanged { .. }], Some(field), Some(old), Some(new)) = (
+        changes,
+        &site.result_field,
+        result_object(method),
+        proposed.and_then(result_object),
+    ) {
+        let Some(expected) = new.properties.iter().find(|prop| prop.name == *field) else {
+            return true;
+        };
+        let compatible = old.properties.iter().any(|prop| {
+            prop.name == *field
+                && (!prop.optional || expected.optional)
+                && crate::differ::check_covariant_compatibility(&expected.type_, &prop.type_)
+                    .is_none()
+        });
+        if !compatible {
+            site.incompatibility = Some(format!("deployed result does not guarantee '{field}'"));
+        }
+        return !compatible;
+    }
+
     let (Some(args), Some(signature)) = (&site.literal_arguments, &method.implementation) else {
         return true;
     };
@@ -819,6 +857,7 @@ mod tests {
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
             literal_arguments: None,
+            result_field: None,
             incompatibility: None,
             file_path: "src/index.ts".to_string(),
             caller_function: func.to_string(),

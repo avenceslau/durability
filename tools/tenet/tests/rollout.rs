@@ -771,3 +771,36 @@ fn literal_arguments_distinguish_safe_calls_to_a_widened_method() {
         }
     }
 }
+
+#[test]
+fn awaited_property_reads_check_the_deployed_result() {
+    let base = workspace();
+    let head = workspace();
+    let old = SERVICE
+        .replace("read(): string", "read(): { name: string }")
+        .replace("return \"ok\";", "throw 0;");
+    worker(base.path(), "api", "", &old);
+    worker(
+        head.path(),
+        "api",
+        "",
+        &old.replace("name: string", "name: string; email: string"),
+    );
+    for (field, code) in [("name", 0), ("email", 1)] {
+        let gateway = CALLER.replace(
+            "read() { return this.env.API.read();",
+            &format!("async read() {{ return (await this.env.API.read()).{field};"),
+        );
+        worker(head.path(), "gateway", API_BINDING, &gateway);
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        if code == 1 {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let site = &report["forwards_compat_impacts"][0]["affected_call_sites"][0];
+            assert_eq!(
+                site["incompatibility"],
+                "deployed result does not guarantee 'email'"
+            );
+        }
+    }
+}

@@ -993,6 +993,8 @@ pub struct MonorepoSummary {
 pub struct RpcCallSite {
     #[serde(skip)]
     pub(crate) literal_arguments: Option<Vec<ResolvedType>>,
+    #[serde(skip)]
+    pub(crate) result_field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incompatibility: Option<String>,
     /// File where the call occurs (relative path)
