@@ -44,7 +44,7 @@ pub fn report<W: Write>(
 /// Report breaking changes and forwards compat impacts to the given writer.
 ///
 /// This is an extended version of `report` that also includes forwards
-/// compatibility issues (new methods in HEAD that don't exist in BASE).
+/// compatibility issues.
 pub fn report_with_forwards_compat<W: Write>(
     writer: &mut W,
     changes: &[BreakingChange],
@@ -100,7 +100,10 @@ fn report_human_with_forwards_compat<W: Write>(
         }
         writeln!(writer, "Forwards Compatibility Issues")?;
         writeln!(writer)?;
-        writeln!(writer, "These methods exist in HEAD but not in BASE.")?;
+        writeln!(
+            writer,
+            "The base version may not support these methods or signatures."
+        )?;
         writeln!(
             writer,
             "During gradual rollout, new callers may fail when hitting old service instances."

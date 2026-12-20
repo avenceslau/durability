@@ -814,3 +814,22 @@ fn awaited_property_reads_check_the_deployed_result() {
         }
     }
 }
+
+#[test]
+fn conservative_mode_checks_existing_signatures() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    let old = SERVICE.replace("read()", "read(id: string)");
+    fs::write(base.path().join("index.ts"), &old).unwrap();
+    let run = || compare(base.path(), head.path(), &["--no-callsite-analysis"]);
+    fs::write(head.path().join("index.ts"), &old).unwrap();
+    assert!(run().status.success());
+    fs::write(
+        head.path().join("index.ts"),
+        old.replace("id: string", "id: string | number"),
+    )
+    .unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("new contract"));
+}

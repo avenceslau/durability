@@ -182,7 +182,7 @@ fn named_matches_type_reference(a: &ResolvedType, b: &ResolvedType) -> bool {
     }
 }
 
-fn matched_classes<'a>(
+pub(crate) fn matched_classes<'a>(
     base: &'a [ClassDefinition],
     head: &'a [ClassDefinition],
 ) -> impl Iterator<Item = (&'a ClassDefinition, Option<&'a ClassDefinition>)> {

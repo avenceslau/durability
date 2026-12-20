@@ -84,7 +84,7 @@ struct Cli {
     packages: Option<Vec<String>>,
 
     /// Skip call site analysis for forwards compatibility checking.
-    /// When enabled, reports all new methods in HEAD that don't exist in BASE,
+    /// Reports new methods and incompatible signatures in HEAD,
     /// without needing to detect actual RPC call sites.
     #[arg(long, global = false)]
     no_callsite_analysis: bool,
@@ -151,7 +151,7 @@ struct CheckArgs {
     no_check_forwards: Option<bool>,
 
     /// Skip call site analysis for forwards compatibility checking.
-    /// When enabled, reports all new methods in HEAD that don't exist in BASE,
+    /// Reports new methods and incompatible signatures in HEAD,
     /// without needing to detect actual RPC call sites.
     #[arg(long)]
     no_callsite_analysis: bool,
@@ -1421,10 +1421,7 @@ fn run_monorepo_analysis(
         )?;
         debug!(count = base_classes.len(), "Found classes in base");
 
-        // Store base classes for forwards compat analysis
-        if !base_classes.is_empty() {
-            base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
-        }
+        base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
 
         // Extract classes from head with workspace package mappings
         debug!("Extracting classes from head");
@@ -1534,7 +1531,6 @@ fn run_monorepo_analysis(
     // Analyze forwards compatibility impacts if enabled
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
-            // Report all new methods using already-extracted classes (no caller detection needed)
             let mut all_impacts = Vec::new();
             for pkg_result in &package_results {
                 if let Some(base_classes) = base_classes_by_package.get(&pkg_result.package_name) {
@@ -1802,7 +1798,6 @@ fn run_monorepo_analysis_traced(
     timer.reset();
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
-            // Report all new methods using already-extracted classes (no caller detection needed)
             let mut all_impacts = Vec::new();
             for pkg_result in &package_results {
                 if let Some(base_classes) = base_classes_by_package.get(&pkg_result.package_name) {
