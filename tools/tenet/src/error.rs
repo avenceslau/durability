@@ -35,6 +35,14 @@ pub enum TenetError {
     #[diagnostic(code(tenet::parse::no_files))]
     NoTypeScriptFiles { path: PathBuf },
 
+    #[error("No TypeScript worker packages to compare. Check the workspace and --packages.")]
+    #[diagnostic(code(tenet::analysis::no_packages))]
+    NoWorkerPackages,
+
+    #[error("No RPC classes found in either version. Expected WorkerEntrypoint or DurableObject.")]
+    #[diagnostic(code(tenet::analysis::no_classes))]
+    NoRpcClasses,
+
     #[error("Circular type reference detected: {type_name}")]
     #[diagnostic(code(tenet::resolve::circular))]
     CircularTypeReference { type_name: String },
