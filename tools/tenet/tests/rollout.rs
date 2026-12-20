@@ -65,3 +65,24 @@ fn called_service_must_resolve() {
         }
     }
 }
+
+#[test]
+fn depth_exhaustion_is_not_compatibility() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    for (depth, code) in [(3, 1), (70, 2)] {
+        for (dir, primitive) in [(&base, "string"), (&head, "number")] {
+            let ty = format!("{primitive}{}", "[]".repeat(depth));
+            let source = SERVICE
+                .replace("read(): string", &format!("read(): {ty}"))
+                .replace("return \"ok\";", "throw 0;");
+            fs::write(dir.path().join("index.ts"), source).unwrap();
+        }
+        let output = compare(base.path(), head.path(), &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        if code == 2 {
+            assert!(stderr.contains("depth limit"), "{stderr}");
+        }
+    }
+}

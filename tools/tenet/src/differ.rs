@@ -14,6 +14,15 @@ const COMPARE_MAX_DEPTH: usize = 64;
 
 thread_local! {
     static COMPARE_DEPTH: Cell<usize> = const { Cell::new(0) };
+    static DEPTH_EXCEEDED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Check the comparisons performed on this thread since the last check.
+pub fn check_comparison_depth() -> crate::Result<()> {
+    if DEPTH_EXCEEDED.take() {
+        return Err(crate::TenetError::ComparisonDepthExceeded);
+    }
+    Ok(())
 }
 
 /// RAII depth guard for recursive type comparisons. Returns `None` at max depth.
@@ -24,7 +33,7 @@ impl CompareDepthGuard {
         COMPARE_DEPTH.with(|d| {
             let current = d.get();
             if current > COMPARE_MAX_DEPTH {
-                tracing::warn!("type comparison depth limit ({COMPARE_MAX_DEPTH}) exceeded, treating as compatible");
+                DEPTH_EXCEEDED.set(true);
                 None
             } else {
                 d.set(current + 1);
@@ -48,6 +57,7 @@ fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
 
 fn unwrap_named_depth(ty: &ResolvedType, depth: usize) -> &ResolvedType {
     if depth > COMPARE_MAX_DEPTH {
+        DEPTH_EXCEEDED.set(true);
         return ty;
     }
     match ty {
