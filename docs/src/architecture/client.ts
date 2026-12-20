@@ -1,3 +1,4 @@
+import socketEvents from '../../../packages/durability/src/socket/events.ts?raw';
 import connectionSource from '../../../packages/durability/src/socket/connection.ts?raw';
 import browserExample from '../../../examples/realtime-todos/client.ts?raw';
 import workerExample from '../../../examples/realtime-todos/worker.ts?raw';
@@ -11,6 +12,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const socketEventsFile = 'packages/durability/src/socket/events.ts';
 const connectionSourceFile = 'packages/durability/src/socket/connection.ts';
 const browserFile = 'examples/realtime-todos/client.ts';
 const workerFile = 'examples/realtime-todos/worker.ts';
@@ -154,11 +156,11 @@ const accept = sourceExcerpt(
 );
 
 const replay = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'replay',
   'Subscribe and replay on the object',
-  '  #subscribe(\n    ws: WebSocket,',
+  '  subscribe(\n    ws: WebSocket,',
   '    return true;\n  }'
 );
 
@@ -172,11 +174,11 @@ const register = sourceExcerpt(
 );
 
 const publish = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'publish',
   'Store and push an event',
-  '  #publish(name: string, payload: unknown): void {',
+  '  publish(name: string, payload: unknown): void {',
   '      sendFrame(ws, frame);\n    }\n  }'
 );
 

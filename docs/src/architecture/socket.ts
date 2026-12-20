@@ -1,3 +1,4 @@
+import socketEvents from '../../../packages/durability/src/socket/events.ts?raw';
 import example from '../../../examples/realtime-todos/worker.ts?raw';
 import migrations from '../../../packages/durability/src/socket/migrations.ts?raw';
 import socket from '../../../packages/durability/src/socket/index.ts?raw';
@@ -8,6 +9,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const socketEventsFile = 'packages/durability/src/socket/events.ts';
 const exampleFile = 'examples/realtime-todos/worker.ts';
 const migrationsFile = 'packages/durability/src/socket/migrations.ts';
 const socketFile = 'packages/durability/src/socket/index.ts';
@@ -76,20 +78,20 @@ const call = sourceExcerpt(
 );
 
 const subscribe = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'subscribe',
   'Subscribe and replay',
-  '  #subscribe(',
+  '  subscribe(',
   '    return true;\n  }'
 );
 
 const publish = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'publish',
   'Store, trim, and push an event',
-  '  #publish(name: string, payload: unknown): void {',
+  '  publish(name: string, payload: unknown): void {',
   '      sendFrame(ws, frame);\n    }\n  }'
 );
 

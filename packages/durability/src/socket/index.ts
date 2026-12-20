@@ -17,11 +17,9 @@ import {
   engineFor,
   type Engine,
 } from '../scheduler/index.js';
-import { isObject, isString } from '../shared/predicates.js';
-import { deserialize, serialize } from '../shared/serialization.js';
+import { isString } from '../shared/predicates.js';
 import {
   parseClientFrame,
-  socketMaxFrameLength,
   socketProtocolErrorCode,
   socketProtocolVersion,
   type SocketCall,
@@ -31,12 +29,13 @@ import {
   type SocketInboundSchemas,
   type SocketOutboundMap,
   type SocketOutboundPayload,
-  type SocketServerFrame,
   type SocketInboundMetadata,
   type SocketMessageMaps,
   type SocketValidatedInbound,
   socketMessageMaps,
 } from './protocol.js';
+import { type Attachment, sendFrame, readAttachment } from './frames.js';
+import { SocketEvents } from './events.js';
 
 /** The Durable Object state a socket needs: SQLite storage and hibernatable WebSockets. */
 export type DurabilitySocketContext = Pick<
@@ -96,13 +95,6 @@ export class SocketInputError extends Error {
   }
 }
 
-type Attachment<Metadata> = {
-  metadata: Metadata;
-  hasMetadata: boolean;
-  names: string[];
-  channel: string;
-};
-
 type FrameHandler = (ws: WebSocket, frame: SocketClientFrame) => Promise<void>;
 
 /** The socket instances of each Durable Object, by channel, so any of them can route a frame. */
@@ -114,12 +106,6 @@ const channelMissingCloseCode = 1011;
 // Service Restart: the client reconnects, and the new upgrade captures metadata.
 const metadataMissingCloseCode = 1012;
 
-type EventRow = {
-  seq: number;
-  name: string;
-  payload: string;
-};
-
 declare const WebSocketPair: {
   new (): { 0: WebSocket; 1: WebSocket };
 };
@@ -130,70 +116,6 @@ declare const WebSocketRequestResponsePair: {
 
 const reservedOutboundNames = new Set(['status', 'resync']);
 
-const publishesPerTrim = 100;
-
-const sendFrame = (ws: WebSocket, frame: SocketServerFrame): void => {
-  trace('socket.send', { frame });
-  let text = JSON.stringify(frame);
-
-  if (text.length > socketMaxFrameLength) {
-    if (frame.type === 'event') {
-      reportFailure(
-        'durability.socket.event_too_large',
-        { name: frame.name, seq: frame.seq },
-        new Error('Outbound event exceeds the frame limit')
-      );
-
-      return;
-    }
-
-    text = JSON.stringify({
-      v: socketProtocolVersion,
-      type: 'error',
-      id: frame.id,
-      error: {
-        name: 'SocketFrameTooLargeError',
-        message: `Response to "${frame.type}" exceeds ${socketMaxFrameLength} characters`,
-      },
-    } satisfies SocketServerFrame);
-  }
-
-  try {
-    ws.send(text);
-  } catch (error) {
-    reportFailure('durability.socket.send_failed', { type: frame.type }, error);
-  }
-};
-
-const readAttachment = (ws: WebSocket): Attachment<unknown> => {
-  const stored: unknown = ws.deserializeAttachment();
-
-  if (!isObject(stored)) {
-    return {
-      metadata: undefined,
-      hasMetadata: false,
-      names: [],
-      channel: defaultChannel,
-    };
-  }
-
-  const metadata = 'metadata' in stored ? stored.metadata : undefined;
-  const names = 'names' in stored ? stored.names : undefined;
-  // Connections accepted before channels existed carry no channel.
-  const channel = 'channel' in stored ? stored.channel : undefined;
-
-  return {
-    metadata,
-    // Attachments written before `hasMetadata` existed captured metadata if they hold any.
-    hasMetadata:
-      'hasMetadata' in stored
-        ? stored.hasMetadata === true
-        : metadata !== undefined,
-    names: Array.isArray(names) ? names.filter(isString) : [],
-    channel: isString(channel) ? channel : defaultChannel,
-  };
-};
-
 class DurabilitySocketCore<
   Inbound extends SocketInboundMap,
   Outbound extends SocketOutboundMap,
@@ -202,11 +124,9 @@ class DurabilitySocketCore<
   declare readonly [socketMessageMaps]: SocketMessageMaps<Inbound, Outbound>;
 
   readonly #context: DurabilitySocketContext;
-  readonly #storage: DurableObjectStorage;
+  readonly #events: SocketEvents;
   readonly #inbound: Map<string, SocketInboundHandler<never>>;
-  readonly #outboundNames: Set<string>;
   readonly #metadata: SocketMetadataConfig<Metadata>['metadata'] | undefined;
-  readonly #retention: number;
   readonly #channel: string;
   readonly #frameHandlers: Map<string, FrameHandler>;
 
@@ -222,26 +142,32 @@ class DurabilitySocketCore<
       config.channel ?? defaultChannel
     );
     this.#context = config.context;
-    this.#storage = traceStorage(config.context.storage);
+    const storage = traceStorage(config.context.storage);
     // Only own keys are callable; nothing on the prototype chain is reachable.
     this.#inbound = new Map(Object.entries(config.inbound));
     this.#metadata = config.metadata;
-    this.#retention = retention;
-    this.#outboundNames = new Set(Object.keys(config.outbound));
+    const outboundNames = new Set(Object.keys(config.outbound));
+    this.#events = new SocketEvents(
+      this.#context,
+      storage,
+      this.#channel,
+      retention,
+      outboundNames
+    );
 
     const reserved = new Set([
       ...Object.getOwnPropertyNames(DurabilitySocketCore.prototype),
       ...reservedOutboundNames,
     ]);
 
-    for (const name of this.#outboundNames) {
+    for (const name of outboundNames) {
       if (reserved.has(name)) {
         throw new Error(`"${name}" is reserved by DurabilitySocket`);
       }
 
       Object.defineProperty(this, name, {
         value: traceFunction(`DurabilitySocket.${name}`, (payload: unknown) =>
-          this.#publish(name, payload)
+          this.#events.publish(name, payload)
         ),
         enumerable: true,
       });
@@ -372,7 +298,7 @@ class DurabilitySocketCore<
     }
 
     if (frame.type === 'subscribe') {
-      this.#subscribe(ws, frame);
+      this.#events.subscribe(ws, frame);
 
       return;
     }
@@ -442,169 +368,6 @@ class DurabilitySocketCore<
     }
 
     return result.value;
-  }
-
-  #subscribe(
-    ws: WebSocket,
-    frame: Extract<SocketClientFrame, { type: 'subscribe' }>
-  ): void {
-    const unknown = frame.names.find((name) => !this.#outboundNames.has(name));
-
-    if (unknown !== undefined) {
-      sendFrame(ws, {
-        v: socketProtocolVersion,
-        type: 'error',
-        id: frame.id,
-        error: {
-          name: 'SocketUnknownEventError',
-          message: `Unknown event "${unknown}"`,
-        },
-      });
-
-      return;
-    }
-
-    const attachment = readAttachment(ws);
-    ws.serializeAttachment({
-      ...attachment,
-      names: frame.names,
-    } satisfies Attachment<unknown>);
-
-    const head = this.#headSeq();
-    const replayed = this.#replay(ws, frame.names, frame.since, head);
-    sendFrame(ws, {
-      v: socketProtocolVersion,
-      type: 'subscribed',
-      id: frame.id,
-      seq: head,
-      replayed,
-    });
-  }
-
-  /**
-   * Replays retained events after `since` and reports whether the client is
-   * now caught up. A client ahead of the log or behind the newest `retention`
-   * events must rebuild its state from a fresh snapshot instead.
-   */
-  #replay(
-    ws: WebSocket,
-    names: string[],
-    since: number | undefined,
-    head: number
-  ): boolean {
-    if (since === undefined || since > head) {
-      return false;
-    }
-
-    if (since === head) {
-      return true;
-    }
-
-    const oldestStored = this.#storage.sql
-      .exec<{ seq: number }>(
-        'SELECT MIN(seq) AS seq FROM durability_socket_events WHERE channel = ?',
-        this.#channel
-      )
-      .one().seq;
-
-    const oldest = Math.max(oldestStored, head - this.#retention + 1);
-
-    if (since + 1 < oldest) {
-      return false;
-    }
-
-    const rows = this.#storage.sql
-      .exec<EventRow>(
-        'SELECT seq, name, payload FROM durability_socket_events WHERE channel = ? AND seq > ? ORDER BY seq',
-        this.#channel,
-        since
-      )
-      .toArray();
-
-    const wanted = new Set(names);
-
-    for (const row of rows) {
-      if (!wanted.has(row.name)) {
-        continue;
-      }
-
-      sendFrame(ws, {
-        v: socketProtocolVersion,
-        type: 'event',
-        seq: row.seq,
-        name: row.name,
-        payload: deserialize(row.payload),
-      });
-    }
-
-    return true;
-  }
-
-  #headSeq(): number {
-    const row = this.#storage.sql
-      .exec<{ seq: number | null }>(
-        'SELECT MAX(seq) AS seq FROM durability_socket_events WHERE channel = ?',
-        this.#channel
-      )
-      .one();
-
-    return row.seq ?? 0;
-  }
-
-  #publish(name: string, payload: unknown): void {
-    const serialized = serialize(payload);
-    const sql = this.#storage.sql;
-
-    // Trimming keeps the newest event of a channel, so its maximum never goes back.
-    const { seq } = sql
-      .exec<{ seq: number }>(
-        `INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)
-         SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ?
-         FROM durability_socket_events WHERE channel = ?
-         RETURNING seq`,
-        this.#channel,
-        name,
-        serialized,
-        Date.now(),
-        this.#channel
-      )
-      .one();
-
-    // Deleting the oldest event on every publish rewrites the oldest pages
-    // each time; deleting a batch at once frees whole pages. Replay reads only
-    // the newest `retention` events, so the rows kept meanwhile are unreachable.
-    if (seq % Math.min(this.#retention, publishesPerTrim) === 0) {
-      sql.exec(
-        'DELETE FROM durability_socket_events WHERE channel = ? AND seq <= ?',
-        this.#channel,
-        seq - this.#retention
-      );
-    }
-
-    const frame: SocketServerFrame = {
-      v: socketProtocolVersion,
-      type: 'event',
-      seq,
-      name,
-      payload,
-    };
-
-    for (const ws of this.#context.getWebSockets()) {
-      if (ws.readyState !== WebSocket.OPEN) {
-        continue;
-      }
-
-      const attachment = readAttachment(ws);
-
-      if (
-        attachment.channel !== this.#channel ||
-        !attachment.names.includes(name)
-      ) {
-        continue;
-      }
-
-      sendFrame(ws, frame);
-    }
   }
 }
 
