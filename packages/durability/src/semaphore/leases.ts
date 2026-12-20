@@ -34,7 +34,7 @@ export const ownedBy = (
   row.client_id === client.clientId &&
   row.client_channel === client.clientChannel;
 
-type GroupPolicy = { limit?: number; blocked?: SemaphoreBlockedReason };
+export type GroupPolicy = { limit?: number; blocked?: SemaphoreBlockedReason };
 
 export const leaseFootprint = (lease: LeaseRow): number =>
   Math.max(0, lease.permits - lease.released);

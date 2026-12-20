@@ -1,4 +1,5 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import round from '../../../packages/durability/src/semaphore/round.ts?raw';
 import grants from '../../../packages/durability/src/semaphore/grants.ts?raw';
 import semaphore from '../../../packages/durability/src/semaphore/index.ts?raw';
 import leases from '../../../packages/durability/src/semaphore/leases.ts?raw';
@@ -12,6 +13,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const roundFile = 'packages/durability/src/semaphore/round.ts';
 const grantsFile = 'packages/durability/src/semaphore/grants.ts';
 const semaphoreFile = 'packages/durability/src/semaphore/index.ts';
 const serverFile = 'packages/durability/src/semaphore/server.ts';
@@ -82,12 +84,12 @@ const runRound = sourceExcerpt(
 );
 
 const allocate = sourceExcerpt(
-  server,
-  serverFile,
+  round,
+  roundFile,
   'allocate',
   'Allocate grants and leases',
-  '  #allocate(',
-  '      leaseEvents = outcome.events;'
+  'export const allocate = (',
+  '    leaseEvents = outcome.events;'
 );
 
 const applyReports = sourceExcerpt(
@@ -487,7 +489,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runRound,
             'round = await this.#engine.transaction(() =>',
-            'this.#allocate(pending, limit, policies, now)'
+            '          now,\n        })'
           ),
           durable:
             'Unclaimed grant rows count until reclaim; unknown lease rows count indefinitely.',

@@ -817,7 +817,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runRound,
             'round = await this.#engine.transaction(() =>',
-            'this.#allocate(pending, limit, policies, now)'
+            '          now,\n        })'
           ),
           durable: 'The new grants commit before the reply is sent.',
           volatile: 'The round’s pending list.',

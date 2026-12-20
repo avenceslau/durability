@@ -48,11 +48,9 @@ export type { SemaphoreAddress, SemaphoreClientConfig } from './client.js';
 
 export { SemaphoreClient } from './client.js';
 
-export type {
-  DurabilitySemaphoreConfig,
-  DurabilitySemaphoreEvent,
-  SemaphoreUsage,
-} from './server.js';
+export type { DurabilitySemaphoreConfig } from './server.js';
+
+export type { DurabilitySemaphoreEvent, SemaphoreUsage } from './round.js';
 
 export type {
   SemaphoreLeaseOptions,

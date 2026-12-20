@@ -12,8 +12,8 @@ import {
 import {
   DurabilitySemaphoreServer,
   type DurabilitySemaphoreConfig,
-  type DurabilitySemaphoreEvent,
 } from './server';
+import type { DurabilitySemaphoreEvent } from './round';
 import type { SemaphoreProvisioning } from './provisioning';
 import { FakeStorage } from '../test-fakes';
 
