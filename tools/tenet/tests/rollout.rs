@@ -275,3 +275,17 @@ fn explicit_service_entrypoint_selects_its_own_methods() {
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }
+
+#[test]
+fn default_service_does_not_use_a_sibling_class() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "gateway", API_BINDING, CALLER);
+    let sibling = "export class Sibling extends WorkerEntrypoint { read() {} }";
+    for (name, code) in [("read", 0), ("other", 1)] {
+        let api = SERVICE.replace("read()", &format!("{name}()"));
+        worker(dir, "api", "", &format!("{api}\n{sibling}"));
+        let output = compare(dir, dir, &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
