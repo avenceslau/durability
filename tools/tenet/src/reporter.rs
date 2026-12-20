@@ -157,6 +157,19 @@ fn format_forwards_compat_impact_simple<W: Write>(
 ) -> std::io::Result<()> {
     let change = &impact.breaking_change;
     match change {
+        ForwardsBreakingChange::SignatureMismatch {
+            class_name,
+            method_name,
+            changes,
+        } => {
+            writeln!(
+                writer,
+                "  ! Deployed {class_name}.{method_name}() may not satisfy the new contract"
+            )?;
+            for change in changes {
+                format_change(writer, change)?;
+            }
+        }
         ForwardsBreakingChange::MethodNotInBase {
             method_name,
             class_name,
@@ -640,7 +653,7 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
         writeln!(writer)?;
         writeln!(
             writer,
-            "These methods are called by new code but don't exist in the base version."
+            "The base version may not support these calls from new code."
         )?;
         writeln!(
             writer,
@@ -898,6 +911,19 @@ fn format_forwards_compat_impact<W: Write>(
 ) -> std::io::Result<()> {
     let change = &impact.breaking_change;
     match change {
+        ForwardsBreakingChange::SignatureMismatch {
+            class_name,
+            method_name,
+            changes,
+        } => {
+            writeln!(
+                writer,
+                "  ! Deployed {class_name}.{method_name}() may not satisfy the new contract"
+            )?;
+            for change in changes {
+                format_change(writer, change)?;
+            }
+        }
         ForwardsBreakingChange::MethodNotInBase {
             method_name,
             class_name,

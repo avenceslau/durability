@@ -336,7 +336,7 @@ fn compare_class_methods(
 }
 
 /// Compare two method signatures for breaking changes.
-fn compare_method_signatures(
+pub(crate) fn compare_method_signatures(
     class_name: &str,
     file_path: &str,
     base: &MethodSignature,

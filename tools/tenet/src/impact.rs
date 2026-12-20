@@ -418,6 +418,7 @@ pub fn analyze_forwards_compat_impacts(
     base_workspace: &WorkspaceInfo,
     head_workspace: &WorkspaceInfo,
     base_classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
+    head_classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
     caller_results: &FxHashMap<String, CallerDetectionResult>,
     env: Option<&str>,
 ) -> crate::Result<Vec<ForwardsCompatImpact>> {
@@ -425,20 +426,6 @@ pub fn analyze_forwards_compat_impacts(
 
     let worker_name_to_package = worker_names(head_workspace, env)?;
 
-    // Precompute a name -> ClassDefinition lookup per package so inherited
-    // methods can be resolved via collect_effective_method_names.
-    let base_class_maps: FxHashMap<&str, FxHashMap<&str, &ClassDefinition>> =
-        base_classes_by_package
-            .iter()
-            .map(|(pkg, classes)| {
-                (
-                    pkg.as_str(),
-                    classes.iter().map(|c| (c.name.as_str(), c)).collect(),
-                )
-            })
-            .collect();
-
-    // Track which impacts we've already reported to avoid duplicates
     let mut seen_impacts: std::collections::HashSet<(
         String,
         String,
@@ -535,67 +522,92 @@ pub fn analyze_forwards_compat_impacts(
                 }
                 .ok_or_else(unresolved)?;
 
-                let method_exists = match base_class_maps.get(callee_package.as_str()) {
-                    Some(by_name) => collect_effective_method_names(target_class_def, by_name)
-                        .contains(call_site.callee_method.as_str()),
-                    None => target_class_def
-                        .methods
-                        .iter()
-                        .any(|m| m.name == call_site.callee_method),
-                };
-
-                if !method_exists {
-                    // Found a forwards compat issue!
-                    let impact_key = (
-                        caller_package.clone(),
-                        callee_package.clone(),
-                        call_site.binding_name.clone(),
-                        call_site.callee_method.clone(),
-                        env_name.map(String::from),
-                    );
-
-                    if seen_impacts.contains(&impact_key) {
-                        continue;
-                    }
-                    seen_impacts.insert(impact_key);
-
-                    debug!(
-                        caller = %caller_package,
-                        callee = %callee_package,
-                        binding = %call_site.binding_name,
-                        method = %call_site.callee_method,
-                        class = %target_class_def.name,
-                        "Detected forwards compat issue: method not in base"
-                    );
-
-                    // Collect all call sites for this method
-                    let affected_call_sites: Vec<RpcCallSite> = caller_detection
-                        .call_sites
-                        .iter()
-                        .filter(|site| {
-                            site.binding_name == call_site.binding_name
-                                && site.callee_method == call_site.callee_method
-                        })
-                        .cloned()
-                        .collect();
-
-                    impacts.push(ForwardsCompatImpact {
-                        caller_package: caller_package.clone(),
-                        callee_package: callee_package.clone(),
-                        binding_name: call_site.binding_name.clone(),
-                        breaking_change: ForwardsBreakingChange::MethodNotInBase {
-                            method_name: call_site.callee_method.clone(),
-                            class_name: target_class_def.name.clone(),
-                        },
-                        affected_call_sites,
-                        environment: env_name.map(String::from),
-                    });
+                let method = &call_site.callee_method;
+                let key = (
+                    caller_package.clone(),
+                    callee_package.clone(),
+                    call_site.binding_name.clone(),
+                    method.clone(),
+                    env_name.map(String::from),
+                );
+                if !seen_impacts.insert(key) {
+                    continue;
                 }
+
+                let deployed = rpc_method(target_class_def, base_classes, method);
+                let proposed = head_classes_by_package
+                    .get(&callee_package)
+                    .and_then(|classes| {
+                        let class = classes
+                            .iter()
+                            .find(|class| class.name == target_class_def.name)?;
+                        rpc_method(class, classes, method)
+                    });
+                let Some(breaking_change) =
+                    forward_change(target_class_def, method, deployed, proposed)
+                else {
+                    continue;
+                };
+                impacts.push(ForwardsCompatImpact {
+                    caller_package: caller_package.clone(),
+                    callee_package,
+                    binding_name: binding.to_string(),
+                    breaking_change,
+                    affected_call_sites: find_affected_call_sites(
+                        Some(caller_detection),
+                        binding,
+                        Some(method),
+                    ),
+                    environment: env_name.map(String::from),
+                });
             }
         }
     }
 
     Ok(impacts)
+}
+
+fn rpc_method<'a>(
+    class: &'a ClassDefinition,
+    classes: &'a [ClassDefinition],
+    name: &str,
+) -> Option<&'a crate::types::MethodSignature> {
+    let by_name = classes
+        .iter()
+        .map(|class| (class.name.as_str(), class))
+        .collect();
+    crate::differ::effective_methods(class, &by_name)
+        .get(name)
+        .copied()
+}
+
+fn forward_change(
+    class: &ClassDefinition,
+    name: &str,
+    deployed: Option<&crate::types::MethodSignature>,
+    proposed: Option<&crate::types::MethodSignature>,
+) -> Option<ForwardsBreakingChange> {
+    let Some(deployed) = deployed else {
+        return Some(ForwardsBreakingChange::MethodNotInBase {
+            method_name: name.to_string(),
+            class_name: class.name.clone(),
+        });
+    };
+    let changes = crate::differ::compare_method_signatures(
+        &class.name,
+        &class.file_path,
+        proposed?,
+        deployed,
+        class,
+    );
+    if changes.is_empty() {
+        return None;
+    }
+    Some(ForwardsBreakingChange::SignatureMismatch {
+        method_name: name.to_string(),
+        class_name: class.name.clone(),
+        changes,
+    })
 }
 
 /// Analyze forwards compatibility by directly comparing class definitions.
@@ -904,6 +916,7 @@ mod tests {
             &base_workspace,
             &head_workspace,
             &base_classes,
+            &base_classes,
             &caller_results,
             None,
         )
@@ -914,6 +927,7 @@ mod tests {
         assert_eq!(impacts[0].callee_package, "user-service");
         assert_eq!(impacts[0].binding_name, "USER_SERVICE");
         match &impacts[0].breaking_change {
+            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
             ForwardsBreakingChange::MethodNotInBase {
                 method_name,
                 class_name,
@@ -954,6 +968,7 @@ mod tests {
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
             &head_workspace,
+            &base_classes,
             &base_classes,
             &caller_results,
             None,
@@ -997,6 +1012,7 @@ mod tests {
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
             &head_workspace,
+            &base_classes,
             &base_classes,
             &caller_results,
             None,
@@ -1093,6 +1109,7 @@ mod tests {
             &base_workspace,
             &head_workspace,
             &base_classes,
+            &base_classes,
             &caller_results,
             None,
         )
@@ -1101,6 +1118,7 @@ mod tests {
         // Should detect the issue - we know the DO binding targets UserDO
         assert_eq!(impacts.len(), 1);
         match &impacts[0].breaking_change {
+            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
             ForwardsBreakingChange::MethodNotInBase {
                 method_name,
                 class_name,
@@ -1145,6 +1163,7 @@ mod tests {
             &base_workspace,
             &head_workspace,
             &base_classes,
+            &base_classes,
             &caller_results,
             None,
         )
@@ -1169,6 +1188,7 @@ mod tests {
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].binding_name, "UserWorker");
         match &impacts[0].breaking_change {
+            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
             ForwardsBreakingChange::MethodNotInBase {
                 method_name,
                 class_name,
@@ -1212,9 +1232,7 @@ mod tests {
 
         let method_names: Vec<&str> = impacts
             .iter()
-            .map(|i| match &i.breaking_change {
-                ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name.as_str(),
-            })
+            .map(|i| i.breaking_change.method_name())
             .collect();
 
         assert!(method_names.contains(&"foo"));
@@ -1243,9 +1261,7 @@ mod tests {
 
         let method_names: Vec<&str> = impacts
             .iter()
-            .map(|i| match &i.breaking_change {
-                ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name.as_str(),
-            })
+            .map(|i| i.breaking_change.method_name())
             .collect();
 
         assert!(method_names.contains(&"newA"));
@@ -1370,6 +1386,7 @@ mod tests {
             &base_workspace,
             &head_workspace,
             &base_classes,
+            &base_classes,
             &caller_results,
             None,
         )
@@ -1379,6 +1396,7 @@ mod tests {
         // getData() must not produce a false positive.
         assert_eq!(impacts.len(), 1);
         match &impacts[0].breaking_change {
+            ForwardsBreakingChange::SignatureMismatch { .. } => panic!("expected missing method"),
             ForwardsBreakingChange::MethodNotInBase {
                 method_name,
                 class_name,
