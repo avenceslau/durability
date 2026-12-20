@@ -4957,7 +4957,6 @@ fn test_get_by_name_caller_detection() {
         stdout
     );
 
-    // Find the getByName breaking change impact
     let get_by_name_impact = impacts.iter().find(|impact| {
         impact["caller_package"] == "api-caller"
             && impact["breaking_change"]["method_name"] == "getByName"
