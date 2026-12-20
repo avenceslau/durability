@@ -441,6 +441,30 @@ impl Timer {
 }
 
 /// Run the check command - compare current directory against a git commit.
+fn check_dependencies(side: &str, result: &DepsInstallResult) -> Result<()> {
+    match result {
+        DepsInstallResult::Installed => eprintln!("{side} dependencies installed"),
+        DepsInstallResult::AlreadyPresent => eprintln!("{side} dependencies already present"),
+        DepsInstallResult::Skipped => {}
+        DepsInstallResult::NoPackageManager => {
+            eprintln!("Warning: No package manager detected for {side}");
+        }
+        DepsInstallResult::InstallFailed {
+            package_manager,
+            stderr,
+        } => {
+            miette::bail!("{side} dependency installation failed ({package_manager}): {stderr}");
+        }
+        DepsInstallResult::CommandNotFound {
+            package_manager,
+            error,
+        } => {
+            miette::bail!("Cannot install {side} dependencies with {package_manager}: {error}");
+        }
+    }
+    Ok(())
+}
+
 fn run_check(args: CheckArgs) -> Result<bool> {
     let trace = args.trace;
     let total_timer = Timer::new(trace);
@@ -495,80 +519,21 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         eprintln!("Created worktree at {}", worktree.path.display());
     }
 
-    match &worktree.deps_result {
-        DepsInstallResult::Installed => eprintln!("Dependencies installed"),
-        DepsInstallResult::AlreadyPresent => eprintln!("Dependencies already present (cached)"),
-        DepsInstallResult::Skipped => {} // --no-install: nothing to report
-        DepsInstallResult::NoPackageManager => {
-            eprintln!("Warning: Dependencies were not installed (no lockfile or package.json found in worktree)");
+    let dependencies = check_dependencies("base", &worktree.deps_result).and_then(|_| {
+        if !needs_dependency_install(&current_dir, args.no_install) {
+            return Ok(());
         }
-        DepsInstallResult::InstallFailed {
-            package_manager,
-            stderr,
-        } => {
-            eprintln!(
-                "Warning: {} was detected but dependency installation failed",
-                package_manager
-            );
-            // Print stderr with indentation so it's visually nested under the warning
-            for line in stderr.lines() {
-                eprintln!("  {}", line);
-            }
-        }
-        DepsInstallResult::CommandNotFound {
-            package_manager,
-            error,
-        } => {
-            eprintln!(
-                "Warning: {} was detected but the command could not be executed: {}",
-                package_manager, error
-            );
-        }
-    }
-
-    // Ensure dependencies are installed for the head (current) directory too.
-    // In CI environments, the checkout is typically fresh without node_modules/,
-    // which causes type resolution to fail and produces false-positive breaking changes.
-    if needs_dependency_install(&current_dir, args.no_install) {
         timer.reset();
         eprintln!("Installing dependencies for head (current directory)...");
-        match install_dependencies(&current_dir) {
-            Ok(DepsInstallResult::Installed) => {
-                eprintln!("Head dependencies installed");
-            }
-            Ok(DepsInstallResult::AlreadyPresent) => {
-                eprintln!("Head dependencies already present");
-            }
-            Ok(DepsInstallResult::Skipped) => {}
-            Ok(DepsInstallResult::NoPackageManager) => {
-                eprintln!("Warning: No package manager detected for head directory");
-            }
-            Ok(DepsInstallResult::InstallFailed {
-                package_manager,
-                stderr,
-            }) => {
-                eprintln!(
-                    "Warning: {} was detected but dependency installation failed for head",
-                    package_manager
-                );
-                for line in stderr.lines() {
-                    eprintln!("  {}", line);
-                }
-            }
-            Ok(DepsInstallResult::CommandNotFound {
-                package_manager,
-                error,
-            }) => {
-                eprintln!(
-                    "Warning: {} was detected but the command could not be executed for head: {}",
-                    package_manager, error
-                );
-            }
-            Err(e) => {
-                eprintln!("Warning: Failed to install head dependencies: {}", e);
-            }
-        }
+        let installed = install_dependencies(&current_dir).into_diagnostic()?;
         timer.trace("install_head_dependencies");
+        check_dependencies("head", &installed)
+    });
+    if let Err(error) = dependencies {
+        if worktree.temporary {
+            cleanup_worktree(&current_dir, &worktree).into_diagnostic()?;
+        }
+        return Err(error);
     }
 
     eprintln!();
