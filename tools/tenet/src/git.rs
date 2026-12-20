@@ -332,6 +332,48 @@ fn temp_worktree_name(commit_hash: &str) -> String {
     )
 }
 
+fn verify_cached_worktree(repo: &Repository, path: &Path, commit: &str) -> Result<(), TenetError> {
+    let invalid = |reason: &str| {
+        TenetError::internal(format!(
+            "Cannot use cached worktree {}: {reason}. Retry with --no-cache.",
+            path.display()
+        ))
+    };
+    let cached = Repository::open(path).map_err(|error| invalid(error.message()))?;
+    if !cached.is_worktree() || cached.commondir() != repo.commondir() {
+        return Err(invalid("wrong repository"));
+    }
+    let head = cached.head().map_err(|error| invalid(error.message()))?;
+    if !cached
+        .head_detached()
+        .map_err(|error| invalid(error.message()))?
+        || head.target().is_none_or(|oid| oid.to_string() != commit)
+    {
+        return Err(invalid("wrong revision"));
+    }
+    let mut options = git2::StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(true);
+    let status = cached
+        .statuses(Some(&mut options))
+        .map_err(|error| invalid(error.message()))?;
+    for entry in status.iter() {
+        if entry
+            .status()
+            .intersects(git2::Status::WT_NEW | git2::Status::IGNORED)
+            && entry
+                .path()
+                .is_some_and(|path| path.split('/').any(|part| part == "node_modules"))
+        {
+            continue;
+        }
+        return Err(invalid("working tree or index has changes"));
+    }
+    Ok(())
+}
+
 /// Prepare a cached worktree for a specific commit.
 ///
 /// This will:
@@ -357,36 +399,21 @@ pub fn prepare_worktree(
         .join(repo_hash(&repo_root))
         .join(&commit_hash);
 
-    // Check if we have a valid cached worktree
-    if cache_dir.exists() && cache_dir.join(".git").exists() {
-        // Verify the worktree is still valid by trying to open it as a repo
-        if Repository::open(&cache_dir).is_ok() {
-            tracing::info!(
-                commit = %commit_hash,
-                path = %cache_dir.display(),
-                "Using cached worktree"
-            );
-
-            // Check if node_modules exists (deps already installed from a prior run)
-            let deps_result = if cache_dir.join("node_modules").exists() {
-                DepsInstallResult::AlreadyPresent
-            } else {
-                DepsInstallResult::Skipped
-            };
-
-            return Ok(WorktreeResult {
-                path: cache_dir,
-                commit_hash,
-                deps_result,
-                cached: true,
-                temporary: false,
-                worktree_name: None,
-            });
-        }
-
-        // Invalid worktree, remove it
-        tracing::debug!("Removing invalid cached worktree");
-        let _ = std::fs::remove_dir_all(&cache_dir);
+    if cache_dir.exists() {
+        verify_cached_worktree(&open_repo(&repo_root)?, &cache_dir, &commit_hash)?;
+        let deps_result = if cache_dir.join("node_modules").is_dir() {
+            DepsInstallResult::AlreadyPresent
+        } else {
+            DepsInstallResult::Skipped
+        };
+        return Ok(WorktreeResult {
+            path: cache_dir,
+            commit_hash,
+            deps_result,
+            cached: true,
+            temporary: false,
+            worktree_name: None,
+        });
     }
 
     // Create parent directories
