@@ -1330,7 +1330,7 @@ describe('semaphore schema upgrades', () => {
       durabilitySemaphoreQueueMigrations,
     } = await import('./migrations');
 
-    const { migrateCapability } = await import('../migrations');
+    const { migrateCapability } = await import('../shared/migrations');
     const storage = new FakeStorage();
     migrateCapability(
       storage,

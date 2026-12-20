@@ -1,5 +1,5 @@
-import { reportFailure, type SerializedError } from '../errors.js';
-import { isString } from '../predicates.js';
+import { reportFailure, type SerializedError } from '../shared/errors.js';
+import { isString } from '../shared/predicates.js';
 import {
   parseServerFrame,
   socketProtocolErrorCode,
@@ -13,7 +13,7 @@ import {
   type SocketOutboundPayload,
   type SocketServerFrame,
 } from './protocol.js';
-import { SharedTimer } from '../shared-timer.js';
+import { SharedTimer } from '../shared/timer.js';
 import { exponential, jitter } from '../utils.js';
 
 /** Rejection for calls still waiting when `close()` was called. */

@@ -1,12 +1,12 @@
 import * as v from 'valibot';
-import { traceMethods } from '../dev.js';
+import { traceMethods } from '../shared/dev.js';
 import {
   LogAppendError,
   LogLeaseError,
   LogTruncatedError,
   reportFailure,
   serializeError,
-} from '../errors.js';
+} from '../shared/errors.js';
 import {
   RoutingLoad,
   type EnqueueResult,
@@ -17,9 +17,9 @@ import {
   durabilityLogMigrations,
 } from './migrations.js';
 import { retainedRanges } from './ranges.js';
-import { migrateCapability } from '../migrations.js';
-import { assertPositiveInteger } from '../policy.js';
-import { isNonEmptyString } from '../predicates.js';
+import { migrateCapability } from '../shared/migrations.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import { isNonEmptyString } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -27,7 +27,7 @@ import {
   type Engine,
   type SchedulerAttachment,
 } from '../scheduler/index.js';
-import { deserialize, serialize } from '../serialization.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 
 const logRecordRowSchema = v.object({
   offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),

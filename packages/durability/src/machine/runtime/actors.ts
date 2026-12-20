@@ -5,7 +5,7 @@ import {
   type StartExecutableEffect,
 } from 'xstate';
 import type { DurableEffect } from 'xstate/durable';
-import { reportFailure } from '../../errors.js';
+import { reportFailure } from '../../shared/errors.js';
 import type {
   ActorEffect,
   LoadedInstance,

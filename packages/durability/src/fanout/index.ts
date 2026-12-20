@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { traceFunction, traceMethods } from '../dev.js';
+import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
   DurableRetryPolicyError,
   FanoutEnqueueError,
@@ -8,14 +8,14 @@ import {
   reportFailure,
   serializeError,
   type SerializedError,
-} from '../errors.js';
+} from '../shared/errors.js';
 import {
   createLifecycleHooks,
   type DurabilityLifecycleEvent,
   type FanoutLifecycleEntity,
   type LifecycleHook,
   type LifecycleHooks,
-} from '../lifecycle.js';
+} from '../shared/lifecycle.js';
 import {
   RoutingLoad,
   type EnqueueResult,
@@ -30,15 +30,15 @@ import {
 } from '../memoize/index.js';
 import { durabilityFanoutMigrations } from './migrations.js';
 import { durabilityMemoMigrations } from '../memoize/migrations.js';
-import { migrateCapability } from '../migrations.js';
+import { migrateCapability } from '../shared/migrations.js';
 import {
   assertPositiveInteger,
   createPolicyResolver,
   methodOptionsSchema,
   type AttemptPolicy,
   type ExecutionPolicyOptions,
-} from '../policy.js';
-import { isFunction, isNonEmptyString } from '../predicates.js';
+} from '../shared/policy.js';
+import { isFunction, isNonEmptyString } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -46,14 +46,14 @@ import {
   type Engine,
   type SchedulerAttachment,
 } from '../scheduler/index.js';
-import { deserialize, serialize } from '../serialization.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 import {
   claimAttempt,
   deleteAttempt,
   updateAttempt,
   type AttemptRef,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
 
 const fanoutMessageRowSchema = v.object({
   key: v.string(),

@@ -1,19 +1,24 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec';
-import { trace, traceFunction, traceMethods, traceStorage } from '../dev.js';
-import { reportFailure, serializeError } from '../errors.js';
+import {
+  trace,
+  traceFunction,
+  traceMethods,
+  traceStorage,
+} from '../shared/dev.js';
+import { reportFailure, serializeError } from '../shared/errors.js';
 import { durabilitySocketMigrations } from './migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
 } from '../scheduler/index.js';
-import { isObject, isString } from '../predicates.js';
-import { deserialize, serialize } from '../serialization.js';
+import { isObject, isString } from '../shared/predicates.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 import {
   parseClientFrame,
   socketMaxFrameLength,

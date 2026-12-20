@@ -6,7 +6,7 @@ import {
   MachineUnsupportedError,
   reportFailure,
   serializeError,
-} from '../../errors.js';
+} from '../../shared/errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type { Committer } from './commit.js';
 import type {

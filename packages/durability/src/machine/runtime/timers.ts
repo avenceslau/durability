@@ -1,6 +1,6 @@
 import type { EventObject } from 'xstate';
 import * as v from 'valibot';
-import { reportFailure } from '../../errors.js';
+import { reportFailure } from '../../shared/errors.js';
 import type { MachineModules } from './concepts.js';
 import {
   dueTimers,

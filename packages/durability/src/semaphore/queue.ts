@@ -1,14 +1,14 @@
-import { traceLifecycle, traceMethods } from '../dev.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.js';
 import {
   SemaphoreProtocolError,
   reportFailure,
   serializeError,
-} from '../errors.js';
+} from '../shared/errors.js';
 import { durabilitySemaphoreQueueMigrations } from './migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import {
   DurabilityOutbox,
   stageWithin,
@@ -17,8 +17,12 @@ import {
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
-} from '../policy.js';
-import { isFunction, isNonEmptyString, isString } from '../predicates.js';
+} from '../shared/policy.js';
+import {
+  isFunction,
+  isNonEmptyString,
+  isString,
+} from '../shared/predicates.js';
 import {
   DurabilityScheduler,
   assertChannel,
@@ -38,14 +42,14 @@ import type {
   PermitSyncResult,
   SemaphoreBlockedReason,
 } from './protocol.js';
-import { deserialize, serialize } from '../serialization.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 import {
   QueueStore,
   type QueueGrantRow,
   type QueueItemRow,
   type QueueLeaseRow,
 } from './queue-store.js';
-import type { DurableTable } from '../storage.js';
+import type { DurableTable } from '../shared/storage.js';
 import { exponential, jitter } from '../utils.js';
 
 const queueItemsTable: DurableTable = {

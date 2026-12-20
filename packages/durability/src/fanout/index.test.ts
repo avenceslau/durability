@@ -12,8 +12,8 @@ import type { FanoutTarget } from './index';
 import { RoutingLoad } from '../routing/load';
 import { RoutingClient } from '../routing/client';
 import { durabilityMemoMigrations } from '../memoize/migrations';
-import { migrateCapability } from '../migrations';
-import { serialize } from '../serialization';
+import { migrateCapability } from '../shared/migrations';
+import { serialize } from '../shared/serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 /** A destination is just a write function; this one records what it received. */

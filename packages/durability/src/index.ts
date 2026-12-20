@@ -98,9 +98,12 @@ export {
   LogLeaseError,
   LogTruncatedError,
   RoutingError,
-} from './errors.js';
+} from './shared/errors.js';
 
-export type { DurabilityLifecycleEvent, LifecycleHook } from './lifecycle.js';
+export type {
+  DurabilityLifecycleEvent,
+  LifecycleHook,
+} from './shared/lifecycle.js';
 
 export { durabilityNamedAlarmMigrations } from './alarms/migrations.js';
 
@@ -120,7 +123,7 @@ export {
   type DurabilityMigrationResult,
   type MigrateOptions,
   type MigrationCapability,
-} from './migrations.js';
+} from './shared/migrations.js';
 
 export type { DurableMigrations } from '@durability/storage';
 
@@ -128,4 +131,4 @@ export type {
   DurabilityAlarmMethodOptions,
   DurabilityMethodOptions,
   DurabilityRetryOptions,
-} from './policy.js';
+} from './shared/policy.js';

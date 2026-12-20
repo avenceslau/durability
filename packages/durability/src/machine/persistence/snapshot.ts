@@ -1,7 +1,7 @@
 import type { Snapshot } from 'xstate';
 import * as v from 'valibot';
-import { serializeError } from '../../errors.js';
-import { isPlainObject, toJson } from '../../serialization.js';
+import { serializeError } from '../../shared/errors.js';
+import { isPlainObject, toJson } from '../../shared/serialization.js';
 
 const persistedSnapshotSchema = v.looseObject({
   status: v.picklist(['active', 'done', 'error', 'stopped']),

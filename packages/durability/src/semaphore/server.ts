@@ -1,13 +1,13 @@
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../dev.js';
-import { SemaphoreProtocolError, reportFailure } from '../errors.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.js';
+import { SemaphoreProtocolError, reportFailure } from '../shared/errors.js';
 import { durabilitySemaphoreMigrations } from './migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
-import { assertPositiveInteger } from '../policy.js';
-import { isFunction, isNumber } from '../predicates.js';
+} from '../shared/migrations.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import { isFunction, isNumber } from '../shared/predicates.js';
 import { grantRoom, leaseCapacity } from './capacity.js';
 import {
   allocateLeases,
@@ -44,7 +44,7 @@ import {
   type SemaphoreResponse,
 } from './protocol.js';
 import { HolderStore, type GrantRow } from './store.js';
-import type { DurableTable } from '../storage.js';
+import type { DurableTable } from '../shared/storage.js';
 
 const grantsTable: DurableTable = {
   name: 'durability_semaphore_grants',

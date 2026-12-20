@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../dev.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.js';
 import {
   reportFailure,
   ScheduledOutcomeTimeoutError,
@@ -7,24 +7,24 @@ import {
   ScheduledRunTimeoutError,
   serializeError,
   type SerializedError,
-} from '../errors.js';
+} from '../shared/errors.js';
 import { nextTick } from './cursor.js';
 import { isHeld } from './holds.js';
 import { durabilityScheduleMigrations } from './migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
-} from '../policy.js';
+} from '../shared/policy.js';
 import {
   isFunction,
   isNonEmptyString,
   isNumber,
   isObject,
-} from '../predicates.js';
+} from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -32,7 +32,7 @@ import {
   type Engine,
   type SchedulerAttachment,
 } from '../scheduler/index.js';
-import type { DurableTable } from '../storage.js';
+import type { DurableTable } from '../shared/storage.js';
 import { exponential, jitter } from '../utils.js';
 
 const runsTable: DurableTable = {

@@ -1,8 +1,8 @@
 import * as v from 'valibot';
-import { reportFailure, TopologyError } from '../errors.js';
-import type { LifecycleHook } from '../lifecycle.js';
+import { reportFailure, TopologyError } from '../shared/errors.js';
+import type { LifecycleHook } from '../shared/lifecycle.js';
 import { durabilityTopologyMigrations } from './migrations.js';
-import { migrateCapability } from '../migrations.js';
+import { migrateCapability } from '../shared/migrations.js';
 import {
   DurabilityOutbox,
   discardWithin,
@@ -12,8 +12,12 @@ import {
   type DurabilityOutboxEvent,
   type OutboxEntry,
 } from '../outbox/index.js';
-import { assertPositiveInteger } from '../policy.js';
-import { isFunction, isNonEmptyString, isObject } from '../predicates.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import {
+  isFunction,
+  isNonEmptyString,
+  isObject,
+} from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -27,7 +31,7 @@ import {
   deserialize,
   serialize,
   type Json,
-} from '../serialization.js';
+} from '../shared/serialization.js';
 import { TopologyClient, type TopologyClientConfig } from './client.js';
 import {
   encodeSnapshot,

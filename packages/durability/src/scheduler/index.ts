@@ -2,7 +2,7 @@
 // one place allowed to set it.
 /* oxlint-disable durability/no-alarm-changes-in-alarm-handler */
 import * as v from 'valibot';
-import { trace, traceMethods, traceStorage } from '../dev.js';
+import { trace, traceMethods, traceStorage } from '../shared/dev.js';
 import {
   DurabilityDestroyedError,
   DurableRetryPolicyError,
@@ -12,22 +12,22 @@ import {
   reportFailure,
   serializeError,
   type SerializedError,
-} from '../errors.js';
+} from '../shared/errors.js';
 import {
   createEmitter,
   type DurabilityLifecycleEvent,
   type Emit,
   type LifecycleEntity,
-} from '../lifecycle.js';
+} from '../shared/lifecycle.js';
 import {
   isSchemaCurrent,
   migrateCapability,
   type MigrationCapability,
-} from '../migrations.js';
-import { assertPositiveInteger, type AttemptPolicy } from '../policy.js';
-import { isFunction, isNonEmptyString } from '../predicates.js';
+} from '../shared/migrations.js';
+import { assertPositiveInteger, type AttemptPolicy } from '../shared/policy.js';
+import { isFunction, isNonEmptyString } from '../shared/predicates.js';
 import { deleteMemos, deleteStaleMemos } from '../memoize/index.js';
-import { SharedTimer } from '../shared-timer.js';
+import { SharedTimer } from '../shared/timer.js';
 import {
   channelBindings,
   channelClause,
@@ -37,7 +37,7 @@ import {
   tableOwner,
   updateAttempt,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
 import type { DurableMigrations } from '@durability/storage';
 
 /** The Durable Object state durability needs: storage plus optional `waitUntil`. */

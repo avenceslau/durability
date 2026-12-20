@@ -5,11 +5,11 @@ import {
   reportFailure,
   retryAfterMsOf,
   serializeError,
-} from '../../errors.js';
-import type { Emit } from '../../lifecycle.js';
-import { isNonEmptyString, isThenable } from '../../predicates.js';
+} from '../../shared/errors.js';
+import type { Emit } from '../../shared/lifecycle.js';
+import { isNonEmptyString, isThenable } from '../../shared/predicates.js';
 import type { Engine } from '../../scheduler/index.js';
-import { deserialize, serialize } from '../../serialization.js';
+import { deserialize, serialize } from '../../shared/serialization.js';
 import type { QueueSettings } from '../config.js';
 import { entityOf, type QueuedOutboxEntry, type Staging } from '../entries.js';
 import {

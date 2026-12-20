@@ -3,7 +3,7 @@ import {
   DurabilityDestroyedError,
   MachineSnapshotError,
   reportFailure,
-} from '../../errors.js';
+} from '../../shared/errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type {
   ActorEvent,

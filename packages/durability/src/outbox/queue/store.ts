@@ -1,5 +1,5 @@
-import type { SerializedError } from '../../errors.js';
-import type { DurableTable } from '../../storage.js';
+import type { SerializedError } from '../../shared/errors.js';
+import type { DurableTable } from '../../shared/storage.js';
 import type { Staging } from '../entries.js';
 import * as v from 'valibot';
 

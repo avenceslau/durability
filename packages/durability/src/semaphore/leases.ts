@@ -1,5 +1,5 @@
-import { assertPositiveInteger } from '../policy.js';
-import { isNumber } from '../predicates.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import { isNumber } from '../shared/predicates.js';
 import type { PermitBudget } from './capacity.js';
 import type {
   LeaseGrant,

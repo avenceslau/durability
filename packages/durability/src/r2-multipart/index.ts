@@ -1,6 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as v from 'valibot';
-import { isSchemaCurrent, migrateCapability } from '../migrations.js';
+import { isSchemaCurrent, migrateCapability } from '../shared/migrations.js';
 import { durabilityR2MultipartMigrations } from './migrations.js';
 import type {
   R2MultipartSetup,

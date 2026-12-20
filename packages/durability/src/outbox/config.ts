@@ -1,10 +1,10 @@
-import { reportFailure, type SerializedError } from '../errors.js';
-import type { LifecycleHook, OutboxMode } from '../lifecycle.js';
+import { reportFailure, type SerializedError } from '../shared/errors.js';
+import type { LifecycleHook, OutboxMode } from '../shared/lifecycle.js';
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
-} from '../policy.js';
-import { isFunction } from '../predicates.js';
+} from '../shared/policy.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,

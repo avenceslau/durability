@@ -12,8 +12,8 @@ import {
 import {
   resolveNamespace,
   type DurableObjectTarget,
-} from '../durable-object-target.js';
-import { SemaphoreProtocolError } from '../errors.js';
+} from '../shared/durable-object-target.js';
+import { SemaphoreProtocolError } from '../shared/errors.js';
 import { SemaphoreClient, type SemaphoreClientConfig } from './client.js';
 import {
   type PermitGrant,
@@ -25,7 +25,7 @@ import {
 } from './protocol.js';
 import { DurabilitySemaphoreServer } from './server.js';
 
-export { SemaphoreProtocolError } from '../errors.js';
+export { SemaphoreProtocolError } from '../shared/errors.js';
 
 export {
   durabilitySemaphoreMigrations,

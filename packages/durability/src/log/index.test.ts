@@ -12,8 +12,8 @@ import type {
   LogSegment,
 } from './index';
 import { durabilityLogLeaseMigrations } from './migrations';
-import { migrateCapability } from '../migrations';
-import { serialize } from '../serialization';
+import { migrateCapability } from '../shared/migrations';
+import { serialize } from '../shared/serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 beforeEach(() => {

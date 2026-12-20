@@ -1,11 +1,11 @@
-import { traceLifecycle, traceMethods } from '../dev.js';
-import { reportFailure } from '../errors.js';
-import type { DurabilityLifecycleEvent, Emit } from '../lifecycle.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.js';
+import { reportFailure } from '../shared/errors.js';
+import type { DurabilityLifecycleEvent, Emit } from '../shared/lifecycle.js';
 import { durabilityOutboxMigrations } from './migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import { engineFor, type Engine } from '../scheduler/index.js';
 import {
   parseConfig,

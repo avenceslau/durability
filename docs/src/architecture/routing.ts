@@ -1,5 +1,5 @@
 import example from '../../../examples/email-queue/worker.ts?raw';
-import target from '../../../packages/durability/src/durable-object-target.ts?raw';
+import target from '../../../packages/durability/src/shared/durable-object-target.ts?raw';
 import fanout from '../../../packages/durability/src/fanout/index.ts?raw';
 import load from '../../../packages/durability/src/routing/load.ts?raw';
 import routingClient from '../../../packages/durability/src/routing/client.ts?raw';
@@ -12,7 +12,7 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/email-queue/worker.ts';
-const targetFile = 'packages/durability/src/durable-object-target.ts';
+const targetFile = 'packages/durability/src/shared/durable-object-target.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
 const loadFile = 'packages/durability/src/routing/load.ts';
 const routingClientFile = 'packages/durability/src/routing/client.ts';

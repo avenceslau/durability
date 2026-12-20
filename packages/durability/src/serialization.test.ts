@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { deserialize, serialize, toJson } from './serialization';
+import { deserialize, serialize, toJson } from './shared/serialization';
 
 it('normalizes undefined fields and array entries but refuses dates', () => {
   expect(toJson({ omitted: undefined, items: [undefined] })).toEqual({

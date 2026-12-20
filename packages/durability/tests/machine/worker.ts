@@ -8,7 +8,7 @@ import {
 } from '../../../../examples/document-review/machine';
 import { DurabilityMachine } from '../../src/machine/index';
 import { DurabilityOutbox } from '../../src/outbox/index';
-import { isFunction } from '../../src/predicates';
+import { isFunction } from '../../src/shared/predicates';
 import { DurabilityScheduler } from '../../src/scheduler/index';
 
 const rollbackMessage = 'caller rolled back';

@@ -1,4 +1,4 @@
-import { SharedTimer } from '../../src/shared-timer.ts';
+import { SharedTimer } from '../../src/shared/timer.ts';
 
 let timer = new SharedTimer();
 let nativeDeadline = 0;

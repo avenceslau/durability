@@ -1,6 +1,6 @@
 import * as v from 'valibot';
 import { isFunction } from './predicates.js';
-import { exponential, jitter } from './utils.js';
+import { exponential, jitter } from '../utils.js';
 
 /**
  * Retry policy shared by all methods or overridden for one method.

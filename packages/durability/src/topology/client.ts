@@ -1,9 +1,9 @@
 import {
   TopologyUnavailableError,
   type TopologyFallbackReason,
-} from '../errors.js';
-import { assertPositiveInteger } from '../policy.js';
-import { isFunction } from '../predicates.js';
+} from '../shared/errors.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   decodeSnapshot,
   type TopologyMemberInput,

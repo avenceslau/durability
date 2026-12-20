@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { traceFunction, traceMethods } from '../dev.js';
+import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
   DuplicateDurableCallError,
   DuplicateDurablePayloadError,
@@ -9,20 +9,20 @@ import {
   isErrorInstance,
   NonRetryableError,
   reportFailure,
-} from '../errors.js';
+} from '../shared/errors.js';
 import {
   createLifecycleHooks,
   type DurabilityLifecycleEvent,
   type LifecycleHook,
   type LifecycleHooks,
   type OperationLifecycleEntity,
-} from '../lifecycle.js';
+} from '../shared/lifecycle.js';
 import { durabilityOperationMigrations } from './migrations.js';
 import { durabilityMemoMigrations } from '../memoize/migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import {
   createPolicyResolver,
   methodOptionsSchema,
@@ -30,7 +30,7 @@ import {
   type ExecutionPolicyOptions,
   type MethodPolicy,
   type PolicyResolver,
-} from '../policy.js';
+} from '../shared/policy.js';
 import {
   assertChannel,
   defaultChannel,
@@ -39,14 +39,18 @@ import {
   type Engine,
   type SchedulerAttachment,
 } from '../scheduler/index.js';
-import { canonical, deserialize, serialize } from '../serialization.js';
+import { canonical, deserialize, serialize } from '../shared/serialization.js';
 import {
   createMemoize,
   deleteMemosOfDroppedTable,
   memoizedKeys,
   type DurableMemoize,
 } from '../memoize/index.js';
-import { listCreated, updateAttempt, type DurableTable } from '../storage.js';
+import {
+  listCreated,
+  updateAttempt,
+  type DurableTable,
+} from '../shared/storage.js';
 import {
   registerTrackedSource,
   type UntypedRecord,

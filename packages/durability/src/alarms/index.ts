@@ -1,25 +1,25 @@
 import * as v from 'valibot';
-import { traceFunction, traceMethods } from '../dev.js';
+import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
   DurableAlarmTimeoutError,
   DurableAttemptsExhaustedError,
   isErrorInstance,
   NonRetryableError,
   reportFailure,
-} from '../errors.js';
+} from '../shared/errors.js';
 import {
   createLifecycleHooks,
   type AlarmLifecycleEntity,
   type DurabilityLifecycleEvent,
   type LifecycleHook,
   type LifecycleHooks,
-} from '../lifecycle.js';
+} from '../shared/lifecycle.js';
 import { durabilityNamedAlarmMigrations } from './migrations.js';
 import { durabilityMemoMigrations } from '../memoize/migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import {
   alarmMethodOptionsSchema,
   createPolicyResolver,
@@ -27,8 +27,8 @@ import {
   type DurabilityAlarmMethodOptions,
   type ExecutionPolicyOptions,
   type PolicyResolver,
-} from '../policy.js';
-import { isFunction } from '../predicates.js';
+} from '../shared/policy.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   isAlarmPeriod,
   nextRunAt,
@@ -57,7 +57,7 @@ import {
   listCreated,
   updateAttempt,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
 import {
   registerTrackedSource,
   type UntypedRecord,
