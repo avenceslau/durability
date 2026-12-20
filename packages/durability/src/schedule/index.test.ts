@@ -132,6 +132,54 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const queuedStorageBeforeRecovery = async (maxConcurrentRuns: number) => {
+  start();
+  const { run } = gatedRuns();
+  const first = setup({ run, maxConcurrentRuns });
+  await first.schedule.set({ expression: '1000', version: 1 });
+  vi.setSystemTime(11_000);
+  void first.schedule.alarm();
+  await vi.advanceTimersByTimeAsync(maxConcurrentRuns * 1_000);
+
+  return first.storage;
+};
+
+const startTimedOutRun = async (options: {
+  gateAllRuns: boolean;
+  advanceMs: number;
+}) => {
+  start();
+  const { run: gatedRun, release } = gatedRuns();
+  const starts: number[] = [];
+
+  const { schedule, storage } = setup({
+    maxConcurrentRuns: 1,
+    runTimeoutMs: 100,
+    run: async (context) => {
+      starts.push(context.scheduledTime);
+
+      if (options.gateAllRuns || context.scheduledTime === 11_000) {
+        await gatedRun(context);
+      }
+    },
+  });
+
+  await schedule.set({ expression: '1000', version: 1 });
+  vi.setSystemTime(11_000);
+  const pass = schedule.alarm();
+  const passSettled = isSettled(pass);
+  await vi.advanceTimersByTimeAsync(options.advanceMs);
+
+  return {
+    schedule,
+    storage,
+    starts,
+    release,
+    pass,
+    passSettled,
+  };
+};
+
 describe('DurabilitySchedule', () => {
   it('stores newer versions, ignores older ones, and repairs a lost alarm on the same version', async () => {
     start();
@@ -188,14 +236,8 @@ describe('DurabilitySchedule', () => {
   });
 
   it('starts queued runs before a newly due tick on recovery', async () => {
-    start();
-    const { run } = gatedRuns();
-    const first = setup({ run, maxConcurrentRuns: 1 });
-    await first.schedule.set({ expression: '1000', version: 1 });
-    vi.setSystemTime(11_000);
-    void first.schedule.alarm();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(runRows(first.storage)).toEqual([
+    const storage = await queuedStorageBeforeRecovery(1);
+    expect(runRows(storage)).toEqual([
       { scheduled_time: 11_000, state: 'running', attempt: 0 },
       { scheduled_time: 12_000, state: 'queued', attempt: 0 },
     ]);
@@ -210,12 +252,111 @@ describe('DurabilitySchedule', () => {
           starts.push(scheduledTime);
         },
       },
-      first.storage
+      storage
     );
 
     await restarted.schedule.alarm();
     expect(starts).toEqual([12_000, 13_000]);
   });
+
+  it('starts a newly due tick directly when recovery drains the queue into free slots', async () => {
+    const storage = await queuedStorageBeforeRecovery(2);
+    expect(runRows(storage)).toEqual([
+      { scheduled_time: 11_000, state: 'running', attempt: 0 },
+      { scheduled_time: 12_000, state: 'running', attempt: 0 },
+      { scheduled_time: 13_000, state: 'queued', attempt: 0 },
+    ]);
+
+    vi.setSystemTime(14_000);
+    const starts: number[] = [];
+    const dueEvents: Array<{ scheduledTime: number; queued: boolean }> = [];
+
+    const restarted = setup(
+      {
+        maxConcurrentRuns: 2,
+        run: ({ scheduledTime }) => {
+          starts.push(scheduledTime);
+        },
+        onLifecycleEvent: (event) => {
+          if (event.type === 'due') {
+            dueEvents.push({
+              scheduledTime: event.scheduledTime,
+              queued: event.queued,
+            });
+          }
+        },
+      },
+      storage
+    );
+
+    await restarted.schedule.alarm();
+    expect(starts).toEqual([13_000, 14_000]);
+    expect(dueEvents).toEqual([{ scheduledTime: 14_000, queued: false }]);
+  });
+
+  it('keeps queued order when a timed-out run frees its slot while a tick transaction is waiting', async () => {
+    const timedOut = await startTimedOutRun({
+      gateAllRuns: false,
+      advanceMs: 1_000,
+    });
+
+    expect(runRows(timedOut.storage)).toEqual([
+      {
+        scheduled_time: 12_000,
+        state: 'queued',
+        attempt: 0,
+      },
+    ]);
+
+    const barrier = deferred();
+    timedOut.storage.transactionCommitBarrier = barrier.promise;
+    const blocker = timedOut.storage.transaction(async () => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    timedOut.release(11_000);
+    await vi.advanceTimersByTimeAsync(0);
+    barrier.resolve();
+    delete timedOut.storage.transactionCommitBarrier;
+    await blocker;
+    await timedOut.pass;
+    expect(timedOut.starts).toEqual([11_000, 12_000, 13_000]);
+  });
+
+  it.each(['tick', 'cancel'] as const)(
+    'keeps the alarm loop open when the last slot frees during a %s',
+    async (race) => {
+      const timedOut = await startTimedOutRun({
+        gateAllRuns: true,
+        advanceMs: race === 'cancel' ? 1_000 : 100,
+      });
+
+      const firstBarrier = deferred();
+      timedOut.storage.transactionCommitBarrier = firstBarrier.promise;
+      const cancel =
+        race === 'cancel' ? timedOut.schedule.cancel(2) : undefined;
+      await vi.advanceTimersByTimeAsync(race === 'cancel' ? 1_000 : 900);
+      const secondBarrier = deferred();
+      const blocker = timedOut.storage.transaction(async () => {
+        await secondBarrier.promise;
+      });
+      timedOut.release(11_000);
+      await vi.advanceTimersByTimeAsync(0);
+      firstBarrier.resolve();
+      delete timedOut.storage.transactionCommitBarrier;
+      await cancel;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(timedOut.passSettled()).toBe(false);
+
+      secondBarrier.resolve();
+      await blocker;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(timedOut.starts).toEqual([11_000, 12_000]);
+      expect(timedOut.passSettled()).toBe(false);
+
+      timedOut.release(12_000);
+      await timedOut.pass;
+      expect(runRows(timedOut.storage)).toEqual([]);
+    }
+  );
 
   it('keeps lifecycle edits out of the first outcome and its durable retry', async () => {
     start();
