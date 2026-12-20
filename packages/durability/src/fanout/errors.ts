@@ -16,7 +16,6 @@ export class FanoutSettlementError extends Error {
   }
 }
 
-/** Error recorded when a target delivery exceeds its configured timeout. */
 export class FanoutTimeoutError extends Error {
   constructor(timeoutMs: number) {
     super(`Fanout delivery timed out after ${timeoutMs}ms`);

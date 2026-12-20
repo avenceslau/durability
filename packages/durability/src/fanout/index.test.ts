@@ -592,7 +592,7 @@ describe('fanout', () => {
     expect(await transactionsToStore(10)).toBe(await transactionsToStore(1));
   });
 
-  it('acknowledges storage writes that finished before the batch timed out', async () => {
+  it('timeoutBeforeAckAcknowledgesCompletedWritesOnce', async () => {
     const write = vi.fn(async (message: StoredMessage<string>) => {
       if (message.messageId === 'hung' && write.mock.calls.length === 1) {
         return new Promise<void>(() => undefined);
@@ -737,6 +737,44 @@ describe('fanout', () => {
     expect(writes[1]?.id).toBe(writes[0]?.id);
     expect(writes[2]?.id).not.toBe(writes[0]?.id);
     expect(writes[2]?.body).toBe('new');
+  });
+
+  it('timeoutDuringAckRetainsOriginalClaimDeadline', async () => {
+    const { storage, config } = fixture({
+      archive: { storage: async () => undefined },
+    });
+
+    const write = vi.fn(async () => {
+      vi.spyOn(storage, 'transaction').mockImplementationOnce(
+        () => new Promise<never>(() => undefined)
+      );
+    });
+
+    const attemptTimeoutMs = 25;
+
+    const fanout = new DurabilityFanout({
+      ...config,
+      targets: { archive: { storage: write } },
+      attemptTimeoutMs,
+    });
+
+    const deadline = Date.now() + attemptTimeoutMs;
+    await fanout.enqueue({ id: 'waiting', body: 'stored' });
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(attemptTimeoutMs);
+    await running;
+
+    expect(write).toHaveBeenCalledOnce();
+    expect(
+      storage.sql
+        .exec(
+          'SELECT attempt, next_attempt_at FROM durability_fanout_deliveries'
+        )
+        .one()
+    ).toMatchObject({
+      attempt: 1,
+      next_attempt_at: deadline,
+    });
   });
 
   it('ends the pass at the attempt deadline while a storage acknowledgement is still pending', async () => {

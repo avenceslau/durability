@@ -77,7 +77,6 @@ export type DurabilityFanoutConfig<Body> = SchedulerAttachment &
     onLifecycleEvent?: LifecycleHook;
   };
 
-/** A lifecycle event for one of this instance's deliveries. */
 export type DurabilityFanoutEvent =
   | Extract<DurabilityLifecycleEvent, { entityKind: 'fanout_delivery' }>
   | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;

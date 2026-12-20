@@ -91,6 +91,33 @@ export class BatchDelivery<Body> {
       batch.closed = true;
     };
 
+    const writeDelivery = async ({
+      state,
+      message,
+    }: (typeof deliveries)[number]) => {
+      try {
+        await target.storage!({
+          id: message.deliveryId,
+          messageId: message.id,
+          target: message.target,
+          body: message.body,
+          enqueuedAt: message.enqueuedAt,
+          storedAt: Date.now(),
+          attempts: message.attempt,
+        });
+      } catch (error) {
+        if (!batch.closed) {
+          state.storageError = serializeError(error);
+        }
+
+        return;
+      }
+
+      if (!batch.closed) {
+        stored.push(state);
+      }
+    };
+
     const invoke = async () => {
       let invocationFailed = false;
       let invocationError: unknown;
@@ -103,31 +130,7 @@ export class BatchDelivery<Body> {
           invocationError = error;
         }
       } else {
-        await Promise.all(
-          deliveries.map(async ({ state, message }) => {
-            try {
-              await target.storage({
-                id: message.deliveryId,
-                messageId: message.id,
-                target: message.target,
-                body: message.body,
-                enqueuedAt: message.enqueuedAt,
-                storedAt: Date.now(),
-                attempts: message.attempt,
-              });
-            } catch (error) {
-              if (!batch.closed) {
-                state.storageError = serializeError(error);
-              }
-
-              return;
-            }
-
-            if (!batch.closed) {
-              stored.push(state);
-            }
-          })
-        );
+        await Promise.all(deliveries.map(writeDelivery));
       }
 
       // A timed-out callback can return while a sibling's DLQ write is pending.
@@ -169,10 +172,6 @@ export class BatchDelivery<Body> {
       finish();
     }
 
-    // A timeout skips the acknowledgement above; writes that finished in time
-    // are still acknowledged rather than written again. Only that late
-    // acknowledgement is awaited, under a deadline of its own: one the attempt
-    // deadline already gave up on keeps its persisted claim deadline.
     const late = this.#ackUnsettled(stored, startedAt);
 
     if (late.length > 0) {
@@ -234,7 +233,6 @@ export class BatchDelivery<Body> {
     }
   }
 
-  /** Acks every unsettled message of a batch in one transaction. */
   #ackUnsettled(states: Settlement[], startedAt: number): Settlement[] {
     const unsettled = states.filter((state) => state.outcome === undefined);
 
@@ -278,6 +276,7 @@ export class BatchDelivery<Body> {
         .finally(() => {
           state.finished = true;
         });
+      // Observe rejections even if the batch closes before allSettled attaches.
       void state.pending.catch(() => undefined);
     }
 
@@ -317,6 +316,7 @@ export class BatchDelivery<Body> {
         .finally(() => {
           state.finished = true;
         });
+      // Observe rejections even if the batch closes before allSettled attaches.
       void state.pending.catch(() => undefined);
 
       return state.pending;

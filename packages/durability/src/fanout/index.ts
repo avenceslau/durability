@@ -57,6 +57,8 @@ import {
 } from './settlement.js';
 import { BatchDelivery } from './batch.js';
 
+const defaultMaxBatchSize = 10;
+
 /**
  * A composable DO capability: durable, independent delivery to static named
  * targets. Share a scheduler with operations/alarms on the same object.
@@ -83,7 +85,7 @@ export class DurabilityFanout<Body = unknown> {
       config.channel ?? defaultChannel
     );
     this.#table = { ...deliveriesTable, channel: this.#channel };
-    const maxBatchSize = config.maxBatchSize ?? 10;
+    const maxBatchSize = config.maxBatchSize ?? defaultMaxBatchSize;
     assertPositiveInteger('maxBatchSize', maxBatchSize);
     this.#batchDelayMs = config.batchDelayMs ?? 0;
 

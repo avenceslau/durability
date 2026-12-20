@@ -211,7 +211,6 @@ export class FanoutStore {
     return claims;
   }
 
-  /** Deletes a delivery the attempt still owns and releases its manifest share. */
   removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {
     if (!deleteAttempt(sql, this.#table, attemptOf(row))) {
       return false;

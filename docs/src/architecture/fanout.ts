@@ -439,8 +439,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['consumer', 'api', 'r2', '-consumer->object', 'flow:run'],
           source: sourceFocus(
             deliver,
-            'const invoke = async () => {',
-            'stored.push(state);'
+            'const writeDelivery = async',
+            'await Promise.all(deliveries.map(writeDelivery));'
           ),
           durable:
             'The delivery rows stay pending while the requests are in flight.',
