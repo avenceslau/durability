@@ -134,7 +134,7 @@ tenet --base ./v1 --head ./v2 --format json
 
 ### Assert workspace coverage in CI
 
-In workspace mode, every name in `--packages` (or `packages` in `tenet.json`) must appear in the analyzed results. Tenet matches workers by package name even when their directories move. A missing or skipped selection makes the check incomplete (exit 2). A caller can have zero RPC classes, but the comparison as a whole needs at least one.
+In workspace mode, every name in `--packages` (or `packages` in `tenet.json`) must appear in the analyzed results. Tenet matches workers by package name even when their directories move. A missing or skipped selection makes the check incomplete (exit 2). A caller can have zero RPC classes. Tenet needs at least one checked class or a detected caller when forward checks are enabled.
 
 Without a filter, Tenet cannot tell if discovery missed a worker. For example, a successful run might have checked only `preview`. Assert the expected package names from `package.json` against the JSON report, not just the total count:
 

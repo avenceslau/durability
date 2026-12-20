@@ -987,16 +987,44 @@ fn run_single_directory_analysis(
 }
 
 fn validate_workspace_coverage(
-    packages: &[PackageResult],
+    packages: &mut Vec<PackageResult>,
     packages_filter: Option<&[String]>,
+    head: &WorkspaceInfo,
+    callers: &rustc_hash::FxHashMap<String, CallerDetectionResult>,
+    check_forwards: bool,
 ) -> Result<()> {
+    let mut has_calls = false;
+    for (name, calls) in callers {
+        if !check_forwards || calls.call_sites.is_empty() {
+            continue;
+        }
+        let Some(package) = head.get_package(name) else {
+            continue;
+        };
+        let Some(config) = &package.wrangler_config else {
+            continue;
+        };
+        let mut environments =
+            std::iter::once(&config.default_env).chain(config.environments.values());
+        if !environments.any(|env| !env.services.is_empty() || env.durable_objects.is_some()) {
+            continue;
+        }
+        has_calls = true;
+        if !packages.iter().any(|pkg| pkg.package_name == *name) {
+            packages.push(PackageResult {
+                package_name: name.clone(),
+                package_path: package.path.to_string_lossy().to_string(),
+                classes_checked: 0,
+                breaking_changes: Vec::new(),
+            });
+        }
+    }
     if packages.is_empty() {
         return Err(TenetError::NoWorkerPackages.into());
     }
-
     if let Some(selected) = packages_filter {
         let mut missing: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
-        for package in packages {
+        for package in packages.iter() {
             missing.remove(package.package_name.as_str());
         }
 
@@ -1008,7 +1036,7 @@ fn validate_workspace_coverage(
         }
     }
 
-    if packages.iter().all(|package| package.classes_checked == 0) {
+    if !has_calls && packages.iter().all(|package| package.classes_checked == 0) {
         return Err(TenetError::NoRpcClasses.into());
     }
     Ok(())
@@ -1036,6 +1064,41 @@ fn validate_environment(
     Ok(())
 }
 
+fn callee_packages(workspace: &WorkspaceInfo, filter: Option<&[String]>) -> HashSet<String> {
+    let Some(names) = filter else {
+        return HashSet::new();
+    };
+    let mut scripts = HashSet::new();
+    for config in names
+        .iter()
+        .filter_map(|name| workspace.get_package(name)?.wrangler_config.as_ref())
+    {
+        for env in std::iter::once(&config.default_env).chain(config.environments.values()) {
+            scripts.extend(env.services.iter().map(|binding| &binding.service));
+            if let Some(objects) = &env.durable_objects {
+                scripts.extend(
+                    objects
+                        .bindings
+                        .iter()
+                        .filter_map(|binding| binding.script_name.as_ref()),
+                );
+            }
+        }
+    }
+    workspace
+        .worker_packages()
+        .into_iter()
+        .filter_map(|pkg| {
+            let config = pkg.wrangler_config.as_ref()?;
+            let mut environments =
+                std::iter::once(&config.default_env).chain(config.environments.values());
+            environments
+                .any(|env| scripts.contains(&env.effective_name))
+                .then(|| pkg.name.clone())
+        })
+        .collect()
+}
+
 fn paired_workers<'a>(
     base: &'a WorkspaceInfo,
     head: &'a WorkspaceInfo,
@@ -1045,8 +1108,9 @@ fn paired_workers<'a>(
     format: OutputFormat,
 ) -> Result<Vec<(&'a WorkspacePackage, &'a WorkspacePackage)>> {
     let mut pairs = Vec::new();
+    let callees = callee_packages(head, filter);
     for old in base.worker_packages() {
-        if filter.is_some_and(|names| !names.contains(&old.name)) {
+        if filter.is_some_and(|names| !names.contains(&old.name)) && !callees.contains(&old.name) {
             continue;
         }
         let new = head.get_package(&old.name).filter(|pkg| pkg.is_worker);
@@ -1232,6 +1296,9 @@ fn run_monorepo_analysis(
         if !head_classes.is_empty() && (!no_callsite_analysis || check_forwards) {
             head_classes_by_package.insert(worker_pkg.name.clone(), head_classes.clone());
         }
+        if packages_filter.is_some_and(|names| !names.contains(&worker_pkg.name)) {
+            continue;
+        }
         debug!("Comparing classes");
         let mut breaking_changes = compare_classes(&base_classes, &head_classes);
         debug!(count = breaking_changes.len(), "Breaking changes found");
@@ -1267,8 +1334,6 @@ fn run_monorepo_analysis(
         });
     }
 
-    validate_workspace_coverage(&package_results, packages_filter)?;
-
     // Second pass: detect callers now that every head package's classes (and thus
     // the set of RPC method names) are known. Gating the type-driven path on this
     // set avoids a type checker hover for ordinary member calls (`.map`, `.then`, ...).
@@ -1290,6 +1355,14 @@ fn run_monorepo_analysis(
             &rpc_method_names,
         )?;
     }
+
+    validate_workspace_coverage(
+        &mut package_results,
+        packages_filter,
+        &head_workspace,
+        &caller_results,
+        check_forwards,
+    )?;
 
     // Analyze service binding impacts with caller detection results
     let service_binding_impacts = analyze_service_binding_impacts_with_callers(
@@ -1507,6 +1580,9 @@ fn run_monorepo_analysis_traced(
 
     for (_, pkg) in &worker_packages {
         let pkg_name = &pkg.name;
+        if packages_filter.is_some_and(|names| !names.contains(pkg_name)) {
+            continue;
+        }
         let _span = tracing::info_span!("analyze_package", package = %pkg_name).entered();
 
         let base_classes = base_classes_by_package
@@ -1554,7 +1630,6 @@ fn run_monorepo_analysis_traced(
         });
     }
 
-    validate_workspace_coverage(&package_results, packages_filter)?;
     if !no_callsite_analysis {
         timer.reset();
         caller_results = detect_workspace_callers(
@@ -1567,6 +1642,14 @@ fn run_monorepo_analysis_traced(
         )?;
         timer.trace("  detect_callers");
     }
+
+    validate_workspace_coverage(
+        &mut package_results,
+        packages_filter,
+        &head_workspace,
+        &caller_results,
+        check_forwards,
+    )?;
 
     // Analyze service binding impacts with caller detection results
     timer.reset();
