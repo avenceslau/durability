@@ -3,7 +3,6 @@ import {
   type DurabilityContext,
   type DurabilitySchedulerOptions,
 } from './options.js';
-import * as v from 'valibot';
 import { traceStorage } from '../shared/dev.js';
 import {
   DurabilityDestroyedError,
@@ -20,14 +19,7 @@ import {
   type MigrationCapability,
 } from '../shared/migrations.js';
 import { assertPositiveInteger } from '../shared/policy.js';
-import { deleteStaleMemos } from '../memoize/index.js';
 import { SharedTimer } from '../shared/timer.js';
-import {
-  channelBindings,
-  channelClause,
-  tableOwner,
-  type DurableTable,
-} from '../shared/storage.js';
 import type { DurableMigrations } from '@durability/storage';
 import {
   type Participant,
@@ -37,26 +29,15 @@ import {
 } from './participants.js';
 import {
   type ActiveExecution,
-  type ExecutionRow,
   type ExecutionSpec,
   Attempts,
 } from './attempts.js';
 import { AlarmRuns } from './alarm-run.js';
 import { PhysicalAlarms } from './physical-alarm.js';
 import { createPermitPool } from './permits.js';
+import { createSettlementListeners } from './watchers.js';
 
 const defaultDestroyWaitMs = 30_000;
-
-const countRowSchema = v.object({
-  count: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-/**
- * Called after a record may have settled. Successful completions pass the
- * executed row because some tables delete it on success; other changes pass
- * nothing and listeners re-read storage.
- */
-export type SettlementListener = (completed?: ExecutionRow) => void;
 
 export class Engine {
   /** Holds the timeouts of every helper on the object behind one native timer. */
@@ -80,10 +61,7 @@ export class Engine {
   private readonly executions = new Set<ActiveExecution>();
   private destroying: Promise<void> | undefined;
   private destroyed = false;
-  private readonly watchers = new Map<
-    string,
-    Map<string, Set<SettlementListener>>
-  >();
+  private readonly listeners = createSettlementListeners(this);
   private readonly channels = new ChannelParticipants(this, this.participants);
 
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
@@ -407,87 +385,9 @@ export class Engine {
     return this.alarmRefresh;
   }
 
-  /**
-   * Aborts matching active handlers, then deletes one kind's records created
-   * before the timestamp and reconciles the alarm in the same transaction.
-   */
-  async purge(
-    table: DurableTable,
-    before: number,
-    active: Map<string, ActiveExecution>,
-    abortReason: string
-  ): Promise<number> {
-    if (!Number.isSafeInteger(before) || before < 0) {
-      throw new RangeError('timestamp must be a non-negative safe integer');
-    }
-
-    for (const running of active.values()) {
-      if (running.createdAt < before) {
-        running.controller?.abort(new Error(abortReason));
-      }
-    }
-
-    const where = `created_at < ?${channelClause(table)}`;
-    const params = [before, ...channelBindings(table)];
-
-    const removed = await this.transaction((sql) => {
-      const { count } = v.parse(
-        countRowSchema,
-        sql
-          .exec(
-            `SELECT COUNT(*) AS count FROM ${table.name} WHERE ${where}`,
-            ...params
-          )
-          .toArray()[0]
-      );
-
-      sql.exec(`DELETE FROM ${table.name} WHERE ${where}`, ...params);
-      deleteStaleMemos(sql, table);
-
-      return count;
-    });
-
-    if (removed > 0) {
-      for (const key of this.watchers.get(tableOwner(table))?.keys() ?? []) {
-        this.notify(table, key);
-      }
-    }
-
-    return removed;
-  }
-
-  /** In-memory only: listeners never survive eviction. */
-  watch(
-    table: DurableTable,
-    key: string,
-    listener: SettlementListener
-  ): () => void {
-    const owner = tableOwner(table);
-
-    const byKey =
-      this.watchers.get(owner) ?? new Map<string, Set<SettlementListener>>();
-
-    this.watchers.set(owner, byKey);
-    const listeners = byKey.get(key) ?? new Set<SettlementListener>();
-    byKey.set(key, listeners);
-    listeners.add(listener);
-
-    return () => {
-      listeners.delete(listener);
-
-      if (listeners.size === 0 && byKey.get(key) === listeners) {
-        byKey.delete(key);
-      }
-    };
-  }
-
-  /** Call only after the change has committed. */
-  notify(table: DurableTable, key: string, completed?: ExecutionRow): void {
-    for (const listener of this.watchers.get(tableOwner(table))?.get(key) ??
-      []) {
-      listener(completed);
-    }
-  }
+  readonly purge = this.listeners.purge;
+  readonly watch = this.listeners.watch;
+  readonly notify = this.listeners.notify;
 
   readonly tryAcquirePermit = this.permits.tryAcquirePermit;
   readonly acquirePermit = this.permits.acquirePermit;

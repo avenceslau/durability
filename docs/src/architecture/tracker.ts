@@ -3,7 +3,7 @@ import dashboard from '../../../examples/job-dashboard/dashboard.ts?raw';
 import pipeline from '../../../examples/job-dashboard/pipeline.ts?raw';
 import worker from '../../../examples/job-dashboard/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/tracking.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/watchers.ts?raw';
 import tracker from '../../../packages/durability/src/tracker/index.ts?raw';
 import {
   sourceExcerpt,
@@ -17,7 +17,7 @@ const dashboardFile = 'examples/job-dashboard/dashboard.ts';
 const pipelineFile = 'examples/job-dashboard/pipeline.ts';
 const workerFile = 'examples/job-dashboard/worker.ts';
 const durabilityFile = 'packages/durability/src/operations/tracking.ts';
-const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
+const schedulerFile = 'packages/durability/src/scheduler/watchers.ts';
 const trackerFile = 'packages/durability/src/tracker/index.ts';
 
 const pipelineObject = sourceExcerpt(
@@ -530,7 +530,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:recover'],
           source: sourceFocus(
             watchers,
-            'for (const listener of this.watchers.get(tableOwner(table))?.get(key) ??',
+            'for (const listener of watchers.get(tableOwner(table))?.get(key)',
             'listener(completed);'
           ),
           durable: 'The row is completed.',
