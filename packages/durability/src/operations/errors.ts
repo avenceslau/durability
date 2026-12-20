@@ -14,7 +14,6 @@ export class DurableAttemptTimeoutError extends Error {
   }
 }
 
-/** Error persisted when a successful result cannot be JSON-serialized. */
 export class DurableResultSerializationError extends Error {
   constructor(operation: string, cause?: unknown) {
     super(
@@ -45,7 +44,6 @@ export class DuplicateDurableCallError extends Error {
   }
 }
 
-/** Thrown when an idempotency key is reused for the same operation with a different payload. */
 export class DuplicateDurablePayloadError extends Error {
   constructor(id: string, operation: string) {
     super(

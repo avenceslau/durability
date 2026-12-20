@@ -158,7 +158,7 @@ export function insertEntry(
   sql: SqlStorage,
   channel: string,
   key: string,
-  payload: string
+  serializedPayload: string
 ): Staging {
   const generationId = crypto.randomUUID();
   const stagedAt = Date.now();
@@ -177,7 +177,7 @@ export function insertEntry(
            RETURNING position`,
         channel,
         key,
-        payload,
+        serializedPayload,
         stagedAt,
         stagedAt,
         generationId,

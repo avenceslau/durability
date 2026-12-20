@@ -9,19 +9,6 @@ import type {
 import type { SchedulerAttachment } from '../scheduler/index.js';
 import type { DurableMemoize } from '../memoize/index.js';
 
-/**
- * The context passed to a durable operation handler for each attempt.
- *
- * @example
- * ```ts
- * const sendEmail = async ({ id, payload, signal }: DurableCall<EmailPayload>) =>
- *   fetch(payload.url, {
- *     method: 'POST',
- *     headers: { 'Idempotency-Key': id },
- *     signal,
- *   });
- * ```
- */
 export type DurableCall<Payload> = {
   /**
    * The stable idempotency key supplied when the operation was registered. This
@@ -42,11 +29,9 @@ export type DurableCall<Payload> = {
   attempt: number;
   /** Aborts when the attempt exceeds its configured timeout. */
   signal: AbortSignal;
-  /** Persists a callback's result by key so a retry of this operation reuses it. */
   memoize: DurableMemoize;
 };
 
-/** A function that executes one attempt of a durable operation. */
 export type DurableHandler<Payload, Result> = (
   call: DurableCall<Payload>
 ) => Result | Promise<Result>;
@@ -63,7 +48,6 @@ type HandlerResult<Handler> = Handler extends (...args: never[]) => infer Result
   ? Awaited<Result>
   : never;
 
-/** Result types of every operation, keyed by handler name. */
 export type OperationResults<Handlers extends HandlerMap> = {
   [Operation in Extract<keyof Handlers, string>]: HandlerResult<
     Handlers[Operation]
@@ -85,17 +69,14 @@ type DurableOperationInput<Handler> = {
  */
 export type DurableOperationResult<Result> =
   | {
-      /** No operation exists for the supplied idempotency key. */
       status: 'not_found';
     }
   | {
-      /** The operation is waiting to run or retry. */
       status: 'pending';
       /** The number of attempts already started. */
       attempt: number;
       /** Unix timestamp in milliseconds when the next attempt becomes eligible. */
       nextAttemptAt: number;
-      /** The previous attempt's error message, or null before the first attempt. */
       lastError: string | null;
     }
   | {
@@ -103,13 +84,10 @@ export type DurableOperationResult<Result> =
       status: 'failed';
       /** The number of attempts that were started. */
       attempt: number;
-      /** The terminal error's serialized name and message. */
       error: { name: string; message: string };
     }
   | {
-      /** The operation completed successfully. */
       status: 'completed';
-      /** The handler's persisted return value. */
       result: Result;
     };
 
@@ -125,7 +103,6 @@ type TypedOperationEvent<
   ? Event extends { outcome: 'completed' }
     ? Omit<Event, 'operation' | 'result'> & {
         operation: Operation;
-        /** Present only when the instance was created with `includeResults: true`. */
         result?: Result;
       }
     : Event extends object
@@ -147,11 +124,9 @@ export type DurabilityOperationEvent<Handlers extends HandlerMap> =
     }[Extract<keyof Handlers, string>]
   | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;
 
-/** Registers calls for one handler and reads their persisted results. */
 export type DurableOperation<Handler> = ((
   input: DurableOperationInput<Handler>
 ) => Promise<void>) & {
-  /** Reads the persisted state for an idempotency key. */
   getResult: (
     idempotencyKey: string
   ) => Promise<DurableOperationResult<HandlerResult<Handler>>>;

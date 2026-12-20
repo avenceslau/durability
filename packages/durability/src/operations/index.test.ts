@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   Durability,
   DurabilityAlarms,
+  DurabilityScheduler,
   DuplicateDurableCallError,
   DuplicateDurablePayloadError,
   DurableAttemptsExhaustedError,
@@ -13,6 +14,7 @@ import {
   type DurabilityLifecycleEvent,
 } from '../index';
 import { contextFor, FakeStorage } from '../test-fakes';
+import { engineFor } from '../scheduler/index';
 import { exponential, jitter } from '../utils';
 
 afterEach(() => {
@@ -871,7 +873,42 @@ describe('Durability', () => {
     );
   });
 
-  it('persists non-serializable successful results as terminal failures', async () => {
+  it('pending lastError is null before the first attempt and contains the failure message while awaiting retry', async () => {
+    vi.useFakeTimers();
+
+    const scheduler = new DurabilityScheduler({
+      context: contextFor(new FakeStorage()),
+      alarmConcurrency: 1,
+    });
+
+    const durability = new Durability({
+      scheduler,
+      handlers: {
+        work: () => {
+          throw new Error('temporary failure');
+        },
+      },
+      retries: { delay: () => 60_000 },
+    });
+
+    const release = await engineFor({ scheduler }).acquirePermit();
+
+    await durability.work({ id: 'job', payload: null });
+    await expect(durability.work.getResult('job')).resolves.toMatchObject({
+      status: 'pending',
+      attempt: 0,
+      lastError: null,
+    });
+    release();
+    await scheduler.alarm();
+    await expect(durability.work.getResult('job')).resolves.toMatchObject({
+      status: 'pending',
+      attempt: 1,
+      lastError: 'temporary failure',
+    });
+  });
+
+  it('getResult returns DurableResultSerializationError after a handler resolves to a non-serializable value', async () => {
     const handler = vi.fn(async () => 1n);
 
     const durability = new Durability({

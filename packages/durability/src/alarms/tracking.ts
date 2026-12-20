@@ -39,7 +39,6 @@ const alarmRecord = (sql: SqlStorage, row: AlarmRow): UntypedRecord => ({
         },
 });
 
-/** Success deletes an occurrence, so only pending and failed ones are listed. */
 export function trackedAlarms(
   engine: Engine,
   table: DurableTable & { channel: string }

@@ -10,11 +10,8 @@ import type { RecurringAlarm } from './every.js';
 import type { SchedulerAttachment } from '../scheduler/index.js';
 import type { DurableMemoize } from '../memoize/index.js';
 
-/** Information passed to a named alarm handler for one execution attempt. */
 export type DurableAlarmInfo = {
-  /** Configured name of the logical alarm. */
   name: string;
-  /** Timestamp originally passed to the named alarm method. */
   scheduledTime: number;
   /**
    * One-based attempt ordinal for this scheduled occurrence, durably recorded
@@ -24,9 +21,7 @@ export type DurableAlarmInfo = {
    * instead. See the README identity glossary.
    */
   attempt: number;
-  /** Whether this scheduled occurrence has run before. */
   isRetry: boolean;
-  /** Number of previous attempts for this scheduled occurrence. */
   retryCount: number;
   /**
    * Stable key shared by every attempt of this scheduled occurrence. This is
@@ -42,25 +37,17 @@ export type DurableAlarmInfo = {
   platform: AlarmInvocationInfo | undefined;
 };
 
-/** A handler for one named logical alarm. */
 export type DurableAlarmHandler = (
   info: DurableAlarmInfo
 ) => void | Promise<void>;
 
-/** Policy configuration for named alarms. */
 export type DurabilityAlarmsOptions<Names extends string = string> =
   ExecutionPolicyOptions & {
-    /** Execution policy overrides keyed by alarm name. */
     methods?: Partial<Record<NoInfer<Names>, DurabilityAlarmMethodOptions>>;
     /** Receives best-effort, non-durable lifecycle metrics events. */
     onLifecycleEvent?: LifecycleHook;
   };
 
-/**
- * Constructor configuration: the alarm handlers, their policies, and either a
- * shared `scheduler` or the Durable Object `context` (plus scheduler options)
- * to create a private one.
- */
 export type DurabilityAlarmsConfig<
   Names extends string = string,
   Level extends string = never,
@@ -92,7 +79,6 @@ export type DurabilityAlarmsConfig<
     channel?: string;
   };
 
-/** A lifecycle event for one of this instance's named alarms. */
 export type DurabilityAlarmEvent =
   | Extract<DurabilityLifecycleEvent, { entityKind: 'named_alarm' }>
   | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;

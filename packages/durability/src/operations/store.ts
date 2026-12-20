@@ -60,7 +60,7 @@ export function registerCall(
   sql: SqlStorage,
   channel: string,
   input: { id: string; operation: string },
-  payload: string,
+  serializedPayload: string,
   now: number,
   generation: string
 ) {
@@ -78,7 +78,7 @@ export function registerCall(
         key,
         channel,
         input.operation,
-        payload,
+        serializedPayload,
         now,
         now,
         generation
@@ -93,9 +93,7 @@ export function registerCall(
 
   assertOperation(input.id, current.operation, input.operation);
 
-  // Reuse is idempotent only for the same data; anything else is a caller
-  // bug that would otherwise be dropped silently.
-  if (!created && canonical(current.payload) !== canonical(payload)) {
+  if (!created && canonical(current.payload) !== canonical(serializedPayload)) {
     throw new DuplicateDurablePayloadError(input.id, input.operation);
   }
 
