@@ -289,3 +289,26 @@ fn default_service_does_not_use_a_sibling_class() {
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }
+
+#[test]
+fn local_object_calls_use_the_same_worker() {
+    let base = workspace();
+    let head = workspace();
+    let binding = "[[durable_objects.bindings]]\nname = 'COUNTERS'\nclass_name = 'Counter'";
+    let source = r#"
+        import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+        export class Counter extends DurableObject { read() { return 0; } }
+        export class Gateway extends WorkerEntrypoint {
+            count() { return this.env.COUNTERS.getByName("one").read(); }
+        }
+    "#;
+    worker(base.path(), "api", binding, source);
+    worker(head.path(), "api", binding, source);
+    assert!(compare(base.path(), head.path(), &[]).status.success());
+    let changed = source
+        .replace("read() {", "next() { return 1; } read() {")
+        .replace(".read()", ".next()");
+    worker(head.path(), "api", binding, &changed);
+    let output = compare(base.path(), head.path(), &[]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
