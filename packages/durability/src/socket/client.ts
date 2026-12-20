@@ -135,7 +135,7 @@ export class DurabilitySocketClient<Socket extends AnyDurabilitySocket> {
 
         return isString(name)
           ? (handler: (payload: unknown) => void) =>
-              connection.on(name, handler)
+              connection.onEvent(name, handler)
           : undefined;
       },
     });

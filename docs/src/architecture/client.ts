@@ -71,7 +71,7 @@ const close = sourceExcerpt(
   'close',
   'Close the connection for good',
   '  close(): void {',
-  '    this.#ws = undefined;\n  }'
+  '    this.#socket = undefined;\n  }'
 );
 
 const send = sourceExcerpt(
@@ -98,7 +98,7 @@ const flush = sourceExcerpt(
   'flush',
   'Send each call once',
   '  #flush(): void {',
-  '      this.#ws.send(pending.text);\n    }\n  }'
+  '      this.#socket.send(pending.text);\n    }\n  }'
 );
 
 const open = sourceExcerpt(
@@ -160,7 +160,7 @@ const replay = sourceExcerpt(
   socketEventsFile,
   'replay',
   'Subscribe and replay on the object',
-  '  subscribe(\n    ws: WebSocket,',
+  '  subscribe(\n    socket: WebSocket,',
   '    return true;\n  }'
 );
 
@@ -179,7 +179,7 @@ const publish = sourceExcerpt(
   'publish',
   'Store and push an event',
   '  publish(name: string, payload: unknown): void {',
-  '      sendFrame(ws, frame);\n    }\n  }'
+  '      sendFrame(socket, frame);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -400,7 +400,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             open,
             "this.#setStatus('connecting');",
-            'this.#ws = ws;'
+            'this.#socket = socket;'
           ),
           durable: 'Nothing.',
           volatile:
@@ -447,7 +447,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             subscribe,
             'const names = [...this.#handlers.keys()];',
-            'this.#ws?.send(JSON.stringify(frame));'
+            'this.#socket?.send(JSON.stringify(frame));'
           ),
           durable:
             'The object writes the names into the socket’s attachment, not SQLite.',
@@ -479,7 +479,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             flush,
             'for (const pending of this.#pending.values()) {',
-            'this.#ws.send(pending.text);'
+            'this.#socket.send(pending.text);'
           ),
           durable: 'Nothing; the call frame is never stored on either side.',
           volatile: 'The pending call, its timer, and its promise.',
@@ -541,7 +541,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publish,
             'INSERT INTO durability_socket_events',
-            'sendFrame(ws, frame);'
+            'sendFrame(socket, frame);'
           ),
           durable: 'The event row, kept until retention trims it.',
           volatile: 'The event frame sent to subscribed sockets.',
@@ -594,7 +594,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:events'],
           source: sourceFocus(
             publish,
-            'for (const ws of this.#context.getWebSockets()) {',
+            'for (const socket of this.#context.getWebSockets()) {',
             'continue;'
           ),
           durable:
@@ -611,7 +611,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             disconnected,
             "this.#setStatus('disconnected');",
-            'jitter(exponential(this.#attempt, 250, 60_000))'
+            'jitter(exponential(this.#attempt, initialRetryMs, maxRetryMs))'
           ),
           durable: 'Nothing.',
           volatile: 'The attempt count and the retry timer.',
@@ -736,7 +736,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             ping,
             'const ping = (): void => {',
-            'this.#ws?.send(pingText);'
+            'this.#socket?.send(pingText);'
           ),
           durable: 'Nothing.',
           volatile: 'The ping timer and the time anything last arrived.',
@@ -796,7 +796,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             close,
             "this.#setStatus('closed');",
-            "this.#ws?.close(1000, 'Client closed');"
+            "this.#socket?.close(normalCloseCode, 'Client closed');"
           ),
           durable: 'Event rows stay until retention trims them.',
           volatile: 'Everything the connection held.',

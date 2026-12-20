@@ -92,7 +92,7 @@ const socketPublish = sourceExcerpt(
   'socket-publish',
   'Store an event, then send it',
   '  publish(name: string, payload: unknown): void {',
-  '      sendFrame(ws, frame);\n    }\n  }'
+  '      sendFrame(socket, frame);\n    }\n  }'
 );
 
 const socketReplay = sourceExcerpt(

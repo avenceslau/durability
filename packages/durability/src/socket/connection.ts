@@ -58,6 +58,11 @@ type PendingCall = {
   cancelTimeout: () => void;
 };
 
+const normalCloseCode = 1000;
+const pingTimeoutCloseCode = 4000;
+const initialRetryMs = 250;
+const maxRetryMs = 60_000;
+
 const pingText = JSON.stringify({ v: socketProtocolVersion, type: 'ping' });
 const pongText = JSON.stringify({ v: socketProtocolVersion, type: 'pong' });
 
@@ -73,7 +78,7 @@ export class Connection {
   #acknowledged = new Set<string>();
 
   #status: SocketStatus = 'disconnected';
-  #ws: SocketClientWebSocket | undefined;
+  #socket: SocketClientWebSocket | undefined;
   #generation = 0;
   #nextId = 0;
   #lastSeq: number | undefined;
@@ -116,7 +121,7 @@ export class Connection {
     return run(0, input);
   }
 
-  on(name: string, handler: (payload: unknown) => void): () => void {
+  onEvent(name: string, handler: (payload: unknown) => void): () => void {
     let handlers = this.#handlers.get(name);
 
     if (!handlers) {
@@ -172,8 +177,8 @@ export class Connection {
     this.#handlers.clear();
     this.#statusHandlers.clear();
     this.#resyncHandlers.clear();
-    this.#ws?.close(1000, 'Client closed');
-    this.#ws = undefined;
+    this.#socket?.close(normalCloseCode, 'Client closed');
+    this.#socket = undefined;
   }
 
   #send(method: string, input: unknown): Promise<unknown> {
@@ -233,7 +238,7 @@ export class Connection {
     }
 
     this.#subscribes.set(frame.id, names);
-    this.#ws?.send(JSON.stringify(frame));
+    this.#socket?.send(JSON.stringify(frame));
   }
 
   /** Names whose subscribers start without history: new ones, or all when replay failed. */
@@ -259,7 +264,7 @@ export class Connection {
 
   /** Sends unsent calls; opens the connection first when needed. */
   #flush(): void {
-    if (this.#status !== 'connected' || !this.#ws) {
+    if (this.#status !== 'connected' || !this.#socket) {
       this.#connect();
 
       return;
@@ -271,7 +276,7 @@ export class Connection {
       }
 
       pending.sent = true;
-      this.#ws.send(pending.text);
+      this.#socket.send(pending.text);
     }
   }
 
@@ -283,11 +288,11 @@ export class Connection {
 
     this.#setStatus('connecting');
     const generation = ++this.#generation;
-    const ws = new this.#config.webSocket(this.#url);
-    this.#ws = ws;
+    const socket = new this.#config.webSocket(this.#url);
+    this.#socket = socket;
     const current = () => generation === this.#generation;
 
-    ws.addEventListener('open', () => {
+    socket.addEventListener('open', () => {
       if (!current()) {
         return;
       }
@@ -303,23 +308,23 @@ export class Connection {
       this.#flush();
       this.#startPing();
     });
-    ws.addEventListener('message', (message) => {
+    socket.addEventListener('message', (message) => {
       if (!current()) {
         return;
       }
 
       this.#receive(isString(message.data) ? message.data : '');
     });
-    ws.addEventListener('close', (closed) => {
+    socket.addEventListener('close', (closed) => {
       if (!current()) {
         return;
       }
 
       this.#disconnected(closed.code);
     });
-    ws.addEventListener('error', () => {
+    socket.addEventListener('error', () => {
       if (current()) {
-        ws.close();
+        socket.close();
       }
     });
   }
@@ -403,7 +408,7 @@ export class Connection {
 
   #disconnected(code: number): void {
     this.#stopTimers();
-    this.#ws = undefined;
+    this.#socket = undefined;
     this.#subscribes.clear();
 
     for (const [id, pending] of this.#pending) {
@@ -429,7 +434,7 @@ export class Connection {
         this.#cancelRetry = undefined;
         this.#connect();
       },
-      jitter(exponential(this.#attempt, 250, 60_000))
+      jitter(exponential(this.#attempt, initialRetryMs, maxRetryMs))
     );
   }
 
@@ -455,12 +460,12 @@ export class Connection {
       this.#cancelPing = this.#timer.schedule(ping, interval);
 
       if (Date.now() - this.#lastReceivedAt > interval * 2) {
-        this.#ws?.close(4000, 'Keep-alive timeout');
+        this.#socket?.close(pingTimeoutCloseCode, 'Keep-alive timeout');
 
         return;
       }
 
-      this.#ws?.send(pingText);
+      this.#socket?.send(pingText);
     };
 
     this.#cancelPing = this.#timer.schedule(ping, interval);

@@ -36,13 +36,13 @@ export class SocketEvents {
   }
 
   subscribe(
-    ws: WebSocket,
+    socket: WebSocket,
     frame: Extract<SocketClientFrame, { type: 'subscribe' }>
   ): void {
     const unknown = frame.names.find((name) => !this.#outboundNames.has(name));
 
     if (unknown !== undefined) {
-      sendFrame(ws, {
+      sendFrame(socket, {
         v: socketProtocolVersion,
         type: 'error',
         id: frame.id,
@@ -55,15 +55,15 @@ export class SocketEvents {
       return;
     }
 
-    const attachment = readAttachment(ws);
-    ws.serializeAttachment({
+    const attachment = readAttachment(socket);
+    socket.serializeAttachment({
       ...attachment,
       names: frame.names,
     } satisfies Attachment<unknown>);
 
     const head = this.#headSeq();
-    const replayed = this.#replay(ws, frame.names, frame.since, head);
-    sendFrame(ws, {
+    const replayed = this.#replay(socket, frame.names, frame.since, head);
+    sendFrame(socket, {
       v: socketProtocolVersion,
       type: 'subscribed',
       id: frame.id,
@@ -78,7 +78,7 @@ export class SocketEvents {
    * events must rebuild its state from a fresh snapshot instead.
    */
   #replay(
-    ws: WebSocket,
+    socket: WebSocket,
     names: string[],
     since: number | undefined,
     head: number
@@ -119,7 +119,7 @@ export class SocketEvents {
         continue;
       }
 
-      sendFrame(ws, {
+      sendFrame(socket, {
         v: socketProtocolVersion,
         type: 'event',
         seq: row.seq,
@@ -180,12 +180,12 @@ export class SocketEvents {
       payload,
     };
 
-    for (const ws of this.#context.getWebSockets()) {
-      if (ws.readyState !== WebSocket.OPEN) {
+    for (const socket of this.#context.getWebSockets()) {
+      if (socket.readyState !== WebSocket.OPEN) {
         continue;
       }
 
-      const attachment = readAttachment(ws);
+      const attachment = readAttachment(socket);
 
       if (
         attachment.channel !== this.#channel ||
@@ -194,7 +194,7 @@ export class SocketEvents {
         continue;
       }
 
-      sendFrame(ws, frame);
+      sendFrame(socket, frame);
     }
   }
 }

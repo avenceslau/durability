@@ -15,7 +15,10 @@ export type Attachment<Metadata> = {
   channel: string;
 };
 
-export const sendFrame = (ws: WebSocket, frame: SocketServerFrame): void => {
+export const sendFrame = (
+  socket: WebSocket,
+  frame: SocketServerFrame
+): void => {
   trace('socket.send', { frame });
   let text = JSON.stringify(frame);
 
@@ -42,14 +45,14 @@ export const sendFrame = (ws: WebSocket, frame: SocketServerFrame): void => {
   }
 
   try {
-    ws.send(text);
+    socket.send(text);
   } catch (error) {
     reportFailure('durability.socket.send_failed', { type: frame.type }, error);
   }
 };
 
-export const readAttachment = (ws: WebSocket): Attachment<unknown> => {
-  const stored: unknown = ws.deserializeAttachment();
+export const readAttachment = (socket: WebSocket): Attachment<unknown> => {
+  const stored: unknown = socket.deserializeAttachment();
 
   if (!isObject(stored)) {
     return {

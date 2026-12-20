@@ -92,7 +92,7 @@ const publish = sourceExcerpt(
   'publish',
   'Store, trim, and push an event',
   '  publish(name: string, payload: unknown): void {',
-  '      sendFrame(ws, frame);\n    }\n  }'
+  '      sendFrame(socket, frame);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -361,7 +361,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:websockets'],
           source: sourceFocus(
             subscribe,
-            'const attachment = readAttachment(ws);',
+            'const attachment = readAttachment(socket);',
             'replayed,'
           ),
           durable: 'Retained event rows are read, not changed.',
@@ -422,8 +422,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:push'],
           source: sourceFocus(
             publish,
-            'for (const ws of this.#context.getWebSockets()) {',
-            'sendFrame(ws, frame);'
+            'for (const socket of this.#context.getWebSockets()) {',
+            'sendFrame(socket, frame);'
           ),
           durable: 'Nothing new; delivery is not recorded per client.',
           volatile: 'The frames in flight.',
@@ -505,7 +505,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:push'],
           source: sourceFocus(
             publish,
-            'for (const ws of this.#context.getWebSockets()) {',
+            'for (const socket of this.#context.getWebSockets()) {',
             '!attachment.names.includes(name)'
           ),
           durable: 'The new event row.',
@@ -574,7 +574,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publish,
             '`INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)',
-            'if (ws.readyState !== WebSocket.OPEN) {'
+            'if (socket.readyState !== WebSocket.OPEN) {'
           ),
           durable: 'The event row.',
           volatile: 'Nothing is sent.',

@@ -49,6 +49,7 @@ class TopologyTimeoutError extends Error {
 }
 
 // setTimeout overflows past this, and the outbox enforces the same ceiling.
+const defaultAttemptTimeoutMs = 30_000;
 const maxTimeoutMs = 2 ** 31 - 1;
 
 export const timeoutOf = (
@@ -56,7 +57,9 @@ export const timeoutOf = (
   fallback: TopologyRetryOptions
 ): number => {
   const timeoutMs =
-    options?.attemptTimeoutMs ?? fallback.attemptTimeoutMs ?? 30_000;
+    options?.attemptTimeoutMs ??
+    fallback.attemptTimeoutMs ??
+    defaultAttemptTimeoutMs;
 
   assertPositiveInteger('attemptTimeoutMs', timeoutMs);
 
