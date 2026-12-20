@@ -527,7 +527,11 @@ pub fn analyze_forwards_compat_impacts(
                     .get(&callee_package)
                     .ok_or_else(unresolved)?;
                 let target_class_def = match target_class {
-                    Some(name) => base_classes.iter().find(|class| class.name == name),
+                    Some(name) => {
+                        let mut matches = base_classes.iter().filter(|class| class.name == name);
+                        let first = matches.next();
+                        first.filter(|_| matches.next().is_none())
+                    }
                     None => default_entrypoint(base_workspace, &callee_package, base_classes),
                 }
                 .ok_or_else(unresolved)?;

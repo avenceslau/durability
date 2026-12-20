@@ -516,3 +516,21 @@ fn changing_superclass_checks_the_inherited_contract() {
     );
     assert!(compare_sources(&duplicate, source).status.success());
 }
+
+#[test]
+fn same_named_classes_in_distinct_modules_are_both_checked() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    for file in ["a.ts", "b.ts"] {
+        fs::write(base.path().join(file), SERVICE).unwrap();
+        fs::write(head.path().join(file), SERVICE).unwrap();
+    }
+    let run = || compare(base.path(), head.path(), &["--format=json"]);
+    assert!(run().status.success());
+    for file in ["a.ts", "b.ts"] {
+        fs::write(head.path().join(file), SERVICE.replace("read()", "extra()")).unwrap();
+    }
+    let report: serde_json::Value = serde_json::from_slice(&run().stdout).unwrap();
+    assert_eq!(report["breaking_changes"].as_array().unwrap().len(), 2);
+    assert_eq!(report["summary"]["classes_checked"], 2);
+}

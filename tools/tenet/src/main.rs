@@ -957,16 +957,7 @@ fn run_single_directory_analysis(
     };
 
     // Count total classes
-    let classes_checked = {
-        let mut all_classes: HashSet<&str> = HashSet::new();
-        for class in &base_classes {
-            all_classes.insert(&class.name);
-        }
-        for class in &head_classes {
-            all_classes.insert(&class.name);
-        }
-        all_classes.len()
-    };
+    let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
 
     // Generate report
     let mut stdout = std::io::stdout();
@@ -1424,16 +1415,7 @@ fn run_monorepo_analysis(
             .map(|c| attribute_breaking_change(c, &worker_pkg.name, &type_tracker))
             .collect();
 
-        let classes_checked = {
-            let mut all_classes: HashSet<&str> = HashSet::new();
-            for class in &base_classes {
-                all_classes.insert(&class.name);
-            }
-            for class in &head_classes {
-                all_classes.insert(&class.name);
-            }
-            all_classes.len()
-        };
+        let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
 
         info!(
             package = %worker_pkg.name,
@@ -1699,16 +1681,7 @@ fn run_monorepo_analysis_traced(
             .map(|c| attribute_breaking_change(c, pkg_name, &type_tracker))
             .collect();
 
-        let classes_checked = {
-            let mut all_classes: HashSet<&str> = HashSet::new();
-            for class in &base_classes {
-                all_classes.insert(&class.name);
-            }
-            for class in &head_classes {
-                all_classes.insert(&class.name);
-            }
-            all_classes.len()
-        };
+        let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
 
         info!(
             package = %pkg_name,
