@@ -966,6 +966,10 @@ fn run_single_directory_analysis(
             extract_classes_from_directory(head, tsconfig, checker, None, ignore_patterns)?;
         info!(count = head_classes.len(), "Found classes in head");
 
+        if base_classes.is_empty() && head_classes.is_empty() {
+            return Err(TenetError::NoRpcClasses.into());
+        }
+
         debug!("Comparing base and head classes");
         let changes = compare_classes(&base_classes, &head_classes);
 
@@ -1016,6 +1020,16 @@ fn run_single_directory_analysis(
     }
 
     Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
+}
+
+fn validate_workspace_coverage(packages: &[PackageResult]) -> Result<()> {
+    if packages.is_empty() {
+        return Err(TenetError::NoWorkerPackages.into());
+    }
+    if packages.iter().all(|package| package.classes_checked == 0) {
+        return Err(TenetError::NoRpcClasses.into());
+    }
+    Ok(())
 }
 
 /// Run analysis in monorepo mode.
@@ -1217,6 +1231,8 @@ fn run_monorepo_analysis(
             classes_checked,
         });
     }
+
+    validate_workspace_coverage(&package_results)?;
 
     // Second pass: detect callers now that every head package's classes (and thus
     // the set of RPC method names) are known. Gating the type-driven path on this
@@ -1556,6 +1572,8 @@ fn run_monorepo_analysis_traced(
             classes_checked,
         });
     }
+
+    validate_workspace_coverage(&package_results)?;
 
     // Analyze service binding impacts with caller detection results
     timer.reset();
