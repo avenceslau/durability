@@ -1,11 +1,11 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
-import leases from '../../../packages/durability/src/log/leases.ts?raw';
+import leases from '../../../packages/durability/src/log/leases/index.ts?raw';
 import retention from '../../../packages/durability/src/log/retention.ts?raw';
 import reader from '../../../packages/durability/src/log/reader.ts?raw';
 import records from '../../../packages/durability/src/log/records.ts?raw';
-import leaseStore from '../../../packages/durability/src/log/lease-store.ts?raw';
+import leaseStore from '../../../packages/durability/src/log/leases/store.ts?raw';
 import cursors from '../../../packages/durability/src/log/cursors.ts?raw';
 import {
   sourceExcerpt,
@@ -16,11 +16,11 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
-const leasesFile = 'packages/durability/src/log/leases.ts';
+const leasesFile = 'packages/durability/src/log/leases/index.ts';
 const retentionFile = 'packages/durability/src/log/retention.ts';
 const readerFile = 'packages/durability/src/log/reader.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
-const leaseStoreFile = 'packages/durability/src/log/lease-store.ts';
+const leaseStoreFile = 'packages/durability/src/log/leases/store.ts';
 const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 

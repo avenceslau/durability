@@ -17,8 +17,8 @@ import { isNonEmptyString } from '../shared/predicates.js';
 import { serialize } from '../shared/serialization.js';
 import { commitCursor, readCursor, readCursors } from './cursors.js';
 import { LogAppendError, LogLeaseError, LogTruncatedError } from './errors.js';
-import { listLeases, settleLease, type LogLeaseRow } from './lease-store.js';
-import { LogLeases } from './leases.js';
+import { listLeases, settleLease, type LogLeaseRow } from './leases/store.js';
+import { LogLeases } from './leases/index.js';
 import {
   durabilityLogLeaseMigrations,
   durabilityLogMigrations,
@@ -45,7 +45,7 @@ import type {
   LogRetention,
 } from './types.js';
 
-export type { LogLeaseRow } from './lease-store.js';
+export type { LogLeaseRow } from './leases/store.js';
 
 export type {
   DurabilityLogConfig,

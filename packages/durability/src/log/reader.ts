@@ -1,7 +1,7 @@
 import type { Engine } from '../scheduler/index.js';
 import { deserialize, serialize } from '../shared/serialization.js';
 import { LogTruncatedError } from './errors.js';
-import type { LogLeaseRow } from './lease-store.js';
+import type { LogLeaseRow } from './leases/store.js';
 import {
   readBounds,
   readRecords,
