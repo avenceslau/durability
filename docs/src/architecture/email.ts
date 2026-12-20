@@ -1,3 +1,4 @@
+import settlement from '../../../packages/durability/src/fanout/settlement.ts?raw';
 import fanoutStore from '../../../packages/durability/src/fanout/store.ts?raw';
 import emailSource from '../../../examples/email-queue/worker.ts?raw';
 import fanoutSource from '../../../packages/durability/src/fanout/index.ts?raw';
@@ -8,6 +9,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const settlementFile = 'packages/durability/src/fanout/settlement.ts';
 const fanoutStoreFile = 'packages/durability/src/fanout/store.ts';
 const file = 'examples/email-queue/worker.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
@@ -94,20 +96,20 @@ const removeDelivery = sourceExcerpt(
 );
 
 const retry = sourceExcerpt(
-  fanoutSource,
-  fanoutFile,
+  settlement,
+  settlementFile,
   'fanout-retry',
   'Back off or dead-letter a failed delivery',
-  '  async #retry(',
+  '  async retry(',
   '      error,\n    });\n  }'
 );
 
 const deadLetter = sourceExcerpt(
-  fanoutSource,
-  fanoutFile,
+  settlement,
+  settlementFile,
   'fanout-dead-letter',
   'Persist the dead-letter decision first',
-  '  async #deadLetter(',
+  '  async deadLetter(',
   '        caught\n      );\n    }\n  }'
 );
 

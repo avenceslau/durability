@@ -1,3 +1,5 @@
+import batchSource from '../../../packages/durability/src/fanout/batch.ts?raw';
+import settlement from '../../../packages/durability/src/fanout/settlement.ts?raw';
 import fanoutStore from '../../../packages/durability/src/fanout/store.ts?raw';
 import example from '../../../examples/email-queue/worker.ts?raw';
 import fanout from '../../../packages/durability/src/fanout/index.ts?raw';
@@ -9,6 +11,8 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const batchSourceFile = 'packages/durability/src/fanout/batch.ts';
+const settlementFile = 'packages/durability/src/fanout/settlement.ts';
 const fanoutStoreFile = 'packages/durability/src/fanout/store.ts';
 const exampleFile = 'examples/email-queue/worker.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
@@ -78,11 +82,11 @@ const runTarget = sourceExcerpt(
 );
 
 const deliver = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  batchSource,
+  batchSourceFile,
   'deliver',
   'Call the target outside the transaction',
-  '  async #deliver(',
+  '  async deliver(',
   '        state.storageError ?? failure,\n        startedAt\n      );\n    }\n  }'
 );
 
@@ -96,20 +100,20 @@ const remove = sourceExcerpt(
 );
 
 const retry = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  settlement,
+  settlementFile,
   'retry',
   'Store the next attempt time',
-  '  async #retry(',
+  '  async retry(',
   '      nextAttemptAt,\n      error,\n    });\n  }'
 );
 
 const deadLetter = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  settlement,
+  settlementFile,
   'dead-letter',
   'Record intent, then write the DLQ',
-  '  async #deadLetter(',
+  '  async deadLetter(',
   '        caught\n      );\n    }\n  }'
 );
 
@@ -570,7 +574,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             retry,
             'if (row.attempt >= policy.maxAttempts) {',
-            "await this.#deadLetter(claim, 'exhausted', error);"
+            "await this.deadLetter(claim, 'exhausted', error);"
           ),
           durable: 'The row is still pending, with its last error.',
           volatile: 'The decision is made in memory.',
@@ -630,8 +634,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:r2'],
           source: sourceFocus(
             deadLetter,
-            'await this.#deadline(() => this.#dlq!(stored), infrastructureRetryMs);',
-            'await this.#remove(row);'
+            'await this.deadline(() => this.#dlq!(stored), infrastructureRetryMs);',
+            'await this.remove(row);'
           ),
           durable: 'The R2 entry is keyed by the delivery identity.',
           volatile: 'Nothing in the object records that the write succeeded.',
