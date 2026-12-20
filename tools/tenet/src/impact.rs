@@ -439,7 +439,7 @@ pub fn analyze_forwards_compat_impacts(
     base_classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
     caller_results: &FxHashMap<String, CallerDetectionResult>,
     env: Option<&str>,
-) -> Vec<ForwardsCompatImpact> {
+) -> crate::Result<Vec<ForwardsCompatImpact>> {
     let mut impacts = Vec::new();
 
     // Build worker name -> package name mapping for both base and head
@@ -517,98 +517,47 @@ pub fn analyze_forwards_compat_impacts(
             };
 
         for (env_name, env_config) in env_configs_to_check {
-            // Build a map of binding_name -> (callee_package, target_class_name)
-            // For service bindings, target_class_name is None (we need to determine it)
-            // For DO bindings, target_class_name is the class_name from the binding
-            let mut binding_targets: FxHashMap<&str, (String, Option<&str>)> = FxHashMap::default();
-
-            // Map service bindings
-            for service_binding in &env_config.services {
-                if let Some(callee_pkg_name) = resolve_service_target(
-                    &service_binding.service,
-                    &worker_name_to_package,
-                    head_workspace,
-                ) {
-                    binding_targets.insert(&service_binding.binding, (callee_pkg_name, None));
-                }
+            let mut targets = FxHashMap::default();
+            for service in &env_config.services {
+                targets.insert(service.binding.as_str(), (service.service.as_str(), None));
             }
-
-            // Map DO bindings with external script_name
-            if let Some(do_config) = &env_config.durable_objects {
-                for do_binding in &do_config.bindings {
-                    if let Some(script_name) = &do_binding.script_name {
-                        if let Some(callee_pkg_name) = resolve_service_target(
-                            script_name,
-                            &worker_name_to_package,
-                            head_workspace,
-                        ) {
-                            binding_targets.insert(
-                                &do_binding.name,
-                                (callee_pkg_name, Some(do_binding.class_name.as_str())),
-                            );
-                        }
+            if let Some(objects) = &env_config.durable_objects {
+                for binding in &objects.bindings {
+                    if let Some(script) = binding.script_name.as_deref() {
+                        targets.insert(
+                            binding.name.as_str(),
+                            (script, Some(binding.class_name.as_str())),
+                        );
                     }
                 }
             }
 
-            // For each call site, check if the method exists in base
             for call_site in &caller_detection.call_sites {
-                let Some((callee_package, target_class)) =
-                    binding_targets.get(call_site.binding_name.as_str())
-                else {
-                    trace!(
-                        binding = %call_site.binding_name,
-                        "Skipping call site - binding not mapped to package"
-                    );
+                let binding = call_site.binding_name.as_str();
+                let Some(&(script, target_class)) = targets.get(binding) else {
                     continue;
                 };
-
-                // Edge case 1: If callee package doesn't exist in base, skip
-                // (new package, no "old implementation" to worry about)
-                if !base_workspace.packages.contains_key(callee_package) {
-                    trace!(
-                        callee = %callee_package,
-                        "Skipping - callee package doesn't exist in base (new package)"
-                    );
+                let unresolved = || crate::TenetError::UnresolvedBinding {
+                    caller: caller_package.clone(),
+                    binding: binding.to_string(),
+                    target: target_class
+                        .map_or_else(|| script.to_string(), |name| format!("{script}.{name}")),
+                };
+                let callee_package =
+                    resolve_service_target(script, &worker_name_to_package, head_workspace)
+                        .ok_or_else(unresolved)?;
+                if !base_workspace.packages.contains_key(&callee_package) {
                     continue;
                 }
-
-                // Get base classes for the callee package
-                let Some(base_classes) = base_classes_by_package.get(callee_package) else {
-                    trace!(
-                        callee = %callee_package,
-                        "Skipping - no base classes found for callee package"
-                    );
-                    continue;
-                };
-
-                // Determine which class to check against
-                let target_class_def = match target_class {
-                    // DO binding: specific class
-                    Some(class_name) => base_classes.iter().find(|c| c.name == *class_name),
-                    // Service binding: need to determine target class
-                    None => {
-                        // Edge case 2: If multiple classes, skip (can't determine target)
-                        if base_classes.len() > 1 {
-                            trace!(
-                                callee = %callee_package,
-                                class_count = base_classes.len(),
-                                "Skipping service binding - multiple classes in callee (ambiguous)"
-                            );
-                            continue;
-                        }
-                        base_classes.first()
-                    }
-                };
-
-                let Some(target_class_def) = target_class_def else {
-                    trace!(
-                        callee = %callee_package,
-                        target_class = ?target_class,
-                        "Skipping - target class not found in base"
-                    );
-                    continue;
-                };
+                let base_classes = base_classes_by_package
+                    .get(&callee_package)
+                    .ok_or_else(unresolved)?;
+                let target_class_def = match (target_class, base_classes.as_slice()) {
+                    (Some(name), classes) => classes.iter().find(|class| class.name == name),
+                    (None, [only]) => Some(only),
+                    _ => None,
+                }
+                .ok_or_else(unresolved)?;
 
                 let method_exists = match base_class_maps.get(callee_package.as_str()) {
                     Some(by_name) => collect_effective_method_names(target_class_def, by_name)
@@ -670,7 +619,7 @@ pub fn analyze_forwards_compat_impacts(
         }
     }
 
-    impacts
+    Ok(impacts)
 }
 
 /// Analyze forwards compatibility by directly comparing class definitions.
@@ -942,7 +891,8 @@ mod tests {
             &base_classes,
             &caller_results,
             None,
-        );
+        )
+        .unwrap();
 
         assert_eq!(impacts.len(), 1);
         assert_eq!(impacts[0].caller_package, "api-gateway");
@@ -992,18 +942,15 @@ mod tests {
             &base_classes,
             &caller_results,
             None,
-        );
+        )
+        .unwrap();
 
         // Should be empty - callee package doesn't exist in base
         assert!(impacts.is_empty());
     }
 
     #[test]
-    fn test_forwards_compat_skip_multiple_classes() {
-        // BASE: Package with multiple classes
-        // HEAD caller: Calls via service binding (no class_name)
-        // Expected: Skip (can't determine target class)
-
+    fn test_forwards_compat_rejects_ambiguous_service() {
         let base_workspace = make_workspace(vec![
             ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
             ("user-service", None),
@@ -1040,8 +987,10 @@ mod tests {
             None,
         );
 
-        // Should be empty - can't determine which class the service binding targets
-        assert!(impacts.is_empty());
+        assert!(matches!(
+            impacts,
+            Err(crate::TenetError::UnresolvedBinding { .. })
+        ));
     }
 
     #[test]
@@ -1131,7 +1080,8 @@ mod tests {
             &base_classes,
             &caller_results,
             None,
-        );
+        )
+        .unwrap();
 
         // Should detect the issue - we know the DO binding targets UserDO
         assert_eq!(impacts.len(), 1);
@@ -1182,7 +1132,8 @@ mod tests {
             &base_classes,
             &caller_results,
             None,
-        );
+        )
+        .unwrap();
 
         // Should be empty - foo exists in base
         assert!(impacts.is_empty());
@@ -1406,7 +1357,8 @@ mod tests {
             &base_classes,
             &caller_results,
             None,
-        );
+        )
+        .unwrap();
 
         // Only the genuinely missing method should be reported; the inherited
         // getData() must not produce a false positive.
