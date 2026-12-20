@@ -114,12 +114,10 @@ pub fn analyze_service_binding_impacts_with_callers(
             // Check service bindings
             for service_binding in &env_config.services {
                 // Find the target worker package
-                let callee_pkg_name = resolve_service_target(
-                    &service_binding.service,
-                    &worker_name_to_package,
-                    workspace,
-                );
-
+                let callee_pkg_name = worker_name_to_package
+                    .get(&service_binding.service)
+                    .copied()
+                    .map(str::to_owned);
                 let Some(callee_name) = callee_pkg_name else {
                     continue;
                 };
@@ -165,8 +163,10 @@ pub fn analyze_service_binding_impacts_with_callers(
                     let callee_name = match &do_binding.script_name {
                         None => caller_pkg.name.clone(),
                         Some(script) => {
-                            let Some(package) =
-                                resolve_service_target(script, &worker_name_to_package, workspace)
+                            let Some(package) = worker_name_to_package
+                                .get(script)
+                                .copied()
+                                .map(str::to_owned)
                             else {
                                 continue;
                             };
@@ -276,32 +276,6 @@ fn find_affected_call_sites(
         .filter(|site| site.binding_name == binding_name && site.callee_method == method)
         .cloned()
         .collect()
-}
-
-/// Resolve a service target name to a package name.
-///
-/// Service bindings reference workers by their effective name (from wrangler config).
-/// This function maps that back to the package name.
-fn resolve_service_target(
-    service_name: &str,
-    worker_name_to_package: &FxHashMap<String, &str>,
-    workspace: &WorkspaceInfo,
-) -> Option<String> {
-    // First, try direct lookup by worker name (already env-aware from caller)
-    if let Some(&pkg_name) = worker_name_to_package.get(service_name) {
-        return Some(pkg_name.to_string());
-    }
-
-    // Try matching package name directly
-    if workspace.packages.contains_key(service_name) {
-        return Some(service_name.to_string());
-    }
-
-    // Note: We don't need to check wrangler config names here because
-    // the worker_name_to_package map already includes env-aware effective names
-    // from the caller (analyze_service_binding_impacts)
-
-    None
 }
 
 /// Information about where a type was originally defined.
@@ -564,10 +538,11 @@ pub fn analyze_forwards_compat_impacts(
                 };
                 let callee_package = match script {
                     None => caller_package.clone(),
-                    Some(script) => {
-                        resolve_service_target(script, &worker_name_to_package, head_workspace)
-                            .ok_or_else(unresolved)?
-                    }
+                    Some(script) => worker_name_to_package
+                        .get(script)
+                        .copied()
+                        .map(str::to_owned)
+                        .ok_or_else(unresolved)?,
                 };
                 if !base_workspace.packages.contains_key(&callee_package) {
                     continue;
