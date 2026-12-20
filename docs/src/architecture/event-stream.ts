@@ -1,6 +1,6 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import logSource from '../../../packages/durability/src/log/index.ts?raw';
-import retentionSource from '../../../packages/durability/src/log/retention.ts?raw';
+import { trim, flush } from './log/retention.ts';
 import recordsSource from '../../../packages/durability/src/log/records.ts?raw';
 import cursorsSource from '../../../packages/durability/src/log/cursors.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
@@ -14,7 +14,6 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
-const retentionFile = 'packages/durability/src/log/retention.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
 const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
@@ -99,24 +98,6 @@ const read = sourceExcerpt(
   'Read hot rows or a cold segment',
   '  async read(options: LogReadOptions): Promise<LogPage<Body>> {',
   '      lag: Math.max(0, bounds.nextOffset - nextOffset),\n    };\n  }'
-);
-
-const trim = sourceExcerpt(
-  retentionSource,
-  retentionFile,
-  'trim',
-  'Select the oldest records for removal',
-  '  #expiring(',
-  '        (this.#cutoff !== undefined && row.appended_at < this.#cutoff)\n      );\n    });\n  }'
-);
-
-const flush = sourceExcerpt(
-  retentionSource,
-  retentionFile,
-  'flush',
-  'Flush the oldest records to cold storage',
-  '  async flushExpired<Body>(',
-  '    return flush;\n  }'
 );
 
 const schedule = sourceExcerpt(
@@ -559,7 +540,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             flush,
             'insertSegment(transaction, this.channel, {',
-            'return trimThrough('
+            'return trimOldestBelowInTransaction('
           ),
           durable:
             'The segment locator, the deletion of the flushed rows, and the cleared range.',

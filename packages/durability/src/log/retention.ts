@@ -15,8 +15,8 @@ import {
   listOldestRecordMetadata,
   readPendingFlush,
   setPendingFlush,
-  totalBytes,
-  trimThrough,
+  hotPayloadBytes,
+  trimOldestBelowInTransaction,
   type LogRecordMetadata,
   type PendingFlushRow,
 } from './segments.js';
@@ -89,7 +89,12 @@ export class RetentionPass {
       }
 
       const deleted = this.engine.transactionSync((sql) =>
-        trimThrough(sql, this.channel, last.offset + 1, expiring.length)
+        trimOldestBelowInTransaction(
+          sql,
+          this.channel,
+          last.offset + 1,
+          expiring.length
+        )
       );
 
       removed += deleted;
@@ -133,7 +138,7 @@ export class RetentionPass {
         // deleted its records, so a crash in between left both. The records
         // are readable from cold storage; only the deletion is left.
         removed += this.engine.transactionSync((transaction) =>
-          trimThrough(
+          trimOldestBelowInTransaction(
             transaction,
             this.channel,
             flushed.last_offset + 1,
@@ -174,13 +179,12 @@ export class RetentionPass {
       const deleted = this.engine.transactionSync((transaction) => {
         const current = readPendingFlush(transaction, this.channel);
 
-        const finishedByAnotherTrim =
+        const pendingRangeChanged =
           current === undefined ||
           current.first_offset !== flush.first_offset ||
           current.last_offset !== flush.last_offset;
 
-        // The overlapping call continues past this range, so this one stops.
-        if (finishedByAnotherTrim) {
+        if (pendingRangeChanged) {
           return 0;
         }
 
@@ -193,7 +197,7 @@ export class RetentionPass {
         });
         clearPendingFlush(transaction, this.channel);
 
-        return trimThrough(
+        return trimOldestBelowInTransaction(
           transaction,
           this.channel,
           flush.last_offset + 1,
@@ -240,7 +244,9 @@ export class RetentionPass {
         : Math.max(0, countRecords(this.engine.sql, this.channel) - maxRecords);
 
     const heldBytes =
-      maxBytes === undefined ? 0 : totalBytes(this.engine.sql, this.channel);
+      maxBytes === undefined
+        ? 0
+        : hotPayloadBytes(this.engine.sql, this.channel);
 
     let overBytes = Math.max(0, heldBytes - (maxBytes ?? 0));
 

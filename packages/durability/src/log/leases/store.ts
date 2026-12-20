@@ -80,10 +80,10 @@ export const claimHotLease = (
   const [claimed] = sql
     .exec(
       `UPDATE durability_log_leases
-       SET batch_id = ?1, state = 'active', attempt = attempt + 1,
-           expires_at = ?2
-       WHERE channel = ?3 AND batch_id = ?4
-       RETURNING attempt`,
+           SET batch_id = ?1, state = 'active', attempt = attempt + 1,
+               expires_at = ?2
+           WHERE channel = ?3 AND batch_id = ?4
+           RETURNING attempt`,
       batchId,
       expiresAt,
       channel,
@@ -96,11 +96,7 @@ export const claimHotLease = (
     : undefined;
 };
 
-/**
- * Oldest range owed redelivery: explicitly nacked, or held past its expiry.
- * Claiming rewrites its `batch_id`, fencing the previous holder.
- */
-export const claimExpired = (
+export const claimOldestPendingOrExpiredLease = (
   sql: SqlStorage,
   channel: string,
   consumer: string,

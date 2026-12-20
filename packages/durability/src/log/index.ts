@@ -33,7 +33,10 @@ import {
   type LogAppendRow,
 } from './records.js';
 import { assertRetention, RetentionPass } from './retention.js';
-import { discardBelow, forgetSegmentsBefore } from './segments.js';
+import {
+  discardOldestBelowInTransaction,
+  forgetSegmentsBefore,
+} from './segments.js';
 import type {
   DurabilityLogConfig,
   LogAppendInput,
@@ -318,7 +321,7 @@ export class DurabilityLog<Body = unknown> {
     assertPositiveInteger('limit', limit);
 
     return this.#engine.transactionSync((sql) =>
-      discardBelow(sql, this.#channel, offset, limit)
+      discardOldestBelowInTransaction(sql, this.#channel, offset, limit)
     );
   }
 

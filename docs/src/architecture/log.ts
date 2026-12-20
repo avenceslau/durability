@@ -2,7 +2,7 @@ import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
 import leases from '../../../packages/durability/src/log/leases/index.ts?raw';
-import retention from '../../../packages/durability/src/log/retention.ts?raw';
+import { trim, flush } from './log/retention.ts';
 import reader from '../../../packages/durability/src/log/reader.ts?raw';
 import records from '../../../packages/durability/src/log/records.ts?raw';
 import leaseStore from '../../../packages/durability/src/log/leases/store.ts?raw';
@@ -17,7 +17,6 @@ import {
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
 const leasesFile = 'packages/durability/src/log/leases/index.ts';
-const retentionFile = 'packages/durability/src/log/retention.ts';
 const readerFile = 'packages/durability/src/log/reader.ts';
 const recordsFile = 'packages/durability/src/log/records.ts';
 const leaseStoreFile = 'packages/durability/src/log/leases/store.ts';
@@ -96,30 +95,12 @@ const commitCursor = sourceExcerpt(
   '    committedAt\n  );\n};'
 );
 
-const trim = sourceExcerpt(
-  retention,
-  retentionFile,
-  'trim',
-  'Select the oldest records for removal',
-  '  #expiring(',
-  '        (this.#cutoff !== undefined && row.appended_at < this.#cutoff)\n      );\n    });\n  }'
-);
-
-const flush = sourceExcerpt(
-  retention,
-  retentionFile,
-  'flush',
-  'Flush the oldest records to cold storage',
-  '  async flushExpired<Body>(',
-  '    return flush;\n  }'
-);
-
-const claimExpired = sourceExcerpt(
+const claimOldestPendingOrExpiredLease = sourceExcerpt(
   leaseStore,
   leaseStoreFile,
   'claim-expired',
   'Redeliver an expired range',
-  'export const claimExpired = (',
+  'export const claimOldestPendingOrExpiredLease = (',
   '        now\n      )\n      .toArray()[0]\n  );'
 );
 
@@ -322,7 +303,7 @@ export const walkthrough = validateWalkthrough({
     trim,
     flush,
     lease,
-    claimExpired,
+    claimOldestPendingOrExpiredLease,
     settle,
     schedule,
   ],
@@ -662,7 +643,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             flush,
             'insertSegment(transaction, this.channel, {',
-            'return trimThrough('
+            'return trimOldestBelowInTransaction('
           ),
           durable:
             'The segment row, fewer records, a smaller byte count, and no recorded range.',
@@ -742,11 +723,11 @@ export const walkthrough = validateWalkthrough({
           id: 'lease',
           title: 'Record the range before returning it',
           description:
-            'lease() reads the consumer’s allocation and the records, then, in one transaction, checks the allocation, cursor and available slots again and writes an active lease row and the new allocation before returning them. The read yields, and a cold read awaits R2, so another call may lease those offsets meanwhile; the check catches that and the selection starts again from the new allocation.',
+            'lease() reads hot records synchronously and writes the lease and new allocation in one transaction. A cold read awaits R2, so another poller can claim the records meanwhile. After a cold read, the transaction rechecks the allocation, cursor and available slots and retries selection if they changed.',
           stage: ['*', 'focus:sqlite'],
           source: sourceFocus(
             lease,
-            'const allocated = readAllocation(sql, this.channel, consumer);',
+            'const allocated = readAllocatedEndExclusive(sql, this.channel, consumer);',
             'setAllocation(transaction, this.channel, consumer, last + 1);'
           ),
           durable: 'The lease row with its batch ID and expiry.',
@@ -760,7 +741,7 @@ export const walkthrough = validateWalkthrough({
             'The poller crashes, or the object is evicted, while the range is held. Nothing in memory times the lease out: expiry is a timestamp checked when the next lease() call arrives, with no timer or alarm behind it.',
           stage: ['focus:poller'],
           source: sourceFocus(
-            claimExpired,
+            claimOldestPendingOrExpiredLease,
             "AND (state = 'pending'",
             "OR (state = 'active' AND expires_at <= ?5))"
           ),
@@ -772,10 +753,10 @@ export const walkthrough = validateWalkthrough({
           id: 'reclaim',
           title: 'Redeliver under a fresh batch ID',
           description:
-            'After leaseMs, the next lease() for that consumer claims the expired range first, rewriting its batch ID. Only a read that still owns the range after loading all its records counts as another delivery attempt.',
+            'After leaseMs, the next lease() for that consumer selects the expired range first. For a complete hot range, one update replaces the batch ID and counts the delivery. Otherwise the log claims the range before reading it and counts the attempt only if it still owns the range afterward.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            claimExpired,
+            claimOldestPendingOrExpiredLease,
             "SET batch_id = ?1, state = 'active', expires_at = ?2"
           ),
           durable: 'The same range, a new batch ID, attempt 2.',

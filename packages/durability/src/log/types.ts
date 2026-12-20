@@ -7,9 +7,8 @@ export type LogBounds = {
    * Equals `nextOffset` once nothing is readable.
    */
   oldestOffset: number;
-  /** Lowest offset still held in the object rather than cold storage. */
+  /** First offset in hot storage, or `nextOffset` when hot storage is empty. */
   hotOffset: number;
-  /** Offset the next appended record receives. */
   nextOffset: number;
 };
 
@@ -90,7 +89,6 @@ export type LogLease<Body = unknown> = {
 export type LogLeaseOptions = {
   /** Ranges one consumer may hold at once. Defaults to 1. */
   maxParallelism?: number;
-  /** How long a claim is held before another worker may take it. */
   leaseMs?: number;
   /**
    * Attempts before a range is skipped instead of redelivered forever. Only
@@ -104,10 +102,6 @@ export type LogLeaseOptions = {
 export type LogRetention = {
   maxAgeMs?: number;
   maxRecords?: number;
-  /**
-   * Payload bytes held in the object. Reaching it flushes the oldest records
-   * to cold storage, or deletes them when no cold storage is configured.
-   */
   maxBytes?: number;
 };
 

@@ -298,7 +298,11 @@ describe('log', () => {
     const { log } = fixture({
       retention: { maxRecords: 1 },
       cold: {
-        write: async ({ records, firstOffset }) => {
+        write: async ({ records, firstOffset, lastOffset }) => {
+          expect(records.map((record) => record.offset)).toEqual(
+            records.map((_, index) => firstOffset + index)
+          );
+          expect(records[records.length - 1]?.offset).toBe(lastOffset);
           archived.push(...records.map((record) => record.offset));
 
           return `segment-${firstOffset}`;
@@ -556,6 +560,19 @@ describe('log', () => {
       attempt: 2,
       firstOffset: 0,
     });
+  });
+
+  it('keeps records at exactly maxBytes and trims only the excess', async () => {
+    const maxBytes = new TextEncoder().encode(serialize('a')).byteLength * 2;
+    const { log } = fixture({ retention: { maxBytes } });
+
+    await offsetsOf(log, ['a', 'b']);
+    expect(await log.trim()).toBe(0);
+    expect((await log.bounds()).oldestOffset).toBe(0);
+
+    await offsetsOf(log, ['c']);
+    expect(await log.trim()).toBe(1);
+    expect((await log.bounds()).oldestOffset).toBe(1);
   });
 
   it('flushes by byte budget and keeps flushed offsets readable', async () => {

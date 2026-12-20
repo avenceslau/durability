@@ -42,7 +42,6 @@ export const readCursor = (
       .toArray()[0]
   )?.offset;
 
-/** Advances a cursor, ignoring regressions so a late commit cannot rewind it. */
 export const commitCursor = (
   sql: SqlStorage,
   channel: string,
@@ -64,8 +63,7 @@ export const commitCursor = (
   );
 };
 
-/** Highest offset handed to a lease, which runs ahead of the commit. */
-export const readAllocation = (
+export const readAllocatedEndExclusive = (
   sql: SqlStorage,
   channel: string,
   consumer: string

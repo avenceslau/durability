@@ -1,4 +1,3 @@
-/** A definite rejection before records were durably appended. */
 export class LogAppendError extends Error {
   constructor(message: string) {
     super(message);
@@ -6,11 +5,6 @@ export class LogAppendError extends Error {
   }
 }
 
-/**
- * Thrown when a read starts below the retained window, so a consumer that
- * falls further behind than retention learns it lost records instead of
- * silently skipping them.
- */
 export class LogTruncatedError extends Error {
   constructor(
     readonly requestedOffset: number,

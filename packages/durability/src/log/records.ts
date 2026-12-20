@@ -38,16 +38,16 @@ const logPartBytes = 1024 * 1024;
  */
 export const splitPayload = (
   encoder: TextEncoder,
-  payload: string,
+  serializedBody: string,
   bytes: number
 ): string[] => {
   if (bytes <= logPartBytes) {
-    return [payload];
+    return [serializedBody];
   }
 
   const buffer = new Uint8Array(logPartBytes);
   const parts: string[] = [];
-  let rest = payload;
+  let rest = serializedBody;
 
   while (rest.length > 0) {
     const { read } = encoder.encodeInto(rest, buffer);
@@ -115,7 +115,6 @@ export const appendRecords = (
     return records.map((record) => assigned.get(record.dedup_key)!);
   }
 
-  // A channel's counter row is created by its first append.
   const first = v.parse(
     seqRowSchema,
     sql
@@ -308,31 +307,31 @@ export const utf8Bytes = (encoder: TextEncoder, text: string): number =>
   encoder.encode(text).byteLength;
 
 export const takeWithinBytesIncludingFirst = <T>(
-  items: readonly T[],
-  bytesOf: (item: T) => number,
+  records: readonly T[],
+  bytesOf: (record: T) => number,
   maxBytes: number
 ): T[] => {
   let total = 0;
 
-  return takeWhile(items, (item, index) => {
-    total += bytesOf(item);
+  return takeWhile(records, (record, index) => {
+    total += bytesOf(record);
 
     return index === 0 || total <= maxBytes;
   });
 };
 
 export const takeWhile = <T>(
-  items: readonly T[],
-  predicate: (item: T, index: number) => boolean
+  records: readonly T[],
+  predicate: (record: T, index: number) => boolean
 ): T[] => {
   const taken: T[] = [];
 
-  for (const [index, item] of items.entries()) {
-    if (!predicate(item, index)) {
+  for (const [index, record] of records.entries()) {
+    if (!predicate(record, index)) {
       break;
     }
 
-    taken.push(item);
+    taken.push(record);
   }
 
   return taken;

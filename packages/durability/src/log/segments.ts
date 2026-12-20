@@ -11,7 +11,6 @@ export type LogRecordMetadata = v.InferOutput<typeof oldestRowSchema>;
 
 const removedRowSchema = v.pick(logRecordRowSchema, ['offset', 'bytes']);
 
-/** One contiguous run of records moved out of the object into cold storage. */
 const logSegmentRowSchema = v.object({
   first_offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   last_offset: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -34,7 +33,7 @@ const discardedRowSchema = v.object({
   bytes: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
-const totalBytesRowSchema = v.object({
+const hotPayloadBytesRowSchema = v.object({
   total_bytes: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
@@ -51,10 +50,9 @@ export const countRecords = (sql: SqlStorage, channel: string): number =>
       .toArray()[0]
   ).count;
 
-/** Bytes of record payloads held in the object, excluding flushed segments. */
-export const totalBytes = (sql: SqlStorage, channel: string): number =>
+export const hotPayloadBytes = (sql: SqlStorage, channel: string): number =>
   v.parse(
-    totalBytesRowSchema,
+    hotPayloadBytesRowSchema,
     sql
       .exec(
         `SELECT COALESCE(
@@ -85,14 +83,10 @@ export const listOldestRecordMetadata = (
       .toArray()
   );
 
-/**
- * Deletes at most `limit` records below `through`, oldest first, and returns
- * how many were removed. Runs inside the caller's transaction.
- */
-export const trimThrough = (
+export const trimOldestBelowInTransaction = (
   sql: SqlStorage,
   channel: string,
-  through: number,
+  exclusiveOffset: number,
   limit: number
 ): number => {
   const removed = v.parse(
@@ -108,7 +102,7 @@ export const trimThrough = (
          )
          RETURNING "offset", bytes`,
         channel,
-        through,
+        exclusiveOffset,
         limit
       )
       .toArray()
@@ -135,19 +129,17 @@ export const trimThrough = (
   return removed.length;
 };
 
-/**
- * Deletes at most `limit` of the oldest records below `through` without
- * reading them back, and returns how many were removed. Runs inside the
- * caller's transaction.
- */
-export const discardBelow = (
+export const discardOldestBelowInTransaction = (
   sql: SqlStorage,
   channel: string,
-  through: number,
+  exclusiveOffset: number,
   limit: number
 ): number => {
   // Records leave from the oldest end only, so the ones held are consecutive.
-  const end = Math.min(through, readBounds(sql, channel).hotOffset + limit);
+  const end = Math.min(
+    exclusiveOffset,
+    readBounds(sql, channel).hotOffset + limit
+  );
 
   const held = v.parse(
     discardedRowSchema,
@@ -189,7 +181,6 @@ export const discardBelow = (
   return held.count;
 };
 
-/** Records where a flushed run now lives, so a read can rehydrate it. */
 export const insertSegment = (
   sql: SqlStorage,
   channel: string,
@@ -253,7 +244,6 @@ export const clearPendingFlush = (sql: SqlStorage, channel: string): void => {
   );
 };
 
-/** The segment holding an offset, if that offset was flushed. */
 export const findSegment = (
   sql: SqlStorage,
   channel: string,

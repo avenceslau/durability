@@ -3,14 +3,14 @@ import { reportFailure } from '../../shared/errors.js';
 import { assertPositiveInteger } from '../../shared/policy.js';
 import {
   commitCursor,
-  readAllocation,
+  readAllocatedEndExclusive,
   readCursor,
   setAllocation,
 } from '../cursors.js';
 import { LogLeaseError, LogTruncatedError } from '../errors.js';
 import {
-  claimExpired,
   claimHotLease,
+  claimOldestPendingOrExpiredLease,
   countActiveLeases,
   deleteActiveLease,
   deleteSettledBefore,
@@ -81,7 +81,7 @@ export class LogLeases {
     }
 
     const committed = readCursor(sql, this.channel, consumer);
-    const allocated = readAllocation(sql, this.channel, consumer);
+    const allocated = readAllocatedEndExclusive(sql, this.channel, consumer);
     const start = Math.max(committed ?? 0, allocated ?? 0);
     const bounds = readBounds(sql, this.channel, start);
     const from = Math.max(bounds.oldestOffset, start);
@@ -111,7 +111,8 @@ export class LogLeases {
     const claimed = engine.transactionSync((transaction) => {
       if (selection.coldRead) {
         const changed =
-          readAllocation(transaction, this.channel, consumer) !== allocated ||
+          readAllocatedEndExclusive(transaction, this.channel, consumer) !==
+            allocated ||
           readCursor(transaction, this.channel, consumer) !== committed ||
           this.#atCapacity(transaction, consumer, claimedAt);
 
@@ -206,7 +207,7 @@ export class LogLeases {
       );
     }
 
-    const reclaimed = claimExpired(
+    const reclaimed = claimOldestPendingOrExpiredLease(
       sql,
       this.channel,
       consumer,
