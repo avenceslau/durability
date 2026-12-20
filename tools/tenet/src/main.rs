@@ -43,7 +43,7 @@ use tenet::type_checker::{Checker, TypeCheckerClient};
 use tenet::type_collector::collect_referenced_types;
 use tenet::types::{CallerDetectionResult, ClassDefinition, PackageResult};
 use tenet::workspace::{is_monorepo, WorkspaceInfo, WorkspacePackage};
-use tenet::wrangler::{find_wrangler_config, EnvironmentConfig, WranglerConfig};
+use tenet::wrangler::{find_wrangler_config, WranglerConfig};
 
 /// TypeScript API Backwards Compatibility Checker
 #[derive(ClapParser, Debug)]
@@ -1217,19 +1217,6 @@ fn select_environment(
     Ok(())
 }
 
-fn binding_environments<'a>(
-    config: &'a WranglerConfig,
-    env: Option<&'a str>,
-) -> impl Iterator<Item = &'a EnvironmentConfig> {
-    let first = match env {
-        Some(name) => config.environments.get(name),
-        None => Some(&config.default_env),
-    };
-    first
-        .into_iter()
-        .chain(config.environments.values().filter(move |_| env.is_none()))
-}
-
 fn callee_packages(
     workspace: &WorkspaceInfo,
     base: &WorkspaceInfo,
@@ -1239,28 +1226,20 @@ fn callee_packages(
     let Some(names) = filter else {
         return HashSet::new();
     };
-    let mut scripts = HashSet::new();
-    for environment in names
+    let scripts: HashSet<_> = names
         .iter()
         .filter_map(|name| workspace.get_package(name)?.wrangler_config.as_ref())
-        .flat_map(|config| binding_environments(config, env))
-    {
-        scripts.extend(environment.services.iter().map(|binding| &binding.service));
-        if let Some(objects) = &environment.durable_objects {
-            scripts.extend(
-                objects
-                    .bindings
-                    .iter()
-                    .filter_map(|binding| binding.script_name.as_ref()),
-            );
-        }
-    }
+        .flat_map(|config| config.selected_environments(env))
+        .flat_map(|(_, environment)| environment.rpc_bindings())
+        .filter_map(|binding| binding.script)
+        .collect();
     base.worker_packages()
         .into_iter()
         .filter_map(|pkg| {
             let config = pkg.wrangler_config.as_ref()?;
-            binding_environments(config, env)
-                .any(|env| scripts.contains(&env.effective_name))
+            config
+                .selected_environments(env)
+                .any(|(_, env)| scripts.contains(env.effective_name.as_str()))
                 .then(|| pkg.name.clone())
         })
         .collect()
@@ -1343,18 +1322,11 @@ fn detect_workspace_callers(
         let Some(config) = &package.wrangler_config else {
             continue;
         };
-        let mut bindings = Vec::new();
-        for environment in binding_environments(config, env) {
-            bindings.extend(
-                environment
-                    .services
-                    .iter()
-                    .map(|service| service.binding.clone()),
-            );
-            if let Some(objects) = &environment.durable_objects {
-                bindings.extend(objects.bindings.iter().map(|binding| binding.name.clone()));
-            }
-        }
+        let bindings: Vec<_> = config
+            .selected_environments(env)
+            .flat_map(|(_, environment)| environment.rpc_bindings())
+            .map(|binding| binding.name.to_owned())
+            .collect();
         if bindings.is_empty() {
             continue;
         }
