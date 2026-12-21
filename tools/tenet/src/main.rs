@@ -42,7 +42,7 @@ use tenet::type_checker::{Checker, TypeCheckerClient};
 use tenet::type_collector::collect_referenced_types;
 use tenet::types::{CallerDetectionResult, ClassDefinition, PackageResult};
 use tenet::workspace::{is_monorepo, WorkspaceInfo, WorkspacePackage};
-use tenet::wrangler::{find_wrangler_config, WranglerConfig};
+use tenet::wrangler::{find_wrangler_config, EnvironmentConfig, WranglerConfig};
 
 /// TypeScript API Backwards Compatibility Checker
 #[derive(ClapParser, Debug)]
@@ -992,6 +992,7 @@ fn validate_workspace_coverage(
     head: &WorkspaceInfo,
     callers: &rustc_hash::FxHashMap<String, CallerDetectionResult>,
     check_forwards: bool,
+    env: Option<&str>,
 ) -> Result<()> {
     let mut has_calls = false;
     for (name, calls) in callers {
@@ -1004,8 +1005,7 @@ fn validate_workspace_coverage(
         let Some(config) = &package.wrangler_config else {
             continue;
         };
-        let mut environments =
-            std::iter::once(&config.default_env).chain(config.environments.values());
+        let mut environments = binding_environments(config, env);
         if !environments.any(|env| !env.services.is_empty() || env.durable_objects.is_some()) {
             continue;
         }
@@ -1042,29 +1042,84 @@ fn validate_workspace_coverage(
     Ok(())
 }
 
-fn validate_environment(
-    workspace: &WorkspaceInfo,
+fn select_environment(
+    base: &mut WorkspaceInfo,
+    head: &mut WorkspaceInfo,
     filter: Option<&[String]>,
     env: Option<&str>,
+    coverage: &mut tenet::types::WorkspaceCoverage,
+    format: OutputFormat,
 ) -> Result<()> {
     let Some(env) = env else {
         return Ok(());
     };
-    for worker in workspace.worker_packages() {
-        if filter.is_some_and(|names| !names.contains(&worker.name)) {
+
+    let names: std::collections::BTreeSet<_> = base
+        .worker_packages()
+        .into_iter()
+        .chain(head.worker_packages())
+        .map(|worker| worker.name.clone())
+        .collect();
+    let has_env = |workspace: &WorkspaceInfo, name: &str| {
+        workspace
+            .get_package(name)
+            .and_then(|pkg| pkg.wrangler_config.as_ref())
+            .is_some_and(|config| config.environments.contains_key(env))
+    };
+
+    let mut matched = false;
+    for name in names {
+        let in_base = has_env(base, &name);
+        let in_head = has_env(head, &name);
+        if in_base != in_head {
+            let missing = if in_base { "head" } else { "base" };
+            miette::bail!(
+                "Cannot compare {name}: Wrangler environment '{env}' missing in {missing}"
+            );
+        }
+
+        let requested = filter.is_some_and(|names| names.contains(&name));
+        if in_base {
+            matched |= filter.is_none() || requested;
             continue;
         }
-        let Some(config) = &worker.wrangler_config else {
-            continue;
-        };
-        if !config.environments.contains_key(env) {
-            miette::bail!("Unknown Wrangler environment '{env}' for {}", worker.name);
+        if requested {
+            miette::bail!("Unknown Wrangler environment '{env}' for {name}");
         }
+
+        base.packages.remove(&name);
+        head.packages.remove(&name);
+        let reason = format!("no Wrangler environment '{env}'");
+        if format == OutputFormat::Human {
+            eprintln!("Skipping {name} ({reason})");
+        }
+        coverage.skipped_packages.insert(name, reason);
+    }
+
+    if !matched {
+        miette::bail!("Unknown Wrangler environment '{env}' for selected workers");
     }
     Ok(())
 }
 
-fn callee_packages(workspace: &WorkspaceInfo, filter: Option<&[String]>) -> HashSet<String> {
+fn binding_environments<'a>(
+    config: &'a WranglerConfig,
+    env: Option<&'a str>,
+) -> impl Iterator<Item = &'a EnvironmentConfig> {
+    let first = match env {
+        Some(name) => config.environments.get(name),
+        None => Some(&config.default_env),
+    };
+    first
+        .into_iter()
+        .chain(config.environments.values().filter(move |_| env.is_none()))
+}
+
+fn callee_packages(
+    workspace: &WorkspaceInfo,
+    filter: Option<&[String]>,
+    env: Option<&str>,
+) -> HashSet<String> {
     let Some(names) = filter else {
         return HashSet::new();
     };
@@ -1073,7 +1128,7 @@ fn callee_packages(workspace: &WorkspaceInfo, filter: Option<&[String]>) -> Hash
         .iter()
         .filter_map(|name| workspace.get_package(name)?.wrangler_config.as_ref())
     {
-        for env in std::iter::once(&config.default_env).chain(config.environments.values()) {
+        for env in binding_environments(config, env) {
             scripts.extend(env.services.iter().map(|binding| &binding.service));
             if let Some(objects) = &env.durable_objects {
                 scripts.extend(
@@ -1090,9 +1145,7 @@ fn callee_packages(workspace: &WorkspaceInfo, filter: Option<&[String]>) -> Hash
         .into_iter()
         .filter_map(|pkg| {
             let config = pkg.wrangler_config.as_ref()?;
-            let mut environments =
-                std::iter::once(&config.default_env).chain(config.environments.values());
-            environments
+            binding_environments(config, env)
                 .any(|env| scripts.contains(&env.effective_name))
                 .then(|| pkg.name.clone())
         })
@@ -1103,12 +1156,13 @@ fn paired_workers<'a>(
     base: &'a WorkspaceInfo,
     head: &'a WorkspaceInfo,
     filter: Option<&[String]>,
+    env: Option<&str>,
     ignore_patterns: &[String],
     coverage: &mut tenet::types::WorkspaceCoverage,
     format: OutputFormat,
 ) -> Result<Vec<(&'a WorkspacePackage, &'a WorkspacePackage)>> {
     let mut pairs = Vec::new();
-    let callees = callee_packages(head, filter);
+    let callees = callee_packages(head, filter, env);
     for old in base.worker_packages() {
         if filter.is_some_and(|names| !names.contains(&old.name)) && !callees.contains(&old.name) {
             continue;
@@ -1183,12 +1237,12 @@ fn run_monorepo_analysis(
     format: OutputFormat,
 ) -> Result<bool> {
     debug!("Detecting base workspace");
-    let base_workspace = WorkspaceInfo::detect(base)
+    let mut base_workspace = WorkspaceInfo::detect(base)
         .into_diagnostic()?
         .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
 
     debug!("Detecting head workspace");
-    let head_workspace = WorkspaceInfo::detect(head)
+    let mut head_workspace = WorkspaceInfo::detect(head)
         .into_diagnostic()?
         .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
 
@@ -1206,13 +1260,21 @@ fn run_monorepo_analysis(
         );
     }
 
-    validate_environment(&base_workspace, packages_filter, env)?;
-    validate_environment(&head_workspace, packages_filter, env)?;
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
+    select_environment(
+        &mut base_workspace,
+        &mut head_workspace,
+        packages_filter,
+        env,
+        &mut coverage,
+        format,
+    )?;
+
     let worker_packages = paired_workers(
         &base_workspace,
         &head_workspace,
         packages_filter,
+        env,
         ignore_patterns,
         &mut coverage,
         format,
@@ -1362,6 +1424,7 @@ fn run_monorepo_analysis(
         &head_workspace,
         &caller_results,
         check_forwards,
+        env,
     )?;
 
     // Analyze service binding impacts with caller detection results
@@ -1458,14 +1521,14 @@ fn run_monorepo_analysis_traced(
     let mut timer = Timer::new(trace);
 
     debug!("Detecting base workspace");
-    let base_workspace = WorkspaceInfo::detect(base)
+    let mut base_workspace = WorkspaceInfo::detect(base)
         .into_diagnostic()?
         .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
     timer.trace("  WorkspaceInfo::detect(base)");
 
     timer.reset();
     debug!("Detecting head workspace");
-    let head_workspace = WorkspaceInfo::detect(head)
+    let mut head_workspace = WorkspaceInfo::detect(head)
         .into_diagnostic()?
         .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
     timer.trace("  WorkspaceInfo::detect(head)");
@@ -1484,13 +1547,21 @@ fn run_monorepo_analysis_traced(
         );
     }
 
-    validate_environment(&base_workspace, packages_filter, env)?;
-    validate_environment(&head_workspace, packages_filter, env)?;
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
+    select_environment(
+        &mut base_workspace,
+        &mut head_workspace,
+        packages_filter,
+        env,
+        &mut coverage,
+        format,
+    )?;
+
     let worker_packages = paired_workers(
         &base_workspace,
         &head_workspace,
         packages_filter,
+        env,
         ignore_patterns,
         &mut coverage,
         format,
@@ -1649,6 +1720,7 @@ fn run_monorepo_analysis_traced(
         &head_workspace,
         &caller_results,
         check_forwards,
+        env,
     )?;
 
     // Analyze service binding impacts with caller detection results
@@ -1785,10 +1857,7 @@ fn detect_callers_in_directory(
         .packages
         .values()
         .filter_map(|pkg| pkg.wrangler_config.as_ref())
-        .flat_map(|config| {
-            std::iter::once(config.get_env_config(env))
-                .chain(config.environments.values().filter(|_| env.is_none()))
-        })
+        .flat_map(|config| binding_environments(config, env))
         .flat_map(|env_config| {
             // Collect service bindings
             let service_bindings: Vec<String> = env_config
