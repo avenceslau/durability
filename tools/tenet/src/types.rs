@@ -929,7 +929,6 @@ impl UnresolvedCaller {
     }
 }
 
-/// The scope of a workspace comparison, separate from detected changes.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorkspaceCoverage {
     pub forward: String,

@@ -1568,7 +1568,6 @@ fn run_monorepo_analysis(
         retain_called_changes(&mut package_results, &mut service_binding_impacts);
     }
 
-    // Analyze forwards compatibility impacts if enabled
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
             let mut all_impacts = Vec::new();
@@ -1830,7 +1829,6 @@ fn run_monorepo_analysis_traced(
         retain_called_changes(&mut package_results, &mut service_binding_impacts);
     }
 
-    // Analyze forwards compatibility impacts if enabled
     timer.reset();
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {

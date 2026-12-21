@@ -548,7 +548,6 @@ pub fn report_monorepo<W: Write>(
     }
 }
 
-/// Report monorepo results in human-readable format.
 fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> std::io::Result<()> {
     // Header
     if let Some(env) = &result.summary.environment {
