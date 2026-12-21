@@ -105,7 +105,7 @@ const alarm = sourceExcerpt(
   schedulerFile,
   'alarm',
   'Keep the alarm alive after a failure',
-  '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  async alarm(',
   '    this.scheduleEarlyAlarm(Date.now() + delay);\n  }'
 );
 
@@ -114,8 +114,8 @@ const runAlarm = sourceExcerpt(
   schedulerFile,
   'run-alarm',
   'Run every helper’s due work',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '  private async runAlarm(',
+  '      await this.handleAlarmFailure(error, info);\n    }\n  }'
 );
 
 const execute = sourceExcerpt(
@@ -422,7 +422,7 @@ export const walkthrough = validateWalkthrough({
           id: 'earliest',
           title: 'The alarm serves the earliest row of any table',
           description:
-            'The scheduler reads the alarm again if a write overlaps the read. It then checks the earliest pending time across all tables and channels, keeping an existing fallback within the minimum-delay window rather than pushing it later.',
+            'Synchronous writes during the alarm read join the transaction as savepoints. After the read, the scheduler checks the surviving rows across all tables and channels. It keeps a valid alarm and calculates any new fallback from that moment.',
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
@@ -442,7 +442,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             earlyTimer,
             'if (!this.liveTimers && delay >= this.alarmMinDelayMs) {',
-            'const execution = this.alarm().catch(onError);'
+            "const execution = this.alarm(undefined, 'timer').catch(onError);"
           ),
           durable: 'The alarm stays set as the fallback.',
           volatile: 'The timer exists only in this instance.',
@@ -590,10 +590,11 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:alarm'],
           source: sourceFocus(
             alarm,
-            'if (!(await this.armFallbackAlarm())) {',
+            'const armed = await this.armFallbackAlarm();',
             'reportFailure('
           ),
-          durable: 'A new alarm time is written directly to storage.',
+          durable:
+            'A separate transaction sets the retry alarm so a rollback in another helper cannot undo it.',
           volatile: 'The failed pass and its error.',
           status: 'recovery',
         },

@@ -3,7 +3,7 @@ title: DurabilitySemaphore
 description: One shared concurrency budget across client Durable Objects.
 ---
 
-Import `DurabilitySemaphore` from `durability/experimental/semaphore`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for grant/lease tables, allocation rounds, and the interactive code walkthrough? See [DurabilitySemaphore internals](/internals/semaphore/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -141,3 +141,5 @@ When a round leaves demand unserved, the holder marks replies `contended`, and e
 ## Related
 
 See the [account concurrency composition](/compositions/account-concurrency/) for a complete end-to-end design.
+
+The interactive walkthrough in [DurabilitySemaphore internals](/internals/semaphore/) shows how the holder allocates permits in rounds and records grants and leases.

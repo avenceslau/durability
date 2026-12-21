@@ -3,7 +3,7 @@ title: DurabilityTopology
 description: Coordinate changing shard membership, publish snapshots for readers, and push shared state to members.
 ---
 
-Import `DurabilityTopology` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for coordinator tables, stale-write fencing, internal outbox channels, and the interactive code walkthrough? See [DurabilityTopology internals](/internals/topology/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -190,3 +190,7 @@ When the published copy is missing, invalid, slow, or the read throws, `get` thr
 3. `fallback(group, reason)` is application code and is not cached.
 
 The client never contacts the coordinator. Wiring `fallback` to it funnels every reader onto one Durable Object while the read store is struggling, so prefer failing or serving stale. `onFallback` reports each fallback and its source.
+
+## Related
+
+The interactive walkthrough in [DurabilityTopology internals](/internals/topology/) shows how the coordinator stores membership, guards against stale writes and publishes through internal Outbox channels.

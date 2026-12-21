@@ -1,0 +1,129 @@
+:is(#scheduler, #fanout, #log, #routing, .instrument) {
+  --deep: var(--ink-strong);
+  --muted: var(--meta);
+  --steel: var(--tint-3);
+  --wash: var(--tint-1);
+  --warm: var(--warn-tint);
+  --mono: var(--font-mono);
+  color: var(--deep);
+  .timeline-header,
+  .timeline,
+  .controls,
+  .buttons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .timeline-header,
+  .controls {
+    justify-content: space-between;
+  }
+  h2 {
+    display: inline;
+    font: 650 clamp(18px, 1.7vw, 23px)/1.2 var(--font-sans);
+    letter-spacing: -0.02em;
+  }
+  .timeline-header span {
+    font: 700 13px var(--mono);
+    letter-spacing: 0.04em;
+    margin-inline-end: 0.8em;
+  }
+  .timeline-header p {
+    margin-top: 4px;
+    min-height: 1.55em;
+    font: 15px/1.45 var(--font-sans);
+    color: var(--muted);
+  }
+  .controls {
+    border-top: 1px dashed var(--ink-faint);
+    padding-top: 12px;
+    flex-wrap: wrap;
+  }
+  .buttons b {
+    font-size: 12px;
+    margin-inline-end: 6px;
+  }
+  .buttons :is(button, select) {
+    cursor: pointer;
+    background: var(--paper);
+    color: var(--ink);
+    border: 1px solid var(--ink-faint);
+    font: 700 12px var(--mono);
+    padding: 8px 12px;
+    min-height: 34px;
+  }
+  .buttons button:hover {
+    border-color: var(--ink);
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  #play,
+  .buttons button[aria-pressed='true'] {
+    background: var(--ink);
+    color: var(--paper);
+    border-color: var(--ink);
+  }
+  #play {
+    min-width: 94px;
+  }
+  .timeline {
+    gap: 14px;
+    margin: 6px 0 9px;
+    font-size: 12px;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    cursor: ew-resize;
+    accent-color: var(--ink);
+    height: 18px;
+  }
+  .plate:not(.is-expanded) > svg {
+    max-height: max(350px, calc(100svh - 322px));
+  }
+  .plate.is-expanded .timeline-header {
+    flex: none;
+  }
+  .plate.is-expanded .timeline-header p {
+    display: none;
+  }
+  .plate.is-expanded h2 {
+    font-size: 15px;
+  }
+  .plate.is-expanded .controls {
+    padding-top: 4px;
+  }
+  .plate.is-expanded .buttons :is(button, select) {
+    padding: 5px 8px;
+    min-height: 28px;
+    font-size: 11px;
+  }
+  @media (max-width: 900px) {
+    .plate:not(.is-expanded) .expand-hint {
+      position: static;
+      align-self: center;
+      order: 1;
+      margin-top: 12px;
+    }
+    .plate:not(.is-expanded) .timeline-header {
+      min-height: 7em;
+    }
+    .buttons :is(button, select) {
+      font-size: 11px;
+      padding: 7px;
+    }
+    .controls {
+      justify-content: center;
+      gap: 8px 18px;
+    }
+    .timeline {
+      gap: 7px;
+    }
+    #play {
+      min-width: 76px;
+    }
+  }
+}
