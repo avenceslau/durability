@@ -46,6 +46,15 @@ fn check_wrapper(
         .unwrap()
 }
 
+fn assert_impact(output: Output, section: &str, change: &str, method: &str) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let impact = &report[section][0];
+    assert_eq!(impact["breaking_change"]["type"], change);
+    assert_eq!(impact["breaking_change"]["class_name"], "Api");
+    assert_eq!(impact["affected_call_sites"][0]["callee_method"], method);
+}
+
 fn assert_unresolved(output: Output, revision: &str, method: &str) {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let error = String::from_utf8_lossy(&output.stderr);
@@ -61,11 +70,12 @@ fn assert_unresolved(output: Output, revision: &str, method: &str) {
 fn deployed_factory_call_needs_coverage_before_filtering_return_change() {
     let head = SERVICE.replace("string { return \"ok\";", "number { return 1;");
     let typed = check_wrapper(SERVICE, &head, [GATEWAY; 2], true);
-    assert_eq!(typed.status.code(), Some(1), "{typed:?}");
-    let report: serde_json::Value = serde_json::from_slice(&typed.stdout).unwrap();
-    let impact = &report["service_binding_impacts"][0];
-    assert_eq!(impact["breaking_change"]["type"], "ReturnTypeChanged");
-    assert_eq!(impact["affected_call_sites"][0]["callee_method"], "read");
+    assert_impact(
+        typed,
+        "service_binding_impacts",
+        "ReturnTypeChanged",
+        "read",
+    );
 
     let missing = check_wrapper(SERVICE, &head, [GATEWAY; 2], false);
     assert_unresolved(missing, "base", "read");
@@ -79,11 +89,7 @@ fn proposed_factory_call_needs_coverage_for_undeployed_method() {
         "const client = withRetry(build); return client.extra();",
     );
     let typed = check_wrapper(SERVICE, &head, [GATEWAY, &gateway], true);
-    assert_eq!(typed.status.code(), Some(1), "{typed:?}");
-    let report: serde_json::Value = serde_json::from_slice(&typed.stdout).unwrap();
-    let impact = &report["forwards_compat_impacts"][0];
-    assert_eq!(impact["breaking_change"]["type"], "MethodNotInBase");
-    assert_eq!(impact["affected_call_sites"][0]["callee_method"], "extra");
+    assert_impact(typed, "forwards_compat_impacts", "MethodNotInBase", "extra");
 
     let missing = check_wrapper(SERVICE, &head, [GATEWAY, &gateway], false);
     assert_unresolved(missing, "head", "extra");
@@ -123,6 +129,29 @@ fn missing_binding_declarations_do_not_hide_factory_calls() {
 }
 
 #[test]
+fn rejecting_callsites_only_releases_the_temporary_checkout() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("index.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+
+    let output = check(dir)
+        .args(["--no-install", "--no-cache", "--callsites-only"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("requires workspace"));
+    let repo = git2::Repository::open(dir).unwrap();
+    assert!(repo.worktrees().unwrap().is_empty());
+    assert_eq!(
+        fs::read_dir(dir.join(".tmp/tenet-worktrees"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn nested_receiver_uses_the_property_type() {
     let head = SERVICE.replace("read()", "other()");
     let gateway = "declare const holder: { client: any }; holder.client.read();";
@@ -145,11 +174,7 @@ fn deployed_call_to_aliased_default_entrypoint_survives_filtering() {
     );
     let head = base.replace("read()", "other()");
     let output = check_wrapper(&base, &head, [CALLER, "export {}"], false);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let impact = &report["service_binding_impacts"][0];
-    assert_eq!(impact["breaking_change"]["class_name"], "Api");
-    assert_eq!(impact["affected_call_sites"][0]["callee_method"], "read");
+    assert_impact(output, "service_binding_impacts", "MethodRemoved", "read");
 }
 
 #[test]

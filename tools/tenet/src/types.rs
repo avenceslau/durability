@@ -1054,16 +1054,11 @@ pub enum StubSource {
     },
 }
 
-/// Result of caller detection for a package/directory.
-///
-/// Contains all detected RPC call sites in the analyzed code.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CallerDetectionResult {
-    /// All detected RPC call sites
     pub call_sites: Vec<RpcCallSite>,
-    /// One location per candidate RPC method whose receiver could not be attributed.
     #[serde(skip)]
-    pub unresolved_calls: std::collections::BTreeMap<String, String>,
+    pub unresolved_receiver_location_by_method: std::collections::BTreeMap<String, String>,
 }
 
 // =============================================================================
