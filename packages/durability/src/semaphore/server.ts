@@ -136,6 +136,8 @@ export class DurabilitySemaphoreServer {
   #lastRoundAt = -Infinity;
   // From the last round; tells clients in later syncs to return idle lease headroom.
   #contended = false;
+  // Non-leasing holders never insert leases; once committed storage is empty, skip scanning it.
+  #noStoredLeases = false;
 
   constructor(config: DurabilitySemaphoreConfig) {
     const channel = assertChannel(
@@ -243,7 +245,7 @@ export class DurabilitySemaphoreServer {
 
     const { granted, leased, groups } = currentUsage(
       this.#store.list(),
-      this.#store.listLeases(),
+      this.#storedLeases(),
       now
     );
 
@@ -332,6 +334,7 @@ export class DurabilitySemaphoreServer {
       round = await this.#engine.transaction(() =>
         allocate(this.#store, pending, {
           leasePolicy: this.#leases,
+          storedLeases: () => this.#storedLeases(),
           grantTimeoutMs: this.#grantTimeoutMs,
           limit,
           policies,
@@ -348,6 +351,7 @@ export class DurabilitySemaphoreServer {
 
     const nextRequestAt = now + this.#roundPeriodMs;
     this.#contended = round.contended;
+    this.#noStoredLeases ||= round.leasingDisabledAndStorageEmpty;
 
     for (const [entry, allocation] of round.allocations) {
       const { leases, ...rest } = allocation;
@@ -393,6 +397,12 @@ export class DurabilitySemaphoreServer {
         count,
       });
     }
+  }
+
+  #storedLeases() {
+    return this.#leases || !this.#noStoredLeases
+      ? this.#store.listLeases()
+      : [];
   }
 
   async #sync(message: PermitSync): Promise<PermitSyncResult> {

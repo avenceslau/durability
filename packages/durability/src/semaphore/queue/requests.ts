@@ -194,11 +194,7 @@ export class QueueRequests {
 
       try {
         await this.engine.transaction(() => {
-          this.claims.applyGrant(key, grant);
-
-          if (paginated) {
-            store.advanceRequestPage(key);
-          }
+          this.claims.applyGrant(key, grant, paginated);
 
           for (const { group } of message.demand) {
             this.#blocked.delete(pairKey(key, group));

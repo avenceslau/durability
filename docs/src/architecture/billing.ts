@@ -129,8 +129,8 @@ const runAlarm = sourceExcerpt(
   schedulerFile,
   'run-alarm',
   'One alarm pass for every table',
-  '  private async runAlarm(invocation?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.engine.scheduleNextAlarm();\n  }'
+  '  private async runAlarm(',
+  '      await this.handleAlarmFailure(error, invocation);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({

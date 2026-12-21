@@ -1,0 +1,58 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import timeline from '../timeline.css?raw';
+import { platter } from './platter';
+import styles from './routing.css?raw';
+import routing from './routing.ts?raw';
+---
+<style is:inline set:html={timeline + styles}></style>
+<section class="detail-diagram-wrap" id="routing" data-timeline aria-label="Shard routing">
+  <div class="plate" id="platter">
+    <div class="timeline-header">
+      <div role="status">
+        <span id="now"></span>
+        <h2>Only S0 is eligible.</h2>
+        <p id="note">Three messages go to S0. Watch the load come back.</p>
+      </div>
+      <div class="buttons" role="group" id="views" aria-label="Routing view">
+        <button data-view="width" aria-pressed="true">01 · Adaptive width</button>
+        <button data-view="selection" aria-pressed="false">02 · Shard selection</button>
+      </div>
+      <div class="autoplay-bar"></div>
+    </div>
+    <svg id="rt-big-svg" viewBox="0 0 980 460" data-grid="8" role="img" aria-labelledby="routing-title score">
+      <title id="routing-title">One track per shard. Each push goes to one shard.</title>
+      <Fragment set:html={platter} />
+    </svg>
+    <div class="timeline">
+      <span id="time">0.0s</span>
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Animation time" />
+      <span id="end"></span>
+    </div>
+    <div class="controls">
+      <div class="buttons" role="group" aria-label="Scenarios">
+        <button id="play" data-autoplay-toggle aria-pressed="false">▶ Play</button>
+        <button id="reset" aria-label="Reset diagram to its idle state">↺ Reset</button>
+        <button id="next">Step →</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value=".25">¼×</option>
+          <option value=".5">½×</option>
+          <option value="1" selected>1×</option>
+          <option value="2">2×</option>
+        </select>
+      </div>
+      <span id="score"></span>
+      <div class="buttons">
+        <button id="draw">Widen</button>
+        <button id="burst">Watch burst</button>
+        <button id="lose">Narrow</button>
+      </div>
+    </div>
+    <p id="assumptions"></p>
+  </div>
+  <noscript>
+    <style is:inline>#routing :is(.timeline-header,.controls,.timeline,svg) { display:none }</style>
+    <p>The Worker chooses one shard for each batch using two samples of cached load. As the backlog grows, S1 and S2 become eligible. Batches #53, #54 and #55 go to S2, S1 and S0 respectively. A timed-out push may already have arrived, so the Worker does not automatically reroute it.</p>
+  </noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(routing)}></script>

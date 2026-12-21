@@ -1,0 +1,51 @@
+---
+import Instrument from '../instruments/Instrument.astro';
+import { holderArt } from './holder';
+import { dimensions } from './press';
+import { queueArt } from './queue';
+import playback from './playback.ts?raw';
+import styles from './semaphore.css?raw';
+
+const queue = Astro.params.slug === 'semaphore-queue';
+const holderDescription = 'Three client Durable Objects share two permits. Open press B to inspect its queue. Only RPCs cross the dashed outlines.';
+const queueDescription = 'Client B keeps both jobs, its Scheduler and its Outbox inside its own Durable Object. Open the holder to see all three presses.';
+
+const drawing = `
+  <g id="holderArt" display="${queue ? 'none' : 'inline'}" data-description="${holderDescription}" data-dimensions='${JSON.stringify(dimensions)}'>
+    ${holderArt}
+  </g>
+  <g id="queueArt" display="${queue ? 'inline' : 'none'}" data-description="${queueDescription}" transform="translate(0 13)">
+    ${queueArt}
+  </g>`;
+---
+
+<Instrument
+  id={queue ? 'semaphore-queue' : 'semaphore'}
+  viewBox="0 0 1240 590"
+  role="group"
+  heading={queue ? 'Two jobs are queued inside client DO B.' : 'Three client DOs share two permits.'}
+  description={queue ? queueDescription : holderDescription}
+  drawing={drawing}
+  playback={playback}
+>
+  <div class="buttons">
+    <button id="step" title="Pause at the next change">Step →</button>
+    <button id="sound" aria-pressed="false">Sound off</button>
+  </div>
+  <div class="buttons" id="views" role="group" aria-label="View">
+    <button id="holder" aria-pressed={!queue}>09 · Holder</button>
+    <button id="queue" aria-pressed={queue}>15 · Queue B</button>
+  </div>
+  <div class="buttons" role="group" aria-label="Permit scenarios">
+    <button id="fair" aria-pressed="true">Oldest first</button>
+    <button id="lost" aria-pressed="false">Lost grant</button>
+    <button id="miss" aria-pressed="false">Missed release</button>
+  </div>
+  <p slot="fallback">
+    Three client Durable Objects share two permits. The holder reserves each permit before replying.
+    Jobs stay in their client’s SQLite queue until the holder confirms the claim.
+    A lost grant expires. If a completion hook is missed, the queue checks finished(ids)
+    and reports the cumulative number claimed and released for that grant.
+  </p>
+</Instrument>
+<style is:inline set:html={styles}></style>

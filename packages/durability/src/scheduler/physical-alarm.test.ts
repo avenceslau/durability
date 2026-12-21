@@ -44,9 +44,13 @@ const setupCustomWorkScheduler = (
   return { storage, scheduler, engine };
 };
 
+const insertWork = (sql: SqlStorage, id: number, nextAt: number): void => {
+  sql.exec('INSERT INTO custom_work VALUES (?, ?, ?)', 'default', id, nextAt);
+};
+
 const add = (engine: Engine, id: number, nextAt: number): void =>
   engine.commit((sql) => {
-    sql.exec('INSERT INTO custom_work VALUES (?, ?, ?)', 'default', id, nextAt);
+    insertWork(sql, id, nextAt);
   });
 
 const ids = (storage: FakeStorage): number[] =>
@@ -54,6 +58,32 @@ const ids = (storage: FakeStorage): number[] =>
     .exec<{ id: number }>('SELECT id FROM custom_work ORDER BY id')
     .toArray()
     .map((row) => row.id);
+
+function pause() {
+  let release!: () => void;
+
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+
+  return { promise, release };
+}
+
+function setupFailingAlarmPass(onCustomWork: () => Promise<void>) {
+  const setup = setupCustomWorkScheduler(onCustomWork);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  setup.storage.sql.exec('CREATE TABLE failing_work (id INTEGER PRIMARY KEY)');
+  setup.engine.register({
+    table: { name: 'failing_work', key: 'id' },
+    runDue: async () => {
+      await Promise.resolve();
+      throw new Error('participant failed');
+    },
+    nextPendingAt: () => undefined,
+  });
+
+  return setup;
+}
 
 function rollBack(storage: FakeStorage, write: () => void): void {
   expect(() =>
@@ -218,17 +248,197 @@ describe('Engine.commit', () => {
     }
   );
 
-  it('does not push a new minimum-delay fallback later during an alarm read', async () => {
+  it.each([
+    { stored: null, expected: 16_000 },
+    { stored: 15_000, expected: 15_000 },
+    { stored: 16_000, expected: 16_000 },
+    { stored: 60_000, expected: 16_000 },
+  ])(
+    'keeps a valid alarm or computes a new one at reconciliation (stored: $stored)',
+    async ({ stored, expected }) => {
+      const { storage, engine } = setupCustomWorkScheduler();
+
+      if (stored !== null) {
+        add(engine, 1, start + stored);
+      }
+
+      await flush();
+      expect(storage.alarmAt).toBe(stored === null ? null : start + stored);
+      const setAlarm = vi.spyOn(storage, 'setAlarm');
+      await engine.transaction(() => {
+        queueMicrotask(() => {
+          add(engine, 2, start + 5_000);
+          vi.setSystemTime(start + 1_000);
+        });
+      });
+
+      expect(storage.alarmAt).toBe(start + expected);
+      expect(setAlarm).toHaveBeenCalledTimes(stored === expected ? 0 : 1);
+      expect(engine.timer.pendingCount).toBe(1);
+    }
+  );
+
+  it('keeps an existing minimum-delay fallback across overlapping rolled-back commits', async () => {
+    const { storage, engine } = setupCustomWorkScheduler();
+    add(engine, 1, start + 12_000);
+    await flush();
+    expect(storage.alarmAt).toBe(start + 15_000);
+
+    vi.setSystemTime(start + 1_000);
+    const getAlarm = vi.spyOn(storage, 'getAlarm');
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    const deleteAlarm = vi.spyOn(storage, 'deleteAlarm');
+
+    await engine.transaction((sql) => {
+      insertWork(sql, 2, start + 200_000);
+      queueMicrotask(() => {
+        rollBack(storage, () => {
+          engine.commit((inner) => {
+            inner.exec(
+              'UPDATE custom_work SET next_at = ? WHERE id = 1',
+              start + minute
+            );
+          });
+        });
+        rollBack(storage, () => {
+          engine.commit((inner) => {
+            inner.exec('DELETE FROM custom_work');
+          });
+        });
+      });
+    });
+
+    expect(getAlarm).toHaveBeenCalledOnce();
+    expect(setAlarm).not.toHaveBeenCalled();
+    expect(deleteAlarm).not.toHaveBeenCalled();
+    expect(storage.alarmAt).toBe(start + 15_000);
+  });
+
+  it('ignores a rolled-back overlapping commit when computing a new minimum-delay fallback', async () => {
     const { storage, engine } = setupCustomWorkScheduler();
     await flush();
+
+    await engine.transaction((sql) => {
+      insertWork(sql, 1, start + 5_000);
+      queueMicrotask(() => {
+        rollBack(storage, () => {
+          add(engine, 2, start + 5_000);
+        });
+        vi.setSystemTime(start + 1_000);
+      });
+    });
+
+    expect(ids(storage)).toEqual([1]);
+    expect(storage.alarmAt).toBe(start + 16_000);
+  });
+
+  it('tracks the latest surviving deadline across multiple overlapping commits and clock ticks', async () => {
+    const { storage, engine } = setupCustomWorkScheduler();
+    await flush();
+
     await engine.transaction(() => {
       queueMicrotask(() => {
         add(engine, 1, start + 5_000);
         vi.setSystemTime(start + 1_000);
+        engine.commit((sql) => {
+          sql.exec('DELETE FROM custom_work WHERE id = 1');
+          insertWork(sql, 2, start + 15_500);
+        });
+        vi.setSystemTime(start + 2_000);
       });
     });
+
+    expect(ids(storage)).toEqual([2]);
+    expect(storage.alarmAt).toBe(start + 17_000);
+  });
+
+  it('releases alarm-read ownership when the outer transaction fails after an overlapping commit', async () => {
+    const { storage, engine } = setupCustomWorkScheduler();
     await flush();
-    expect(storage.alarmAt).toBe(start + 15_000);
+
+    vi.spyOn(storage, 'getAlarm').mockImplementationOnce(async () => {
+      await Promise.resolve();
+      throw new Error('alarm read failed');
+    });
+
+    await expect(
+      engine.transaction(() => {
+        queueMicrotask(() => {
+          add(engine, 1, start + minute);
+        });
+      })
+    ).rejects.toThrow('alarm read failed');
+
+    expect(ids(storage)).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
+
+    add(engine, 2, start + minute);
+    expect(ids(storage)).toEqual([2]);
+    expect(storage.alarmAt).toBe(start + minute);
+  });
+
+  it.each([
+    { abort: false, failRetry: false },
+    { abort: true, failRetry: false },
+    { abort: false, failRetry: true },
+  ])(
+    'keeps a wake after participant failure (abort: $abort, retry write fails: $failRetry)',
+    async ({ abort, failRetry }) => {
+      const { storage, scheduler, engine } = setupFailingAlarmPass(async () => {
+        await engine.transaction((sql) => {
+          sql.exec('DELETE FROM custom_work');
+        });
+      });
+
+      add(engine, 1, start + minute);
+      await flush();
+
+      const { promise: read, release } = pause();
+      const setAlarm = vi.spyOn(storage, 'setAlarm');
+      vi.spyOn(storage, 'getAlarm').mockImplementationOnce(async () => {
+        await read;
+
+        if (abort) {
+          throw new Error('alarm read failed');
+        }
+
+        return storage.alarmAt;
+      });
+
+      if (failRetry) {
+        setAlarm.mockRejectedValueOnce(new Error('retry write failed'));
+      }
+
+      const run = scheduler.alarm();
+      await flush();
+      expect(setAlarm).not.toHaveBeenCalled();
+      release();
+
+      const [result] = await Promise.allSettled([run]);
+      expect(result).toEqual(
+        failRetry
+          ? { status: 'rejected', reason: new Error('participant failed') }
+          : { status: 'fulfilled', value: undefined }
+      );
+      expect(storage.alarmAt).toBe(start + (failRetry ? minute : 15_000));
+      expect(ids(storage)).toEqual(abort ? [1] : []);
+    }
+  );
+
+  it('does not restore a cancelled deadline after a nested insert rolls back', async () => {
+    const { storage, engine } = setupCustomWorkScheduler();
+    add(engine, 1, start + minute);
+    await flush();
+
+    await engine.transaction((sql) => {
+      sql.exec('DELETE FROM custom_work');
+      queueMicrotask(() =>
+        rollBack(storage, () => add(engine, 2, start + minute))
+      );
+    });
+
+    expect(ids(storage)).toEqual([]);
+    expect(storage.alarmAt).toBeNull();
   });
 
   it.each([
@@ -297,36 +507,90 @@ describe('Engine.commit', () => {
     expect(storage.alarmAt).toBeNull();
   });
 
-  it('leaves the alarm alone while an alarm handler runs', async () => {
-    let release: (() => void) | undefined;
-
-    const { storage, scheduler, engine } = setupCustomWorkScheduler(
-      () =>
-        new Promise<void>((resolve) => {
-          release = resolve;
-        })
-    );
-
-    add(engine, 1, start);
-    const armed = storage.alarmAt;
-    const deleteAlarm = vi.spyOn(storage, 'deleteAlarm');
-    const setAlarm = vi.spyOn(storage, 'setAlarm');
-
-    await vi.advanceTimersByTimeAsync(15_000);
-    const run = scheduler.alarm();
+  it('retries and releases redelivery protection when handoff timer cancellation throws', async () => {
+    const { storage, scheduler, engine } = setupCustomWorkScheduler();
     await flush();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
-    add(engine, 2, start + 30_000);
-    expect(setAlarm).not.toHaveBeenCalled();
-
-    engine.commit((sql) => {
-      sql.exec('DELETE FROM custom_work');
+    const pass = scheduler.alarm();
+    engine.timer.schedule(() => undefined, 60 * minute);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw new Error('cannot schedule the next timer');
     });
-    expect(deleteAlarm).not.toHaveBeenCalled();
-    expect(storage.alarmAt).toBe(armed);
 
-    release?.();
-    await run;
+    await pass;
+    expect(storage.alarmAt).toBe(start + 15_000);
+
+    await engine.scheduleNextAlarm();
     expect(storage.alarmAt).toBeNull();
   });
+
+  it('skips a redelivery fallback queued behind a transaction when destruction starts', async () => {
+    const report = vi.spyOn(console, 'error');
+    const runDue = vi.fn(async () => undefined);
+    const { storage, scheduler, engine } = setupCustomWorkScheduler(runDue);
+    await flush();
+
+    const { promise, release } = pause();
+    storage.transactionCommitBarrier = promise;
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    const transaction = engine.transaction(() => undefined);
+
+    const run = scheduler.alarm({
+      isRetry: true,
+      retryCount: 1,
+      scheduledTime: start,
+    });
+
+    await flush();
+    const destroyed = scheduler.destroy();
+    release();
+    await Promise.all([transaction, run, destroyed]);
+
+    expect(setAlarm).not.toHaveBeenCalled();
+    expect(runDue).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it.each([false, true])(
+    'leaves the alarm alone while an alarm handler runs (nested: %s)',
+    async (nested) => {
+      const { promise: running, release } = pause();
+
+      const { storage, scheduler, engine } = setupCustomWorkScheduler(
+        () => running
+      );
+
+      add(engine, 1, start);
+      const armed = storage.alarmAt;
+      const deleteAlarm = vi.spyOn(storage, 'deleteAlarm');
+      const setAlarm = vi.spyOn(storage, 'setAlarm');
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      const run = scheduler.alarm();
+      await flush();
+
+      add(engine, 2, start + 30_000);
+      expect(setAlarm).not.toHaveBeenCalled();
+
+      const cancel = () =>
+        engine.commit((sql) => {
+          sql.exec('DELETE FROM custom_work');
+        });
+
+      if (nested) {
+        await engine.transaction(() => queueMicrotask(cancel));
+      } else {
+        cancel();
+      }
+
+      expect(deleteAlarm).not.toHaveBeenCalled();
+      expect(storage.alarmAt).toBe(armed);
+
+      release();
+      await run;
+      expect(storage.alarmAt).toBeNull();
+    }
+  );
 });

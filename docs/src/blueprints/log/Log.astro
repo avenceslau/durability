@@ -1,0 +1,50 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import timeline from '../timeline.css?raw';
+import { microfilm, readers } from './film';
+import styles from './log.css?raw';
+import playback from './playback.ts?raw';
+---
+<style is:inline set:html={timeline + styles}></style>
+<section class="detail-diagram-wrap" id="log" data-timeline aria-label="Microfilm archive">
+  <div class="plate">
+    <div class="timeline-header">
+      <div role="status">
+        <span id="phase"></span>
+        <h2>One film, two independent readers.</h2>
+        <p id="note">Reading projects a copy. Committing advances only that reader’s cursor.</p>
+      </div>
+      <div class="autoplay-bar"></div>
+    </div>
+    <svg id="film" viewBox="0 0 1200 560" role="img" aria-labelledby="film-title film-summary">
+      <title id="film-title">Search and Analytics share the same retained records.</title>
+      <desc id="film-summary">Both projectors start at offset 42.</desc>
+      <Fragment set:html={microfilm} />
+    </svg>
+    <div class="timeline">
+      <span id="elapsed">0.0s</span>
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Animation time" />
+      <span id="duration"></span>
+    </div>
+    <div class="controls">
+      <div class="buttons" role="group" aria-label="Scenarios">
+        <button id="play" data-autoplay-toggle aria-pressed="false">▶ Play</button>
+        <button id="reset" aria-label="Reset diagram to its idle state">↺ Reset</button>
+        <button id="both">Both copies</button>
+      </div>
+      <div class="buttons"><button id="append">Append +1</button></div>
+      {readers.map((reader, index) => (
+        <div class="buttons" role="group" aria-label={reader} data-reader={reader}>
+          <b>{index === 0 ? 'A' : 'B'} · {reader}</b>
+          <button data-read>Read</button>
+          <button data-commit disabled>Commit</button>
+        </div>
+      ))}
+    </div>
+  </div>
+  <noscript>
+    <style is:inline>#log :is(.controls,.timeline,svg) { display:none }</style>
+    <p>Search reads #42 and commits #43 as its next offset. Analytics can still read #42. Appending #44 leaves both cursors unchanged.</p>
+  </noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(playback)}></script>

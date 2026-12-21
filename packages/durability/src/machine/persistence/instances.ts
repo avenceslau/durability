@@ -1,4 +1,3 @@
-import type { InspectionEvent, TimerKey } from 'xstate';
 import {
   DurabilityDestroyedError,
   reportFailure,
@@ -6,8 +5,8 @@ import {
 import { MachineSnapshotError } from '../errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type {
-  ActorEvent,
   AfterCommitTask,
+  InstanceHooks,
   LoadedInstance,
   MachineExecution,
   UnconfirmedCommit,
@@ -35,19 +34,6 @@ const stopsActors = (task: AfterCommitTask): boolean =>
   task.kind === 'stopActors' ||
   (task.kind === 'actorEffect' && task.effect.effect.type === '@xstate.stop');
 
-type InstanceHooks = {
-  performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
-  deliverActorEvent: (delivery: ActorEvent) => void;
-  scheduleTimer: (
-    sourceActorAddress: string,
-    timer: TimerKey,
-    delayMs: number
-  ) => void;
-  cancelTimer: (sourceActorAddress: string, timer: TimerKey) => void;
-  inspect: ((event: InspectionEvent) => void) | undefined;
-  afterCommitsChecked: () => void;
-};
-
 export class Instances {
   readonly #engine: Engine;
   readonly #options: MachineOptions;
@@ -64,6 +50,7 @@ export class Instances {
   readonly #unconfirmed = new Set<LoadedInstance>();
   /** Unconfirmed deletions with a sequence number, while it may still stand. */
   readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
+  #deletedStarts: Map<string, string> | undefined;
   #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
@@ -105,6 +92,28 @@ export class Instances {
 
   loaded(): Iterable<LoadedInstance> {
     return this.#loaded.values();
+  }
+
+  deletedStartDuringTimerPass(key: string): string | undefined {
+    return this.#deletedStarts?.get(key);
+  }
+
+  // Keeps only the first start id deleted for each key in the active timer pass
+  // so subsequent deletions or restarts cannot mask the start that was listed.
+  recordDeletedStart(key: string, startId: string): void {
+    if (this.#deletedStarts && !this.#deletedStarts.has(key)) {
+      this.#deletedStarts.set(key, startId);
+    }
+  }
+
+  withDeletedStartTracking<Result>(run: () => Result): Result {
+    this.#deletedStarts = new Map();
+
+    try {
+      return run();
+    } finally {
+      this.#deletedStarts = undefined;
+    }
   }
 
   newExecution(

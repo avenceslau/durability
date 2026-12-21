@@ -3,8 +3,6 @@ title: DurabilityRouting
 description: Advisory load observation and application-owned shard selection.
 ---
 
-Import `DurabilityRouting` from `durability/routing`. Looking for in-memory bucket mechanics, isolate observation caches, and the interactive code walkthrough? See [DurabilityRouting internals](/internals/routing/).
-
 ## When should you use it?
 
 Use `DurabilityRouting` when stateless Workers need to push work across multiple Durable Object shards — either by stable application keys (such as tenant IDs) or by adaptive load selection — while composing `@durability/transforms` caller transforms and keeping full ownership of your RPC methods.
@@ -124,3 +122,5 @@ Loopback namespaces need the application Durable Object declared in Wrangler mig
 ## Related
 
 See [email delivery](/compositions/email-delivery/) and [replayable event streams](/compositions/event-stream/) for two complete compositions using `DurabilityRouting`.
+
+The interactive walkthrough in [DurabilityRouting internals](/internals/routing/) shows how rolling load buckets and observations cached in each Worker isolate guide shard selection.

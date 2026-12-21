@@ -109,6 +109,7 @@ export type RoundResult = {
   leaseEvents: LeaseEvent[];
   /** Lease demand went unserved, or grants were blocked by lease footprint. */
   contended: boolean;
+  leasingDisabledAndStorageEmpty: boolean;
 };
 
 /** Permits left queued per (group, reason) across one round's allocations. */
@@ -148,6 +149,7 @@ export const allocate = (
   pending: Pending[],
   input: {
     leasePolicy: LeasePolicy | undefined;
+    storedLeases: () => LeaseRow[];
     grantTimeoutMs: number;
     limit: number;
     policies: ReadonlyMap<string, GroupPolicy>;
@@ -207,7 +209,9 @@ export const allocate = (
   // which the lease pass reads as grants only.
   const leasedByGroup = new Map<string, number>();
 
-  for (const lease of store.listLeases()) {
+  const storedLeases = input.storedLeases();
+
+  for (const lease of storedLeases) {
     const footprint = leaseFootprint(lease);
     leased += footprint;
     leasedByGroup.set(
@@ -358,6 +362,7 @@ export const allocate = (
     reclaimed: reclaimed.events,
     leaseEvents,
     contended,
+    leasingDisabledAndStorageEmpty: !leasePolicy && storedLeases.length === 0,
     usage: {
       limit,
       granted: total + granted,

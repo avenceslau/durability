@@ -12,6 +12,7 @@ type PhysicalAlarm = Pick<
 export class PhysicalAlarms {
   private knownAlarm: number | null | undefined;
   private alarmWrites = 0;
+  private alarmReads = 0;
   private checkingAlarm = false;
   private alarmCheckRequested = false;
   private readonly openTransactions = new Set<Promise<unknown>>();
@@ -20,12 +21,16 @@ export class PhysicalAlarms {
     private readonly storage: DurableObjectStorage,
     private readonly engine: Pick<
       Engine,
-      'waitUntil' | 'sql' | 'scheduleNextAlarm' | 'refreshEarlyAlarm'
+      'waitUntil' | 'sql' | 'scheduleNextAlarm'
     >,
     private readonly channels: Pick<ChannelParticipants, 'earliestPending'>,
     private readonly options: Readonly<SchedulerOptions>,
     private readonly stopping: () => boolean
   ) {}
+
+  get readingAlarm(): boolean {
+    return this.alarmReads > 0;
+  }
 
   get pendingTransactions(): ReadonlySet<Promise<unknown>> {
     return this.openTransactions;
@@ -129,26 +134,23 @@ export class PhysicalAlarms {
           return;
         }
 
-        if (runs.active) {
-          this.engine.refreshEarlyAlarm();
-
-          return;
-        }
-
-        // Two caller rollbacks can leave storage and the cache agreeing on
-        // null even though a commit between them left a pending row.
-        this.knownAlarm = alarm;
         const pending = this.channels.earliestPending();
 
-        if (
-          this.alarmChange(alarm, pending.physical, Date.now()) === undefined
-        ) {
-          runs.scheduleEarlyAlarm(pending.timer);
+        if (!runs.active) {
+          // Two caller rollbacks can leave storage and the cache agreeing on
+          // null even though a commit between them left a pending row.
+          this.knownAlarm = alarm;
 
-          return;
+          if (
+            this.alarmChange(alarm, pending.physical, Date.now()) !== undefined
+          ) {
+            await this.engine.scheduleNextAlarm();
+
+            return;
+          }
         }
 
-        await this.engine.scheduleNextAlarm();
+        runs.scheduleEarlyAlarm(pending.timer);
       })
       .catch(onError)
       .finally(() => {
@@ -199,21 +201,30 @@ export class PhysicalAlarms {
     return target;
   }
 
-  async reconcilePhysicalAlarm(physicalAlarm: PhysicalAlarm): Promise<void> {
-    // A synchronous commit can change both the rows and the alarm during
-    // getAlarm. Read the rows only once the alarm snapshot is current.
-    let writes: number;
+  async reconcilePhysicalAlarm(
+    physicalAlarm: PhysicalAlarm,
+    runs: Pick<AlarmRuns, 'platformActive'>
+  ): Promise<void> {
+    // Synchronous commits during this read are savepoints. Only the rows
+    // that survive them determine the enclosing transaction's alarm.
     let current: number | null;
+    this.alarmReads += 1;
 
-    do {
-      writes = this.alarmWrites;
-      // eslint-disable-next-line no-await-in-loop
+    try {
       current = await physicalAlarm.getAlarm();
-    } while (writes !== this.alarmWrites);
+    } finally {
+      this.alarmReads -= 1;
+    }
 
     this.knownAlarm = current;
     const next = this.channels.earliestPending().physical;
     const change = this.alarmChange(current, next, Date.now());
+
+    // A timer pass can delete the last alarm, but a platform delivery
+    // still needs redelivery protection.
+    if (change === 'delete' && runs.platformActive) {
+      return;
+    }
 
     if (change !== undefined) {
       await this.writeAlarm(change, physicalAlarm);

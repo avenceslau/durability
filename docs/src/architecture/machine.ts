@@ -787,7 +787,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:scheduler'],
           source: sourceFocus(
             schedulerCommit,
-            'if (this.commitDepth > 0) {',
+            'if (this.commitDepth > 0 || this.physical.readingAlarm) {',
             'return this.transactionSync(write);'
           ),
           durable: 'The entry row, in the same commit as the step.',

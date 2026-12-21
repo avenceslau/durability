@@ -189,6 +189,7 @@ export class Committer {
       return false;
     }
 
+    const startId = instance.startId;
     // The instance may have been created by a commit of this turn, which a
     // rollback can undo together with the deletion.
     const needsSequence = instance.unconfirmed.length > 0;
@@ -213,6 +214,8 @@ export class Committer {
 
       return sequence;
     });
+
+    instances.recordDeletedStart(instance.key, startId);
 
     instances.deferUntilConfirmed(
       instance,

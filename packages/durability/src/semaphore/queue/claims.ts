@@ -48,7 +48,11 @@ export class QueueClaims {
     private readonly reports: QueueReports
   ) {}
 
-  applyGrant(key: string, grant: PermitGrant): void {
+  applyGrant(
+    key: string,
+    grant: PermitGrant,
+    shouldAdvancePage: boolean
+  ): void {
     for (const given of grant.grants) {
       this.store.insertGrant({
         grant_id: given.grantId,
@@ -71,7 +75,7 @@ export class QueueClaims {
       this.#returnIdleLeases(key);
     }
 
-    this.refreshKey(key, grant.nextRequestAt);
+    this.refreshKey(key, grant.nextRequestAt, shouldAdvancePage);
   }
 
   applySync(key: string, synced: PermitSyncResult): void {
@@ -372,7 +376,11 @@ export class QueueClaims {
    * Recomputes the key's queued count and remembers the holder's pacing even
    * while nothing is queued, so requeued items wait for `nextRequestAt`.
    */
-  refreshKey(key: string, nextRequestAt?: number): void {
+  refreshKey(
+    key: string,
+    nextRequestAt?: number,
+    shouldAdvancePage = false
+  ): void {
     const store = this.store;
     const queued = store.listItems(key, 'queued', maxDemandItemsPerKey);
     const current = store.getKey(key);
@@ -381,10 +389,14 @@ export class QueueClaims {
       return;
     }
 
-    store.upsertKey({
-      key,
-      queued: queued.length,
-      next_request_at: nextRequestAt ?? current?.next_request_at ?? Date.now(),
-    });
+    store.upsertKey(
+      {
+        key,
+        queued: queued.length,
+        next_request_at:
+          nextRequestAt ?? current?.next_request_at ?? Date.now(),
+      },
+      shouldAdvancePage
+    );
   }
 }

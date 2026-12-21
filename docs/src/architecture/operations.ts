@@ -90,7 +90,7 @@ const alarm = sourceExcerpt(
   alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
-  '  async alarm(invocation?: AlarmInvocationInfo): Promise<void> {',
+  '  async alarm(',
   '    this.scheduleEarlyAlarm(Date.now() + delay);\n  }'
 );
 
@@ -99,8 +99,8 @@ const runAlarm = sourceExcerpt(
   alarmSourceFile,
   'run-alarm',
   'Hand off before the alarm wall-time limit',
-  '  private async runAlarm(invocation?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.engine.scheduleNextAlarm();\n  }'
+  '  private async runAlarm(',
+  '      await this.handleAlarmFailure(error, invocation);\n    }\n  }'
 );
 
 const execute = sourceExcerpt(
@@ -516,10 +516,11 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:alarm'],
           source: sourceFocus(
             alarm,
-            'if (!(await this.armFallbackAlarm())) {',
+            'const armed = await this.armFallbackAlarm();',
             'this.retryFailedRun();'
           ),
-          durable: 'A new alarm time is written directly to storage.',
+          durable:
+            'A separate transaction sets the retry alarm so a rollback in another helper cannot undo it.',
           volatile: 'The failed pass, its error, and the retry timer.',
           status: 'recovery',
         },

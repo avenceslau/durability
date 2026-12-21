@@ -422,7 +422,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             transaction,
             'const committed = this.storage.transaction(async (transaction) => {',
-            'await this.physical.reconcilePhysicalAlarm(transaction);'
+            'await this.physical.reconcilePhysicalAlarm(transaction, this.runs);'
           ),
           durable:
             'The counter, the outbox row, and its version commit together.',

@@ -288,7 +288,7 @@ export class Engine {
 
     const committed = this.storage.transaction(async (transaction) => {
       const written = write(this.sql);
-      await this.physical.reconcilePhysicalAlarm(transaction);
+      await this.physical.reconcilePhysicalAlarm(transaction, this.runs);
 
       return written;
     });
@@ -299,21 +299,10 @@ export class Engine {
     return committedValue;
   }
 
-  /**
-   * Runs synchronous writes and arms the physical alarm for them in one
-   * synchronous transaction, without reading the alarm. On a SQLite-backed
-   * object the writes and the alarm change commit with everything else the
-   * object wrote in the same turn, and inside the caller's transaction they
-   * join it. A `write` that throws rolls back alone, alarm change included.
-   *
-   * The alarm is armed from the time this engine last read or wrote, so a call
-   * that leaves it where it is costs no alarm write. It is never deleted while
-   * an alarm handler runs.
-   */
   commit<T>(write: (sql: SqlStorage) => T): T {
     this.assertNotDestroyed();
 
-    if (this.commitDepth > 0) {
+    if (this.commitDepth > 0 || this.physical.readingAlarm) {
       return this.transactionSync(write);
     }
 

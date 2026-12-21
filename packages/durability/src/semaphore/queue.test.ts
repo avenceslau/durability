@@ -157,6 +157,90 @@ describe('semaphore queue', () => {
     expect(admitted.map(({ id }) => id)).toEqual(['100']);
   });
 
+  it('reaches blocked later demand pages across repeated queue evictions', async () => {
+    const storage = storageFor();
+
+    const holder = new DurabilitySemaphoreServer({
+      scheduler: schedulerFor(storageFor()),
+      limit: 10,
+      groupLimit: (group) => (Number(group) >= 100 ? 1 : 0),
+      roundWaitMs: 10,
+      roundPeriodMs: 1_000,
+    });
+
+    const requests: PermitRequest[] = [];
+    const admitted: AdmittedItem<string>[] = [];
+
+    const bootQueue = () => {
+      const scheduler = new DurabilityScheduler({
+        context: { storage: new Proxy(storage, {}) },
+      });
+
+      const queue = new DurabilitySemaphoreQueue<string>({
+        scheduler,
+        clientId: 'shard-1',
+        server: {
+          request: async (_key, message) => {
+            requests.push(message);
+
+            return v.parse(permitGrantSchema, await holder.handle(message));
+          },
+          sync: async (_key, message) =>
+            v.parse(permitSyncResultSchema, await holder.handle(message)),
+        },
+        admit: (admittedBatch) => {
+          admitted.push(...admittedBatch);
+        },
+      });
+
+      return { scheduler, queue };
+    };
+
+    const discardEvictedInstanceTimersPreservingClock = () => {
+      const now = Date.now();
+      vi.clearAllTimers();
+      vi.setSystemTime(now);
+    };
+
+    const runEvictedWake = async (
+      scheduler: DurabilityScheduler,
+      advanceMs = 0
+    ) => {
+      if (advanceMs > 0) {
+        await vi.advanceTimersByTimeAsync(advanceMs);
+      }
+
+      const wake = scheduler.alarm();
+      await settle(50);
+      await wake;
+      discardEvictedInstanceTimersPreservingClock();
+    };
+
+    const first = bootQueue();
+    await first.queue.enqueue(groupedItems(0, 101));
+    await runEvictedWake(first.scheduler);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100]);
+    expect(admitted).toEqual([]);
+
+    const second = bootQueue();
+    await runEvictedWake(second.scheduler, 1_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100, 1]);
+    expect(admitted.map(({ id }) => id)).toEqual(['100']);
+
+    await second.queue.enqueue(groupedItems(101, 1));
+    await runEvictedWake(second.scheduler, 1_000);
+
+    const third = bootQueue();
+    await runEvictedWake(third.scheduler, 1_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([
+      100, 1, 100, 1,
+    ]);
+    expect(admitted.map(({ id }) => id)).toEqual(['100', '101']);
+  });
+
   it('rotates grant reports past 200 outstanding grants in one group', async () => {
     const { queue, requests, admitted, holderFor } = fixture({
       limit: 203,

@@ -1,0 +1,19 @@
+---
+import Instrument from '../instruments/Instrument.astro';
+import { radio } from './radio';
+import playback from './replay.ts?raw';
+---
+<Instrument
+  id="socket"
+  heading="One channel, two radio receivers."
+  description="The recording drum holds four events. When B reconnects, it asks for the events after its last sequence."
+  drawing={radio}
+  playback={playback}
+>
+  <div class="buttons" role="group" aria-label="Reconnect">
+    <button id="return">Jump to reconnect</button>
+    <button id="short">Short gap · Replay</button>
+    <button id="long">Long gap · Resync</button>
+  </div>
+  <p slot="fallback">B last saw #45. If #46 and #47 are retained, they replay in order to B alone. If #46 is gone, B must reload an application snapshot.</p>
+</Instrument>

@@ -52,6 +52,22 @@ describe('queue storage', () => {
       changed: 1,
     });
     expect(store.getKey(key.key)).toEqual(rescheduled);
+
+    store.upsertKey(rescheduled, true);
+    expect(storage.sql.exec('SELECT changes() AS changed').one()).toEqual({
+      changed: 1,
+    });
+    expect(store.listDueKeys(25)).toMatchObject([
+      { ...rescheduled, request_page: 1 },
+    ]);
+
+    store.upsertKey(rescheduled);
+    expect(storage.sql.exec('SELECT changes() AS changed').one()).toEqual({
+      changed: 0,
+    });
+    expect(store.listDueKeys(25)).toMatchObject([
+      { ...rescheduled, request_page: 1 },
+    ]);
   });
   it('uses one statement and returns undefined when every source is empty', () => {
     const { storage, store } = fixture();
@@ -206,7 +222,14 @@ describe('queue storage', () => {
     expect(store.nextPendingAt({ unnotified: true, notified: false })).toBe(50);
     expect(side.nextPendingAt({ unnotified: true, notified: false })).toBe(10);
     expect(store.listDueKeys(20)).toEqual([]);
-    side.advanceRequestPage('account');
+    side.upsertKey(
+      {
+        key: 'account',
+        next_request_at: 10,
+        queued: 1,
+      },
+      true
+    );
     expect(side.listDueKeys(20)).toMatchObject([{ request_page: 1 }]);
     expect(store.listDueKeys(50)).toMatchObject([{ request_page: 0 }]);
 
