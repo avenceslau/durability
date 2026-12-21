@@ -148,6 +148,7 @@ pub struct WorktreeResult {
     pub temporary: bool,
     /// The worktree name (for cleanup).
     pub worktree_name: Option<String>,
+    _temp_root: Option<tempfile::TempDir>,
 }
 
 /// Detect the package manager used in a directory.
@@ -305,31 +306,77 @@ fn worktree_name(commit_hash: &str) -> String {
     format!("tenet-{}", &commit_hash[..12.min(commit_hash.len())])
 }
 
-/// Delete a stale branch reference left behind by a pruned worktree.
-///
-/// git2's worktree prune removes `.git/worktrees/<name>` metadata but leaves
-/// the `refs/heads/<name>` branch ref, which blocks future `repo.worktree()`
-/// calls for the same name.
-fn delete_stale_worktree_ref(repo: &Repository, wt_name: &str) {
-    let ref_name = format!("refs/heads/{}", wt_name);
-    if let Ok(mut reference) = repo.find_reference(&ref_name) {
-        tracing::debug!(ref_name = %ref_name, "Deleting stale worktree branch ref");
-        let _ = reference.delete();
+fn prune_worktree(repo: &Repository, name: &str, path: &Path) -> Result<(), TenetError> {
+    let failure = |error: git2::Error| {
+        TenetError::internal(format!("Failed to clean up worktree {name}: {error}"))
+    };
+    match repo.find_worktree(name) {
+        Ok(tree) => {
+            if tree.path() != path {
+                return Err(TenetError::internal(format!(
+                    "Worktree {name} has a different path; refusing to prune"
+                )));
+            }
+            tree.prune(Some(
+                git2::WorktreePruneOptions::new()
+                    .valid(true)
+                    .working_tree(true),
+            ))
+            .map_err(failure)?;
+        }
+        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+        Err(error) => return Err(failure(error)),
     }
+
+    // libgit2 leaves the branch behind when pruning a detached worktree.
+    match repo.find_reference(&format!("refs/heads/{name}")) {
+        Ok(mut reference) => reference.delete().map_err(failure)?,
+        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
+        Err(error) => return Err(failure(error)),
+    }
+    Ok(())
 }
 
-/// Generate a unique temporary worktree name.
-fn temp_worktree_name(commit_hash: &str) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    format!(
-        "tenet-tmp-{}-{}",
-        &commit_hash[..8.min(commit_hash.len())],
-        timestamp
-    )
+fn verify_cached_worktree(repo: &Repository, path: &Path, commit: &str) -> Result<(), TenetError> {
+    let invalid = |reason: &str| {
+        TenetError::internal(format!(
+            "Cannot use cached worktree {}: {reason}. Retry with --no-cache.",
+            path.display()
+        ))
+    };
+    let cached = Repository::open(path).map_err(|error| invalid(error.message()))?;
+    if !cached.is_worktree() || cached.commondir() != repo.commondir() {
+        return Err(invalid("wrong repository"));
+    }
+    let head = cached.head().map_err(|error| invalid(error.message()))?;
+    if !cached
+        .head_detached()
+        .map_err(|error| invalid(error.message()))?
+        || head.target().is_none_or(|oid| oid.to_string() != commit)
+    {
+        return Err(invalid("wrong revision"));
+    }
+    let mut options = git2::StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(true);
+    let status = cached
+        .statuses(Some(&mut options))
+        .map_err(|error| invalid(error.message()))?;
+    for entry in status.iter() {
+        if entry
+            .status()
+            .intersects(git2::Status::WT_NEW | git2::Status::IGNORED)
+            && entry
+                .path()
+                .is_some_and(|path| path.split('/').any(|part| part == "node_modules"))
+        {
+            continue;
+        }
+        return Err(invalid("working tree or index has changes"));
+    }
+    Ok(())
 }
 
 /// Prepare a cached worktree for a specific commit.
@@ -357,36 +404,24 @@ pub fn prepare_worktree(
         .join(repo_hash(&repo_root))
         .join(&commit_hash);
 
-    // Check if we have a valid cached worktree
-    if cache_dir.exists() && cache_dir.join(".git").exists() {
-        // Verify the worktree is still valid by trying to open it as a repo
-        if Repository::open(&cache_dir).is_ok() {
-            tracing::info!(
-                commit = %commit_hash,
-                path = %cache_dir.display(),
-                "Using cached worktree"
-            );
-
-            // Check if node_modules exists (deps already installed from a prior run)
-            let deps_result = if cache_dir.join("node_modules").exists() {
-                DepsInstallResult::AlreadyPresent
-            } else {
-                DepsInstallResult::Skipped
-            };
-
-            return Ok(WorktreeResult {
-                path: cache_dir,
-                commit_hash,
-                deps_result,
-                cached: true,
-                temporary: false,
-                worktree_name: None,
-            });
-        }
-
-        // Invalid worktree, remove it
-        tracing::debug!("Removing invalid cached worktree");
-        let _ = std::fs::remove_dir_all(&cache_dir);
+    if cache_dir.exists() {
+        verify_cached_worktree(&open_repo(&repo_root)?, &cache_dir, &commit_hash)?;
+        let deps_result = if cache_dir.join("node_modules").is_dir() {
+            DepsInstallResult::AlreadyPresent
+        } else if skip_install {
+            DepsInstallResult::Skipped
+        } else {
+            install_dependencies(&cache_dir)?
+        };
+        return Ok(WorktreeResult {
+            path: cache_dir,
+            commit_hash,
+            deps_result,
+            cached: true,
+            temporary: false,
+            worktree_name: None,
+            _temp_root: None,
+        });
     }
 
     // Create parent directories
@@ -415,15 +450,9 @@ pub fn prepare_worktree(
     // Create the worktree
     let wt_name = worktree_name(&commit_hash);
 
-    // Remove any existing worktree with this name
-    if let Ok(wt) = repo.find_worktree(&wt_name) {
-        let _ = wt.prune(Some(
-            git2::WorktreePruneOptions::new()
-                .valid(true)
-                .working_tree(true),
-        ));
+    if repo.path().join("worktrees").join(&wt_name).exists() {
+        prune_worktree(&repo, &wt_name, &cache_dir)?;
     }
-    delete_stale_worktree_ref(&repo, &wt_name);
 
     // Create worktree (will be at HEAD initially)
     let worktree = repo
@@ -467,6 +496,7 @@ pub fn prepare_worktree(
         cached: false,
         temporary: false,
         worktree_name: Some(wt_name),
+        _temp_root: None,
     })
 }
 
@@ -488,21 +518,22 @@ pub fn prepare_worktree_temp(
         start = std::time::Instant::now();
     }
 
-    // Create temp directory
-    let temp_dir = std::env::temp_dir()
-        .join("tenet-worktrees")
-        .join(&commit_hash[..12.min(commit_hash.len())]);
-
-    // Remove if exists
-    if temp_dir.exists() {
-        let _ = std::fs::remove_dir_all(&temp_dir);
-    }
-
-    // Create parent directories
-    if let Some(parent) = temp_dir.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| TenetError::internal(format!("Failed to create temp directory: {}", e)))?;
-    }
+    let parent = std::env::temp_dir();
+    std::fs::create_dir_all(&parent).map_err(|error| TenetError::read_dir(&parent, error))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| TenetError::read_dir(&parent, error))?;
+    let temp_root = tempfile::Builder::new()
+        .prefix("tenet-tmp-")
+        .tempdir_in(&parent)
+        .map_err(|error| TenetError::read_dir(parent, error))?;
+    let temp_dir = temp_root.path().join("checkout");
+    let wt_name = temp_root
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
 
     tracing::info!(
         commit = %commit_hash,
@@ -518,19 +549,6 @@ pub fn prepare_worktree_temp(
     let _commit = repo
         .find_commit(oid)
         .map_err(|e| TenetError::internal(format!("Commit not found: {}", e)))?;
-
-    // Create the worktree with a unique name
-    let wt_name = temp_worktree_name(&commit_hash);
-
-    // Remove any existing worktree with this name (shouldn't exist, but just in case)
-    if let Ok(wt) = repo.find_worktree(&wt_name) {
-        let _ = wt.prune(Some(
-            git2::WorktreePruneOptions::new()
-                .valid(true)
-                .working_tree(true),
-        ));
-    }
-    delete_stale_worktree_ref(&repo, &wt_name);
 
     // Create worktree
     let worktree = repo
@@ -574,6 +592,7 @@ pub fn prepare_worktree_temp(
         cached: false,
         temporary: true,
         worktree_name: Some(wt_name),
+        _temp_root: Some(temp_root),
     })
 }
 
@@ -586,17 +605,8 @@ pub fn cleanup_worktree(repo_dir: &Path, worktree: &WorktreeResult) -> Result<()
     let repo_root = get_repo_root(repo_dir)?;
     let repo = open_repo(&repo_root)?;
 
-    // Remove the git worktree reference
-    if let Some(ref wt_name) = worktree.worktree_name {
-        if let Ok(wt) = repo.find_worktree(wt_name) {
-            let _ = wt.prune(Some(
-                git2::WorktreePruneOptions::new()
-                    .valid(true)
-                    .working_tree(true)
-                    .locked(true),
-            ));
-        }
-        delete_stale_worktree_ref(&repo, wt_name);
+    if let Some(name) = &worktree.worktree_name {
+        prune_worktree(&repo, name, &worktree.path)?;
     }
 
     // Remove the directory
@@ -622,17 +632,16 @@ pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), T
 
     let repo = open_repo(&repo_root)?;
 
-    // Get all worktree directories with their modification times
-    let mut entries: Vec<(PathBuf, std::time::SystemTime)> = std::fs::read_dir(&repo_cache_dir)
-        .map_err(|e| TenetError::internal(format!("Failed to read cache directory: {}", e)))?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let path = e.path();
-            let metadata = std::fs::metadata(&path).ok()?;
-            let mtime = metadata.modified().ok()?;
-            Some((path, mtime))
-        })
-        .collect();
+    let read_error = |error| TenetError::read_dir(&repo_cache_dir, error);
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(&repo_cache_dir).map_err(read_error)? {
+        let entry = entry.map_err(read_error)?;
+        let modified = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .map_err(read_error)?;
+        entries.push((entry.path(), modified));
+    }
 
     // Sort by modification time (newest first)
     entries.sort_by_key(|a| std::cmp::Reverse(a.1));
@@ -641,23 +650,17 @@ pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), T
     for (path, _) in entries.iter().skip(keep_count) {
         tracing::debug!(path = %path.display(), "Removing old cached worktree");
 
-        // Try to find and prune the worktree from git
-        // Extract the commit hash from the path to get the worktree name
-        if let Some(hash) = path.file_name().and_then(|n| n.to_str()) {
-            let wt_name = worktree_name(hash);
-            if let Ok(wt) = repo.find_worktree(&wt_name) {
-                let _ = wt.prune(Some(
-                    git2::WorktreePruneOptions::new()
-                        .valid(true)
-                        .working_tree(true)
-                        .locked(true),
-                ));
-            }
-            delete_stale_worktree_ref(&repo, &wt_name);
+        let hash = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|hash| hash.len() == 40 && git2::Oid::from_str(hash).is_ok())
+            .ok_or_else(|| {
+                TenetError::internal(format!("Unexpected cache entry {}", path.display()))
+            })?;
+        prune_worktree(&repo, &worktree_name(hash), path)?;
+        if path.exists() {
+            std::fs::remove_dir_all(path).map_err(|error| TenetError::read_dir(path, error))?;
         }
-
-        // Remove the directory
-        let _ = std::fs::remove_dir_all(path);
     }
 
     Ok(())
@@ -669,29 +672,9 @@ pub fn clear_cache(repo_dir: &Path) -> Result<(), TenetError> {
     let repo_cache_dir = get_cache_dir().join(repo_hash(&repo_root));
 
     if repo_cache_dir.exists() {
-        let repo = open_repo(&repo_root)?;
-
-        // Remove worktree references from git
-        if let Ok(entries) = std::fs::read_dir(&repo_cache_dir) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let path = entry.path();
-                if let Some(hash) = path.file_name().and_then(|n| n.to_str()) {
-                    let wt_name = worktree_name(hash);
-                    if let Ok(wt) = repo.find_worktree(&wt_name) {
-                        let _ = wt.prune(Some(
-                            git2::WorktreePruneOptions::new()
-                                .valid(true)
-                                .working_tree(true)
-                                .locked(true),
-                        ));
-                    }
-                    delete_stale_worktree_ref(&repo, &wt_name);
-                }
-            }
-        }
-
-        std::fs::remove_dir_all(&repo_cache_dir)
-            .map_err(|e| TenetError::internal(format!("Failed to clear cache: {}", e)))?;
+        cleanup_old_worktrees(repo_dir, 0)?;
+        std::fs::remove_dir(&repo_cache_dir)
+            .map_err(|error| TenetError::read_dir(&repo_cache_dir, error))?;
     }
 
     Ok(())

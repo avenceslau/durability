@@ -36,8 +36,20 @@ fn workspace() -> tempfile::TempDir {
     root
 }
 
+const CACHE_DIR: &str = ".home/Library/Caches";
+
+fn tenet(dir: &Path) -> Command {
+    let dir = dir.canonicalize().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    command
+        .env("HOME", dir.join(".home"))
+        .env("XDG_CACHE_HOME", dir.join(CACHE_DIR));
+    command
+}
+
 fn compare(base: &Path, head: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tenet"))
+    let root = tempfile::tempdir().unwrap();
+    tenet(root.path())
         .arg("--base")
         .arg(base)
         .arg("--head")
@@ -113,13 +125,12 @@ fn commit_fixture(dir: &Path) {
 }
 
 fn check(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    let mut command = tenet(dir);
     command
         .current_dir(dir)
         .env("PATH", dir.join("no-package-managers"))
-        .env("XDG_CACHE_HOME", dir.join(".cache"))
         .env("TMPDIR", dir.join(".tmp"))
-        .args(["check", "HEAD", "--ignore=.tmp/**", "--ignore=.cache/**"]);
+        .args(["check", "HEAD", "--ignore=.tmp/**", "--ignore=.home/**"]);
     command
 }
 
@@ -929,9 +940,10 @@ fn disabling_forwards_overrides_conservative_mode() {
 }
 
 fn snapshot(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    let mut command = tenet(dir);
     command
         .arg("snapshot")
+        .arg("--ignore=.home/**")
         .arg("--dir")
         .arg(dir)
         .arg("--out")
@@ -1029,4 +1041,187 @@ fn workspace_tsconfig_is_relative_to_each_revision() {
     assert_eq!(traced.status.code(), Some(1), "{traced:?}");
     fs::remove_file(head.path().join("rpc.json")).unwrap();
     assert_eq!(run().status.code(), Some(2));
+}
+
+fn cached_baseline(dir: &Path) -> std::path::PathBuf {
+    let output = check(dir).arg("--no-install").output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let cache = dir.join(CACHE_DIR).join("tenet/worktrees");
+    let repo = fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
+    let hash = git2::Repository::open(dir)
+        .unwrap()
+        .head()
+        .unwrap()
+        .target()
+        .unwrap();
+    repo.join(hash.to_string())
+}
+
+#[test]
+fn dirty_baseline_is_not_used_or_overwritten() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+    let cached = cached_baseline(dir);
+    let run = || check(dir).arg("--no-install").output().unwrap();
+    assert!(run().status.success());
+    let dependency = cached.join("workers/api/node_modules/lib");
+    fs::create_dir_all(&dependency).unwrap();
+    fs::write(dependency.join("index.ts"), "export {};").unwrap();
+    assert!(run().status.success());
+    fs::write(cached.join("api.ts"), "export {};").unwrap();
+    let dirty = run();
+    assert_eq!(dirty.status.code(), Some(2), "{dirty:?}");
+    assert_eq!(
+        fs::read_to_string(cached.join("api.ts")).unwrap(),
+        "export {};"
+    );
+}
+
+#[test]
+fn clean_worktree_at_wrong_commit_is_not_the_requested_baseline() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let cached = cached_baseline(dir.path());
+    let repo = git2::Repository::open(&cached).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let author = git2::Signature::now("test", "test@example.org").unwrap();
+    repo.commit(
+        Some("HEAD"),
+        &author,
+        &author,
+        "different revision",
+        &parent.tree().unwrap(),
+        &[&parent],
+    )
+    .unwrap();
+    let result = check(dir.path()).arg("--no-install").output().unwrap();
+    assert_eq!(result.status.code(), Some(2), "{result:?}");
+    assert!(
+        String::from_utf8_lossy(&result.stderr).contains("revision"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn cached_missing_dependencies_are_not_treated_as_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    fs::write(dir.path().join("package.json"), "{}").unwrap();
+    commit_fixture(dir.path());
+    fs::create_dir(dir.path().join("node_modules")).unwrap();
+    let cached = cached_baseline(dir.path());
+    let run = || check(dir.path()).output().unwrap();
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Npm"));
+    fs::create_dir(cached.join("node_modules")).unwrap();
+    assert!(run().status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_temp_parent_leaves_no_worktrees_after_comparison() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = dir.join("api.ts");
+    fs::write(&source, SERVICE).unwrap();
+    commit_fixture(dir);
+
+    let checkout_parent = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(checkout_parent.path(), dir.join(".tmp")).unwrap();
+    let repo = git2::Repository::open(dir).unwrap();
+
+    for (method, code) in [("read()", 0), ("other()", 1)] {
+        fs::write(&source, SERVICE.replace("read()", method)).unwrap();
+        let output = check(dir)
+            .args(["--no-cache", "--no-install"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(repo.worktrees().unwrap().is_empty());
+        assert_eq!(fs::read_dir(checkout_parent.path()).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn overlapping_checks_keep_independent_worktrees() {
+    use tenet::git::{cleanup_worktree, prepare_worktree_temp};
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+    let first = prepare_worktree_temp(dir, "HEAD", true, false).unwrap();
+    fs::write(first.path.join("in-use"), "first").unwrap();
+    let second = prepare_worktree_temp(dir, "HEAD", true, false).unwrap();
+    assert_ne!(first.path, second.path);
+    assert_ne!(first.worktree_name, second.worktree_name);
+    cleanup_worktree(dir, &second).unwrap();
+    assert_eq!(
+        fs::read_to_string(first.path.join("in-use")).unwrap(),
+        "first"
+    );
+    cleanup_worktree(dir, &first).unwrap();
+    assert!(!first.path.exists());
+    assert!(!second.path.exists());
+}
+
+#[test]
+fn worktree_cleanup_reports_ref_deletion_failure() {
+    use tenet::git::{cleanup_worktree, prepare_worktree_temp};
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let tree = prepare_worktree_temp(dir.path(), "HEAD", true, false).unwrap();
+    let name = tree.worktree_name.as_ref().unwrap();
+    let lock = dir
+        .path()
+        .join(".git/refs/heads")
+        .join(format!("{name}.lock"));
+    fs::write(&lock, "busy").unwrap();
+    let result = cleanup_worktree(dir.path(), &tree);
+    assert!(result.is_err(), "cleanup silently dropped a ref error");
+    fs::remove_file(lock).unwrap();
+    cleanup_worktree(dir.path(), &tree).unwrap();
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    assert!(repo.find_reference(&format!("refs/heads/{name}")).is_err());
+}
+
+#[test]
+fn invalid_options_do_not_leave_git_worktree_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let output = check(dir.path())
+        .args(["--no-cache", "--no-install", "--format=invalid"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    assert!(repo.worktrees().unwrap().is_empty());
+}
+
+#[test]
+fn clearing_a_busy_cache_reports_the_failure_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    commit_fixture(dir.path());
+    let cached = cached_baseline(dir.path());
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    let names = repo.worktrees().unwrap();
+    let tree = repo.find_worktree(names.get(0).unwrap()).unwrap();
+    let clear = || check(dir.path()).arg("--clear-cache").output().unwrap();
+    tree.lock(Some("in use")).unwrap();
+    let busy = clear();
+    assert_eq!(busy.status.code(), Some(2), "{busy:?}");
+    assert!(cached.join("api.ts").exists());
+    tree.unlock().unwrap();
+    let retry = clear();
+    assert!(retry.status.success(), "{retry:?}");
+    assert!(!cached.exists());
+    assert!(repo.worktrees().unwrap().is_empty());
 }
