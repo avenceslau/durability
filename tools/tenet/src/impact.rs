@@ -391,19 +391,6 @@ fn default_entrypoint<'a>(
     })
 }
 
-/// Detects when new callers (HEAD version) call methods that don't exist in the
-/// base implementation. This catches issues during gradual rollouts where new
-/// caller code may run against old service implementations.
-///
-/// # Arguments
-/// * `base_workspace` - Workspace information for the base (old) version
-/// * `head_workspace` - Workspace information for the head (new) version
-/// * `base_classes_by_package` - Classes extracted from base version, keyed by package name
-/// * `caller_results` - Call site detection results for each caller package (from HEAD)
-/// * `env` - Optional environment name
-///
-/// # Returns
-/// List of forwards compatibility impacts
 pub fn analyze_forwards_compat_impacts(
     base_workspace: &WorkspaceInfo,
     head_workspace: &WorkspaceInfo,
@@ -727,17 +714,6 @@ fn forward_change(
     })
 }
 
-/// Analyze forwards compatibility by directly comparing class definitions.
-///
-/// Reports new methods and incompatible signatures even without a known call site.
-///
-/// # Arguments
-/// * `base_classes` - Classes extracted from base version
-/// * `head_classes` - Classes extracted from head version
-/// * `package_name` - Name of the package (used for reporting)
-///
-/// # Returns
-/// List of forwards compatibility impacts (with empty `affected_call_sites`)
 pub fn analyze_forwards_compat_without_callsites(
     base_classes: &[ClassDefinition],
     head_classes: &[ClassDefinition],
@@ -950,6 +926,23 @@ mod tests {
         }
     }
 
+    fn assert_missing_methods(impacts: &[ForwardsCompatImpact], expected: &[(&str, &str)]) {
+        let mut missing: Vec<_> = impacts
+            .iter()
+            .map(|impact| match &impact.breaking_change {
+                ForwardsBreakingChange::MethodNotInBase {
+                    class_name,
+                    method_name,
+                } => (class_name.as_str(), method_name.as_str()),
+                ForwardsBreakingChange::SignatureMismatch { .. } => {
+                    panic!("expected missing method")
+                }
+            })
+            .collect();
+        missing.sort_unstable();
+        assert_eq!(missing, expected);
+    }
+
     #[test]
     fn test_forwards_compat_new_method() {
         // BASE: Service with methods [foo, bar]
@@ -1011,10 +1004,6 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_skip_new_package() {
-        // BASE: user-service doesn't exist
-        // HEAD: user-service exists, api-gateway calls it
-        // Expected: No impact (callee is new, no old impl to worry about)
-
         let base_workspace = make_workspace(vec![
             ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
             // Note: user-service NOT in base
@@ -1202,10 +1191,6 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_existing_method_no_impact() {
-        // BASE: Service with methods [foo, bar]
-        // HEAD caller: Calls [foo]
-        // Expected: No impact (method exists in base)
-
         let base_workspace = make_workspace(vec![
             ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
             ("user-service", None),
@@ -1246,10 +1231,6 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_without_callsites_new_method() {
-        // BASE: Service with methods [foo]
-        // HEAD: Service with methods [foo, bar]
-        // Expected: bar is reported as new (without call site analysis)
-
         let base_classes = vec![make_class("UserWorker", &["foo"])];
         let head_classes = vec![make_class("UserWorker", &["foo", "bar"])];
 
@@ -1289,33 +1270,17 @@ mod tests {
 
     #[test]
     fn test_forwards_compat_without_callsites_new_class() {
-        // BASE: No classes
-        // HEAD: Service with methods [foo, bar]
-        // Expected: Both methods reported as new (entire class is new)
-
         let base_classes = vec![];
         let head_classes = vec![make_class("UserWorker", &["foo", "bar"])];
 
         let impacts =
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, "user-service");
 
-        assert_eq!(impacts.len(), 2);
-
-        let method_names: Vec<&str> = impacts
-            .iter()
-            .map(|i| i.breaking_change.method_name())
-            .collect();
-
-        assert!(method_names.contains(&"foo"));
-        assert!(method_names.contains(&"bar"));
+        assert_missing_methods(&impacts, &[("UserWorker", "bar"), ("UserWorker", "foo")]);
     }
 
     #[test]
     fn test_forwards_compat_without_callsites_multiple_classes() {
-        // BASE: ClassA with [foo], ClassB with [bar]
-        // HEAD: ClassA with [foo, newA], ClassB with [bar, newB]
-        // Expected: newA and newB reported
-
         let base_classes = vec![
             make_class("ClassA", &["foo"]),
             make_class("ClassB", &["bar"]),
@@ -1328,15 +1293,7 @@ mod tests {
         let impacts =
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, "my-package");
 
-        assert_eq!(impacts.len(), 2);
-
-        let method_names: Vec<&str> = impacts
-            .iter()
-            .map(|i| i.breaking_change.method_name())
-            .collect();
-
-        assert!(method_names.contains(&"newA"));
-        assert!(method_names.contains(&"newB"));
+        assert_missing_methods(&impacts, &[("ClassA", "newA"), ("ClassB", "newB")]);
     }
 
     #[test]

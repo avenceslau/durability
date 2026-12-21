@@ -1,7 +1,7 @@
 use super::{compare, worker, workspace, API_BINDING, SERVICE};
 use serde_json::Value;
 
-fn compare_lookup(deployed: &str, proposed: &str, body: &str) -> Value {
+fn compare_lookup(expected_code: i32, deployed: &str, proposed: &str, body: &str) -> Value {
     let base = workspace();
     let head = workspace();
     for (root, signature) in [(base.path(), deployed), (head.path(), proposed)] {
@@ -12,8 +12,12 @@ fn compare_lookup(deployed: &str, proposed: &str, body: &str) -> Value {
     }
     let caller = format!("export async function run(env: Env) {{ const stub = env.API; {body} }}");
     worker(head.path(), "gateway", API_BINDING, &caller);
-    let output = compare(base.path(), head.path(), &["--format=json"]);
-    assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+    let output = compare(
+        base.path(),
+        head.path(),
+        &["--packages", "gateway", "--format=json"],
+    );
+    assert_eq!(output.status.code(), Some(expected_code), "{output:?}");
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
@@ -30,6 +34,7 @@ const LOOKUP: &str = "lookup(): Promise<{ found: boolean }>";
 #[test]
 fn deployed_void_cannot_supply_an_awaited_field() {
     let report = compare_lookup(
+        1,
         VOID,
         LOOKUP,
         "const { found } = await stub.lookup();
@@ -49,6 +54,7 @@ fn deployed_void_cannot_supply_an_awaited_field() {
 #[test]
 fn destructuring_checks_all_source_keys_not_local_names() {
     let report = compare_lookup(
+        1,
         "lookup(): Promise<{ id: string }>",
         "lookup(): Promise<{ id: string; found: boolean }>",
         "const { id: found } = await stub.lookup();
@@ -65,6 +71,7 @@ fn destructuring_checks_all_source_keys_not_local_names() {
 #[test]
 fn optional_fields_can_be_absent_but_must_match_when_present() {
     let report = compare_lookup(
+        1,
         "lookup(): Promise<{ tag: number }>",
         "lookup(): Promise<{ found: boolean; note?: string; tag?: string }>",
         "const { note } = await stub.lookup();
@@ -110,6 +117,7 @@ fn switched_default_entrypoint_uses_the_new_result_contract() {
 #[test]
 fn directly_discarded_results_do_not_require_the_new_return_type() {
     let report = compare_lookup(
+        0,
         VOID,
         LOOKUP,
         "await stub.lookup();
@@ -123,6 +131,7 @@ fn directly_discarded_results_do_not_require_the_new_return_type() {
 #[test]
 fn discarded_results_do_not_hide_argument_breaks() {
     let report = compare_lookup(
+        1,
         "lookup(id: string): Promise<void>",
         "lookup(id: string | number): Promise<{ found: boolean }>",
         "await stub.lookup('ok');
@@ -141,6 +150,7 @@ fn discarded_results_do_not_hide_argument_breaks() {
 #[test]
 fn indirect_uses_remain_potential_changes() {
     let report = compare_lookup(
+        1,
         VOID,
         LOOKUP,
         "const value = await stub.lookup();
@@ -162,7 +172,7 @@ fn indirect_uses_remain_potential_changes() {
 
 #[test]
 fn discarded_calls_still_require_a_deployed_method() {
-    let report = compare_lookup("read(): string", LOOKUP, "await stub.lookup();");
+    let report = compare_lookup(1, "read(): string", LOOKUP, "await stub.lookup();");
     let impact = &report["forwards_compat_impacts"][0];
     assert_eq!(impact["breaking_change"]["type"], "MethodNotInBase");
     assert_eq!(impact["affected_call_sites"][0]["callee_method"], "lookup");
