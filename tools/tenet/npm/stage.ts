@@ -41,11 +41,9 @@ for (const target of [
 }
 
 const launcher = readFileSync('npm/launcher.ts', 'utf8');
-writeFileSync(
-  `${output}/tenet.js`,
-  stripTypeScriptTypes(launcher),
-  { mode: executableMode }
-);
+writeFileSync(`${output}/tenet.js`, stripTypeScriptTypes(launcher), {
+  mode: executableMode,
+});
 copyFileSync('README.md', `${output}/README.md`);
 copyFileSync('../../LICENSE', `${output}/LICENSE`);
 
