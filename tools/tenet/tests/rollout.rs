@@ -5,6 +5,9 @@ use std::process::{Command, Output};
 #[path = "rollout/workspace_selection.rs"]
 mod workspace_selection;
 
+#[path = "rollout/workspace_environments.rs"]
+mod workspace_environments;
+
 fn worker(root: &Path, name: &str, bindings: &str, source: &str) {
     let dir = root.join("workers").join(name);
     fs::create_dir_all(&dir).unwrap();
