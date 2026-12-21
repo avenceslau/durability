@@ -1715,15 +1715,10 @@ fn detect_callers_in_directory(
     let mut combined_result = CallerDetectionResult::default();
 
     for (abs_path, parsed_file) in &parsed {
-        let file_uri = checker_cell.map(|_| {
-            format!(
-                "file://{}",
-                abs_path
-                    .canonicalize()
-                    .unwrap_or_else(|_| abs_path.clone())
-                    .display()
-            )
-        });
+        let file_uri = checker_cell
+            .map(|_| TypeCheckerClient::file_uri(abs_path))
+            .transpose()
+            .into_diagnostic()?;
 
         if let (Some(cell), Some(uri)) = (checker_cell, &file_uri) {
             cell.borrow_mut()
