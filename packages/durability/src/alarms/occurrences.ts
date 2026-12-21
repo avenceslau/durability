@@ -40,14 +40,14 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
   readonly #table: DurableTable & { channel: string };
   readonly #handlers = new Map<string, DurableAlarmHandler>();
   readonly #recurring = new Map<string, RecurringAlarmEntry>();
-  readonly #activity: (() => string) | undefined;
+  readonly #activity: (() => string) | null;
   readonly policy: PolicyResolver<AlarmMethodPolicy>;
 
   constructor(
     engine: Engine,
     table: DurableTable & { channel: string },
     config: DurabilityAlarmsConfig<Names, Level>,
-    activity: (() => string) | undefined
+    activity: (() => string) | null
   ) {
     this.#engine = engine;
     this.#table = table;
@@ -86,7 +86,7 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
       !isAlarmPeriod(periods) &&
       Object.keys(periods).some((level) => level !== '*');
 
-    if (listsLevels && this.#activity === undefined) {
+    if (listsLevels && this.#activity === null) {
       throw new TypeError(
         `Named alarm "${name}" lists activity levels but no activity is configured`
       );
@@ -111,7 +111,7 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
   }
 
   scheduleForActivity(level: Level): Promise<OccurrenceChange[]> {
-    if (this.#activity === undefined) {
+    if (this.#activity === null) {
       throw new TypeError('raiseActivity requires the activity option');
     }
 
@@ -168,7 +168,8 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
     }
 
     try {
-      const period = periodFor(recurring.periods, this.#activity?.());
+      const level = this.#activity === null ? undefined : this.#activity();
+      const period = periodFor(recurring.periods, level);
 
       return period === undefined ? undefined : nextRunAt(period, now);
     } catch (error) {
@@ -210,7 +211,7 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
     const recurring = this.#recurring.get(name);
 
     if (recurring !== undefined) {
-      const level = this.#activity?.();
+      const level = this.#activity === null ? undefined : this.#activity();
 
       if (periodFor(recurring.periods, level) === undefined) {
         return undefined;

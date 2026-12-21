@@ -1,9 +1,11 @@
 import { env } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createTransformStub } from '../src/caller';
 import { cachedCallUrl, parseCachedCall } from '../src/cache/call';
 import {
   cachePlan,
   serveCached,
+  workerCacheTier,
   type IsJson,
   type Json,
 } from '../src/cache/index';
@@ -125,8 +127,11 @@ describe('cachePlan', () => {
     ).toBe(
       'public, max-age=60, stale-while-revalidate=86340, stale-if-error=3600'
     );
-    expect(cacheControl({ freshMs: 1_000, staleMs: 1_000 }, undefined)).toBe(
+    expect(cacheControl({ freshMs: 1_000, staleMs: 1_000 }, null)).toBe(
       'public, max-age=1, stale-while-revalidate=0, stale-if-error=1'
+    );
+    expect(cacheControl({ freshMs: 1_000, staleMs: 5_000 }, 0)).toBe(
+      'public, max-age=1, stale-while-revalidate=4, stale-if-error=0'
     );
   });
 });
@@ -328,5 +333,50 @@ describe('serveCached', () => {
       tags: [],
     });
     expect(addressed.status).toBe(400);
+  });
+
+  it('preserves the options object as receiver for onError and onRead', async () => {
+    const plan = cachePlan<Account>()({
+      getMetadata: { location: { freshMs: 1_000, staleMs: 1_000 } },
+    });
+
+    class FailingAccount extends Account {
+      override async getMetadata(): Promise<Metadata> {
+        throw new Error('boom');
+      }
+    }
+
+    const onError = vi.fn();
+    const serveOptions = { target: new FailingAccount(), onError };
+
+    const failedResponse = await serveCached(
+      new Request(
+        cachedCallUrl({
+          planVersion: 1,
+          instance: '_',
+          method: 'getMetadata',
+          args: [1],
+        })
+      ),
+      plan,
+      serveOptions
+    );
+
+    expect(failedResponse.status).toBe(503);
+    expect(onError.mock.contexts).toEqual([serveOptions]);
+
+    const onRead = vi.fn();
+
+    const tierOptions = {
+      binding: () => env.CACHE_READS,
+      onRead,
+    };
+
+    const stub = createTransformStub(new Account()).with(
+      workerCacheTier(plan, tierOptions)
+    );
+
+    await stub.getMetadata(7);
+    expect(onRead.mock.contexts).toEqual([tierOptions]);
   });
 });

@@ -48,20 +48,25 @@ const defaultLeaseMs = 30_000;
 export class LogLeases {
   readonly maxParallelism: number;
   readonly #leaseMs: number;
+  readonly #maxAttempts: number | null;
+  readonly #onPoison: NonNullable<LogLeaseOptions['onPoison']> | null;
 
   constructor(
     private readonly channel: string,
     private readonly maxBatchSize: number,
-    private readonly options: LogLeaseOptions
+    options: LogLeaseOptions
   ) {
     this.maxParallelism = options.maxParallelism ?? 1;
     assertPositiveInteger('leases.maxParallelism', this.maxParallelism);
     this.#leaseMs = options.leaseMs ?? defaultLeaseMs;
     assertPositiveInteger('leases.leaseMs', this.#leaseMs);
+    this.#maxAttempts = options.maxAttempts ?? null;
 
-    if (options.maxAttempts !== undefined) {
-      assertPositiveInteger('leases.maxAttempts', options.maxAttempts);
+    if (this.#maxAttempts !== null) {
+      assertPositiveInteger('leases.maxAttempts', this.#maxAttempts);
     }
+
+    this.#onPoison = options.onPoison ?? null;
   }
 
   select(
@@ -313,14 +318,13 @@ export class LogLeases {
       expiresAt,
     };
 
-    const onPoison = this.options.onPoison;
+    const onPoison = this.#onPoison;
 
-    const poisoned =
-      this.options.maxAttempts !== undefined &&
-      onPoison !== undefined &&
-      lease.attempt > this.options.maxAttempts;
-
-    if (!poisoned) {
+    if (
+      this.#maxAttempts === null ||
+      onPoison === null ||
+      lease.attempt <= this.#maxAttempts
+    ) {
       return lease;
     }
 

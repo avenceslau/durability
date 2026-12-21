@@ -107,12 +107,18 @@ export function workerCacheTier<Target extends object, Methods extends string>(
   const fallback = options.fallback ?? 'rpc';
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
 
+  const onRead =
+    options.onRead === undefined
+      ? () => undefined
+      : options.onRead.bind(options);
+
   return defineTransform<Target>().caller(
     (callOptions: WorkerCacheCallOptions | undefined) => async (context) => {
       const { method, next } = context;
+      const cacheMode = callOptions?.cache ?? null;
 
       const report = (read: Omit<WorkerCacheRead, 'method'>) =>
-        options.onRead?.({ method, ...read });
+        onRead({ method, ...read });
 
       const url =
         methodPolicy(plan, method)?.location === undefined
@@ -134,9 +140,7 @@ export function workerCacheTier<Target extends object, Methods extends string>(
           options.binding(),
           url,
           method,
-          callOptions?.cache === undefined
-            ? { signal }
-            : { signal, cache: callOptions.cache }
+          cacheMode === null ? { signal } : { signal, cache: cacheMode }
         );
       } catch (error) {
         if (fallback === 'throw') {

@@ -40,14 +40,14 @@ export class DeliverySettlement<Body> {
   readonly #table: DurableTable & { channel: string };
   readonly #store: FanoutStore;
   readonly #emit: LifecycleHooks['emit'];
-  readonly #dlq: MessageWrite<Body> | undefined;
+  readonly #dlq: MessageWrite<Body> | null;
 
   constructor(
     engine: Engine,
     table: DurableTable & { channel: string },
     store: FanoutStore,
     emit: LifecycleHooks['emit'],
-    dlq: MessageWrite<Body> | undefined
+    dlq: MessageWrite<Body> | null
   ) {
     this.#engine = engine;
     this.#table = table;
@@ -67,7 +67,7 @@ export class DeliverySettlement<Body> {
   async retry(
     claim: Claim,
     policy: AttemptPolicy,
-    override: number | undefined,
+    override: number | null,
     error: SerializedError,
     startedAt: number
   ): Promise<void> {
@@ -82,7 +82,7 @@ export class DeliverySettlement<Body> {
     let nextAttemptAt: number;
 
     try {
-      const rawDelay = override ?? policy.delay(row.attempt);
+      const rawDelay = override === null ? policy.delay(row.attempt) : override;
       const delay = Math.round(rawDelay);
       nextAttemptAt = Date.now() + delay;
 
@@ -142,7 +142,9 @@ export class DeliverySettlement<Body> {
 
     // Without a DLQ nothing could ever accept this delivery, and retrying the
     // dead-letter step would keep the object awake forever, so it is dropped.
-    if (!this.#dlq) {
+    const dlq = this.#dlq;
+
+    if (dlq === null) {
       await this.remove(row);
       this.#emitTerminal(claim, reason, error);
 
@@ -184,7 +186,7 @@ export class DeliverySettlement<Body> {
         failure: { reason, error },
       };
 
-      await this.deadline(() => this.#dlq!(stored), infrastructureRetryMs);
+      await this.deadline(() => dlq(stored), infrastructureRetryMs);
       await this.remove(row);
       this.#emitTerminal(claim, reason, error);
     } catch (caught) {
@@ -217,13 +219,15 @@ export class DeliverySettlement<Body> {
   deadline<Result>(
     run: () => Promise<Result>,
     timeoutMs: number,
-    onTimeout?: () => void
+    onTimeout: (() => void) | null = null
   ): Promise<Result> {
     return this.#engine.timer.withTimeout(
       Promise.resolve().then(run),
       timeoutMs,
       () => {
-        onTimeout?.();
+        if (onTimeout !== null) {
+          onTimeout();
+        }
 
         return new FanoutTimeoutError(timeoutMs);
       }

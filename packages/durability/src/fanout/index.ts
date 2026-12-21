@@ -120,7 +120,7 @@ export class DurabilityFanout<Body = unknown> {
     const dlq = config.dlq;
     this.#lifecycle = createLifecycleHooks(
       (hook) => this.#engine.emitter(hook),
-      config.onLifecycleEvent
+      config.onLifecycleEvent ?? null
     );
     this.#emit = this.#lifecycle.emit;
     this.#settlement = new DeliverySettlement(
@@ -128,7 +128,7 @@ export class DurabilityFanout<Body = unknown> {
       this.#table,
       this.#store,
       this.#emit,
-      dlq ? (message) => dlq.call(this, message) : undefined
+      dlq === undefined ? null : (message) => dlq.call(this, message)
     );
     this.#batches = new BatchDelivery(
       this.#engine,

@@ -12,8 +12,8 @@ import type { DurabilityMachineConfig } from './types.js';
 export type MachineOptions = {
   channel: string;
   machine: AnyStateMachine;
-  destroyOnDone: 'afterDeliveries' | 'discardDeliveries' | undefined;
-  inspect: ((event: InspectionEvent) => void) | undefined;
+  destroyOnDone: 'afterDeliveries' | 'discardDeliveries' | null;
+  inspect: ((event: InspectionEvent) => void) | null;
 };
 
 export const parseOptions = <TMachine extends AnyStateMachine>(
@@ -30,10 +30,11 @@ export const parseOptions = <TMachine extends AnyStateMachine>(
     throw new TypeError('DurabilityMachine requires an XState machine');
   }
 
-  const destroyOnDone = v.parse(
-    v.optional(v.picklist(['afterDeliveries', 'discardDeliveries'])),
-    config.destroyOnDone
-  );
+  const destroyOnDone =
+    v.parse(
+      v.optional(v.picklist(['afterDeliveries', 'discardDeliveries'])),
+      config.destroyOnDone
+    ) ?? null;
 
   const inspect = v.parse(
     v.optional(
@@ -45,26 +46,29 @@ export const parseOptions = <TMachine extends AnyStateMachine>(
     config.inspect
   );
 
-  const notifyInspector = async (event: InspectionEvent): Promise<void> => {
-    try {
-      const returned: unknown = inspect?.(event);
+  const notifyInspector =
+    inspect === undefined
+      ? null
+      : async (event: InspectionEvent): Promise<void> => {
+          try {
+            const returned: unknown = inspect(event);
 
-      if (isThenable(returned)) {
-        await returned;
-      }
-    } catch (error) {
-      reportFailure(
-        'durability.machine.inspector_failed',
-        { machine: machine.id },
-        error
-      );
-    }
-  };
+            if (isThenable(returned)) {
+              await returned;
+            }
+          } catch (error) {
+            reportFailure(
+              'durability.machine.inspector_failed',
+              { machine: machine.id },
+              error
+            );
+          }
+        };
 
   return {
     channel,
     machine,
     destroyOnDone,
-    inspect: inspect === undefined ? undefined : notifyInspector,
+    inspect: notifyInspector,
   };
 };

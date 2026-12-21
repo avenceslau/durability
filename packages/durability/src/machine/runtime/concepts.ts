@@ -99,7 +99,7 @@ export type InstanceHooks = {
     delayMs: number
   ) => void;
   cancelTimer: (sourceActorAddress: string, timer: TimerKey) => void;
-  inspect: ((event: InspectionEvent) => void) | undefined;
+  inspect: ((event: InspectionEvent) => void) | null;
   afterCommitsChecked: () => void;
 };
 

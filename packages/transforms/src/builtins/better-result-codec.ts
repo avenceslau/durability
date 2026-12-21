@@ -32,52 +32,51 @@ export type BetterResultCodecOptions = {
  */
 export const betterResultCodec = Object.assign(
   defineTransform<object, EmptyTransformContext>()
-    .caller(
-      (options: BetterResultCodecOptions | undefined) =>
-        async ({ next }) => {
-          const value = await next();
+    .caller((options: BetterResultCodecOptions | undefined) => {
+      const acceptLegacy = options?.acceptLegacy ?? false;
 
-          if (isObject(value)) {
-            const {
-              [betterResultEnvelopeKey]: envelope,
-            }: Members<typeof betterResultEnvelopeKey> = value;
+      return async ({ next }) => {
+        const response = await next();
 
-            if (isObject(envelope)) {
-              const envelopeMembers: Members<'version' | 'result'> = envelope;
+        if (isObject(response)) {
+          const {
+            [betterResultEnvelopeKey]: envelope,
+          }: Members<typeof betterResultEnvelopeKey> = response;
 
-              if (envelopeMembers.version !== 1) {
-                throw new TypeError(
-                  'Unsupported Better Result envelope version'
-                );
-              }
+          if (isObject(envelope)) {
+            const envelopeMembers: Members<'version' | 'result'> = envelope;
 
-              const result = Result.deserialize(envelopeMembers.result);
-
-              if (
-                Result.isError(result) &&
-                ResultDeserializationError.is(result.error)
-              ) {
-                throw new TypeError('Invalid Better Result envelope');
-              }
-
-              return result;
+            if (envelopeMembers.version !== 1) {
+              throw new TypeError('Unsupported Better Result envelope version');
             }
-          }
 
-          if (options?.acceptLegacy === true) {
-            const legacy = Result.deserialize(value);
+            const decoded = Result.deserialize(envelopeMembers.result);
 
             if (
-              !Result.isError(legacy) ||
-              !ResultDeserializationError.is(legacy.error)
+              Result.isError(decoded) &&
+              ResultDeserializationError.is(decoded.error)
             ) {
-              return legacy;
+              throw new TypeError('Invalid Better Result envelope');
             }
-          }
 
-          return value;
+            return decoded;
+          }
         }
-    )
+
+        if (acceptLegacy) {
+          const legacy = Result.deserialize(response);
+
+          if (
+            !Result.isError(legacy) ||
+            !ResultDeserializationError.is(legacy.error)
+          ) {
+            return legacy;
+          }
+        }
+
+        return response;
+      };
+    })
     .callee((_options: void) => async ({ next }) => {
       const value = await next();
 

@@ -99,6 +99,9 @@ export async function serveCached<
     return notCached(404);
   }
 
+  const onError =
+    options.onError === undefined ? null : options.onError.bind(options);
+
   let body: string;
 
   try {
@@ -111,14 +114,19 @@ export async function serveCached<
 
     body = encodeCacheEntry(toCacheEntry(methodResult));
   } catch (error) {
-    options.onError?.(error, call);
+    if (onError !== null) {
+      onError(error, call);
+    }
 
     return notCached(503);
   }
 
   return new Response(body, {
     headers: {
-      'cache-control': cacheControl(policy.location, policy.staleIfErrorMs),
+      'cache-control': cacheControl(
+        policy.location,
+        policy.staleIfErrorMs ?? null
+      ),
       'content-type': 'application/json',
     },
   });

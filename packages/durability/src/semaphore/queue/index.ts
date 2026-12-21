@@ -104,7 +104,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       throw new TypeError('finished must be a function');
     }
 
-    const finished = config.finished;
+    const finished = config.finished ?? null;
     const finishedCheckMs = config.finishedCheckMs ?? defaultFinishedCheckMs;
     assertPositiveInteger('finishedCheckMs', finishedCheckMs);
 
@@ -133,7 +133,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     this.#store = new QueueStore(this.#engine.sql, channel);
     this.#emit = traceLifecycle(
       this.#engine.emitter<DurabilitySemaphoreQueueEvent>(
-        config.onLifecycleEvent
+        config.onLifecycleEvent ?? null
       )
     );
     this.#engine.migrateSchema(
@@ -198,7 +198,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       nextPendingAt: () =>
         this.#store.nextPendingAt({
           unnotified: true,
-          notified: finished !== undefined,
+          notified: finished !== null,
         }),
       nextTimerAt: () => this.#admission.nextTimerAt(),
     });

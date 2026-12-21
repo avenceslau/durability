@@ -91,11 +91,11 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       this.#engine,
       this.#table,
       config,
-      activity?.bind(this)
+      activity === undefined ? null : activity.bind(this)
     );
     this.#lifecycle = createLifecycleHooks(
       (hook) => this.#engine.emitter(hook),
-      config.onLifecycleEvent
+      config.onLifecycleEvent ?? null
     );
     this.#emit = this.#lifecycle.emit;
 
@@ -327,7 +327,10 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
 
     const name = row.name;
     const policy = this.#occurrences.policy(name);
-    const retryTimeouts = policy.method?.retryTimeouts ?? false;
+
+    const retryTimeouts =
+      policy.method === null ? false : policy.method.retryTimeouts;
+
     let next: ScheduledOccurrence | undefined;
 
     const execution = this.#engine.startExecution({

@@ -18,7 +18,7 @@ export type ExecutionHost = {
     delayMs: number
   ): void;
   cancelTimer(sourceActorAddress: string, timer: TimerKey): void;
-  inspect: ((event: InspectionEvent) => void) | undefined;
+  inspect: ((event: InspectionEvent) => void) | null;
 };
 
 const neverCalled = (operation: string) => (): never => {
@@ -57,5 +57,5 @@ export const createExecution = (
       executeAction: neverCalled('executeAction'),
       waitForEvent: neverCalled('waitForEvent'),
     },
-    host.inspect === undefined ? {} : { inspect: host.inspect }
+    host.inspect === null ? {} : { inspect: host.inspect }
   );

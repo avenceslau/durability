@@ -634,7 +634,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:r2'],
           source: sourceFocus(
             deadLetter,
-            'await this.deadline(() => this.#dlq!(stored), infrastructureRetryMs);',
+            'await this.deadline(() => dlq(stored), infrastructureRetryMs);',
             'await this.remove(row);'
           ),
           durable: 'The R2 entry is keyed by the delivery identity.',

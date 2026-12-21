@@ -148,7 +148,7 @@ export const allocate = (
   store: HolderStore,
   pending: Pending[],
   input: {
-    leasePolicy: LeasePolicy | undefined;
+    leasePolicy: LeasePolicy | null;
     storedLeases: () => LeaseRow[];
     grantTimeoutMs: number;
     limit: number;
@@ -201,7 +201,7 @@ export const allocate = (
     used.set(grant.grp, (used.get(grant.grp) ?? 0) + count);
   }
 
-  const budget = budgets(leasePolicy?.provisioning, limit);
+  const budget = budgets(leasePolicy, limit);
 
   let leased = 0;
   // A group's limit counts its live lease footprint in every mode, retired
@@ -296,7 +296,7 @@ export const allocate = (
   let leaseEvents: LeaseEvent[] = [];
   let contended = false;
 
-  if (leasePolicy) {
+  if (leasePolicy !== null) {
     const candidates: LeaseCandidate[] = pending.flatMap((entry) =>
       entry.request.leases === undefined
         ? []
@@ -362,7 +362,8 @@ export const allocate = (
     reclaimed: reclaimed.events,
     leaseEvents,
     contended,
-    leasingDisabledAndStorageEmpty: !leasePolicy && storedLeases.length === 0,
+    leasingDisabledAndStorageEmpty:
+      leasePolicy === null && storedLeases.length === 0,
     usage: {
       limit,
       granted: total + granted,

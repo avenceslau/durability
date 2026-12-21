@@ -121,7 +121,7 @@ export type LifecycleHooks = {
 /** Fans one helper's lifecycle events out to every attached hook. */
 export const createLifecycleHooks = (
   emitter: (hook: LifecycleHook) => Emit,
-  initial: LifecycleHook | undefined
+  initial: LifecycleHook | null
 ): LifecycleHooks => {
   const emits = new Set<Emit>();
 
@@ -134,7 +134,7 @@ export const createLifecycleHooks = (
     };
   };
 
-  if (initial) {
+  if (initial !== null) {
     add(initial);
   }
 
@@ -156,10 +156,10 @@ export const createEmitter = <
   Event extends { entityKind: string; type: string; id?: string } =
     DurabilityLifecycleEvent,
 >(
-  hook: ((event: Event) => void | Promise<void>) | undefined,
-  waitUntil: ((promise: Promise<unknown>) => void) | undefined
+  hook: ((event: Event) => void | Promise<void>) | null,
+  waitUntil: ((promise: Promise<unknown>) => void) | null
 ): ((event: Event) => void) => {
-  if (!hook) {
+  if (hook === null) {
     return () => undefined;
   }
 
@@ -184,7 +184,7 @@ export const createEmitter = <
 
       const caught = Promise.resolve(result).catch(report);
 
-      if (!waitUntil) {
+      if (waitUntil === null) {
         return;
       }
 

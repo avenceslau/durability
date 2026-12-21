@@ -174,6 +174,8 @@ describe('binding transform configuration', () => {
       bindingType: 'r2_bucket',
       module: resolve('with-text.ts'),
       factory: 'withText',
+      className: null,
+      coordinator: null,
     });
     expect(worker.exports).toEqual({});
     expect(worker.migrations).toEqual([

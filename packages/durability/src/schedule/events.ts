@@ -18,7 +18,7 @@ export class RunEvents {
   constructor(
     engine: Engine,
     channel: string,
-    hook: DurabilityScheduleConfig['onLifecycleEvent']
+    hook: NonNullable<DurabilityScheduleConfig['onLifecycleEvent']> | null
   ) {
     this.channel = channel;
     const objectId = engine.objectId();

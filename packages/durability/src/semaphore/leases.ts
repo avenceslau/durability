@@ -65,7 +65,7 @@ export type LeaseReportOutcome = {
 
 export const applyLeaseReports = (
   store: HolderStore,
-  policy: LeasePolicy | undefined,
+  policy: LeasePolicy | null,
   client: SemaphoreClientIdentity,
   reports: LeaseReport[],
   now: number
@@ -88,7 +88,8 @@ export const applyLeaseReports = (
       });
       // Client-reported usage is untrusted: clamp before it can affect budget.
       const live = Math.max(0, report.drawn - Math.max(0, report.released));
-      outcome.unknownDebt += Math.min(live, policy?.permitsPerLease ?? 0);
+      const maxUnknownDebt = policy === null ? 0 : policy.permitsPerLease;
+      outcome.unknownDebt += Math.min(live, maxUnknownDebt);
       continue;
     }
 
@@ -104,7 +105,7 @@ export const applyLeaseReports = (
     // Only the client's own retired report shrinks a lease to what it drew:
     // until then it may still be drawing, whoever asked it to stop.
     const retired =
-      !policy ||
+      policy === null ||
       lease.retired === 1 ||
       report.retired === true ||
       lease.expires_at <= now;

@@ -20,11 +20,13 @@ import {
   type LogRecordMetadata,
   type PendingFlushRow,
 } from './segments.js';
-import type {
-  DurabilityLogConfig,
-  LogColdStorage,
-  LogRetention,
-} from './types.js';
+import type { DurabilityLogConfig, LogColdStorage } from './types.js';
+
+export type ResolvedLogRetention = {
+  maxAgeMs: number | null;
+  maxRecords: number | null;
+  maxBytes: number | null;
+};
 
 const maxSegmentPayloadBytes = 64 * 1024 * 1024;
 
@@ -34,41 +36,53 @@ const maxSegmentPayloadBytes = 64 * 1024 * 1024;
  */
 export const maxLogBytes = 1_073_741_824;
 
-export const assertRetention = (
+export const resolveRetention = (
   config: Pick<DurabilityLogConfig, 'retention'>
-): void => {
-  if (config.retention?.maxAgeMs !== undefined) {
-    assertPositiveInteger('retention.maxAgeMs', config.retention.maxAgeMs);
+): ResolvedLogRetention | null => {
+  const { retention } = config;
+
+  if (retention === undefined) {
+    return null;
   }
 
-  if (config.retention?.maxRecords !== undefined) {
-    assertPositiveInteger('retention.maxRecords', config.retention.maxRecords);
+  const maxAgeMs = retention.maxAgeMs ?? null;
+  const maxRecords = retention.maxRecords ?? null;
+  const maxBytes = retention.maxBytes ?? null;
+
+  if (maxAgeMs !== null) {
+    assertPositiveInteger('retention.maxAgeMs', maxAgeMs);
   }
 
-  if (config.retention?.maxBytes !== undefined) {
-    assertPositiveInteger('retention.maxBytes', config.retention.maxBytes);
+  if (maxRecords !== null) {
+    assertPositiveInteger('retention.maxRecords', maxRecords);
+  }
 
-    if (config.retention.maxBytes > maxLogBytes) {
+  if (maxBytes !== null) {
+    assertPositiveInteger('retention.maxBytes', maxBytes);
+
+    if (maxBytes > maxLogBytes) {
       throw new RangeError(
         `retention.maxBytes must not exceed ${maxLogBytes} bytes`
       );
     }
   }
+
+  return { maxAgeMs, maxRecords, maxBytes };
 };
 
 export class RetentionPass {
-  readonly #cutoff: number | undefined;
+  readonly #cutoff: number | null;
 
   constructor(
     private readonly engine: Pick<Engine, 'sql' | 'transactionSync'>,
     private readonly channel: string,
     private readonly maxBatchSize: number,
-    private readonly retention: LogRetention
+    private readonly retention: ResolvedLogRetention
   ) {
     const { maxAgeMs } = retention;
     // Taken once: a cutoff that moved with each cold write would keep one
     // call flushing the records appended while it ran.
-    this.#cutoff = maxAgeMs === undefined ? undefined : Date.now() - maxAgeMs;
+    this.#cutoff = maxAgeMs === null ? null : Date.now() - maxAgeMs;
   }
 
   deleteExpired(): number {
@@ -239,16 +253,14 @@ export class RetentionPass {
     const { maxRecords, maxBytes } = this.retention;
 
     const excess =
-      maxRecords === undefined
+      maxRecords === null
         ? 0
         : Math.max(0, countRecords(this.engine.sql, this.channel) - maxRecords);
 
     const heldBytes =
-      maxBytes === undefined
-        ? 0
-        : hotPayloadBytes(this.engine.sql, this.channel);
+      maxBytes === null ? 0 : hotPayloadBytes(this.engine.sql, this.channel);
 
-    let overBytes = Math.max(0, heldBytes - (maxBytes ?? 0));
+    let overBytes = maxBytes === null ? 0 : Math.max(0, heldBytes - maxBytes);
 
     return takeWhile(oldest, (row, index) => {
       const reclaiming = overBytes > 0;
@@ -257,7 +269,7 @@ export class RetentionPass {
       return (
         index < excess ||
         reclaiming ||
-        (this.#cutoff !== undefined && row.appended_at < this.#cutoff)
+        (this.#cutoff !== null && row.appended_at < this.#cutoff)
       );
     });
   }

@@ -123,12 +123,14 @@ export class DurabilitySemaphoreServer {
   readonly #engine: Engine;
   readonly #store: HolderStore;
   readonly #limit: () => number | Promise<number>;
-  readonly #groupLimit: DurabilitySemaphoreConfig['groupLimit'];
-  readonly #canGrant: DurabilitySemaphoreConfig['canGrant'];
+  readonly #groupLimit: NonNullable<
+    DurabilitySemaphoreConfig['groupLimit']
+  > | null;
+  readonly #canGrant: NonNullable<DurabilitySemaphoreConfig['canGrant']> | null;
   readonly #roundWaitMs: number;
   readonly #roundPeriodMs: number;
   readonly #grantTimeoutMs: number;
-  readonly #leases: LeasePolicy | undefined;
+  readonly #leases: LeasePolicy | null;
   readonly #emit: (event: DurabilitySemaphoreEvent) => void;
   #pending: Pending[] = [];
   #roundScheduled = false;
@@ -152,15 +154,16 @@ export class DurabilitySemaphoreServer {
       throw new RangeError('limit must be a non-negative safe integer');
     }
 
-    this.#groupLimit = config.groupLimit;
-    this.#canGrant = config.canGrant;
+    this.#groupLimit = config.groupLimit ?? null;
+    this.#canGrant = config.canGrant ?? null;
     this.#roundWaitMs = config.roundWaitMs ?? 1_000;
     this.#roundPeriodMs = config.roundPeriodMs ?? 2_000;
     this.#grantTimeoutMs = config.grantTimeoutMs ?? 10_000;
-    this.#leases = config.leases && resolveLeasePolicy(config.leases);
+    this.#leases =
+      config.leases === undefined ? null : resolveLeasePolicy(config.leases);
 
-    if (this.#leases && isNumber(limit)) {
-      budgets(this.#leases.provisioning, limit);
+    if (this.#leases !== null && isNumber(limit)) {
+      budgets(this.#leases, limit);
     }
 
     for (const [name, value] of [
@@ -177,7 +180,9 @@ export class DurabilitySemaphoreServer {
 
     this.#engine = engineFor(config);
     this.#emit = traceLifecycle(
-      this.#engine.emitter<DurabilitySemaphoreEvent>(config.onLifecycleEvent)
+      this.#engine.emitter<DurabilitySemaphoreEvent>(
+        config.onLifecycleEvent ?? null
+      )
     );
     this.#engine.migrateSchema('semaphore', durabilitySemaphoreMigrations);
     this.#store = new HolderStore(this.#engine.sql, channel);
@@ -263,11 +268,7 @@ export class DurabilitySemaphoreServer {
       limit,
       granted,
       leased,
-      available: grantRoom(
-        budgets(this.#leases?.provisioning, limit),
-        granted,
-        leased
-      ),
+      available: grantRoom(budgets(this.#leases, limit), granted, leased),
       groups,
     };
   }
@@ -314,9 +315,10 @@ export class DurabilitySemaphoreServer {
 
       // Held leases are re-checked every round, not only when their group is
       // requested, so a group that became limited or blocked is retired.
-      const leaseGroups = this.#leases
-        ? this.#store.listLeases().map((lease) => lease.grp)
-        : [];
+      const leaseGroups =
+        this.#leases !== null
+          ? this.#store.listLeases().map((lease) => lease.grp)
+          : [];
 
       const groups = new Set([
         ...pending.flatMap(({ request }) => request.demand.map((d) => d.group)),
@@ -400,7 +402,7 @@ export class DurabilitySemaphoreServer {
   }
 
   #storedLeases() {
-    return this.#leases || !this.#noStoredLeases
+    return this.#leases !== null || !this.#noStoredLeases
       ? this.#store.listLeases()
       : [];
   }
@@ -420,7 +422,7 @@ export class DurabilitySemaphoreServer {
       );
 
       const leaseOutcome =
-        message.leases && (this.#leases || message.leases.length > 0)
+        message.leases && (this.#leases !== null || message.leases.length > 0)
           ? applyLeaseReports(store, this.#leases, client, message.leases, now)
           : undefined;
 
@@ -467,11 +469,15 @@ export class DurabilitySemaphoreServer {
   // Resolution failures block the group rather than granting unlimited permits.
   async #groupPolicy(group: string): Promise<GroupPolicy> {
     try {
-      if (this.#canGrant && !(await this.#canGrant(group))) {
+      if (this.#canGrant !== null && !(await this.#canGrant(group))) {
         return { blocked: 'not_permitted' };
       }
 
-      const limit = await this.#groupLimit?.(group);
+      if (this.#groupLimit === null) {
+        return {};
+      }
+
+      const limit = await this.#groupLimit(group);
 
       if (limit === undefined) {
         return {};

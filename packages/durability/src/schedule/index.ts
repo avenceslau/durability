@@ -80,7 +80,7 @@ export class DurabilitySchedule {
     const events = new RunEvents(
       this.#engine,
       this.#channel,
-      config.onLifecycleEvent
+      config.onLifecycleEvent ?? null
     );
 
     const wake = () => this.#wake();

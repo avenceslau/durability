@@ -345,7 +345,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['websockets', 'focus:websockets'],
           source: sourceFocus(
             accept,
-            'const metadata = await this.#metadata?.(request);',
+            'const metadata =',
             'return new Response(null, { status: 101, webSocket: client });'
           ),
           durable: 'Nothing in SQLite.',

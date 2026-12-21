@@ -92,7 +92,7 @@ class DurabilityCore<Handlers extends HandlerMap> {
     );
     this.#lifecycle = createLifecycleHooks(
       (hook) => this.#engine.emitter(hook),
-      config.onLifecycleEvent
+      config.onLifecycleEvent ?? null
     );
     this.#emit = this.#lifecycle.emit;
     this.#includeResults = config.includeResults ?? false;

@@ -75,7 +75,7 @@ export class DurabilityTopology<
   readonly #engine: Engine;
   readonly #ownerChannel: string;
   readonly #coordinator: string;
-  readonly #publication: DurabilityOutbox<Publication<Meta>> | undefined;
+  readonly #publication: DurabilityOutbox<Publication<Meta>> | null;
   readonly #channels = new Map<string, Channel<Meta>>();
 
   constructor(config: DurabilityTopologyConfig<Meta, States>) {
@@ -111,7 +111,7 @@ export class DurabilityTopology<
 
     const publication =
       publisher === undefined
-        ? undefined
+        ? null
         : { publisher, timeoutMs: timeoutOf(publisher, config) };
 
     const states: Record<
@@ -154,17 +154,25 @@ export class DurabilityTopology<
       (sql, group) => this.#stageLatest(sql, group)
     );
 
-    if (publication !== undefined) {
-      const { timeoutMs } = publication;
-      this.#publication = new DurabilityOutbox<Publication<Meta>>({
-        scheduler,
-        channel: publicationChannelFor(ownerChannel),
-        ...outboxOptions(timeoutMs, publication.publisher, config),
-        ...lifecycle,
-        publish: (entries) =>
-          delivery.publishSnapshots(publication.publisher, entries, timeoutMs),
-      });
-    }
+    this.#publication =
+      publication === null
+        ? null
+        : new DurabilityOutbox<Publication<Meta>>({
+            scheduler,
+            channel: publicationChannelFor(ownerChannel),
+            ...outboxOptions(
+              publication.timeoutMs,
+              publication.publisher,
+              config
+            ),
+            ...lifecycle,
+            publish: (entries) =>
+              delivery.publishSnapshots(
+                publication.publisher,
+                entries,
+                publication.timeoutMs
+              ),
+          });
 
     for (const { name, channel, timeoutMs } of channels) {
       this.#channels.set(name, {
@@ -371,7 +379,7 @@ export class DurabilityTopology<
   }
 
   #publishNow(group: string): Promise<boolean> {
-    return this.#publication
+    return this.#publication !== null
       ? publishNow(this.#publication, group)
       : Promise.resolve(true);
   }
@@ -381,7 +389,7 @@ export class DurabilityTopology<
     group: string,
     publication: Publication<Meta>
   ): void {
-    if (this.#publication) {
+    if (this.#publication !== null) {
       stageWithin(this.#publication, sql, group, publication);
     }
   }
