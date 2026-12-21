@@ -33,6 +33,14 @@ export type Participant = {
   stop?(abandoned: AbortSignal): Promise<void>;
 };
 
+export type RegisteredSource = {
+  name: string;
+  nextPendingAt(sql: SqlStorage): number | null;
+  waitingForPermit: boolean;
+  runDue(now: number): Promise<void>;
+  stop?: never;
+};
+
 /** The channel every helper uses when it is not given one. */
 export const defaultChannel = 'default';
 
@@ -102,7 +110,7 @@ export class ChannelParticipants {
       Engine,
       'sql' | 'register' | 'claimChannel' | 'transaction'
     >,
-    private readonly participants: readonly Participant[]
+    private readonly participants: readonly (Participant | RegisteredSource)[]
   ) {}
 
   registerChannel(participant: ChannelParticipant): void {
@@ -251,7 +259,18 @@ export class ChannelParticipants {
    * in-memory timer and skips work that is already executing
    * so a still-due active row cannot re-fire a zero-delay timer in a loop.
    */
-  private pendingTimes(participant: Participant): PendingTimes {
+  private pendingTimes(
+    participant: Participant | RegisteredSource
+  ): PendingTimes {
+    if ('name' in participant) {
+      const due = participant.nextPendingAt(this.engine.sql);
+
+      return {
+        physical: due,
+        timer: participant.waitingForPermit ? null : due,
+      };
+    }
+
     const channels = this.channelsByTable.get(participant.table.name);
 
     if (

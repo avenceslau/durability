@@ -514,7 +514,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:scheduler'],
           source: sourceFocus(
             engineState,
-            'private readonly participants: Participant[] = [];',
+            'private readonly participants: (Participant | RegisteredSource)[] = [];',
             'private readonly channels = new ChannelParticipants(this, this.participants);'
           ),
           durable: 'Rows in both tables, their attempt counts, and the alarm.',

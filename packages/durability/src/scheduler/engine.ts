@@ -15,15 +15,18 @@ import {
 } from '../shared/lifecycle.js';
 import {
   isSchemaCurrent,
+  migrate,
   migrateCapability,
   type MigrationCapability,
 } from '../shared/migrations.js';
 import { assertPositiveInteger } from '../shared/policy.js';
 import { SharedTimer } from '../shared/timer.js';
 import type { DurableMigrations } from '@durability/storage';
+import type { PrimitiveSchema, SourceSchedule } from './define.js';
 import {
   type Participant,
   type ChannelParticipant,
+  type RegisteredSource,
   activeKey,
   ChannelParticipants,
 } from './participants.js';
@@ -45,9 +48,10 @@ export class Engine {
   private context: DurabilityContext;
   private readonly storage: DurableObjectStorage;
   private readonly options = new SchedulerOptions();
-  private readonly participants: Participant[] = [];
+  private readonly participants: (Participant | RegisteredSource)[] = [];
   private readonly claimedChannels = new Map<string, Set<string>>();
   private readonly migrated = new Set<MigrationCapability>();
+  private readonly definitions = new Map<string, PrimitiveSchema>();
   private readonly permits = createPermitPool(this.options.alarmConcurrency);
   private alarmRefresh: Promise<void> | null = null;
   private alarmRefreshRequested = false;
@@ -121,11 +125,91 @@ export class Engine {
   register(participant: Participant): void {
     const { name } = participant.table;
 
-    if (this.participants.some(({ table }) => table.name === name)) {
+    if (
+      this.participants.some(
+        (item) => 'table' in item && item.table.name === name
+      )
+    ) {
       throw new Error(`A ${name} helper is already attached to this scheduler`);
     }
 
     this.participants.push(participant);
+  }
+
+  registerSource(
+    schema: PrimitiveSchema,
+    channel: string,
+    schedule: SourceSchedule | null
+  ): void {
+    this.assertAcceptingWork();
+    const { name, migrations } = schema;
+    const previous = this.definitions.get(name);
+
+    if (previous && previous !== schema) {
+      throw new Error(`Another primitive named "${name}" is already attached`);
+    }
+
+    if (!previous && migrations) {
+      migrate(this.storage, migrations, {
+        table: `durability_source_${name}_migrations`,
+      });
+    }
+
+    this.definitions.set(name, schema);
+    this.claimChannel(`primitive:${name}`, channel, name);
+
+    if (schedule === null) {
+      return;
+    }
+
+    const participant: RegisteredSource = {
+      name,
+      nextPendingAt: schedule.nextAt,
+      waitingForPermit: false,
+      runDue: (now) => this.runSource(schedule, participant, now),
+    };
+
+    this.participants.push(participant);
+    this.runs.resume(schedule.nextAt, (cause) =>
+      reportFailure('durability.source_resume_failed', { name, channel }, cause)
+    );
+  }
+
+  private async runSource(
+    schedule: SourceSchedule,
+    participant: RegisteredSource,
+    now: number
+  ): Promise<void> {
+    if (this.destroying !== null || participant.waitingForPermit) {
+      return;
+    }
+
+    const due = participant.nextPendingAt(this.sql);
+
+    if (due === null || due > now) {
+      return;
+    }
+
+    const permit = this.tryAcquirePermit();
+    participant.waitingForPermit = !permit;
+    const release = permit ?? (await this.acquirePermit());
+    participant.waitingForPermit = false;
+
+    try {
+      if (this.destroying !== null) {
+        return;
+      }
+
+      // Another commit may have moved or removed the deadline during the wait.
+      const timestamp = permit ? now : Date.now();
+      const current = permit ? due : participant.nextPendingAt(this.sql);
+
+      if (current !== null && current <= timestamp) {
+        this.commit((sql) => schedule.runDue(sql, timestamp));
+      }
+    } finally {
+      release();
+    }
   }
 
   /** Reserves an instance identity, including for helpers that do not schedule work. */
@@ -146,7 +230,15 @@ export class Engine {
     this.channels.registerChannel(participant);
 
     if (participant.nextPendingAt !== undefined) {
-      this.runs.resume(participant);
+      const { table, channel, nextPendingAt } = participant;
+
+      this.runs.resume(nextPendingAt, (cause) =>
+        reportFailure(
+          'durability.channel_resume_failed',
+          { table: table.name, channel },
+          cause
+        )
+      );
     }
   }
 

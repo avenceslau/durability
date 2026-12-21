@@ -2,6 +2,7 @@ import { Engine } from './engine.js';
 import { traceMethods } from '../shared/dev.js';
 import type { DurabilitySchedulerConfig } from './options.js';
 import { isFunction } from '../shared/predicates.js';
+import { definePrimitive } from './define.js';
 
 export type {
   DurabilityContext,
@@ -98,6 +99,13 @@ export class DurabilityScheduler {
   constructor(config: DurabilitySchedulerConfig) {
     engines.set(this, engineForObject(config));
   }
+
+  /**
+   * Define a reusable SQLite-backed primitive. Construct it with `new Primitive({ scheduler })`.
+   * Queries read directly. Mutations and scheduled runs commit synchronously
+   * with the same physical alarm as the built-in helpers.
+   */
+  static readonly define = definePrimitive;
 
   /** Runs due work for every attached helper and re-arms the physical alarm. */
   alarm(info?: AlarmInvocationInfo): Promise<void> {

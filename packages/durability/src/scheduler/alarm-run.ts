@@ -6,7 +6,7 @@ import {
   serializeError,
   type SerializedError,
 } from '../shared/errors.js';
-import type { Participant, ChannelParticipant } from './participants.js';
+import type { Participant, RegisteredSource } from './participants.js';
 
 import type { Engine } from './engine.js';
 
@@ -23,7 +23,7 @@ export class AlarmRuns {
       'waitUntil' | 'sql' | 'objectId' | 'timer' | 'scheduleNextAlarm'
     >,
     private readonly options: Readonly<SchedulerOptions>,
-    private readonly participants: readonly Participant[],
+    private readonly participants: readonly (Participant | RegisteredSource)[],
     private readonly storage: Pick<
       DurableObjectStorage,
       'getAlarm' | 'transaction'
@@ -43,23 +43,17 @@ export class AlarmRuns {
     return this.runs.platform > 0;
   }
 
-  resume(participant: ChannelParticipant): void {
-    const { table, channel } = participant;
-
-    const onError = (cause: unknown) =>
-      reportFailure(
-        'durability.channel_resume_failed',
-        { table: table.name, channel },
-        cause
-      );
-
+  resume(
+    nextPendingAt: (sql: SqlStorage) => number | null,
+    onError: (cause: unknown) => void
+  ): void {
     const resumed = Promise.resolve()
       .then(async () => {
-        if (this.active) {
+        if (this.stopping() || this.active) {
           return undefined;
         }
 
-        const nextAt = participant.nextPendingAt?.(this.engine.sql) ?? null;
+        const nextAt = nextPendingAt(this.engine.sql);
 
         if (nextAt === null) {
           return undefined;
@@ -67,7 +61,7 @@ export class AlarmRuns {
 
         const currentAlarm = await this.storage.getAlarm();
 
-        if (this.active) {
+        if (this.stopping() || this.active) {
           return undefined;
         }
 
