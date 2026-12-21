@@ -69,18 +69,18 @@ describe('queue storage', () => {
       { ...rescheduled, request_page: 1 },
     ]);
   });
-  it('uses one statement and returns undefined when every source is empty', () => {
+  it('uses one statement and returns null when every source is empty', () => {
     const { storage, store } = fixture();
     const exec = vi.spyOn(storage.sql, 'exec');
 
     expect(
       store.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
     expect(exec).toHaveBeenCalledTimes(1);
     exec.mockClear();
     expect(
       store.nextPendingAt({ unnotified: true, notified: true })
-    ).toBeUndefined();
+    ).toBeNull();
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
@@ -125,11 +125,11 @@ describe('queue storage', () => {
     expect(store.nextPendingAt({ unnotified: false, notified: true })).toBe(10);
     expect(
       store.nextPendingAt({ unnotified: false, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
     store.removeItem('unnotified');
     expect(
       store.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
     expect(store.nextPendingAt({ unnotified: true, notified: true })).toBe(10);
   });
 
@@ -172,7 +172,7 @@ describe('queue storage', () => {
     store.removeKey('account');
     expect(
       store.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
   });
 
   it('scopes items, grants, keys, leases, and due times to one channel', () => {
@@ -250,6 +250,6 @@ describe('queue storage', () => {
     expect(store.getKey('account')).toBeDefined();
     expect(
       side.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
   });
 });

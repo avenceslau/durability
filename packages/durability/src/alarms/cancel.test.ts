@@ -10,12 +10,12 @@ type AlarmRecord = {
   created_at: number;
 };
 
-const readAlarmRow = (storage: FakeStorage): AlarmRecord | undefined =>
+const readAlarmRow = (storage: FakeStorage): AlarmRecord | null =>
   storage.sql
     .exec<AlarmRecord>(
       'SELECT name, generation_id, status, scheduled_at, created_at FROM durability_alarms'
     )
-    .toArray()[0];
+    .toArray()[0] ?? null;
 
 afterEach(() => {
   vi.useRealTimers();
@@ -42,7 +42,7 @@ describe('named alarm cancel', () => {
     expect(storage.alarmAt).not.toBeNull();
 
     await expect(alarms.tick.cancel()).resolves.toBe(true);
-    expect(readAlarmRow(storage)).toBeUndefined();
+    expect(readAlarmRow(storage)).toBeNull();
     expect(storage.alarmAt).toBeNull();
     await expect(alarms.tick.cancel()).resolves.toBe(false);
 
@@ -92,7 +92,7 @@ describe('named alarm cancel', () => {
     releaseHandler?.();
     await Promise.all(background);
 
-    expect(readAlarmRow(storage)).toBeUndefined();
+    expect(readAlarmRow(storage)).toBeNull();
     await vi.advanceTimersByTimeAsync(5_000);
     await alarms.alarm();
     expect(runs).toEqual([first]);
@@ -127,7 +127,7 @@ describe('named alarm cancel', () => {
     await Promise.all(background);
     await alarms.alarm();
 
-    expect(readAlarmRow(storage)).toBeUndefined();
+    expect(readAlarmRow(storage)).toBeNull();
     expect(runs).toBe(1);
   });
 });

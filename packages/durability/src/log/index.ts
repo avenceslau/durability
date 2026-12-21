@@ -363,7 +363,13 @@ export class DurabilityLog<Body = unknown> {
       }
 
       if ('candidate' in selection) {
-        return leases.claimRedelivery(this.#engine, this.#reader, selection);
+        return (
+          (await leases.claimRedelivery(
+            this.#engine,
+            this.#reader,
+            selection
+          )) ?? undefined
+        );
       }
 
       const records = selection.coldRead

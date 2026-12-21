@@ -82,32 +82,35 @@ const importedExportName = (
   context: RuleContext,
   node: AstNode,
   isModule: (source: string) => boolean
-): string | undefined => {
+): string | null => {
   const namespaced = node.type === 'MemberExpression';
   const variable = resolveVariable(context, namespaced ? node.object : node);
   const definition = variable?.defs[0];
   const source = propertyName(definition?.node.parent?.source) ?? '';
 
   if (definition?.type !== 'ImportBinding' || !isModule(source)) {
-    return undefined;
+    return null;
   }
 
   if (namespaced) {
     return definition.node.type === 'ImportNamespaceSpecifier'
-      ? propertyName(node.property)
-      : undefined;
+      ? (propertyName(node.property) ?? null)
+      : null;
   }
 
   return definition.node.type === 'ImportSpecifier'
-    ? propertyName(definition.node.imported)
-    : undefined;
+    ? (propertyName(definition.node.imported) ?? null)
+    : null;
 };
 
 // importedExportName only follows direct imports from durability, so a class
 // imported through a local re-export falls back to its spelling.
-const helperClassName = (context: RuleContext, node: AstNode | undefined) => {
+const helperClassName = (
+  context: RuleContext,
+  node: AstNode | undefined
+): string | null => {
   if (node?.type !== 'NewExpression' || !node.callee) {
-    return undefined;
+    return null;
   }
 
   return (
@@ -115,7 +118,7 @@ const helperClassName = (context: RuleContext, node: AstNode | undefined) => {
       context,
       node.callee,
       (source) => source === 'durability' || source.startsWith('durability/')
-    ) ?? (node.callee.type === 'Identifier' ? node.callee.name : undefined)
+    ) ?? (node.callee.type === 'Identifier' ? (node.callee.name ?? null) : null)
   );
 };
 
@@ -264,9 +267,9 @@ const alarmRunnerRule = {
   },
 };
 
-const staticStringValue = (node: AstNode | undefined): string | undefined => {
+const staticStringValue = (node: AstNode | undefined): string | null => {
   if (!node) {
-    return undefined;
+    return null;
   }
 
   if (isStringLiteral(node)) {
@@ -287,18 +290,18 @@ const staticStringValue = (node: AstNode | undefined): string | undefined => {
     const left = staticStringValue(node.left);
     const right = staticStringValue(node.right);
 
-    return left === undefined || right === undefined ? undefined : left + right;
+    return left === null || right === null ? null : left + right;
   }
 
   if (node.type !== 'TemplateLiteral') {
-    return undefined;
+    return null;
   }
 
   const quasis = node.quasis ?? [];
   const expressions = node.expressions ?? [];
 
   if (quasis.length !== expressions.length + 1) {
-    return undefined;
+    return null;
   }
 
   let value = '';
@@ -307,13 +310,13 @@ const staticStringValue = (node: AstNode | undefined): string | undefined => {
     const quasiValue = quasis[index]?.value;
 
     if (!isTemplateElementValue(quasiValue)) {
-      return undefined;
+      return null;
     }
 
     const text = quasiValue.cooked ?? quasiValue.raw;
 
     if (text === undefined) {
-      return undefined;
+      return null;
     }
 
     value += text;
@@ -321,8 +324,8 @@ const staticStringValue = (node: AstNode | undefined): string | undefined => {
     if (index < expressions.length) {
       const expression = staticStringValue(expressions[index]);
 
-      if (expression === undefined) {
-        return undefined;
+      if (expression === null) {
+        return null;
       }
 
       value += expression;
@@ -651,7 +654,7 @@ const durabilityMigrationsRule = {
       const value = staticStringValue(node);
 
       if (
-        value === undefined ||
+        value === null ||
         !/\bCREATE\s+(?:(?:TEMP|TEMPORARY)\s+)?TABLE\b/i.test(value)
       ) {
         return;
@@ -660,7 +663,7 @@ const durabilityMigrationsRule = {
       const parentValue = staticStringValue(node.parent);
 
       if (
-        parentValue !== undefined &&
+        parentValue !== null &&
         (node.parent?.type === 'BinaryExpression' ||
           node.parent?.type === 'TemplateLiteral' ||
           node.parent?.type === 'ParenthesizedExpression')
@@ -845,24 +848,24 @@ const hasDurableObjectStateName = (node: AstNode | undefined) => {
  * `this.ctx` or `state` as a dotted path, so the receivers of `sync()` and
  * `abort()` can be compared. Computed and call-based receivers have no path.
  */
-const receiverPath = (node: AstNode | undefined): string | undefined => {
+const receiverPath = (node: AstNode | undefined): string | null => {
   if (node?.type === 'ThisExpression') {
     return 'this';
   }
 
   if (node?.type === 'Identifier') {
-    return node.name;
+    return node.name ?? null;
   }
 
   if (node?.type !== 'MemberExpression' || node.computed) {
-    return undefined;
+    return null;
   }
 
   const object = receiverPath(node.object);
   const property = propertyName(node.property);
 
-  return object === undefined || property === undefined
-    ? undefined
+  return object === null || property === undefined
+    ? null
     : `${object}.${property}`;
 };
 
@@ -923,19 +926,17 @@ const awaitsStorageSync = (
   return awaitsStorageSync(context, last, state, visited);
 };
 
-const abortedStatePath = (call: AstNode) => {
+const abortedStatePath = (call: AstNode): string | null => {
   if (
     call.callee?.type !== 'MemberExpression' ||
     propertyName(call.callee.property) !== 'abort'
   ) {
-    return undefined;
+    return null;
   }
 
   const receiver = call.callee.object;
 
-  return hasDurableObjectStateName(receiver)
-    ? receiverPath(receiver)
-    : undefined;
+  return hasDurableObjectStateName(receiver) ? receiverPath(receiver) : null;
 };
 
 const statementsLeftThroughStart = new Set([
@@ -972,7 +973,7 @@ const syncBefore = (
     }
 
     if (!statementsLeftThroughStart.has(parent.type)) {
-      return undefined;
+      return null;
     }
 
     if (
@@ -987,7 +988,7 @@ const syncBefore = (
     current = parent;
   }
 
-  return undefined;
+  return null;
 };
 
 const isStoragePath = (path: string) =>
@@ -1031,7 +1032,7 @@ const exposesState = (
   const path = receiverPath(node);
 
   return (
-    path !== undefined &&
+    path !== null &&
     (path === state || state.startsWith(`${path}.`) || isStoragePath(path))
   );
 };
@@ -1064,7 +1065,7 @@ const mayWriteStorage = (
 
   const receiver = receiverPath(callee.object);
 
-  if (receiver === undefined) {
+  if (receiver === null) {
     return false;
   }
 
@@ -1281,7 +1282,7 @@ const isStorageWrite = (node: AstNode) => {
 
   const query = staticStringValue(node.arguments?.[0]);
 
-  return query === undefined || !/^\s*SELECT\b/i.test(query);
+  return query === null || !/^\s*SELECT\b/i.test(query);
 };
 
 /**
@@ -1833,7 +1834,7 @@ const alarmConstructorRule = {
         recordField(
           enclosingClass(node),
           propertyName(node.key),
-          helperClassName(context, nodeValue(node.value))
+          helperClassName(context, nodeValue(node.value)) ?? undefined
         );
       },
       AssignmentExpression(node: AstNode) {
@@ -1847,7 +1848,7 @@ const alarmConstructorRule = {
         recordField(
           enclosingClass(node),
           propertyName(node.left.property),
-          helperClassName(context, node.right)
+          helperClassName(context, node.right) ?? undefined
         );
       },
       CallExpression(node: AstNode) {

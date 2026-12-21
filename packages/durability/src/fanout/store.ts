@@ -90,7 +90,7 @@ export class FanoutStore {
    * hydrated once and kept exact by inserts and removals; a failed transaction
    * may leave it wrong, so it is discarded and recounted on the next read.
    */
-  #pending: number | undefined;
+  #pending: number | null = null;
 
   constructor(
     engine: Engine,
@@ -240,7 +240,7 @@ export class FanoutStore {
     try {
       return await this.#engine.transaction(write);
     } catch (error) {
-      this.#pending = undefined;
+      this.#pending = null;
       throw error;
     }
   }
@@ -261,7 +261,7 @@ export class FanoutStore {
   }
 
   #adjustPending(delta: number): void {
-    if (this.#pending !== undefined) {
+    if (this.#pending !== null) {
       this.#pending += delta;
     }
   }

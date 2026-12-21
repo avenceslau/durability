@@ -90,11 +90,11 @@ function planTargetName(planName: string, call: SyntaxNode): string {
 function entrypointOption(
   planName: string,
   call: SyntaxNode
-): string | false | undefined {
+): string | false | null {
   const [options] = nodeList(call.arguments);
 
   if (options === undefined) {
-    return undefined;
+    return null;
   }
 
   const unwrapped = unwrapExpression(options);
@@ -113,7 +113,7 @@ function entrypointOption(
   );
 
   if (entrypoint === undefined) {
-    return undefined;
+    return null;
   }
 
   const entrypointValue = unwrapExpression(syntaxNode(entrypoint.value));

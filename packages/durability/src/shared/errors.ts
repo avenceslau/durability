@@ -109,10 +109,10 @@ type ErrorFields = {
 const readString = (
   errorFields: ErrorFields,
   property: keyof ErrorFields
-): string | undefined => {
+): string | null => {
   const candidate = readField(errorFields, property);
 
-  return isNonEmptyString(candidate) ? candidate : undefined;
+  return isNonEmptyString(candidate) ? candidate : null;
 };
 
 const readField = (
@@ -122,7 +122,7 @@ const readField = (
   try {
     return errorFields[property];
   } catch {
-    return undefined;
+    return null;
   }
 };
 

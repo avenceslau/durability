@@ -54,9 +54,9 @@ export class DurabilitySchedule {
   readonly #runs: ScheduleRuns;
   readonly #outcomes: OutcomeDelivery;
   /** The loop that keeps an alarm invocation open while work is in flight. */
-  #loop: Promise<void> | undefined;
+  #loop: Promise<void> | null = null;
   #woken = false;
-  #wakeSleeper: (() => void) | undefined;
+  #wakeSleeper: (() => void) | null = null;
 
   constructor(config: DurabilityScheduleConfig) {
     this.#channel = assertChannel(
@@ -101,7 +101,7 @@ export class DurabilitySchedule {
       helper: 'DurabilitySchedule',
       runDue: () => this.#hold(),
       nextPendingAt: (sql) => this.#nextPendingAt(sql),
-      holding: () => this.#loop !== undefined,
+      holding: () => this.#loop !== null,
     });
   }
 
@@ -280,7 +280,7 @@ export class DurabilitySchedule {
    * when nothing else is pending keeps a run to one alarm write, instead of
    * arming a fallback when it starts and re-arming the next tick when it ends.
    */
-  #nextPendingAt(sql: SqlStorage): number | undefined {
+  #nextPendingAt(sql: SqlStorage): number | null {
     const rows = v.parse(
       v.array(timedRowSchema),
       sql
@@ -313,7 +313,7 @@ export class DurabilitySchedule {
       return Math.min(...pending);
     }
 
-    return held.length === 0 ? undefined : Math.min(...held);
+    return held.length === 0 ? null : Math.min(...held);
   }
 
   /**
@@ -325,13 +325,13 @@ export class DurabilitySchedule {
   #hold(): Promise<void> {
     this.#wake();
 
-    if (this.#loop) {
+    if (this.#loop !== null) {
       return this.#loop;
     }
 
     const loop = this.#drive().finally(() => {
       if (this.#loop === loop) {
-        this.#loop = undefined;
+        this.#loop = null;
       }
 
       try {
@@ -378,21 +378,24 @@ export class DurabilitySchedule {
 
   #wake(): void {
     this.#woken = true;
-    this.#wakeSleeper?.();
+
+    if (this.#wakeSleeper !== null) {
+      this.#wakeSleeper();
+    }
   }
 
-  async #sleep(until: number | undefined): Promise<void> {
+  async #sleep(until: number | null): Promise<void> {
     if (this.#woken) {
       return;
     }
 
-    let cancelTimeout: (() => void) | undefined;
+    let cancelTimeout: () => void = () => undefined;
 
     try {
       await new Promise<void>((resolve) => {
         this.#wakeSleeper = resolve;
 
-        if (until !== undefined) {
+        if (until !== null) {
           cancelTimeout = this.#engine.timer.schedule(
             resolve,
             until - Date.now()
@@ -400,12 +403,12 @@ export class DurabilitySchedule {
         }
       });
     } finally {
-      cancelTimeout?.();
-      this.#wakeSleeper = undefined;
+      cancelTimeout();
+      this.#wakeSleeper = null;
     }
   }
 
-  #nextWakeAt(): number | undefined {
+  #nextWakeAt(): number | null {
     const sql = this.#engine.sql;
 
     const times = v
@@ -430,7 +433,7 @@ export class DurabilitySchedule {
       times.push(tick);
     }
 
-    return times.length === 0 ? undefined : Math.min(...times);
+    return times.length === 0 ? null : Math.min(...times);
   }
 }
 

@@ -69,7 +69,7 @@ describe('repo/no-undefined', () => {
     `);
 
     expect(failing.status).toBe(1);
-    expect(failing.output).toContain('Resolved field `#leases`');
+    expect(failing.output).toContain('Internal field `#leases`');
     expect(failing.output).toContain('`config.leases && ...`');
 
     const passing = lintSource(`
@@ -137,18 +137,95 @@ describe('repo/no-undefined', () => {
 
     expect(result.status).toBe(1);
     expect(result.output).toContain(
-      'Resolved field `ResolvedRetention.maxAgeMs`'
+      'Internal field `ResolvedRetention.maxAgeMs`'
     );
     expect(result.output).toContain(
-      'Resolved field `ResolvedRetention.maxBytes`'
+      'Internal field `ResolvedRetention.maxBytes`'
     );
-    expect(result.output).toContain('Resolved field `MachineOptions.inspect`');
-    expect(result.output).toContain('Resolved field `cold`');
-    expect(result.output).toContain('Resolved field `#triState`');
+    expect(result.output).toContain('Internal field `MachineOptions.inspect`');
+    expect(result.output).toContain('Internal field `cold`');
+    expect(result.output).toContain('Internal field `#triState`');
     expect(result.output).toContain(
       'a conditional branch returning `undefined`'
     );
     expect(result.output).toContain('an optional chain without `?? null`');
+  });
+
+  it('catches private mutable fields, internal return types, and return undefined while allowing public contracts', () => {
+    const failing = lintSource(`
+      const findRow = (map: Map<string, number>, key: string): number | undefined => {
+        if (!map.has(key)) {
+          return undefined;
+        }
+
+        return map.get(key);
+      };
+
+      export class Runner {
+        #inflight: Promise<void> | undefined;
+
+        #nextAt(): number | undefined {
+          return undefined;
+        }
+
+        clear() {
+          this.#inflight = undefined;
+          return [this.#inflight, this.#nextAt(), findRow(new Map(), 'a')];
+        }
+      }
+    `);
+
+    expect(failing.status).toBe(1);
+    expect(failing.output).toContain('Internal function `findRow`');
+    expect(failing.output).toContain('Return `null` instead of `undefined`');
+    expect(failing.output).toContain('Internal field `#inflight`');
+    expect(failing.output).toContain('Internal function `#nextAt`');
+    expect(failing.output).toContain(
+      'Private field `#inflight` is assigned explicit `undefined`'
+    );
+
+    const passing = lintSource(`
+      export type PublicConfig = {
+        channel?: string;
+        target?: string | null;
+      };
+
+      const findRow = (map: Map<string, number>, key: string): number | null =>
+        map.get(key) ?? null;
+
+      export class RuntimeHelper {
+        readonly status: number | undefined;
+        #inflight: Promise<void> | null = null;
+        // oxlint-disable-next-line repo/no-undefined -- undefined means not yet read; null means confirmed no alarm
+        private knownAlarm: number | null | undefined;
+        private readonly cache = new Map<string, number>();
+
+        constructor(status: number | undefined) {
+          this.status = status;
+        }
+
+        #nextAt(): number | null {
+          return findRow(this.cache, 'next');
+        }
+
+        invalidate() {
+          this.#inflight = null;
+          // oxlint-disable-next-line repo/no-undefined -- undefined marks cached alarm unknown after rollback; null means confirmed no alarm
+          this.knownAlarm = undefined;
+        }
+
+        alarm(info?: { isRetry: boolean }): number | undefined {
+          void info;
+          void this.#inflight;
+          void this.knownAlarm;
+
+          return this.#nextAt() ?? undefined;
+        }
+      }
+    `);
+
+    expect(passing.status).toBe(0);
+    expect(passing.output).toBe('');
   });
 
   it('requires single-line, rule-specific, justified suppressions for tri-state exceptions', () => {
@@ -237,36 +314,6 @@ describe('repo/no-undefined', () => {
 
     expect(blanket.status).toBe(1);
     expect(blanket.output).toContain('Blanket disable directives');
-  });
-
-  it('allows public options, mutable runtime state, public readonly fields, and map lookups', () => {
-    const result = lintSource(`
-      export type PublicConfig = {
-        channel?: string;
-        target?: string | null;
-      };
-
-      export class RuntimeHelper {
-        readonly status: number | undefined;
-        #inflight: Promise<void> | undefined;
-        private readonly cache = new Map<string, number>();
-
-        constructor(status: number | undefined) {
-          this.status = status;
-          this.#inflight = undefined;
-        }
-
-        alarm(info?: { isRetry: boolean }): number | undefined {
-          void info;
-          void this.#inflight;
-
-          return this.cache.get('next');
-        }
-      }
-    `);
-
-    expect(result.status).toBe(0);
-    expect(result.output).toBe('');
   });
 
   it('loads from root .oxlintrc.json when oxlint runs from a package directory', () => {

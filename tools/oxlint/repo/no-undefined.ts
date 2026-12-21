@@ -17,11 +17,34 @@ const keyName = (
       ? `#${key.name}`
       : null;
 
-const includesUndefined = (type: ESTree.TSType): boolean =>
-  type.type === 'TSParenthesizedType'
-    ? includesUndefined(type.typeAnnotation)
-    : type.type === 'TSUndefinedKeyword' ||
-      (type.type === 'TSUnionType' && type.types.some(includesUndefined));
+const unwrapType = (type: ESTree.TSType): ESTree.TSType => {
+  if (type.type === 'TSParenthesizedType') {
+    return unwrapType(type.typeAnnotation);
+  }
+
+  if (
+    type.type === 'TSTypeReference' &&
+    type.typeName.type === 'Identifier' &&
+    type.typeName.name === 'Promise' &&
+    type.typeArguments?.params[0] !== undefined
+  ) {
+    return unwrapType(type.typeArguments.params[0]);
+  }
+
+  return type;
+};
+
+const includesUndefined = (type: ESTree.TSType): boolean => {
+  const inner = unwrapType(type);
+
+  return (
+    inner.type === 'TSUndefinedKeyword' ||
+    (inner.type === 'TSUnionType' && inner.types.some(includesUndefined))
+  );
+};
+
+const isVoidType = (type: ESTree.TSType): boolean =>
+  unwrapType(type).type === 'TSVoidKeyword';
 
 const isUndefinedId = (node: ESTree.Expression): boolean =>
   node.type === 'Identifier' && node.name === 'undefined';
@@ -72,9 +95,13 @@ const directMembersOf = (type: ESTree.TSType): MemberSignature[] =>
         ? type.types.flatMap(directMembersOf)
         : [];
 
-const isPrivateReadonlyField = (node: ESTree.PropertyDefinition): boolean =>
-  node.readonly === true &&
+const isPrivateField = (node: ESTree.PropertyDefinition): boolean =>
   !node.computed &&
+  (node.key.type === 'PrivateIdentifier' || node.accessibility === 'private');
+
+const isPrivateMethod = (node: ESTree.MethodDefinition): boolean =>
+  !node.computed &&
+  node.kind !== 'constructor' &&
   (node.key.type === 'PrivateIdentifier' || node.accessibility === 'private');
 
 export const noUndefinedRule = defineRule({
@@ -82,19 +109,24 @@ export const noUndefinedRule = defineRule({
     type: 'problem',
     docs: {
       description:
-        'Prefer null for absent resolved configuration fields and settings types instead of undefined.',
+        'Prefer null for internal absence across private fields, resolved settings types, and internal helper return types.',
     },
     messages: {
       optionalField:
-        'Resolved field `{{name}}` should not be optional; normalize absent values to `null`.',
+        'Internal field `{{name}}` should not be optional; represent absence as `null`.',
       undefinedField:
-        'Resolved field `{{name}}` should represent absent values as `null` instead of `undefined` (or document a true tri-state with `// oxlint-disable-next-line repo/no-undefined -- <reason>`).',
+        'Internal field `{{name}}` should represent absence as `null` instead of `undefined` (or document a true tri-state with `// oxlint-disable-next-line repo/no-undefined -- <reason>`).',
+      undefinedReturn:
+        'Internal function `{{name}}` should represent absence as `null` instead of `undefined` (or document an exception with `// oxlint-disable-next-line repo/no-undefined -- <reason>`).',
+      undefinedReturnValue:
+        'Return `null` instead of `undefined` for absence in internal function `{{name}}`.',
       unnormalizedAssignment:
-        'Private readonly field `{{name}}` is assigned {{reason}}; normalize absent values to `null` at construction.',
+        'Private field `{{name}}` is assigned {{reason}}; represent absence as `null`.',
     },
   },
   createOnce(context) {
     type ClassScope = {
+      privateFields: Set<string>;
       readonlyFields: Set<string>;
       configParams: Set<string>;
       constructorFn: ESTree.Function | null;
@@ -102,6 +134,38 @@ export const noUndefinedRule = defineRule({
     };
 
     const classStack: ClassScope[] = [];
+
+    const fnStack: Array<{
+      name: string;
+      checkReturnUndefined: boolean;
+    }> = [];
+
+    const internalFunctionNodes = new Map<ESTree.Node, string>();
+
+    const enterFunction = (
+      node: ESTree.Function | ESTree.ArrowFunctionExpression
+    ) => {
+      adjustDepth(node, 1);
+
+      const internalName = internalFunctionNodes.get(node);
+      const returnType = node.returnType?.typeAnnotation;
+
+      const checkReturnUndefined =
+        internalName !== undefined &&
+        (returnType === undefined || !isVoidType(returnType));
+
+      fnStack.push({
+        name: internalName ?? '',
+        checkReturnUndefined,
+      });
+    };
+
+    const exitFunction = (
+      node: ESTree.Function | ESTree.ArrowFunctionExpression
+    ) => {
+      adjustDepth(node, -1);
+      fnStack.pop();
+    };
 
     const checkType = (name: string, members: readonly MemberSignature[]) => {
       const explicitResolved = explicitResolvedPattern.test(name);
@@ -166,6 +230,21 @@ export const noUndefinedRule = defineRule({
       }
     };
 
+    const checkReturnType = (
+      name: string,
+      returnType: ESTree.TSTypeAnnotation | null | undefined
+    ) => {
+      const annotation = returnType?.typeAnnotation;
+
+      if (annotation !== undefined && includesUndefined(annotation)) {
+        context.report({
+          node: annotation,
+          messageId: 'undefinedReturn',
+          data: { name },
+        });
+      }
+    };
+
     const adjustDepth = (node: ESTree.Node, delta: number) => {
       const current = classStack[classStack.length - 1];
 
@@ -183,23 +262,49 @@ export const noUndefinedRule = defineRule({
         checkType(node.id.name, directMembersOf(node.typeAnnotation)),
       TSInterfaceDeclaration: (node) =>
         checkType(node.id.name, node.body.body.filter(isMemberSignature)),
+      Program(node) {
+        for (const statement of node.body) {
+          if (
+            statement.type === 'FunctionDeclaration' &&
+            statement.id !== null
+          ) {
+            internalFunctionNodes.set(statement, statement.id.name);
+            checkReturnType(statement.id.name, statement.returnType);
+          } else if (statement.type === 'VariableDeclaration') {
+            for (const declarator of statement.declarations) {
+              if (
+                declarator.id.type === 'Identifier' &&
+                declarator.init !== null &&
+                (declarator.init.type === 'ArrowFunctionExpression' ||
+                  declarator.init.type === 'FunctionExpression')
+              ) {
+                internalFunctionNodes.set(declarator.init, declarator.id.name);
+                checkReturnType(declarator.id.name, declarator.init.returnType);
+              }
+            }
+          }
+        }
+      },
       ClassBody(node) {
+        const privateFields = new Set<string>();
         const readonlyFields = new Set<string>();
 
         for (const member of node.body) {
-          if (
-            member.type === 'PropertyDefinition' &&
-            isPrivateReadonlyField(member)
-          ) {
+          if (member.type === 'PropertyDefinition' && isPrivateField(member)) {
             const name = keyName(member.key);
 
             if (name !== null) {
-              readonlyFields.add(name);
+              privateFields.add(name);
+
+              if (member.readonly === true) {
+                readonlyFields.add(name);
+              }
             }
           }
         }
 
         classStack.push({
+          privateFields,
           readonlyFields,
           configParams: new Set(),
           constructorFn: null,
@@ -210,7 +315,7 @@ export const noUndefinedRule = defineRule({
         classStack.pop();
       },
       PropertyDefinition(node) {
-        if (!isPrivateReadonlyField(node)) {
+        if (!isPrivateField(node)) {
           return;
         }
 
@@ -227,12 +332,18 @@ export const noUndefinedRule = defineRule({
           node.typeAnnotation?.typeAnnotation
         );
 
-        const reason =
-          node.value === null
-            ? null
-            : unnormalizedReason(node.value, new Set());
+        if (node.value === null) {
+          return;
+        }
 
-        if (node.value !== null && reason !== null) {
+        const reason =
+          node.readonly === true
+            ? unnormalizedReason(node.value, new Set())
+            : isUndefinedId(node.value)
+              ? 'explicit `undefined`'
+              : null;
+
+        if (reason !== null) {
           context.report({
             node: node.value,
             messageId: 'unnormalizedAssignment',
@@ -241,7 +352,7 @@ export const noUndefinedRule = defineRule({
         }
       },
       TSParameterProperty(node) {
-        if (!node.readonly || node.accessibility !== 'private') {
+        if (node.accessibility !== 'private') {
           return;
         }
 
@@ -254,7 +365,13 @@ export const noUndefinedRule = defineRule({
           return;
         }
 
-        classStack[classStack.length - 1]?.readonlyFields.add(inner.name);
+        const current = classStack[classStack.length - 1];
+        current?.privateFields.add(inner.name);
+
+        if (node.readonly) {
+          current?.readonlyFields.add(inner.name);
+        }
+
         checkField(
           node,
           inner.name,
@@ -262,10 +379,26 @@ export const noUndefinedRule = defineRule({
           inner.typeAnnotation?.typeAnnotation
         );
       },
-      'MethodDefinition[kind="constructor"]'(node: ESTree.MethodDefinition) {
+      MethodDefinition(node) {
+        if (isPrivateMethod(node) && node.value.type === 'FunctionExpression') {
+          const name = keyName(node.key);
+
+          if (name !== null) {
+            internalFunctionNodes.set(node.value, name);
+            checkReturnType(name, node.value.returnType);
+          }
+        }
+
+        if (
+          node.kind !== 'constructor' ||
+          node.value.type !== 'FunctionExpression'
+        ) {
+          return;
+        }
+
         const current = classStack[classStack.length - 1];
 
-        if (current === undefined || node.value.type !== 'FunctionExpression') {
+        if (current === undefined) {
           return;
         }
 
@@ -296,19 +429,32 @@ export const noUndefinedRule = defineRule({
           current.fnDepth = 0;
         }
       },
-      FunctionDeclaration: (node) => adjustDepth(node, 1),
-      'FunctionDeclaration:exit': (node) => adjustDepth(node, -1),
-      FunctionExpression: (node) => adjustDepth(node, 1),
-      'FunctionExpression:exit': (node) => adjustDepth(node, -1),
-      ArrowFunctionExpression: (node) => adjustDepth(node, 1),
-      'ArrowFunctionExpression:exit': (node) => adjustDepth(node, -1),
+      FunctionDeclaration: enterFunction,
+      'FunctionDeclaration:exit': exitFunction,
+      FunctionExpression: enterFunction,
+      'FunctionExpression:exit': exitFunction,
+      ArrowFunctionExpression: enterFunction,
+      'ArrowFunctionExpression:exit': exitFunction,
+      ReturnStatement(node) {
+        const current = fnStack[fnStack.length - 1];
+
+        if (
+          current?.checkReturnUndefined &&
+          node.argument !== null &&
+          isUndefinedId(node.argument)
+        ) {
+          context.report({
+            node: node.argument,
+            messageId: 'undefinedReturnValue',
+            data: { name: current.name },
+          });
+        }
+      },
       AssignmentExpression(node) {
         const current = classStack[classStack.length - 1];
 
         if (
           current === undefined ||
-          current.constructorFn === null ||
-          current.fnDepth !== 0 ||
           node.operator !== '=' ||
           node.left.type !== 'MemberExpression' ||
           node.left.computed ||
@@ -319,11 +465,20 @@ export const noUndefinedRule = defineRule({
 
         const name = keyName(node.left.property);
 
-        if (name === null || !current.readonlyFields.has(name)) {
+        if (name === null || !current.privateFields.has(name)) {
           return;
         }
 
-        const reason = unnormalizedReason(node.right, current.configParams);
+        const inDirectConstructor =
+          current.constructorFn !== null &&
+          current.fnDepth === 0 &&
+          current.readonlyFields.has(name);
+
+        const reason = inDirectConstructor
+          ? unnormalizedReason(node.right, current.configParams)
+          : isUndefinedId(node.right)
+            ? 'explicit `undefined`'
+            : null;
 
         if (reason !== null) {
           context.report({

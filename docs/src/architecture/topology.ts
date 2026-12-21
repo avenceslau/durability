@@ -89,7 +89,7 @@ const landing = sourceExcerpt(
   'landing',
   'Bound how long an old write can land',
   ' * How long after its timeout an abandoned publisher write is assumed able to',
-  '  return until ?? undefined;\n};'
+  '  return until;\n};'
 );
 
 const deliver = sourceExcerpt(
@@ -586,7 +586,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             landing,
             '`DELETE FROM durability_topology_writes\n     WHERE owner_channel = ? AND group_id = ? AND land_by <= ?',
-            'return until ?? undefined;'
+            'return until;'
           ),
           durable: 'No write records; the outbox row is deleted.',
           volatile: 'Nothing.',

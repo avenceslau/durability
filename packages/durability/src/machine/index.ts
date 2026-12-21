@@ -66,10 +66,10 @@ export { durabilityMachineMigrations } from './persistence/migrations.js';
 
 const machinesTable: DurableTable = { name: 'durability_machines', key: 'key' };
 
-const earliest = (...times: Array<number | undefined>): number | undefined => {
-  const known = times.filter((time) => time !== undefined);
+const earliest = (...times: Array<number | null>): number | null => {
+  const known = times.filter((time) => time !== null);
 
-  return known.length === 0 ? undefined : Math.min(...known);
+  return known.length === 0 ? null : Math.min(...known);
 };
 
 /**
@@ -176,7 +176,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
   }
 
   get snapshot(): SnapshotFrom<TMachine> | undefined {
-    return this.#snapshotOf(defaultKey);
+    return this.#snapshotOf(defaultKey) ?? undefined;
   }
 
   start(
@@ -224,7 +224,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     };
 
     Object.defineProperty(instance, 'snapshot', {
-      get: () => this.#snapshotOf(key),
+      get: () => this.#snapshotOf(key) ?? undefined,
       enumerable: true,
     });
 
@@ -252,12 +252,14 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     };
   }
 
-  #snapshotOf(key: string): SnapshotFrom<TMachine> | undefined {
+  #snapshotOf(key: string): SnapshotFrom<TMachine> | null {
     // SAFETY: every snapshot of an instance comes from the machine the
     // helper was constructed with, which is TMachine.
-    return this.#modules.instances.load(key).snapshot as
-      | SnapshotFrom<TMachine>
-      | undefined;
+    return (
+      (this.#modules.instances.load(key).snapshot as
+        | SnapshotFrom<TMachine>
+        | undefined) ?? null
+    );
   }
 
   #started(instance: LoadedInstance): SnapshotFrom<TMachine> {
@@ -420,9 +422,9 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
    * long as it is stored: inside an alarm invocation the platform's
    * redelivery covers it, and outside one this is the alarm that adopts it.
    */
-  #nextPendingAt(sql: SqlStorage): number | undefined {
+  #nextPendingAt(sql: SqlStorage): number | null {
     if (this.#stopped) {
-      return undefined;
+      return null;
     }
 
     const { instances, options } = this.#modules;
@@ -431,10 +433,10 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       return alreadyDue;
     }
 
-    return earliestTimer(sql, options.channel);
+    return earliestTimer(sql, options.channel) ?? null;
   }
 
-  #nextTimerAt(sql: SqlStorage): number | undefined {
+  #nextTimerAt(sql: SqlStorage): number | null {
     if (this.#destroyIsDue()) {
       return alreadyDue;
     }
@@ -443,7 +445,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     return earliest(
       ...instances.interrupted().values(),
-      earliestTimer(sql, options.channel)
+      earliestTimer(sql, options.channel) ?? null
     );
   }
 

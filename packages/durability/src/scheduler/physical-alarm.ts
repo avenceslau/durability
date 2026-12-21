@@ -10,6 +10,7 @@ type PhysicalAlarm = Pick<
 >;
 
 export class PhysicalAlarms {
+  // oxlint-disable-next-line repo/no-undefined -- undefined means unknown (not yet read or invalidated); null means confirmed no alarm
   private knownAlarm: number | null | undefined;
   private alarmWrites = 0;
   private alarmReads = 0;
@@ -41,7 +42,7 @@ export class PhysicalAlarms {
     runs: Pick<AlarmRuns, 'active'>
   ) {
     const alarmBefore = this.knownAlarm;
-    let timer: number | undefined;
+    let timer: number | null = null;
     let result: T;
 
     try {
@@ -75,13 +76,14 @@ export class PhysicalAlarms {
         await via.setAlarm(change);
       }
     } catch (error) {
+      // oxlint-disable-next-line repo/no-undefined -- undefined marks the cached alarm unknown after a failed write; null means confirmed no alarm
       this.knownAlarm = undefined;
       throw error;
     }
   }
 
   private armKnownAlarm(
-    physicalNextAt: number | undefined,
+    physicalNextAt: number | null,
     runs: Pick<AlarmRuns, 'active'>
   ): void {
     const change = this.alarmChange(
@@ -91,7 +93,7 @@ export class PhysicalAlarms {
     );
 
     // Deleting a running alarm would cancel redelivery if the handler fails.
-    if (change === undefined || (change === 'delete' && runs.active)) {
+    if (change === null || (change === 'delete' && runs.active)) {
       return;
     }
 
@@ -141,9 +143,7 @@ export class PhysicalAlarms {
           // null even though a commit between them left a pending row.
           this.knownAlarm = alarm;
 
-          if (
-            this.alarmChange(alarm, pending.physical, Date.now()) !== undefined
-          ) {
+          if (this.alarmChange(alarm, pending.physical, Date.now()) !== null) {
             await this.engine.scheduleNextAlarm();
 
             return;
@@ -170,6 +170,7 @@ export class PhysicalAlarms {
 
     void committed.then(settled, () => {
       // A rollback may have undone the physical alarm write.
+      // oxlint-disable-next-line repo/no-undefined -- undefined marks the cached alarm unknown after a rollback; null means confirmed no alarm
       this.knownAlarm = undefined;
       settled();
     });
@@ -179,11 +180,11 @@ export class PhysicalAlarms {
 
   private alarmChange(
     current: number | null | undefined,
-    next: number | undefined,
+    next: number | null,
     now: number
-  ): number | 'delete' | undefined {
-    if (next === undefined) {
-      return current === null ? undefined : 'delete';
+  ): number | 'delete' | null {
+    if (next === null) {
+      return current === null ? null : 'delete';
     }
 
     const target = Math.max(next, now + this.options.alarmMinDelayMs);
@@ -195,7 +196,7 @@ export class PhysicalAlarms {
       current >= next &&
       current <= target
     ) {
-      return undefined;
+      return null;
     }
 
     return target;
@@ -226,7 +227,7 @@ export class PhysicalAlarms {
       return;
     }
 
-    if (change !== undefined) {
+    if (change !== null) {
       await this.writeAlarm(change, physicalAlarm);
     }
   }

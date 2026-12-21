@@ -33,8 +33,8 @@ const childActors = (
 export class ActorRunner {
   readonly #modules: MachineModules;
   readonly #started = new WeakSet<object>();
-  #resolveNoActorsRunning: (() => void) | undefined;
-  #noActorsRunning: Promise<void> | undefined;
+  #resolveNoActorsRunning: (() => void) | null = null;
+  #noActorsRunning: Promise<void> | null = null;
 
   constructor(modules: MachineModules) {
     this.#modules = modules;
@@ -144,9 +144,12 @@ export class ActorRunner {
       return;
     }
 
-    this.#resolveNoActorsRunning?.();
-    this.#resolveNoActorsRunning = undefined;
-    this.#noActorsRunning = undefined;
+    if (this.#resolveNoActorsRunning !== null) {
+      this.#resolveNoActorsRunning();
+    }
+
+    this.#resolveNoActorsRunning = null;
+    this.#noActorsRunning = null;
   }
 
   #running(): boolean {

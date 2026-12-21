@@ -68,7 +68,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
   UPLOAD_BUCKET: R2Bucket;
 }> {
   readonly #parts = new Map<number, Promise<R2UploadedPart>>();
-  #control: Promise<unknown> | undefined;
+  #control: Promise<unknown> | null = null;
 
   constructor(ctx: DurableObjectState, env: { UPLOAD_BUCKET: R2Bucket }) {
     super(ctx, env);
@@ -278,7 +278,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
 
     const release = () => {
       if (this.#control === pending) {
-        this.#control = undefined;
+        this.#control = null;
       }
     };
 
@@ -289,10 +289,12 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
     return pending;
   }
 
-  #readUpload(): UploadRow | undefined {
-    return this.ctx.storage.sql
-      .exec<UploadRow>('SELECT * FROM durability_r2_multipart')
-      .toArray()[0];
+  #readUpload(): UploadRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<UploadRow>('SELECT * FROM durability_r2_multipart')
+        .toArray()[0] ?? null
+    );
   }
 
   #upload(): UploadRow {

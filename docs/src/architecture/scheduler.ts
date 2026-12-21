@@ -107,7 +107,7 @@ const earlyTimer = sourceExcerpt(
   alarmSourceFile,
   'early-timer',
   'Start near-due work from memory',
-  '  scheduleEarlyAlarm(timestamp: number | undefined): void {',
+  '  scheduleEarlyAlarm(timestamp: number | null): void {',
   '    this.earlyAlarm = { timestamp, cancel };\n  }'
 );
 

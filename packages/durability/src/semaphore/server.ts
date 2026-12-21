@@ -134,7 +134,7 @@ export class DurabilitySemaphoreServer {
   readonly #emit: (event: DurabilitySemaphoreEvent) => void;
   #pending: Pending[] = [];
   #roundScheduled = false;
-  #round: Promise<void> | undefined;
+  #round: Promise<void> | null = null;
   #lastRoundAt = -Infinity;
   // From the last round; tells clients in later syncs to return idle lease headroom.
   #contended = false;
@@ -276,7 +276,7 @@ export class DurabilitySemaphoreServer {
   // Rounds never overlap: a request arriving mid-round joins the next one,
   // which is scheduled once the current round settles.
   #scheduleRound(): void {
-    if (this.#roundScheduled || this.#round !== undefined) {
+    if (this.#roundScheduled || this.#round !== null) {
       return;
     }
 
@@ -292,7 +292,7 @@ export class DurabilitySemaphoreServer {
       this.#round = this.#runRound()
         .catch(onError)
         .finally(() => {
-          this.#round = undefined;
+          this.#round = null;
 
           if (this.#pending.length > 0) {
             this.#scheduleRound();

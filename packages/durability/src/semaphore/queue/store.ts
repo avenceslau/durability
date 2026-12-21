@@ -441,7 +441,7 @@ export class QueueStore {
   }: {
     unnotified: boolean;
     notified: boolean;
-  }): number | undefined {
+  }): number | null {
     // An idle lease is due when it stops at its expiry, not before.
     const at = this.sql
       .exec(
@@ -472,7 +472,7 @@ export class QueueStore {
       )
       .toArray()[0]?.['at'];
 
-    return isNumber(at) ? at : undefined;
+    return isNumber(at) ? at : null;
   }
 
   private items(query: string, ...bindings: SqlStorageValue[]): QueueItemRow[] {

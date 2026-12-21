@@ -43,13 +43,13 @@ export class NodeSqlStorage implements SqlStorage {
   private depth = 0;
 
   // Nested transactions use savepoints, as SQLite-backed Durable Objects do.
-  private begin(): string | undefined {
+  private begin(): string | null {
     this.depth += 1;
 
     if (this.depth === 1) {
       this.database.exec('BEGIN');
 
-      return undefined;
+      return null;
     }
 
     const savepoint = `nested_${this.depth}`;
@@ -58,17 +58,15 @@ export class NodeSqlStorage implements SqlStorage {
     return savepoint;
   }
 
-  private commit(savepoint: string | undefined): void {
+  private commit(savepoint: string | null): void {
     this.depth -= 1;
-    this.database.exec(
-      savepoint === undefined ? 'COMMIT' : `RELEASE ${savepoint}`
-    );
+    this.database.exec(savepoint === null ? 'COMMIT' : `RELEASE ${savepoint}`);
   }
 
-  private rollback(savepoint: string | undefined): void {
+  private rollback(savepoint: string | null): void {
     this.depth -= 1;
     this.database.exec(
-      savepoint === undefined
+      savepoint === null
         ? 'ROLLBACK'
         : `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}`
     );

@@ -133,8 +133,10 @@ const isCryptoSubtleCall = (
   );
 };
 
-const unwrapType = (node: AstNode | null | undefined): AstNode | undefined =>
-  node?.type === 'TSTypeAnnotation' ? node.typeAnnotation : (node ?? undefined);
+const unwrapType = (node: AstNode | null | undefined): AstNode | null =>
+  node?.type === 'TSTypeAnnotation'
+    ? (node.typeAnnotation ?? null)
+    : (node ?? null);
 
 const isPromiseType = (
   context: ScopeContext,

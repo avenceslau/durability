@@ -57,11 +57,11 @@ function namespaceCall(
   call: SyntaxNode,
   callee: SyntaxNode,
   method: string
-): Wrapper['namespaceCall'] {
+): NonNullable<Wrapper['namespaceCall']> | null {
   const object = syntaxNode(callee.object);
 
   if (!hasRange(callee) || !hasRange(object)) {
-    return undefined;
+    return null;
   }
 
   // Babel excludes wrapping parentheses from node ranges; keep them, and any
@@ -178,7 +178,7 @@ type WrapSearch = {
 function namespaceGetWrapper(
   search: WrapSearch,
   node: SyntaxNode
-): Wrapper | undefined {
+): Wrapper | null {
   const { code, scopes, bindings, restoreBrokenStubs } = search;
 
   if (
@@ -186,13 +186,13 @@ function namespaceGetWrapper(
       node.type !== 'OptionalCallExpression') ||
     isUnsafePosition(scopes.relations, node)
   ) {
-    return undefined;
+    return null;
   }
 
   const callee = unwrapExpression(syntaxNode(node.callee));
 
   if (!callee || !memberExpressionTypes.has(callee.type)) {
-    return undefined;
+    return null;
   }
 
   const method = propertyName(callee);
@@ -207,14 +207,14 @@ function namespaceGetWrapper(
     ) !== 'namespace' ||
     !hasRange(node)
   ) {
-    return undefined;
+    return null;
   }
 
   return {
     start: node.start,
     end: node.end,
     namespaceCall: restoreBrokenStubs
-      ? namespaceCall(code, node, callee, method)
+      ? (namespaceCall(code, node, callee, method) ?? undefined)
       : undefined,
   };
 }
@@ -223,11 +223,11 @@ function namespaceGetWrapper(
 function stubReferenceWrapper(
   search: WrapSearch,
   node: SyntaxNode
-): Wrapper | undefined {
+): Wrapper | null {
   const { scopes, bindings } = search;
 
   if (!hasRange(node)) {
-    return undefined;
+    return null;
   }
 
   if (memberExpressionTypes.has(node.type)) {
@@ -249,14 +249,14 @@ function stubReferenceWrapper(
             scopes.nodeScopes.get(node) ?? scopes.rootScope
           ),
         }
-      : undefined;
+      : null;
   }
 
   if (
     node.type !== 'Identifier' ||
     !isReferenceIdentifier(scopes.relations, node)
   ) {
-    return undefined;
+    return null;
   }
 
   const name = identifierName(node);
@@ -267,7 +267,7 @@ function stubReferenceWrapper(
 
   return binding?.kind === 'stub' && binding.wrapReferences
     ? { start: node.start, end: node.end, bindingName: binding.bindingName }
-    : undefined;
+    : null;
 }
 
 /**

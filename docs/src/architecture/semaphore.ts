@@ -115,8 +115,8 @@ const nextPendingAt = sourceExcerpt(
   storeFile,
   'next-pending',
   'The alarm follows unclaimed grants',
-  '  nextPendingAt(): number | undefined {',
-  '    )?.expires_at;\n  }'
+  '  nextPendingAt(): number | null {',
+  '      )?.expires_at ?? null\n    );\n  }'
 );
 
 const leaseReports = sourceExcerpt(

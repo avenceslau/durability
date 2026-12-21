@@ -20,7 +20,7 @@ const construct = sourceExcerpt(
   'construct',
   'Attach to the object’s scheduler',
   '    this.#engine = engineFor(config);',
-  '      holding: () => this.#loop !== undefined,\n    });'
+  '      holding: () => this.#loop !== null,\n    });'
 );
 
 const alarmMethod = sourceExcerpt(
@@ -46,8 +46,8 @@ const nextPending = sourceExcerpt(
   scheduleFile,
   'next-pending',
   'Choose the alarm time',
-  '  #nextPendingAt(sql: SqlStorage): number | undefined {',
-  '    return held.length === 0 ? undefined : Math.min(...held);\n  }'
+  '  #nextPendingAt(sql: SqlStorage): number | null {',
+  '    return held.length === 0 ? null : Math.min(...held);\n  }'
 );
 
 const identity = sourceExcerpt(
@@ -353,7 +353,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             "this.#engine.migrateSchema('schedule', durabilityScheduleMigrations);",
-            'holding: () => this.#loop !== undefined,'
+            'holding: () => this.#loop !== null,'
           ),
           durable:
             'durability_schedule and durability_schedule_runs exist in this object’s storage.',
@@ -499,7 +499,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             nextPending,
             'if (isHeld(row, this.#runs.active, this.#outcomes.delivering)) {',
-            'return held.length === 0 ? undefined : Math.min(...held);'
+            'return held.length === 0 ? null : Math.min(...held);'
           ),
           durable: 'The alarm, at the next tick at the latest.',
           volatile: 'Nothing survives in memory.',

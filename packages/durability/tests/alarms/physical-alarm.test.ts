@@ -5,7 +5,7 @@ import { Engine } from '../../src/scheduler/index';
 
 function setupJobsEngine(
   storage: DurableObjectStorage,
-  options: { nextTimerAt?: (sql: SqlStorage) => number | undefined } = {}
+  options: { nextTimerAt?: (sql: SqlStorage) => number | null } = {}
 ) {
   const checks: Promise<unknown>[] = [];
 
@@ -26,7 +26,7 @@ function setupJobsEngine(
     nextPendingAt: (sql) =>
       sql
         .exec<{ due: number }>('SELECT due FROM jobs ORDER BY due LIMIT 1')
-        .toArray()[0]?.due,
+        .toArray()[0]?.due ?? null,
     ...options,
   });
 
@@ -84,7 +84,7 @@ it('preserves an existing minimum-delay fallback across overlapping rolled-back 
 
   const expected = await runInDurableObject(stub, async (_, { storage }) => {
     const { engine, checks } = setupJobsEngine(storage, {
-      nextTimerAt: () => undefined,
+      nextTimerAt: () => null,
     });
 
     const origin = Date.now();

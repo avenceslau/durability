@@ -43,14 +43,14 @@ type HonoAnalyzer = {
 const testFilePattern =
   /(?:^|[\\/])(?:__tests__|__mocks__|tests?)[\\/]|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 
-const unwrapAwait = (node: AstNode | null | undefined): AstNode | undefined => {
+const unwrapAwait = (node: AstNode | null | undefined): AstNode | null => {
   const unwrapped = unwrapNode(node);
 
   if (unwrapped?.type === 'AwaitExpression') {
-    return unwrapNode(unwrapped.argument);
+    return unwrapNode(unwrapped.argument) ?? null;
   }
 
-  return unwrapped;
+  return unwrapped ?? null;
 };
 
 const directChildStatements = (node: AstNode): AstNode[] => {
@@ -169,7 +169,7 @@ const isImportedRelativeHonoSymbol = (
 const resolveDeclaredClass = (
   context: RuleContext<'requireHonoFetch'>,
   node: AstNode | null | undefined
-): AstNode | undefined => {
+): AstNode | null => {
   const target = unwrapNode(node);
 
   if (
@@ -180,7 +180,7 @@ const resolveDeclaredClass = (
   }
 
   if (target?.type !== 'Identifier') {
-    return undefined;
+    return null;
   }
 
   const definition = resolveVariable(context, target)?.defs[0];
@@ -192,10 +192,10 @@ const resolveDeclaredClass = (
   if (definition?.type === 'Variable') {
     const init = unwrapNode(definition.node.init);
 
-    return init?.type === 'ClassExpression' ? init : undefined;
+    return init?.type === 'ClassExpression' ? init : null;
   }
 
-  return undefined;
+  return null;
 };
 
 const isHonoClassNode = (
@@ -1195,7 +1195,7 @@ export const requireHonoRule = {
           } else {
             checkWorkerEntrypointClass(
               analyzer,
-              resolveDeclaredClass(context, spec.local),
+              resolveDeclaredClass(context, spec.local) ?? undefined,
               reportFetch
             );
           }

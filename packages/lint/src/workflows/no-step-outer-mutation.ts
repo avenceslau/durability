@@ -26,9 +26,9 @@ import {
 const enclosingStepDoCallback = (
   node: AstNode,
   stepDoCallbacks: Set<AstNode>
-): AstNode | undefined => {
+): AstNode | null => {
   let current = enclosingFunction(node);
-  let matched: AstNode | undefined;
+  let matched: AstNode | null = null;
 
   while (current) {
     if (stepDoCallbacks.has(current)) {
