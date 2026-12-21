@@ -1,0 +1,62 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import { concurrent, memoization } from './drawings';
+import styles from './operations.css?raw';
+import operations from './operations.ts?raw';
+---
+<style is:inline set:html={styles}></style>
+<section class="detail-diagram-wrap" data-timeline aria-label="Operations hydraulic systems">
+  <div class="plate">
+    <div class="operation-header">
+      <div class="operation-views" role="group" aria-label="Hydraulic views">
+        <button id="single" aria-pressed="true">Memoization</button>
+        <button id="parallel" aria-pressed="false">Concurrent jobs</button>
+      </div>
+      <div class="autoplay-bar">
+        <b id="operation-index"></b>
+        <strong id="operation-mode"></strong>
+      </div>
+    </div>
+    <div class="operation-caption" role="status">
+      <h2 id="operation-title">How does work survive a retry?</h2>
+      <p id="operation-detail">Each saved result sets a bypass valve. On retry the handler starts again, but the saved steps do not run again.</p>
+    </div>
+    <svg id="op-big-svg" viewBox="0 0 1060 530" role="img" aria-label="Two hydraulic pistons with separate memo chambers and bypass valves" set:html={memoization + concurrent}></svg>
+    <div class="operation-timeline">
+      <span id="elapsed">00.00</span>
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Animation time" />
+      <span id="duration"></span>
+    </div>
+    <div class="operation-controls">
+      <div role="group" aria-label="Playback">
+        <button id="play" data-autoplay-toggle aria-pressed="false">▶ Play</button>
+        <button id="previous" aria-label="Previous step">←</button>
+        <button id="next" aria-label="Next step">→</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.25">¼×</option>
+          <option value="0.5">½×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.5">1½×</option>
+          <option value="2">2×</option>
+        </select>
+        <button id="reset" aria-label="Reset diagram to its idle state">↺ Reset</button>
+      </div>
+      <div role="group" aria-label="Scenarios">
+        <button id="cut"></button>
+        <button id="reuse"></button>
+        <button id="both"></button>
+      </div>
+    </div>
+  </div>
+  <nav id="operation-steps" aria-label="Jump to step"></nav>
+  <p class="operation-legend"><b>●</b> Live pressure　<strong>●</strong> Saved or reused　 <kbd>,</kbd> / <kbd>.</kbd> Step one frame</p>
+  <noscript>
+    <style is:inline>
+      .operation-header, .operation-timeline, .operation-controls, #operation-steps, .operation-legend, #op-big-svg { display: none; }
+    </style>
+    <p>Order #42 saves its $8 quote before requesting pickup. After an eviction, the next attempt reuses that quote and retries pickup. Once both steps are saved, a retry skips both. Committing the result clears the memos.</p>
+    <p>Calls can also run concurrently. Shipping and email can continue while an invoice retries. Each call stores its own memos and result.</p>
+  </noscript>
+</section>
+<!-- The sandbox has an opaque origin, so it cannot load Vite's module scripts. -->
+<script is:inline set:html={stripTypeScriptTypes(operations)}></script>

@@ -38,7 +38,7 @@ Read each example's configuration and the [repository example catalog](https://g
 
 ## Validate examples locally
 
-From the repository root:
+The [quickstart](/getting-started/) runs in a standalone project. To check **all** examples as a contributor, run these commands from the repository root:
 
 ```sh
 pnpm install

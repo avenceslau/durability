@@ -1,0 +1,115 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import tracker from './tracker.ts?raw';
+
+const stations = ['Source records', 'Handle in memory', 'Wait result'];
+
+const notes = [
+  'Jobs + alarms · no copy',
+  'Source / ID / generation',
+  'No polling loop',
+];
+
+const scenes = [
+  {
+    label: 'Wait for a job',
+    states: ['JOBS · A · G1', 'WATCH THEN READ', 'COMPLETED'],
+    explanation:
+      'list visits sources in configured order. A job handle installs its watch before reading. The source commits completion and notifies the waiter.',
+  },
+  {
+    label: 'Replace an alarm',
+    states: ['ALARMS · RENEW · G1', 'WAIT G1 · G2 ARRIVES', 'NOT_FOUND'],
+    explanation:
+      'The alarm source replaces the occurrence. The old handle checks its generation and cannot follow the new reminder.',
+  },
+  {
+    label: 'Lose a watch',
+    states: ['JOBS · A · G1', 'EVICTION · WATCH LOST', 'REACQUIRE HANDLE'],
+    explanation:
+      'The job survives in its source, not in the tracker. The wait is interrupted. Call get again and verify the generation before waiting again.',
+  },
+  {
+    label: 'Reach timeout',
+    states: [
+      'CUSTOM · PENDING',
+      'NO WATCH · TIMER',
+      'READ AGAIN · PENDING',
+    ],
+    explanation:
+      'A custom source without watch is read again at timeout. The caller gets the latest state, which can still be pending.',
+  },
+];
+
+const sequence = scenes.map((_, index) => `scene-${index}`).join(',');
+const rows = [-40, 0, 40];
+---
+<section class="detail-diagram-wrap" aria-label="DurabilityTracker" data-autoplay-seq={sequence}>
+  <div class="plate">
+    <div class="plate-head">
+      <div class="plate-head-top">
+        <div class="phase-strip">
+          {stations.map((station, index) => <span class="phase-pill">{index + 1} {station}</span>)}
+        </div>
+        <div class="autoplay-bar">
+          <span class="autoplay-step" data-autoplay-step></span>
+          <button class="btn ghost autoplay-btn" data-autoplay-toggle>Autoplay</button>
+        </div>
+      </div>
+      <span class="live-note" role="status">Choose a scenario to trace the steps from left to right.</span>
+    </div>
+    <svg viewBox="0 0 960 360" data-grid="8" role="img" aria-label={stations.join(' then ')}>
+      <defs>
+        <pattern id="cobalt-hatch-fine" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+          <path d="M0 0V6" class="hd-fine" />
+        </pattern>
+      </defs>
+      {[256, 592].map((x, index) => <g>
+        <path class="pn-tube-wall" d={`M${x} 176h112`}/>
+        <path class="pn-tube-bore" d={`M${x} 176h112`}/>
+        <path class="pn-tube-glint" d={`M${x} 172h112`}/>
+        <path class="pn-tube-axis" data-track d={`M${x} 176h112`}/>
+        <path class="hd-heavy" d={`M${x+50} 164l12 12 -12 12`}/>
+        <text x={x+56} y="148" text-anchor="middle" class="hd-lbl-sub">STEP 0{index+2}</text>
+      </g>)}
+      {stations.map((station, index) => <g transform={`translate(${144 + index * 336} 176)`} data-station>
+        <text class="hd-lbl" text-anchor="middle" y="-130">{station}</text>
+        <path class="hd-fine" d="M-112 -120H112M-112 -124v8M112 -124v8"/>
+        <rect x="-112" y="-104" width="224" height="232" rx="14" class="hd-housing"/>
+        <rect x="-96" y="-88" width="192" height="168" rx="8" class="hd-cavity"/>
+        {[-101,101].map(x => [-93,117].map(y => <g transform={`translate(${x} ${y})`}>
+          <circle r="5" class="hd-part-hi"/><path d="M-3 2L3 -2" class="hd-fine"/>
+        </g>))}
+        <rect x="-90" y="90" width="180" height="26" rx="3" class="readout hd-part-hi"/>
+        <text class="hd-lbl" text-anchor="middle" y="107" data-state>READY</text>
+        <text class="hd-lbl-sub" text-anchor="middle" y="152">{notes[index]}</text>
+      </g>)}
+      {rows.map((y,i) => <g transform={`translate(144 ${172+y})`}>
+        <path d="M-76 -10v20q76 16 152 0v-20" class="hd-part-hi"/><ellipse cy="-10" rx="76" ry="7" class="hd-cavity"/>
+        <text class="hd-micro" text-anchor="middle" y="10">{['JOBS','ALARMS','CUSTOM'][i]}</text>
+      </g>)}
+      <g transform="translate(480 172)">
+        <circle r="65" class="hd-hatch"/><circle r="57" class="hd-cavity"/>
+        {[18,36,54].map(r => <circle r={r} class="hd-fine"/>)}
+        <path d="M-58 0H58M0 -58V58" class="hd-bus"/><path d="M0 0L-28 -47A55 55 0 0 1 28 -47Z" class="fill-ok" data-scan/>
+        <circle r="5" cx="12" cy="-33" class="hd-part-deep"/>
+      </g>
+      <path d="M744 132H888V212H744Z" class="hd-housing"/>
+      <path d="M750 196h60v-48h70" class="hd-heavy"/><circle cx="810" cy="148" r="6" class="fill-ok"/>
+      <text x="816" y="236" text-anchor="middle" class="hd-lbl">WATCH / TIMER</text>
+    </svg>
+    <div class="plate-controls">
+      <div class="ctrl-group">
+        {scenes.map((scene, index) => <button class="btn" id={`scene-${index}`} data-states={JSON.stringify(scene.states)} data-note={scene.explanation}>{scene.label}</button>)}
+      </div>
+    </div>
+  </div>
+  <noscript><ol>{scenes.map(scene => <li><strong>{scene.label}:</strong> {scene.explanation}</li>)}</ol></noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(tracker)}></script>
+<style>
+  [data-scan] {
+    transform-box: view-box;
+    transform-origin: 0 0;
+  }
+</style>
