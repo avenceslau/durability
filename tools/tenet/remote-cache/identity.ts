@@ -115,6 +115,11 @@ function checkout(directory: string) {
       }
 
       if (!entry.isFile()) {
+        const kind = entry.isSymbolicLink() ? 'symlink' : 'special file';
+        process.stderr.write(
+          `Tenet cache bypassed: checkout contains a ${kind}. Running locally.\n`
+        );
+
         throw new Error('Linked or special file');
       }
 

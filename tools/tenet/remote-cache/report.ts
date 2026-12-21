@@ -12,6 +12,18 @@ export function status(output: Buffer) {
   let services = 0;
 
   if ('packages' in report) {
+    const coverage = report.coverage;
+    const skipped = coverage?.skipped_packages;
+
+    if (
+      !['callsites', 'conservative'].includes(coverage?.forward) ||
+      !(skipped instanceof Object) ||
+      Array.isArray(skipped) ||
+      Object.keys(skipped).length > 0
+    ) {
+      return null;
+    }
+
     if (
       'breaking_changes' in report ||
       !Array.isArray(report.packages) ||

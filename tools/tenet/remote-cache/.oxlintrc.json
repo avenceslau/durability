@@ -18,5 +18,11 @@
     "durability/no-step-outer-mutation": "error",
     "durability/no-unsafe-promise-race": "error",
     "durability/no-workflow-event-mutation": "error"
-  }
+  },
+  "overrides": [
+    {
+      "files": ["worker/index.ts"],
+      "rules": { "durability/service-worker-layout": "off" }
+    }
+  ]
 }

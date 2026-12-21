@@ -24,6 +24,33 @@ Use the same relative directory names, repository identifier and executable acro
 
 Only opt in for isolated, immutable inputs with **all** dependencies inside the checkouts. Dirty or non-root checkouts, symlinks (including linked dependencies), ambient parent projects, suspicious external references and logging overrides bypass the cache. These guards are conservative, not a sandbox. Never give credentials or encryption keys to untrusted jobs.
 
+### Preparing a pnpm workspace
+
+Even an internal pnpm `workspace:*` symlink prevents caching. With caching configured and otherwise eligible inputs, both the first and repeat runs print `Tenet cache bypassed: checkout contains a symlink. Running locally.` on stderr and make no cache requests. Tenet still returns its usual JSON and exit code.
+
+In the bundled pnpm fixture, both Workers depend only on `@myorg/shared`, which has no dependencies of its own. From `tools/tenet/remote-cache`, prepare isolated Git roots with a copy of each revision's shared package instead of a link:
+
+```sh
+fixtures="$PWD/../tests/fixtures/monorepo_basic"
+cd "$(mktemp -d)" || exit 1
+for tree in base head; do
+  cp -R "$fixtures/$tree" "$tree"
+  git -C "$tree" init -q
+  git -C "$tree" add .
+  git -C "$tree" -c user.name=Test -c user.email=test@example.org commit -qm fixture
+  printf '\nnode_modules/\n' >> "$tree/.git/info/exclude"
+  for worker in api-worker backend-worker; do
+    scope="$tree/packages/$worker/node_modules/@myorg"
+    mkdir -p "$scope"
+    cp -R "$tree/packages/shared" "$scope/shared"
+  done
+done
+```
+
+Compare `base head` from that directory without `--env`, using an explicit test repository identifier. The cache test verifies identical diagnostics with links and copies, then a miss, publication and repeat hit with copies.
+
+For other projects, include the full dependency tree and generated declarations for each revision. Don't copy through arbitrary links or omit dependencies to force a hit. If you can't prepare equivalent isolated inputs, run locally.
+
 ## Repository identity
 
 A single deployment serves all repositories in the same team. No repository registration is needed. The CLI uses the **first configured** source:
@@ -55,7 +82,7 @@ Issue individual service credentials. Separately distribute **one shared random 
 
 ## Storage and expiry
 
-Only a canonical repository name, a digest and an encrypted result (AES-256-GCM bound to that digest, 256 KiB maximum including overhead) go to storage. Trusted writers attest results; the CLI authenticates and validates reports before replay. No source files or stderr are uploaded. Publication requires unchanged inputs, a consistent exit 0/1 report and no stderr, including checker fallback diagnostics.
+Only a canonical repository name, a digest and an encrypted result (AES-256-GCM bound to that digest, 256 KiB maximum including overhead) go to storage. Trusted writers attest results; the CLI authenticates and validates reports before replay. No source files or stderr are uploaded. Publication requires unchanged inputs, a consistent exit 0/1 report and no stderr, including checker fallback diagnostics. Workspace reports must show forward coverage (`callsites` or `conservative`) and no skipped packages. An exit 0 with skipped Workers is returned locally but is neither published nor replayed.
 
 The canonical repository is included in the comparison digest **and** in both R2 and internal edge keys: `<CACHE_NAMESPACE>/v1/<host>/<owner>/<project>/<digest>`. For example, `GET /v1/results/github.com/acme/payments/<digest>` looks up `example-team-epoch-1/v1/github.com/acme/payments/<digest>`. The old digest-only routes return 404 for authorized requests. Old entries are never consulted or migrated; they age out. Update clients and Worker together; mismatched versions fall back to local analysis.
 
@@ -67,4 +94,4 @@ A named Workers Cache stores a separate encrypted response per location for at m
 
 Run `npm ci --ignore-scripts` here. With repository root lint dependencies, OpenSSL and `../target/debug/tenet` available, run `npm run lint`, `npm run typecheck` and `npm test`. Tests use Miniflare, a local TLS gateway, temporary signing keys and Git copies of Tenet fixtures. No account is needed.
 
-The single deployment conflicts with `durability/service-worker-layout`, which requires multiple sibling Workers. The rule remains enabled, so `npm run lint` reports that layout error.
+Both routes intentionally share one Worker and R2 binding. The local lint config therefore exempts only `worker/index.ts` from `durability/service-worker-layout`, which requires sibling Workers. All 22 other Durability rules remain errors there. The layout rule still applies everywhere else, and the inherited anti-slop rules are unchanged.

@@ -16,6 +16,7 @@ import { Miniflare } from 'miniflare';
 import { identity } from '../identity.ts';
 import { status } from '../report.ts';
 import { access } from './access.ts';
+import { linkWorkspace } from './pnpm.ts';
 import { worker } from './workers.ts';
 
 const binary = process.env.TENET_BIN ?? resolve('../target/debug/tenet');
@@ -313,6 +314,64 @@ test('private R2 and exact Tenet comparisons', async (context) => {
 
   assert.equal(dirty.code, 2);
   assert.deepEqual(await keys(), beforeDirty);
+
+  await context.test('pnpm links bypass twice; copies hit', async () => {
+    const base = fixture(root, 'pnpm-base', 'monorepo_basic/base');
+    const head = fixture(root, 'pnpm-head', 'monorepo_basic/head');
+    const links = [...linkWorkspace(base), ...linkWorkspace(head)];
+    const checkouts = ['pnpm-base', 'pnpm-head'];
+    gateway.results.length = 0;
+
+    const first = await compare(checkouts);
+    const repeat = await compare(checkouts);
+
+    assert.deepEqual(gateway.results, []);
+    assert.equal(first.code, 1);
+    assert.match(first.out, /Required property `email` removed/);
+    assert.match(first.err, /cache bypassed: .*symlink/i);
+    assert.equal(repeat.err, first.err);
+    assert.equal(repeat.code, first.code);
+    assert.deepEqual(diagnostics(repeat.out), diagnostics(first.out));
+
+    for (const { link, source } of links) {
+      rmSync(link);
+      cpSync(source, link, { recursive: true });
+    }
+
+    const prepared = await check('pnpm-base', 'pnpm-head', 1);
+    assert.ok(prepared);
+    assert.deepEqual(diagnostics(prepared.output), diagnostics(first.out));
+  });
+
+  await context.test('exit 0 with skipped Workers stays local', async () => {
+    fixture(root, 'mixed-base', 'monorepo_python_worker/base');
+    fixture(root, 'mixed-head', 'monorepo_python_worker/head');
+    const checkouts = ['mixed-base', 'mixed-head'];
+    gateway.results.length = 0;
+
+    const first = await compare(checkouts);
+    const repeat = await compare(checkouts);
+
+    assert.equal(first.code, 0, first.err);
+    assert.equal(repeat.code, 0, repeat.err);
+    assert.equal(repeat.out, first.out);
+    assert.deepEqual(gateway.results, [404, 404]);
+
+    const report = JSON.parse(first.out);
+    assert.equal(
+      report.coverage.skipped_packages['@myorg/py-worker'],
+      'no TypeScript files'
+    );
+
+    for (const coverage of [
+      undefined,
+      { forward: 'disabled', skipped_packages: {} },
+      { forward: 'callsites', skipped_packages: [] },
+    ]) {
+      const output = Buffer.from(JSON.stringify({ ...report, coverage }));
+      assert.equal(status(output), null);
+    }
+  });
 });
 
 test('identity includes actual source, config, dependencies and tool bytes', (context) => {
