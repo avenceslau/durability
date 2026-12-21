@@ -41,7 +41,7 @@ use tenet::snapshot::{
 use tenet::type_checker::{Checker, TypeCheckerClient};
 use tenet::type_collector::collect_referenced_types;
 use tenet::types::{CallerDetectionResult, ClassDefinition, PackageResult};
-use tenet::workspace::{is_monorepo, WorkspaceInfo};
+use tenet::workspace::{is_monorepo, WorkspaceInfo, WorkspacePackage};
 use tenet::wrangler::{find_wrangler_config, WranglerConfig};
 
 /// TypeScript API Backwards Compatibility Checker
@@ -986,6 +986,15 @@ fn run_single_directory_analysis(
     Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
 }
 
+fn matching_worker_path(head: &WorkspaceInfo, base: &WorkspacePackage) -> Option<PathBuf> {
+    let package = head.get_package(&base.name)?;
+    if !package.is_worker || package.path != base.path {
+        return None;
+    }
+
+    Some(head.package_path(package))
+}
+
 fn validate_workspace_coverage(
     packages: &[PackageResult],
     packages_filter: Option<&[String]>,
@@ -1114,9 +1123,7 @@ fn run_monorepo_analysis(
         let _span = tracing::info_span!("analyze_package", package = %worker_pkg.name).entered();
 
         let base_pkg_path = base_workspace.package_path(worker_pkg);
-        let head_pkg_path = head_workspace.root.join(&worker_pkg.path);
-
-        if !base_pkg_path.exists() || !head_pkg_path.exists() {
+        let Some(head_pkg_path) = matching_worker_path(&head_workspace, worker_pkg) else {
             coverage.skipped_packages.insert(
                 worker_pkg.name.clone(),
                 "not present in both versions".into(),
@@ -1128,7 +1135,7 @@ fn run_monorepo_analysis(
                 );
             }
             continue;
-        }
+        };
 
         // A worker package can carry a wrangler config but have no analyzable
         // TypeScript (e.g. Python Workers). Skip it rather than aborting the
@@ -1421,8 +1428,7 @@ fn run_monorepo_analysis_traced(
         .iter()
         .filter_map(|pkg| {
             let base_path = base_workspace.package_path(pkg);
-            let head_path = head_workspace.root.join(&pkg.path);
-            if !base_path.exists() || !head_path.exists() {
+            let Some(head_path) = matching_worker_path(&head_workspace, pkg) else {
                 coverage
                     .skipped_packages
                     .insert(pkg.name.clone(), "not present in both versions".into());
@@ -1430,7 +1436,7 @@ fn run_monorepo_analysis_traced(
                     eprintln!("Skipping {} (not present in both versions)", pkg.name);
                 }
                 return None;
-            }
+            };
             if !has_typescript_files(&base_path, ignore_patterns)
                 || !has_typescript_files(&head_path, ignore_patterns)
             {
