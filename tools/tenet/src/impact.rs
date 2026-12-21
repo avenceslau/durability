@@ -16,18 +16,6 @@ use crate::types::{
 use crate::workspace::WorkspaceInfo;
 use crate::wrangler::ServiceBinding;
 
-/// Analyze service binding impacts based on breaking changes in callee packages.
-///
-/// For each service binding in the workspace, check if the target worker has
-/// any breaking changes that would affect callers.
-///
-/// # Arguments
-/// * `workspace` - Workspace information with package metadata
-/// * `package_results` - Breaking change results for each package
-/// * `env` - Optional environment name (e.g., "staging", "production")
-///
-/// # Returns
-/// List of service binding impacts (without call site correlation)
 pub fn analyze_service_binding_impacts(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
@@ -42,23 +30,6 @@ pub fn analyze_service_binding_impacts(
     )
 }
 
-/// Analyze service binding impacts with caller detection results.
-///
-/// This enhanced version correlates breaking changes with detected call sites
-/// in the caller packages, providing precise impact information.
-///
-/// Checks both:
-/// - Service bindings (`[[services]]` in wrangler.toml)
-/// - Local or external durable object bindings (`[durable_objects]` bindings)
-///
-/// # Arguments
-/// * `workspace` - Workspace information with package metadata
-/// * `package_results` - Breaking change results for each package
-/// * `caller_results` - Call site detection results for each caller package
-/// * `env` - Optional environment name (e.g., "staging", "production")
-///
-/// # Returns
-/// List of service binding impacts with affected call sites populated
 pub fn analyze_service_binding_impacts_with_callers(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
@@ -113,7 +84,6 @@ pub fn analyze_service_binding_impacts_with_callers(
             std::collections::HashSet::new();
 
         for (env_name, env_config) in env_configs_to_check {
-            // Check service bindings
             for service_binding in &env_config.services {
                 // Find the target worker package
                 let callee_pkg_name = worker_name_to_package
@@ -274,8 +244,6 @@ fn worker_names<'a>(
     Ok(names)
 }
 
-/// Find call sites in a caller that match a specific binding and method.
-/// A removed class affects every call through its binding.
 fn find_affected_call_sites(
     caller_detection: Option<&CallerDetectionResult>,
     binding_name: &str,
@@ -791,7 +759,6 @@ mod tests {
         }
     }
 
-    // Helper to create a call site
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
             file_path: "src/index.ts".to_string(),
@@ -806,9 +773,13 @@ mod tests {
     }
 
     #[test]
-    fn only_class_removal_matches_every_method_on_a_binding() {
+    fn class_removal_affects_all_methods_on_target_binding() {
         let calls = CallerDetectionResult {
-            call_sites: vec![make_call_site("API", "read", "handler")],
+            call_sites: vec![
+                make_call_site("API", "read", "handler"),
+                make_call_site("API", "write", "handler"),
+                make_call_site("OTHER", "read", "handler"),
+            ],
         };
         let removed = BreakingChange::ClassRemoved {
             class_name: "Api".into(),
@@ -831,7 +802,11 @@ mod tests {
         };
 
         let sites = |change: &BreakingChange| find_affected_call_sites(Some(&calls), "API", change);
-        assert_eq!(sites(&removed).len(), 1);
+        let affected = sites(&removed);
+        assert_eq!(affected.len(), 2);
+        assert!(affected.iter().all(|site| site.binding_name == "API"));
+        assert_eq!(affected[0].callee_method, "read");
+        assert_eq!(affected[1].callee_method, "write");
         assert!(sites(&property).is_empty());
         assert!(sites(&member).is_empty());
     }

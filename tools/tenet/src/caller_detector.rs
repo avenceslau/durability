@@ -608,7 +608,6 @@ impl<'a> CallerDetector<'a> {
         }
     }
 
-    /// Record a call site.
     fn record_call_site(
         &mut self,
         span_start: u32,
