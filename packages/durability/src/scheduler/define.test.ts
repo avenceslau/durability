@@ -350,7 +350,77 @@ describe('DurabilityScheduler.define', () => {
 
     const reminders = new Reminders({ scheduler });
     expect(() => reminders.schedule(-start - 1)).toThrow('Invalid deadline');
+    expect(() => reminders.schedule(0.5)).toThrow('Invalid deadline');
+    expect(() => reminders.schedule(Number.POSITIVE_INFINITY)).toThrow(
+      'Invalid deadline'
+    );
     expect(reminders.deadline()).toBeUndefined();
+  });
+
+  it('treats null from SQL MIN as idle on empty tables and after work completes without retrying', async () => {
+    const storage = new FakeStorage();
+    const retry = vi.fn();
+
+    const errors = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => undefined);
+
+    const scheduler = new DurabilityScheduler({
+      context: contextFor(storage),
+      onAlarmRetry: retry,
+    });
+
+    const earliest = ({ sql, channel }: { sql: SqlStorage; channel: string }) =>
+      sql
+        .exec<{ due: number | null }>(
+          'SELECT MIN(due) AS due FROM reminders WHERE channel = ?',
+          channel
+        )
+        .one().due;
+
+    const NullableReminders = DurabilityScheduler.define({
+      name: 'nullable_reminders',
+      migrations,
+      queries: { deadline: earliest },
+      mutations: {
+        schedule({ sql, channel }, due: number) {
+          sql.exec(
+            'INSERT OR REPLACE INTO reminders VALUES (?, ?)',
+            channel,
+            due
+          );
+        },
+      },
+      schedule: {
+        next: earliest,
+        run({ sql, channel, now }) {
+          sql.exec(
+            'DELETE FROM reminders WHERE channel = ? AND due <= ?',
+            channel,
+            now
+          );
+        },
+      },
+    });
+
+    const reminders = new NullableReminders({ scheduler });
+    expect(reminders.deadline()).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.alarmAt).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
+
+    reminders.schedule(start + minute);
+    expect(reminders.deadline()).toBe(start + minute);
+    expect(storage.alarmAt).toBe(start + minute);
+
+    vi.setSystemTime(start + minute);
+    await scheduler.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reminders.deadline()).toBeNull();
+    expect(storage.alarmAt).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
+    expect(errors).not.toHaveBeenCalled();
   });
 
   it('rechecks the deadline if work changes while waiting for a shared permit', async () => {

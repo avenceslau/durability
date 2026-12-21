@@ -8,13 +8,9 @@ import { expect, it } from 'vitest';
 import { DurabilityScheduler } from '../../src';
 
 function deadline({ sql }: { sql: SqlStorage }) {
-  return (
-    sql
-      .exec<{ due: number | null }>(
-        'SELECT MIN(expires_at) AS due FROM sessions'
-      )
-      .one().due ?? undefined
-  );
+  return sql
+    .exec<{ due: number | null }>('SELECT MIN(expires_at) AS due FROM sessions')
+    .one().due;
 }
 
 const Sessions = DurabilityScheduler.define({

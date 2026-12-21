@@ -179,13 +179,14 @@ export const Sessions = DurabilityScheduler.define({
   },
   schedule: {
     next({ sql, channel }) {
-      return (
-        sql
-          .exec<{
-            due: number | null;
-          }>('SELECT MIN(expires_at) AS due FROM sessions WHERE channel = ?', channel)
-          .one().due ?? undefined
-      );
+      return sql
+        .exec<{
+          due: number | null;
+        }>(
+          'SELECT MIN(expires_at) AS due FROM sessions WHERE channel = ?',
+          channel
+        )
+        .one().due;
     },
     run({ sql, channel, now }) {
       sql.exec(
@@ -207,7 +208,7 @@ export const Sessions = DurabilityScheduler.define({
 - **Configuration:** keys in `defaults` become optional constructor arguments. Callbacks see the merged values as `options`. The names `scheduler` and `channel` are reserved.
 - **Queries:** use only reads. The scheduler supplies `sql`, `channel`, `now` and `options` without opening a write transaction. A wake can be late, so check expiry on access, not just during cleanup.
 - **Mutations:** synchronous writes commit with the shared alarm. They join an enclosing `ctx.storage.transactionSync()`, including mutations on other primitives. Throw to roll back.
-- **Scheduling:** omit `schedule` for a primitive such as a counter. Otherwise, `next` must cheaply read the earliest Unix timestamp in milliseconds or return `undefined` when idle. It runs during other helpers' commits too. `run` gets a shared permit and a synchronous transaction. Advance or remove due rows in bounded batches: leaving a past deadline requests another pass. A thrown error follows the scheduler's alarm retry policy.
+- **Scheduling:** omit `schedule` for a primitive such as a counter. Otherwise, `next` must cheaply read the earliest Unix timestamp in milliseconds or return `null` or `undefined` when idle. It runs during other helpers' commits too. `run` gets a shared permit and a synchronous transaction. Advance or remove due rows in bounded batches: leaving a past deadline requests another pass. A thrown error follows the scheduler's alarm retry policy.
 
 Never return promises from these callbacks. For network effects, stage work with `DurabilityOutbox.stageSync()` on the same scheduler inside the mutation or scheduled run.
 

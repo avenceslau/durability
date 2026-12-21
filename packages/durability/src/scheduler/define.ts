@@ -53,8 +53,8 @@ type Definition<Options, Queries, Mutations> = PrimitiveSchema & {
   queries?: Queries & Methods<Options> & SynchronousMethods<Queries>;
   mutations?: Mutations & Methods<Options> & SynchronousMethods<Mutations>;
   schedule?: {
-    /** Read the earliest Unix timestamp in milliseconds, or undefined when idle. */
-    next(context: PrimitiveContext<Options>): number | undefined;
+    /** Read the earliest Unix timestamp in milliseconds, or null/undefined when idle. */
+    next(context: PrimitiveContext<Options>): number | null | undefined;
     /** Advance due rows synchronously in one commit. */
     run(context: PrimitiveContext<Options>): undefined;
   };
@@ -163,14 +163,15 @@ export function definePrimitive<
                 'schedule.next'
               );
 
-              if (
-                due !== undefined &&
-                (!Number.isSafeInteger(due) || due < 0)
-              ) {
+              if (due === null || due === undefined) {
+                return null;
+              }
+
+              if (!Number.isSafeInteger(due) || due < 0) {
                 throw new RangeError(`Invalid deadline for "${name}"`);
               }
 
-              return due ?? null;
+              return due;
             },
             runDue(sql, now) {
               synchronous(schedule.run(context(sql, now)), 'schedule.run');
