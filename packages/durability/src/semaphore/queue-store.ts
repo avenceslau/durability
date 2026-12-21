@@ -387,34 +387,29 @@ export class QueueStore {
     );
   }
 
-  upsertKey(row: QueueKeyRow): void {
+  upsertKey(row: QueueKeyRow, shouldAdvancePage = false): void {
     this.sql.exec(
       `INSERT INTO durability_semaphore_queue_keys
-         (channel, key, next_request_at, queued)
-       VALUES (?, ?, ?, ?)
+         (channel, key, next_request_at, queued, request_page)
+       VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(channel, key) DO UPDATE SET
-         next_request_at = excluded.next_request_at, queued = excluded.queued
+         next_request_at = excluded.next_request_at,
+         queued = excluded.queued,
+         request_page = durability_semaphore_queue_keys.request_page + excluded.request_page
        WHERE next_request_at != excluded.next_request_at
-          OR queued != excluded.queued`,
+          OR queued != excluded.queued
+          OR excluded.request_page > 0`,
       this.channel,
       row.key,
       row.next_request_at,
-      row.queued
+      row.queued,
+      shouldAdvancePage ? 1 : 0
     );
   }
 
   removeKey(key: string): void {
     this.sql.exec(
       'DELETE FROM durability_semaphore_queue_keys WHERE channel = ? AND key = ?',
-      this.channel,
-      key
-    );
-  }
-
-  advanceRequestPage(key: string): void {
-    this.sql.exec(
-      `UPDATE durability_semaphore_queue_keys SET request_page = request_page + 1
-       WHERE channel = ? AND key = ?`,
       this.channel,
       key
     );

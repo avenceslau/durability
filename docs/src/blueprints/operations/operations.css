@@ -1,0 +1,353 @@
+[data-timeline] {
+  --deep: var(--ink-strong);
+  --wash: var(--tint-1);
+  --steel: var(--tint-3);
+  --text: var(--body-text);
+  --light: var(--ok-tint);
+  --warm: var(--warn-tint);
+  --mono: var(--font-mono);
+  color: var(--deep);
+}
+[data-timeline] :is(button:not(.btn, .expand-hint), select) {
+  cursor: pointer;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--ink-faint);
+  font: 700 12px var(--mono);
+  padding: 8px 12px;
+  min-height: 34px;
+}
+[data-timeline] :is(button, select):hover {
+  border-color: var(--ink);
+}
+[data-timeline] button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+[data-timeline] #play,
+[data-timeline] .operation-views [aria-pressed='true'] {
+  background: var(--ink);
+  color: var(--paper);
+  border-color: var(--ink);
+}
+#play {
+  min-width: 94px;
+}
+.operation-header,
+.operation-controls,
+.operation-controls [role='group'],
+.operation-views,
+.operation-timeline {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.operation-views {
+  gap: 0;
+}
+.operation-header,
+.operation-controls {
+  justify-content: space-between;
+  gap: 8px;
+}
+#operation-index,
+#operation-mode {
+  font-size: 12px;
+  letter-spacing: 0.05em;
+}
+#operation-mode {
+  border: 1px solid currentColor;
+  padding: 5px 9px;
+}
+.operation-caption {
+  min-height: 67px;
+  padding-top: 8px;
+}
+#operation-title {
+  font: 650 clamp(18px, 2vw, 24px)/1.22 var(--font-sans);
+  margin: 0 0 3px;
+  letter-spacing: -0.025em;
+}
+#operation-detail {
+  font: 15px/1.45 var(--font-sans);
+  color: var(--body-text);
+  margin: 0;
+}
+#op-big-svg {
+  width: 100%;
+  height: auto;
+  margin: 4px auto;
+  stroke: var(--ink);
+  fill: var(--paper);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.16;
+  text {
+    fill: var(--deep);
+    stroke: none;
+    font: 600 14px var(--mono);
+    text-anchor: middle;
+  }
+  text.left {
+    text-anchor: start;
+  }
+  text.right {
+    text-anchor: end;
+  }
+  .sub {
+    font: 600 11px var(--mono);
+    letter-spacing: 0.08em;
+    fill: var(--text);
+  }
+  .engrave {
+    font: 700 12px var(--mono);
+    letter-spacing: 0.09em;
+  }
+  .unit {
+    font-size: 16px;
+    letter-spacing: 0.04em;
+  }
+  .value {
+    font-size: 19px;
+    font-weight: 700;
+  }
+  .line,
+  .fine,
+  .hair {
+    fill: none;
+  }
+  .fine {
+    stroke-width: 0.8;
+  }
+  .hair {
+    stroke-width: 0.72;
+    stroke-opacity: 0.56;
+  }
+  .wash {
+    fill: var(--wash);
+  }
+  .steel {
+    fill: var(--steel);
+  }
+  .hatch {
+    fill: url(#hatch);
+  }
+  .darkInk {
+    fill: var(--ink);
+  }
+  .reverse {
+    fill: var(--paper);
+  }
+  .pipeLine {
+    fill: none;
+    stroke-width: 19;
+  }
+  .pipeBore {
+    fill: none;
+    stroke: var(--paper);
+    stroke-width: 16;
+  }
+  .pipeInner {
+    fill: none;
+    stroke: var(--wash);
+    stroke-width: 12;
+  }
+  .pipeCenter {
+    fill: none;
+    stroke-dasharray: 6 5;
+    opacity: 0.4;
+    stroke-width: 0.85;
+  }
+  .oil {
+    fill: none;
+    stroke-width: 12;
+    stroke-linecap: butt;
+  }
+  .tracer {
+    fill: none;
+    stroke: var(--paper);
+    stroke-width: 2.7;
+    stroke-dasharray: 6 14;
+  }
+  .liquid {
+    fill: var(--ink);
+    fill-opacity: 0.58;
+    stroke: none;
+  }
+  .stored {
+    fill: var(--light);
+    stroke: var(--ok);
+  }
+  .storedText {
+    fill: var(--ok);
+  }
+  .beam {
+    fill: none;
+    stroke: var(--paper);
+    stroke-width: 2;
+    opacity: 0.85;
+  }
+  .leader {
+    fill: none;
+    stroke-width: 0.8;
+  }
+  .warning {
+    fill: var(--warm);
+    stroke: var(--warn);
+  }
+  .warnText {
+    fill: var(--warn);
+  }
+  .sight text {
+    font-size: 15px;
+    letter-spacing: 1px;
+  }
+  .note {
+    font-weight: bold;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+  }
+  .spring {
+    fill: none;
+    stroke-width: 1.6;
+  }
+  .pin {
+    stroke-width: 1.6;
+  }
+  .stamp {
+    font-size: 17px;
+    letter-spacing: 0.055em;
+  }
+  .tankType {
+    paint-order: stroke;
+    stroke: var(--paper);
+    stroke-width: 3px;
+  }
+}
+.plate:not(.is-expanded) > #op-big-svg {
+  max-height: max(354px, calc(100svh - 328px));
+}
+.operation-timeline {
+  gap: 14px;
+  margin: 6px 0 9px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  flex-wrap: nowrap;
+}
+#scrub {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  cursor: ew-resize;
+  accent-color: var(--ink);
+  height: 18px;
+}
+.operation-controls {
+  border-top: 1px dashed var(--ink-faint);
+  padding-top: 12px;
+}
+[data-timeline] #cut {
+  color: var(--warn);
+  border-color: currentColor;
+}
+[data-timeline] #reuse {
+  color: var(--ok);
+  border-color: currentColor;
+}
+#operation-steps {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  margin-top: 12px;
+}
+#operation-steps button {
+  display: flex;
+  gap: 4px;
+  flex-direction: column;
+  text-align: left;
+  padding: 7px 10px;
+}
+#operation-steps button[aria-current='true'] {
+  border-color: var(--ink);
+  box-shadow: inset 0 3px var(--ink);
+  background: var(--wash);
+  color: var(--deep);
+}
+#operation-steps small {
+  font-size: 10px;
+  opacity: 0.76;
+}
+.operation-legend {
+  font-size: 12px;
+  margin: 12px 0;
+  color: var(--meta);
+}
+.operation-legend b {
+  color: var(--ink);
+}
+.operation-legend strong {
+  color: var(--ok);
+}
+[data-timeline] .is-expanded .operation-caption {
+  min-height: 0;
+}
+[data-timeline]
+  .is-expanded
+  :is(#operation-detail, [aria-label='Scenarios'], #operation-index) {
+  display: none;
+}
+[data-timeline] .is-expanded #operation-title {
+  font-size: 14px;
+}
+[data-timeline] .is-expanded .operation-controls {
+  padding-top: 2px;
+  justify-content: center;
+}
+[data-timeline] .is-expanded .operation-timeline {
+  margin: 0;
+}
+@media (max-width: 980px) {
+  #operation-steps {
+    grid-template-columns: repeat(4, 1fr);
+  }
+  .operation-caption {
+    min-height: 86px;
+  }
+}
+@media (max-width: 640px) {
+  [data-timeline] :is(button:not(.btn, .expand-hint), select) {
+    font-size: 11px;
+    padding: 6px 8px;
+  }
+  .operation-caption {
+    min-height: 116px;
+  }
+  #operation-index,
+  #operation-mode {
+    font-size: 10px;
+  }
+  #operation-detail {
+    font-size: 14px;
+  }
+  #operation-steps button {
+    padding: 6px 4px;
+  }
+  #play {
+    min-width: 76px;
+  }
+  .operation-timeline {
+    gap: 6px;
+  }
+  .operation-controls {
+    justify-content: center;
+  }
+  [data-timeline] .expand-hint {
+    position: static;
+    align-self: center;
+    margin-top: 8px;
+  }
+  .operation-header .autoplay-bar {
+    flex-wrap: wrap;
+  }
+}

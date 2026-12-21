@@ -3,8 +3,6 @@ title: Durability
 description: Persist, retry, and retrieve the result of individually identified operations.
 ---
 
-Import `Durability` from `durability`. Looking for SQLite tables, alarm reconciliation, and the interactive code walkthrough? See [Durability internals](/internals/operations/).
-
 ## When should you use it?
 
 Use `Durability` when you need to accept an individually identified job — such as charging an invoice, resizing an uploaded image, or sending a webhook — retry transient failures across restarts, and read its final result later.
@@ -162,3 +160,5 @@ Each channel holds one instance per object: constructing a second on a channel a
 ## Related
 
 See [recurring billing](/compositions/recurring-billing/) for composition with named alarms.
+
+The interactive walkthrough in [Durability internals](/internals/operations/) shows how jobs are stored in SQLite and how the scheduler reconciles the object’s alarm.

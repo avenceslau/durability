@@ -3,7 +3,7 @@ title: DurabilityMachine
 description: Run an XState machine durably in a Durable Object, with its snapshot and timers written in one commit per event and its live work run in memory.
 ---
 
-Import `DurabilityMachine` from `durability/experimental/xstate`. Experimental APIs may change in a minor release; pin an exact version of `durability`. `xstate@6.0.0-beta.8` is an optional peer dependency of that entry point. Looking for the SQLite tables, the commit of one event, and the interactive code walkthrough? See [DurabilityMachine internals](/internals/machine/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`. `xstate@6.0.0-beta.8` is an optional peer dependency of `durability/experimental/xstate`.
 
 ## When should you use it?
 
@@ -194,5 +194,9 @@ The example above is the pattern. The machine decides and the outbox delivers:
 - **The receiver may see a message twice; the machine sees its reply once.** Delivery is at least once: if the object stops between the delivery and the commit that settles it, the entry is delivered again, with the same key, and the receiver must deduplicate on it. The reply is not repeated, because the commit that deletes the entry is the one that sends the event. What can happen is that the machine has moved on meanwhile, for example because the order was cancelled: the reply then finds no transition and is refused, which leaves the settlement as the commit's only write. Make the reply an event that only the waiting state has a transition for.
 - **Order.** A channel's entries are delivered in the order their transitions committed, across every instance of the machine that stages into it. Use one channel per receiver whose messages must stay in order.
 - **Ending.** With `destroyOnDone: 'afterDeliveries'` a message the final transition staged is delivered before the object deletes its storage.
+
+## Related
+
+The interactive walkthrough in [DurabilityMachine internals](/internals/machine/) shows how a transition commits the snapshot and timers together in SQLite.
 
 The typechecked [document review example](https://github.com/avenceslau/durability/tree/main/examples/document-review) composes a machine with an outbox in queue mode: a message with a reply, live work, a deadline and final states.
