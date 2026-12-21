@@ -989,12 +989,20 @@ pub struct MonorepoSummary {
 // Caller Detection Types
 // =============================================================================
 
+#[derive(Debug, Clone, Default)]
+pub(crate) enum ResultUse {
+    #[default]
+    Unknown,
+    Discarded,
+    Fields(Vec<String>),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
     #[serde(skip)]
     pub(crate) literal_arguments: Option<Vec<ResolvedType>>,
     #[serde(skip)]
-    pub(crate) result_field: Option<String>,
+    pub(crate) result_use: ResultUse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub incompatibility: Option<String>,
     /// File where the call occurs (relative path)

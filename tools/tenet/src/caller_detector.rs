@@ -2,11 +2,11 @@
 //! behind variables, wrappers or factories. Track those paths back to bindings.
 
 use crate::type_checker::TypeCheckerClient;
-use crate::types::{CallerDetectionResult, ResolvedType, RpcCallSite, StubSource};
+use crate::types::{CallerDetectionResult, ResolvedType, ResultUse, RpcCallSite, StubSource};
 use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
 use oxc::ast_visit::Visit;
-use oxc::span::GetSpan;
+use oxc::span::{GetSpan, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use tracing::{debug, trace};
@@ -86,6 +86,8 @@ pub struct CallerDetector<'a> {
 
     /// Collected call sites
     call_sites: Vec<RpcCallSite>,
+    pending_result_use: Option<(Span, ResultUse)>,
+    concise_arrow_body: Option<Span>,
 
     /// Source position helper for line/column
     source_position: SourcePosition,
@@ -134,6 +136,8 @@ impl<'a> CallerDetector<'a> {
             // Initialize with one global scope
             stub_variable_scopes: vec![FxHashMap::default()],
             call_sites: Vec::new(),
+            pending_result_use: None,
+            concise_arrow_body: None,
             source_position: SourcePosition::new(source),
             known_bindings: None,
             known_proxy_functions: FxHashMap::default(),
@@ -608,6 +612,14 @@ impl<'a> CallerDetector<'a> {
         }
     }
 
+    fn track_discarded_result(&mut self, expression: &Expression) {
+        let span = match expression.without_parentheses() {
+            Expression::CallExpression(call) => Some(call.span),
+            other => awaited_call_span(other),
+        };
+        self.pending_result_use = span.map(|span| (span, ResultUse::Discarded));
+    }
+
     fn record_call_site(
         &mut self,
         call: &CallExpression,
@@ -655,7 +667,12 @@ impl<'a> CallerDetector<'a> {
 
         self.call_sites.push(RpcCallSite {
             literal_arguments,
-            result_field: None,
+            result_use: self
+                .pending_result_use
+                .as_ref()
+                .filter(|(span, _)| *span == call.span)
+                .map(|(_, usage)| usage.clone())
+                .unwrap_or_default(),
             incompatibility: None,
             file_path: self.file_path.clone(),
             caller_function: self.current_function_name(),
@@ -1021,7 +1038,12 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
         // Arrow functions inherit their parent's function name
         // but we note them as anonymous for tracking
         self.enter_function(None);
+        let previous = self.concise_arrow_body;
+        if arrow.expression {
+            self.concise_arrow_body = arrow.body.statements.first().map(GetSpan::span);
+        }
         walk::walk_arrow_function_expression(self, arrow);
+        self.concise_arrow_body = previous;
         self.exit_function();
     }
 
@@ -1079,25 +1101,36 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
             }
         }
 
-        // Continue walking (important for nested expressions)
+        if let (BindingPattern::ObjectPattern(pattern), Some(span)) =
+            (&decl.id, decl.init.as_ref().and_then(awaited_call_span))
+        {
+            self.pending_result_use =
+                destructured_fields(pattern).map(|fields| (span, ResultUse::Fields(fields)));
+        }
         walk::walk_variable_declarator(self, decl);
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        let start = self.call_sites.len();
-        walk::walk_static_member_expression(self, member);
-        let Expression::AwaitExpression(awaited) = member.object.without_parentheses() else {
-            return;
-        };
-        let Expression::CallExpression(call) = awaited.argument.without_parentheses() else {
-            return;
-        };
-        let position = self.source_position.offset_to_position(call.span.start);
-        for site in &mut self.call_sites[start..] {
-            if (site.line, site.column) == position {
-                site.result_field = Some(member.property.name.to_string());
-            }
+        if let Some(span) = awaited_call_span(&member.object).filter(|_| !member.optional) {
+            let fields = vec![member.property.name.to_string()];
+            self.pending_result_use = Some((span, ResultUse::Fields(fields)));
         }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        // Oxc also represents concise arrow returns as expression statements.
+        if self.concise_arrow_body != Some(statement.span) {
+            self.track_discarded_result(&statement.expression);
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == UnaryOperator::Void {
+            self.track_discarded_result(&unary.argument);
+        }
+        walk::walk_unary_expression(self, unary);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -1171,7 +1204,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
             }
         }
 
-        // Continue walking to find nested calls
+        self.pending_result_use = None;
         walk::walk_call_expression(self, call);
     }
 
@@ -1185,6 +1218,33 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
 
         walk::walk_assignment_expression(self, assign);
     }
+}
+
+fn awaited_call_span(expression: &Expression) -> Option<Span> {
+    let Expression::AwaitExpression(awaited) = expression.without_parentheses() else {
+        return None;
+    };
+    match awaited.argument.without_parentheses() {
+        Expression::CallExpression(call) => Some(call.span),
+        _ => None,
+    }
+}
+
+fn destructured_fields(pattern: &ObjectPattern) -> Option<Vec<String>> {
+    if pattern.rest.is_some() || pattern.properties.is_empty() {
+        return None;
+    }
+    pattern
+        .properties
+        .iter()
+        .map(|property| {
+            if property.computed || !matches!(property.value, BindingPattern::BindingIdentifier(_))
+            {
+                return None;
+            }
+            property.key.static_name().map(|name| name.into_owned())
+        })
+        .collect()
 }
 
 /// True when a stub source represents a DurableObjectNamespace rather than a stub.

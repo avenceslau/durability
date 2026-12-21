@@ -10,7 +10,8 @@ use rustc_hash::FxHashMap;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, ClassDefinition, ForwardsBreakingChange,
-    ForwardsCompatImpact, PackageResult, RpcCallSite, ServiceBindingImpact,
+    ForwardsCompatImpact, MethodSignature, PackageResult, ResolvedType, ResultUse, RpcCallSite,
+    ServiceBindingImpact,
 };
 use crate::workspace::WorkspaceInfo;
 use crate::wrangler::ServiceBinding;
@@ -573,8 +574,7 @@ pub fn analyze_forwards_compat_impacts(
     Ok(impacts)
 }
 
-fn result_object(method: &crate::types::MethodSignature) -> Option<&crate::types::ObjectType> {
-    use crate::types::ResolvedType;
+fn awaited_result(method: &MethodSignature) -> Option<&ResolvedType> {
     if !method.overloads.is_empty() {
         return None;
     }
@@ -582,26 +582,41 @@ fn result_object(method: &crate::types::MethodSignature) -> Option<&crate::types
     loop {
         match crate::differ::unwrap_named(result) {
             ResolvedType::Promise(inner) => result = inner,
-            ResolvedType::Object(object) => return Some(object),
-            _ => return None,
+            value => return Some(value),
         }
     }
 }
 
-fn call_at_risk(
+fn result_at_risk(
     site: &mut RpcCallSite,
-    method: &crate::types::MethodSignature,
-    proposed: Option<&crate::types::MethodSignature>,
-    changes: &[BreakingChange],
+    deployed: &MethodSignature,
+    proposed: Option<&MethodSignature>,
 ) -> bool {
-    if let ([BreakingChange::ReturnTypeChanged { .. }], Some(field), Some(old), Some(new)) = (
-        changes,
-        &site.result_field,
-        result_object(method),
-        proposed.and_then(result_object),
-    ) {
+    let fields = match &site.result_use {
+        ResultUse::Discarded => return false,
+        ResultUse::Unknown => return true,
+        ResultUse::Fields(fields) => fields,
+    };
+
+    let Some(ResolvedType::Object(new)) = proposed.and_then(awaited_result) else {
+        return true;
+    };
+    let old = awaited_result(deployed);
+    let mut unknown = false;
+    for field in fields {
         let Some(expected) = new.properties.iter().find(|prop| prop.name == *field) else {
-            return true;
+            unknown = true;
+            continue;
+        };
+        let old = match old {
+            Some(ResolvedType::Void) => {
+                site.incompatibility = Some(format!(
+                    "deployed method returns void; cannot read '{field}'"
+                ));
+                return true;
+            }
+            Some(ResolvedType::Object(object)) => object,
+            _ => return true,
         };
         let compatible = old.properties.iter().any(|prop| {
             prop.name == *field
@@ -611,8 +626,23 @@ fn call_at_risk(
         });
         if !compatible {
             site.incompatibility = Some(format!("deployed result does not guarantee '{field}'"));
+            return true;
         }
-        return !compatible;
+    }
+    unknown
+}
+
+fn call_at_risk(
+    site: &mut RpcCallSite,
+    method: &MethodSignature,
+    proposed: Option<&MethodSignature>,
+    changes: &[BreakingChange],
+) -> bool {
+    let return_changed =
+        |change: &BreakingChange| matches!(change, BreakingChange::ReturnTypeChanged { .. });
+    let result_risk = changes.iter().any(return_changed) && result_at_risk(site, method, proposed);
+    if changes.iter().all(return_changed) {
+        return result_risk;
     }
 
     let (Some(args), Some(signature)) = (&site.literal_arguments, &method.implementation) else {
@@ -639,14 +669,16 @@ fn call_at_risk(
             return true;
         }
     }
-    changes.iter().any(|change| {
-        !matches!(
-            change,
-            BreakingChange::ParameterTypeChanged { .. }
-                | BreakingChange::ParameterBecameRequired { .. }
-                | BreakingChange::ParameterAdded { .. }
-        )
-    })
+    result_risk
+        || changes.iter().any(|change| {
+            !matches!(
+                change,
+                BreakingChange::ReturnTypeChanged { .. }
+                    | BreakingChange::ParameterTypeChanged { .. }
+                    | BreakingChange::ParameterBecameRequired { .. }
+                    | BreakingChange::ParameterAdded { .. }
+            )
+        })
 }
 
 fn rpc_method<'a>(
@@ -735,7 +767,7 @@ pub fn analyze_forwards_compat_without_callsites(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{ClassKind, MethodSignature, StubSource};
+    use crate::types::{ClassKind, StubSource};
     use crate::workspace::{WorkspaceManager, WorkspacePackage};
     use crate::wrangler::{
         DurableObjectBinding, DurableObjectsConfig, EnvironmentConfig, WranglerConfig,
@@ -807,7 +839,7 @@ mod tests {
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
             literal_arguments: None,
-            result_field: None,
+            result_use: ResultUse::Unknown,
             incompatibility: None,
             file_path: "src/index.ts".to_string(),
             caller_function: func.to_string(),
