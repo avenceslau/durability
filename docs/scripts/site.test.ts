@@ -237,10 +237,7 @@ test('Tenet overview links to each guide built under /tenet/', async () => {
     'editors',
   ]) {
     const route = `tenet/${guide}`;
-    assert.ok(
-      overview.includes(`](/${route}/)`),
-      `Missing link to /${route}/`
-    );
+    assert.ok(overview.includes(`](/${route}/)`), `Missing link to /${route}/`);
     assert.ok(routes.includes(route), `Missing route /${route}/`);
   }
 });
