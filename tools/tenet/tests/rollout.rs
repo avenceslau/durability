@@ -11,6 +11,9 @@ mod workspace_environments;
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
 
+#[path = "rollout/unresolved_callers.rs"]
+mod unresolved_callers;
+
 fn worker(root: &Path, name: &str, bindings: &str, source: &str) {
     let dir = root.join("workers").join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -116,7 +119,7 @@ fn check(dir: &Path) -> Command {
         .env("PATH", dir.join("no-package-managers"))
         .env("XDG_CACHE_HOME", dir.join(".cache"))
         .env("TMPDIR", dir.join(".tmp"))
-        .args(["check", "HEAD"]);
+        .args(["check", "HEAD", "--ignore=.tmp/**", "--ignore=.cache/**"]);
     command
 }
 
@@ -869,4 +872,161 @@ fn sibling_bindings_do_not_count_toward_caller_coverage() {
         let output = compare(dir, dir, &["--packages", "gateway"]);
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
+}
+
+#[test]
+fn callsites_only_filters_the_exit_status_and_package_report() {
+    for (body, code) in [
+        (CALLER.replace("this.env.API.read()", "0"), 0),
+        (CALLER.to_string(), 1),
+    ] {
+        let root = workspace();
+        let dir = root.path();
+        worker(dir, "api", "", SERVICE);
+        worker(dir, "gateway", API_BINDING, &body);
+        commit_fixture(dir);
+        worker(dir, "api", "", &SERVICE.replace("read()", "extra()"));
+        let output = check(dir)
+            .args([
+                "--no-install",
+                "--no-cache",
+                "--callsites-only",
+                "--format=json",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["summary"]["breaking_changes_count"], code);
+    }
+}
+
+#[test]
+fn disabling_forwards_overrides_conservative_mode() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("index.ts"), SERVICE).unwrap();
+    commit_fixture(dir);
+    fs::write(
+        dir.join("index.ts"),
+        SERVICE.replace("read()", "extra() {} read()"),
+    )
+    .unwrap();
+    let run = |disable| {
+        check(dir)
+            .args([
+                "--no-cache",
+                "--no-install",
+                "--no-callsite-analysis",
+                disable,
+            ])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run("--no-check-forwards=false").status.code(), Some(1));
+    let disabled = run("--no-check-forwards");
+    assert!(disabled.status.success(), "{disabled:?}");
+}
+
+fn snapshot(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    command
+        .arg("snapshot")
+        .arg("--dir")
+        .arg(dir)
+        .arg("--out")
+        .arg(dir.join("api.d.ts"));
+    command
+}
+
+#[test]
+fn snapshot_excludes_ignored_classes() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("api.ts"), SERVICE).unwrap();
+    fs::write(dir.join("helper.ts"), SERVICE.replace("Api", "TestHelper")).unwrap();
+    let output = snapshot(dir)
+        .args(["--ignore", "helper.ts"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let declarations = fs::read_to_string(dir.join("api.d.ts")).unwrap();
+    assert!(declarations.contains("class Api"));
+    assert!(!declarations.contains("TestHelper"));
+}
+
+#[test]
+fn snapshot_rejects_check_only_options() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
+    for flag in ["--callsites-only", "--no-check-forwards"] {
+        let output = snapshot(dir.path()).arg(flag).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!dir.path().join("api.d.ts").exists());
+    }
+    assert!(snapshot(dir.path()).output().unwrap().status.success());
+}
+
+#[test]
+fn mixed_comparison_rejects_an_incomplete_source_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("api.ts");
+    fs::write(&source, SERVICE.replace("read()", "read(id: string)")).unwrap();
+    assert!(snapshot(dir.path()).output().unwrap().status.success());
+    let run = || compare(&dir.path().join("api.d.ts"), dir.path(), &[]);
+    let control = run();
+    assert!(control.status.success(), "{control:?}");
+    for signature in ["read(id)", "read(id: MissingType)"] {
+        fs::write(&source, SERVICE.replace("read()", signature)).unwrap();
+        let output = run();
+        assert_eq!(output.status.code(), Some(2), "{signature}: {output:?}");
+    }
+}
+
+#[test]
+fn workspace_tsconfig_is_relative_to_each_revision() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        let api = SERVICE.replace("read()", "read(input: Payload)");
+        worker(
+            dir,
+            "api",
+            "",
+            &format!("import {{ Payload }} from '@contract';\n{api}"),
+        );
+        fs::write(
+            dir.join("rpc.json"),
+            r#"{"compilerOptions":{"paths":{"@contract":["./workers/api/input.ts"]}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("workers/api/input.ts"),
+            "export interface Payload { id: string }",
+        )
+        .unwrap();
+    }
+    commit_fixture(head.path());
+    let run = || compare(base.path(), head.path(), &["--tsconfig", "rpc.json"]);
+    assert!(run().status.success());
+    fs::write(
+        head.path().join("workers/api/input.ts"),
+        "export interface Payload { id: string; tag: string }",
+    )
+    .unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let traced = check(head.path())
+        .args([
+            "--no-install",
+            "--no-cache",
+            "--trace",
+            "--tsconfig",
+            "rpc.json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(traced.status.code(), Some(1), "{traced:?}");
+    fs::remove_file(head.path().join("rpc.json")).unwrap();
+    assert_eq!(run().status.code(), Some(2));
 }

@@ -19,7 +19,7 @@ use tenet::differ::{check_comparison_depth, compare_classes, compare_type_defini
 use tenet::dts_generator::generate_dts;
 use tenet::error::TenetError;
 use tenet::extractor::{
-    extract_all_packages_for_side, extract_classes_from_directory, extract_classes_with_registry,
+    extract_all_packages_for_side, extract_classes_from_directory, extract_snapshot_classes,
     SideExtractionInput,
 };
 use tenet::git::{
@@ -28,8 +28,9 @@ use tenet::git::{
     DepsInstallResult,
 };
 use tenet::impact::{
-    analyze_forwards_compat_impacts, analyze_forwards_compat_without_callsites,
-    analyze_service_binding_impacts_with_callers, attribute_breaking_change, TypeOriginTracker,
+    analyze_forwards_compat_impacts, analyze_forwards_compat_impacts_with_coverage,
+    analyze_forwards_compat_without_callsites, analyze_service_binding_impacts_with_coverage,
+    attribute_breaking_change, TypeOriginTracker,
 };
 use tenet::parser::{discover_typescript_files_with_ignore, has_typescript_files, read_file};
 use tenet::reporter::{
@@ -118,9 +119,12 @@ enum SetupEditor {
     Vscode,
 }
 
-/// Arguments for the `check` subcommand
 #[derive(Args, Debug)]
 struct CheckArgs {
+    /// Resolve imports using this tsconfig relative to each revision.
+    #[arg(long)]
+    tsconfig: Option<PathBuf>,
+
     /// Git commit, branch, or tag to compare against (default: auto-detect main/master)
     #[arg(default_value = None)]
     commit: Option<String>,
@@ -141,6 +145,8 @@ struct CheckArgs {
     packages: Option<Vec<String>>,
 
     /// Only report breaking changes that have call sites.
+    /// Exit 2 if an unresolved receiver could hide a change on a bound RPC method.
+    /// Dynamic method names are not checked.
     /// Use --callsites-only to enable, --callsites-only=false to disable.
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     callsites_only: Option<bool>,
@@ -203,16 +209,6 @@ struct SnapshotArgs {
     /// Allow untyped parameters (emit as 'unknown' instead of erroring).
     #[arg(long)]
     allow_untyped: bool,
-
-    /// Only report breaking changes that have call sites.
-    #[arg(long)]
-    callsites_only: bool,
-
-    /// Disable forwards compatibility checking.
-    /// By default, tenet checks for methods called by new code that don't exist
-    /// in the base version (forwards compatibility issues during gradual rollouts).
-    #[arg(long)]
-    no_check_forwards: bool,
 
     /// Glob patterns to ignore files (e.g., "**/*.test.ts", "**/generated/**").
     /// Can be specified multiple times.
@@ -281,6 +277,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
     match cli.command {
         Some(Commands::Check(mut args)) => {
             args.checker_args = args.checker_args.or(cli.checker_args);
+            args.tsconfig = args.tsconfig.or(cli.tsconfig);
             run_check(args)
         }
         Some(Commands::Snapshot(mut args)) => {
@@ -357,6 +354,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                         &ignore_patterns,
                         format,
                         env.as_deref(),
+                        callsites_only,
                         check_forwards,
                         no_callsite_analysis,
                     )
@@ -570,7 +568,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         let r = run_monorepo_analysis_traced(
             &worktree.path,
             &current_dir,
-            None, // tsconfig
+            args.tsconfig.as_deref(),
             &checker,
             env.as_deref(),
             packages.as_deref(),
@@ -589,11 +587,12 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         let r = run_single_directory_analysis(
             &worktree.path,
             &current_dir,
-            None, // tsconfig
+            args.tsconfig.as_deref(),
             &checker,
             &ignore_patterns,
             format,
             env.as_deref(),
+            callsites_only,
             check_forwards,
             no_callsite_analysis,
         );
@@ -684,9 +683,13 @@ fn run_snapshot(args: SnapshotArgs) -> Result<bool> {
 
     let checker = resolve_checker(args.checker_args, &config)?;
 
-    // Extract classes from directory
-    let (classes, registry) =
-        extract_classes_with_registry(&args.dir, args.tsconfig.as_deref(), &checker)?;
+    let ignore_patterns = resolve_ignore_patterns(&args.ignore_patterns, &config);
+    let (classes, registry) = extract_snapshot_classes(
+        &args.dir,
+        args.tsconfig.as_deref(),
+        &checker,
+        &ignore_patterns,
+    )?;
 
     if classes.is_empty() {
         eprintln!(
@@ -763,24 +766,23 @@ fn generate_snapshot_data_from_directory(
     dir: &Path,
     tsconfig: Option<&Path>,
     checker: &Checker,
+    ignore_patterns: &[String],
 ) -> Result<SnapshotData> {
     debug!(dir = %dir.display(), "Generating snapshot data from directory");
 
-    // Extract classes with registry (same as dump command)
-    let (classes, registry) = extract_classes_with_registry(dir, tsconfig, checker)?;
+    let (classes, registry) = extract_snapshot_classes(dir, tsconfig, checker, ignore_patterns)?;
 
     // Parse all external imports to find types from node_modules
     registry.parse_all_external_imports();
 
-    // Collect referenced types (allow unresolved since we're comparing, not generating a final snapshot)
-    let collected_types = collect_referenced_types(&classes, &registry, true)
+    if let Some((class, method, param)) = find_untyped_parameters(&classes).first() {
+        miette::bail!("Cannot compare snapshot: {class}.{method}({param}) lacks a type annotation");
+    }
+    let collected_types = collect_referenced_types(&classes, &registry, false)
         .map_err(|e| TenetError::internal(format!("Failed to collect types: {}", e)))
         .into_diagnostic()?;
 
-    // Generate .d.ts content and re-parse it to ensure consistent type representation.
-    // This is crucial for mixed mode comparison (snapshot vs directory) because the
-    // types must be normalized the same way they would be in a persisted snapshot file.
-    let dts_content = generate_dts(&classes, &collected_types, true);
+    let dts_content = generate_dts(&classes, &collected_types, false);
 
     debug!(
         classes = classes.len(),
@@ -794,11 +796,11 @@ fn generate_snapshot_data_from_directory(
     load_snapshot_full_from_source(&dts_content, &snapshot_path).into_diagnostic()
 }
 
-/// Load full snapshot data from either a .d.ts snapshot file or a source directory.
 fn load_snapshot_data_from_path(
     path: &Path,
     tsconfig: Option<&Path>,
     checker: &Checker,
+    ignore_patterns: &[String],
 ) -> Result<SnapshotData> {
     if path.is_file() && is_snapshot_file(path) {
         // Load from .d.ts snapshot
@@ -807,7 +809,7 @@ fn load_snapshot_data_from_path(
     } else if path.is_dir() {
         // Generate snapshot data from source directory
         debug!(path = %path.display(), "Generating snapshot data from directory");
-        generate_snapshot_data_from_directory(path, tsconfig, checker)
+        generate_snapshot_data_from_directory(path, tsconfig, checker, ignore_patterns)
     } else if path.is_file() {
         Err(TenetError::internal(format!(
             "File '{}' is not a recognized tenet snapshot (missing 'Tenet API Snapshot' header)",
@@ -839,9 +841,14 @@ fn run_single_directory_analysis(
     ignore_patterns: &[String],
     format: OutputFormat,
     env: Option<&str>,
+    callsites_only: bool,
     check_forwards: bool,
     no_callsite_analysis: bool,
 ) -> Result<bool> {
+    if callsites_only {
+        miette::bail!("--callsites-only requires workspace caller and binding information");
+    }
+
     // Check if inputs are snapshot files
     let base_is_snapshot = base.is_file() && is_snapshot_file(base);
     let head_is_snapshot = head.is_file() && is_snapshot_file(head);
@@ -888,7 +895,7 @@ fn run_single_directory_analysis(
         // Generate full snapshot data from both to ensure consistent type representation
         debug!("Mixed mode: comparing snapshot with directory (generating internal snapshot)");
 
-        let base_data = load_snapshot_data_from_path(base, tsconfig, checker)?;
+        let base_data = load_snapshot_data_from_path(base, tsconfig, checker, ignore_patterns)?;
         info!(
             classes = base_data.classes.len(),
             interfaces = base_data.interfaces.len(),
@@ -897,7 +904,7 @@ fn run_single_directory_analysis(
             "Loaded base snapshot data"
         );
 
-        let head_data = load_snapshot_data_from_path(head, tsconfig, checker)?;
+        let head_data = load_snapshot_data_from_path(head, tsconfig, checker, ignore_patterns)?;
         info!(
             classes = head_data.classes.len(),
             interfaces = head_data.interfaces.len(),
@@ -951,7 +958,7 @@ fn run_single_directory_analysis(
     } else {
         None
     };
-    let forwards_compat_impacts = if no_callsite_analysis {
+    let forwards_compat_impacts = if check_forwards && no_callsite_analysis {
         let package_name = head
             .file_stem()
             .and_then(|s| s.to_str())
@@ -959,7 +966,7 @@ fn run_single_directory_analysis(
         let impacts =
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, package_name);
         info!(count = impacts.len(), "Forwards compat issues detected");
-        impacts
+        Some(impacts)
     } else if let Some(path) = &worker_config {
         let config = WranglerConfig::parse(path)?;
         let name = config.get_name(env).unwrap_or("worker").to_owned();
@@ -991,17 +998,18 @@ fn run_single_directory_analysis(
             ignore_patterns,
             &caller_checker(checker, head)?,
             &methods,
+            false,
         )?;
-        analyze_forwards_compat_impacts(
+        Some(analyze_forwards_compat_impacts(
             &old,
             &new,
             &[(name.clone(), base_classes.clone())].into_iter().collect(),
             &[(name, head_classes.clone())].into_iter().collect(),
             &calls,
             env,
-        )?
+        )?)
     } else {
-        Vec::new()
+        None
     };
     check_comparison_depth()?;
 
@@ -1010,11 +1018,11 @@ fn run_single_directory_analysis(
 
     // Generate report
     let mut stdout = std::io::stdout();
-    if no_callsite_analysis || worker_config.is_some() {
+    if let Some(impacts) = &forwards_compat_impacts {
         report_with_forwards_compat(
             &mut stdout,
             &breaking_changes,
-            &forwards_compat_impacts,
+            impacts,
             classes_checked,
             format,
         )
@@ -1023,7 +1031,22 @@ fn run_single_directory_analysis(
         report(&mut stdout, &breaking_changes, classes_checked, format).into_diagnostic()?;
     }
 
-    Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
+    Ok(!breaking_changes.is_empty()
+        || forwards_compat_impacts.is_some_and(|impacts| !impacts.is_empty()))
+}
+
+fn retain_called_changes(
+    packages: &mut [PackageResult],
+    impacts: &mut Vec<tenet::ServiceBindingImpact>,
+) {
+    impacts.retain(|impact| !impact.affected_call_sites.is_empty());
+    for package in packages {
+        package.breaking_changes.retain(|change| {
+            impacts.iter().any(|impact| {
+                impact.callee_package == package.package_name && impact.breaking_change == *change
+            })
+        });
+    }
 }
 
 fn validate_workspace_coverage(
@@ -1304,6 +1327,7 @@ fn detect_workspace_callers(
     ignore_patterns: &[String],
     checker: &RefCell<TypeCheckerClient>,
     methods: &rustc_hash::FxHashSet<String>,
+    requires_caller_coverage: bool,
 ) -> Result<rustc_hash::FxHashMap<String, CallerDetectionResult>> {
     let mut callers = rustc_hash::FxHashMap::default();
     for package in workspace.worker_packages() {
@@ -1344,22 +1368,22 @@ fn detect_workspace_callers(
             ignore_patterns,
             checker,
             methods,
+            requires_caller_coverage,
         )?;
         callers.insert(package.name.clone(), calls);
     }
     Ok(callers)
 }
 
-/// Run analysis in monorepo mode.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
     level = "debug",
-    skip(_tsconfig, checker, packages_filter, ignore_patterns, format)
+    skip(tsconfig, checker, packages_filter, ignore_patterns, format)
 )]
 fn run_monorepo_analysis(
     base: &PathBuf,
     head: &PathBuf,
-    _tsconfig: Option<&Path>,
+    tsconfig: Option<&Path>,
     checker: &Checker,
     env: Option<&str>,
     packages_filter: Option<&[String]>,
@@ -1369,6 +1393,9 @@ fn run_monorepo_analysis(
     ignore_patterns: &[String],
     format: OutputFormat,
 ) -> Result<bool> {
+    if callsites_only && no_callsite_analysis {
+        miette::bail!("--callsites-only requires call site analysis");
+    }
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let (base_workspace, head_workspace) = load_workspaces(
         base,
@@ -1413,14 +1440,20 @@ fn run_monorepo_analysis(
         rustc_hash::FxHashMap::default();
     let type_tracker = TypeOriginTracker::new();
 
+    let base_config = workspace_config(base, tsconfig)?;
+    let head_config = workspace_config(head, tsconfig)?;
     for (worker_pkg, head_pkg) in &worker_packages {
         let _span = tracing::info_span!("analyze_package", package = %worker_pkg.name).entered();
 
         let base_pkg_path = base_workspace.package_path(worker_pkg);
         let head_pkg_path = head_workspace.package_path(head_pkg);
 
-        let base_tsconfig = find_package_tsconfig(&base_pkg_path);
-        let head_tsconfig = find_package_tsconfig(&head_pkg_path);
+        let base_tsconfig = base_config
+            .clone()
+            .or_else(|| find_package_tsconfig(&base_pkg_path));
+        let head_tsconfig = head_config
+            .clone()
+            .or_else(|| find_package_tsconfig(&head_pkg_path));
 
         debug!("Extracting classes from base");
         let base_classes = extract_classes_from_directory(
@@ -1492,6 +1525,7 @@ fn run_monorepo_analysis(
             ignore_patterns,
             &head_checker,
             &rpc_method_names,
+            callsites_only,
         )?;
     }
 
@@ -1515,31 +1549,25 @@ fn run_monorepo_analysis(
             ignore_patterns,
             &caller_checker(checker, &base_workspace.root)?,
             &collect_rpc_method_names(&base_classes_by_package),
+            callsites_only,
         )?
     } else {
         Default::default()
     };
 
-    // Analyze service binding impacts with caller detection results
-    let service_binding_impacts = analyze_service_binding_impacts_with_callers(
+    let mut service_binding_impacts = analyze_service_binding_impacts_with_coverage(
         &base_workspace,
         &package_results,
         &base_callers,
         &base_classes_by_package,
         env,
+        &mut coverage,
     )?;
 
-    // Filter to only impacts with call sites if requested
-    let service_binding_impacts = if callsites_only {
-        service_binding_impacts
-            .into_iter()
-            .filter(|impact| !impact.affected_call_sites.is_empty())
-            .collect()
-    } else {
-        service_binding_impacts
-    };
+    if callsites_only {
+        retain_called_changes(&mut package_results, &mut service_binding_impacts);
+    }
 
-    // Analyze forwards compatibility impacts if enabled
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
             let mut all_impacts = Vec::new();
@@ -1559,13 +1587,14 @@ fn run_monorepo_analysis(
             }
             all_impacts
         } else {
-            analyze_forwards_compat_impacts(
+            analyze_forwards_compat_impacts_with_coverage(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
                 &head_classes_by_package,
                 &caller_results,
                 env,
+                &mut coverage,
             )?
         };
         info!(
@@ -1588,20 +1617,14 @@ fn run_monorepo_analysis(
     );
     result.coverage = Some(coverage);
 
-    let mut stdout = std::io::stdout();
-    report_monorepo(&mut stdout, &result, format).into_diagnostic()?;
-
-    Ok(result.summary.breaking_changes_count > 0
-        || result.summary.service_binding_impacts_count > 0
-        || result.summary.forwards_compat_impacts_count > 0)
+    report_workspace(&result, format)
 }
 
-/// Run analysis in monorepo mode with tracing.
 #[allow(clippy::too_many_arguments)]
 fn run_monorepo_analysis_traced(
     base: &Path,
     head: &Path,
-    _tsconfig: Option<&Path>,
+    tsconfig: Option<&Path>,
     checker: &Checker,
     env: Option<&str>,
     packages_filter: Option<&[String]>,
@@ -1614,6 +1637,9 @@ fn run_monorepo_analysis_traced(
 ) -> Result<bool> {
     let mut timer = Timer::new(trace);
 
+    if callsites_only && no_callsite_analysis {
+        miette::bail!("--callsites-only requires call site analysis");
+    }
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let (base_workspace, head_workspace) = load_workspaces(
         base,
@@ -1648,6 +1674,7 @@ fn run_monorepo_analysis_traced(
         .collect();
 
     let base_input = SideExtractionInput {
+        tsconfig: workspace_config(base, tsconfig)?,
         workspace: base_workspace.clone(),
         workspace_packages: base_workspace_packages,
         package_paths: worker_packages
@@ -1660,6 +1687,7 @@ fn run_monorepo_analysis_traced(
             .collect(),
     };
     let head_input = SideExtractionInput {
+        tsconfig: workspace_config(head, tsconfig)?,
         workspace: head_workspace.clone(),
         workspace_packages: head_workspace_packages,
         package_paths: worker_packages
@@ -1755,6 +1783,7 @@ fn run_monorepo_analysis_traced(
             ignore_patterns,
             &head_checker,
             &rpc_method_names,
+            callsites_only,
         )?;
         timer.trace("  detect_callers");
     }
@@ -1779,33 +1808,27 @@ fn run_monorepo_analysis_traced(
             ignore_patterns,
             &RefCell::new(base_result.checker_client),
             &collect_rpc_method_names(&base_classes_by_package),
+            callsites_only,
         )?
     } else {
         Default::default()
     };
 
-    // Analyze service binding impacts with caller detection results
     timer.reset();
-    let service_binding_impacts = analyze_service_binding_impacts_with_callers(
+    let mut service_binding_impacts = analyze_service_binding_impacts_with_coverage(
         &base_workspace,
         &package_results,
         &base_callers,
         &base_classes_by_package,
         env,
+        &mut coverage,
     )?;
     timer.trace("  analyze_service_binding_impacts");
 
-    // Filter to only impacts with call sites if requested
-    let service_binding_impacts = if callsites_only {
-        service_binding_impacts
-            .into_iter()
-            .filter(|impact| !impact.affected_call_sites.is_empty())
-            .collect()
-    } else {
-        service_binding_impacts
-    };
+    if callsites_only {
+        retain_called_changes(&mut package_results, &mut service_binding_impacts);
+    }
 
-    // Analyze forwards compatibility impacts if enabled
     timer.reset();
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
@@ -1826,13 +1849,14 @@ fn run_monorepo_analysis_traced(
             }
             all_impacts
         } else {
-            analyze_forwards_compat_impacts(
+            analyze_forwards_compat_impacts_with_coverage(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
                 &head_classes_by_package,
                 &caller_results,
                 env,
+                &mut coverage,
             )?
         };
         info!(
@@ -1858,12 +1882,32 @@ fn run_monorepo_analysis_traced(
     result.coverage = Some(coverage);
     timer.trace("  create_monorepo_result");
 
-    let mut stdout = std::io::stdout();
-    report_monorepo(&mut stdout, &result, format).into_diagnostic()?;
+    report_workspace(&result, format)
+}
 
-    Ok(result.summary.breaking_changes_count > 0
-        || result.summary.service_binding_impacts_count > 0
-        || result.summary.forwards_compat_impacts_count > 0)
+fn report_workspace(report: &tenet::MonorepoResult, format: OutputFormat) -> Result<bool> {
+    report_monorepo(&mut std::io::stdout(), report, format).into_diagnostic()?;
+    if let Some(coverage) = &report.coverage {
+        coverage.ensure_complete()?;
+    }
+
+    Ok(report.summary.breaking_changes_count > 0
+        || report.summary.service_binding_impacts_count > 0
+        || report.summary.forwards_compat_impacts_count > 0)
+}
+
+fn workspace_config(root: &Path, config: Option<&Path>) -> Result<Option<PathBuf>> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    let path = root.join(config);
+    let absolute = path
+        .canonicalize()
+        .map_err(|error| TenetError::read_file(path, error))?;
+    oxc_resolver::Resolver::default()
+        .resolve_tsconfig(&absolute)
+        .map_err(|error| miette::miette!("Invalid tsconfig {}: {error}", absolute.display()))?;
+    Ok(Some(absolute))
 }
 
 fn find_package_tsconfig(package_path: &Path) -> Option<PathBuf> {
@@ -1906,6 +1950,7 @@ fn detect_callers_in_directory(
     ignore_patterns: &[String],
     checker_client: &RefCell<TypeCheckerClient>,
     rpc_method_names: &rustc_hash::FxHashSet<String>,
+    requires_caller_coverage: bool,
 ) -> Result<CallerDetectionResult> {
     trace!(
         file_count = files.len(),
@@ -1949,16 +1994,8 @@ fn detect_callers_in_directory(
         .collect();
     let interface_to_binding = build_interface_binding_map(&interface_pairs, Some(bindings));
 
-    let checker_cell = if interface_to_binding.is_empty() || rpc_method_names.is_empty() {
-        debug!(
-            interface_bindings = interface_to_binding.len(),
-            rpc_method_names = rpc_method_names.len(),
-            "Skipping the type checker for caller detection; type-driven path cannot match"
-        );
-        None
-    } else {
-        Some(checker_client)
-    };
+    let needs_hover = requires_caller_coverage || !interface_to_binding.is_empty();
+    let checker_cell = (needs_hover && !rpc_method_names.is_empty()).then_some(checker_client);
 
     let mut combined_result = CallerDetectionResult::default();
 
@@ -1989,6 +2026,15 @@ fn detect_callers_in_directory(
         );
 
         combined_result.call_sites.extend(file_result.call_sites);
+        if requires_caller_coverage {
+            for (method, locations) in file_result.unresolved_receiver_locations_by_method {
+                combined_result
+                    .unresolved_receiver_locations_by_method
+                    .entry(method)
+                    .or_default()
+                    .extend(locations);
+            }
+        }
     }
 
     debug!(

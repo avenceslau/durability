@@ -55,6 +55,17 @@ pub enum TenetError {
         target: String,
     },
 
+    #[error(
+        "{revision} {caller}/{location}: cannot resolve receiver of {method}(); call site analysis incomplete"
+    )]
+    #[diagnostic(code(tenet::analysis::unresolved_caller))]
+    UnresolvedCaller {
+        revision: &'static str,
+        caller: String,
+        method: String,
+        location: String,
+    },
+
     #[error("Type comparison exceeded the depth limit; compatibility is unknown")]
     #[diagnostic(code(tenet::analysis::depth_limit))]
     ComparisonDepthExceeded,

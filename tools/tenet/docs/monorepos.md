@@ -150,6 +150,36 @@ jq -e '
 
 Here `gateway` only calls other workers. For `api` and `inventory`, require RPC classes in at least one version. Check `coverage.skipped_packages` for reasons discovered workers were skipped; undiscovered workers won't appear there.
 
+### Incomplete call site coverage
+
+Use `tenet check main --callsites-only` to filter backward changes to those with detected callers. For directory comparisons, set `"callsitesOnly": true` in the head workspace's `tenet.json`. Both require call site analysis.
+
+If Tenet cannot resolve a receiver that could affect the result, it still prints the findings it could verify, then exits **2**. The report lists each unresolved location separately, even if another call to the same method was confirmed. Tenet does not assign an unknown receiver to a binding or count it as an affected call site.
+
+For example, if a deployed caller invokes `Catalog.read()` directly but calls `reserve()` through a factory with missing declarations, removing both methods still reports the confirmed `read()` removal. With `--format json`, the coverage section looks like this:
+
+```json
+{
+  "coverage": {
+    "forward": "callsites",
+    "skipped_packages": {},
+    "incomplete": true,
+    "unresolved_callers": [
+      {
+        "revision": "base",
+        "caller": "gateway",
+        "method": "reserve",
+        "location": "index.ts:11:33"
+      }
+    ]
+  }
+}
+```
+
+`base` identifies deployed callers and `head` identifies proposed callers. Locations are relative to the caller package, with one-based line and column numbers. Entries are sorted by revision, caller, method and location; multiple possible bindings or environments do not duplicate a location.
+
+Complete reports omit both `incomplete` and `unresolved_callers`. Do not cache an incomplete report as a complete result. Restore missing declarations and rerun: a complete check exits **1** for incompatibilities or **0** for no findings. Other analysis errors can exit **2** without a report.
+
 ## Detection Logic
 
 ### Monorepo Auto-Detection

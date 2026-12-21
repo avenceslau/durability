@@ -548,7 +548,6 @@ pub fn report_monorepo<W: Write>(
     }
 }
 
-/// Report monorepo results in human-readable format.
 fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> std::io::Result<()> {
     // Header
     if let Some(env) = &result.summary.environment {
@@ -556,6 +555,18 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
     }
     writeln!(writer, "Found {} worker packages", result.packages.len())?;
     writeln!(writer)?;
+
+    let incomplete = result
+        .coverage
+        .as_ref()
+        .filter(|coverage| coverage.incomplete);
+    if let Some(coverage) = incomplete {
+        writeln!(writer, "=== Incomplete call site coverage ===")?;
+        for site in &coverage.unresolved_callers {
+            writeln!(writer, "  {}", site.diagnostic())?;
+        }
+        writeln!(writer)?;
+    }
 
     // Check if any breaking changes
     let total_changes: usize = result
@@ -568,6 +579,9 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
         && result.service_binding_impacts.is_empty()
         && result.forwards_compat_impacts.is_empty()
     {
+        if incomplete.is_some() {
+            return Ok(());
+        }
         writeln!(writer, "No breaking changes detected")?;
         writeln!(writer)?;
         writeln!(
@@ -729,11 +743,16 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
             .map(|e| format!(" ({} environment)", e))
             .unwrap_or_default()
     )?;
-    writeln!(
-        writer,
-        "{} breaking changes found",
-        result.summary.breaking_changes_count
-    )?;
+    if incomplete.is_some() {
+        writeln!(writer, "Call site coverage is incomplete")?;
+    }
+    if incomplete.is_none() || result.summary.breaking_changes_count > 0 {
+        writeln!(
+            writer,
+            "{} breaking changes found",
+            result.summary.breaking_changes_count
+        )?;
+    }
     if result.summary.service_binding_impacts_count > 0 {
         let ambiguous = service_calls.ambiguous.len();
         let total_call_sites = service_calls.exact.len() + ambiguous;

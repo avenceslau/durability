@@ -69,6 +69,15 @@ pub fn extract_classes_with_registry(
     tsconfig: Option<&Path>,
     checker: &Checker,
 ) -> Result<(Vec<ClassDefinition>, RegistryAdapter)> {
+    extract_snapshot_classes(dir, tsconfig, checker, &[])
+}
+
+pub fn extract_snapshot_classes(
+    dir: &Path,
+    tsconfig: Option<&Path>,
+    checker: &Checker,
+    ignore_patterns: &[String],
+) -> Result<(Vec<ClassDefinition>, RegistryAdapter)> {
     // Snapshot type collection looks types up by name in every file, so every
     // file needs its resolved types.
     let (classes, registry) = extract_classes_with_registry_internal(
@@ -76,7 +85,7 @@ pub fn extract_classes_with_registry(
         tsconfig,
         checker,
         None,
-        &[],
+        ignore_patterns,
         SecondPass::AllFiles,
     )?;
     Ok((classes, RegistryAdapter { registry }))
@@ -459,6 +468,7 @@ pub fn register_file_types(source: &str, file_path: &str, registry: &mut TypeReg
 
 /// Data needed for extracting classes from one side (base or head) of a comparison.
 pub struct SideExtractionInput {
+    pub tsconfig: Option<PathBuf>,
     pub workspace: WorkspaceInfo,
     pub workspace_packages: FxHashMap<String, PathBuf>,
     /// (package_name, package_path, tsconfig_path)
@@ -484,11 +494,8 @@ pub fn extract_all_packages_for_side(
     ignore_patterns: &[String],
 ) -> Result<SideExtractionResult> {
     // Create one TypeRegistry (and one type checker client) for this entire side
-    let mut registry = TypeRegistry::with_checker(
-        &input.workspace.root,
-        None, // tsconfig at monorepo root
-        checker,
-    )?;
+    let mut registry =
+        TypeRegistry::with_checker(&input.workspace.root, input.tsconfig.as_deref(), checker)?;
 
     // Set workspace packages for cross-package import resolution
     registry.set_workspace_packages(input.workspace_packages.clone());
