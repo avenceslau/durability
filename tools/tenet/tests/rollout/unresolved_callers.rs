@@ -123,6 +123,36 @@ fn missing_binding_declarations_do_not_hide_factory_calls() {
 }
 
 #[test]
+fn nested_receiver_uses_the_property_type() {
+    let head = SERVICE.replace("read()", "other()");
+    let gateway = "declare const holder: { client: any }; holder.client.read();";
+    let missing = check_wrapper(SERVICE, &head, [gateway, "export {}"], false);
+    assert_unresolved(missing, "base", "read");
+
+    let local = gateway.replace("any", "{ read(): string }");
+    let output = check_wrapper(SERVICE, &head, [&local, "export {}"], false);
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn deployed_call_to_aliased_default_entrypoint_survives_filtering() {
+    let service = SERVICE.replace("export default class", "export class");
+    let base = format!(
+        "{service}
+        export class Admin extends WorkerEntrypoint {{ audit() {{}} }}
+        export {{ Api as default }};
+    "
+    );
+    let head = base.replace("read()", "other()");
+    let output = check_wrapper(&base, &head, [CALLER, "export {}"], false);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let impact = &report["service_binding_impacts"][0];
+    assert_eq!(impact["breaking_change"]["class_name"], "Api");
+    assert_eq!(impact["affected_call_sites"][0]["callee_method"], "read");
+}
+
+#[test]
 fn removal_after_migration_ignores_unrelated_missing_types() {
     let base = SERVICE.replace("read()", "extra(): string { return 'old'; } read()");
     let gateway = GATEWAY.replace(

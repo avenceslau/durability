@@ -721,8 +721,12 @@ impl<'a> CallerDetector<'a> {
                     })
                     .map(|sig| return_type_of_signature(&sig).to_string())
             }
-            other => {
-                let (line, col) = self.zero_based(other.span().start);
+            receiver => {
+                let offset = match receiver {
+                    Expression::StaticMemberExpression(access) => access.property.span.start,
+                    _ => receiver.span().start,
+                };
+                let (line, col) = self.zero_based(offset);
                 client.get_type_at_position(uri, line, col).ok().flatten()
             }
         }?;
