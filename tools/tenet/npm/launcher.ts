@@ -1,0 +1,35 @@
+#!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+
+const target = `${process.platform}-${process.arch}`;
+if (process.platform === 'linux') {
+  // SAFETY: Node reports always include a header, but only glibc builds report its version.
+  const { header } = process.report.getReport() as {
+    header: { glibcVersionRuntime?: string };
+  };
+  if (!header.glibcVersionRuntime) {
+    console.error('tenet: Linux requires glibc. Alpine/musl is not supported.');
+    process.exit(2);
+  }
+}
+
+const executable = process.platform === 'win32' ? 'tenet.exe' : 'tenet';
+const binary = join(import.meta.dirname, 'bin', target, executable);
+const { error, status, signal } = spawnSync(binary, process.argv.slice(2), {
+  stdio: 'inherit',
+});
+
+if (error) {
+  console.error(`tenet: cannot start ${target}: ${error.message}`);
+  console.error(
+    'Supported: macOS and glibc Linux (arm64/x64), Windows (x64). ' +
+      'On a supported system, check permissions or reinstall @durability/tenet.'
+  );
+  process.exit(2);
+}
+
+if (signal) {
+  process.kill(process.pid, signal);
+}
+process.exitCode = status ?? 2;

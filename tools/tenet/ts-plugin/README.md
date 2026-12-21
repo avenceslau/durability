@@ -4,10 +4,10 @@ TypeScript Language Service Plugin for Tenet - provides real-time backwards comp
 
 ## Installation
 
-Build Tenet and the plugin from the repository root:
+Install the CLI and build the plugin from `tools/tenet`:
 
 ```bash
-cargo install --locked --path .
+npm install --global @durability/tenet
 pnpm --dir ts-plugin install --frozen-lockfile
 pnpm --dir ts-plugin build
 ```

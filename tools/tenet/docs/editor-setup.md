@@ -4,24 +4,14 @@ Tenet provides an LSP server for real-time detection of breaking changes in Dura
 
 ## Installation
 
-### From Source
+Install the CLI on the editor's PATH and check the [platform requirements](../README.md#install):
 
 ```bash
-# Clone and build
-git clone <repo-url>
-cd tenet
-cargo build --release
-
-# Symlink to PATH (recommended - updates automatically when you rebuild)
-mkdir -p ~/.local/bin
-ln -sf "$(pwd)/target/release/tenet" ~/.local/bin/tenet
-
-# Or copy the binary directly
-cp target/release/tenet ~/.local/bin/
-
-# Verify installation
+npm install --global @durability/tenet
 tenet --help
 ```
+
+If your editor cannot run npm shims (notably `.cmd` files on Windows), point it directly at the executable under `@durability/tenet/bin/<platform>-<arch>/` in the global module directory printed by `npm root --global`.
 
 ### Verify LSP Works
 

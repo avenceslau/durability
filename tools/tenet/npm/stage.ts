@@ -1,0 +1,64 @@
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+
+const metadata = execFileSync(
+  'cargo',
+  ['metadata', '--locked', '--no-deps', '--format-version', '1'],
+  { encoding: 'utf8' }
+);
+const { version } = JSON.parse(metadata).packages[0];
+
+const output = 'target/npm';
+rmSync(output, { recursive: true, force: true });
+for (const target of [
+  'darwin-arm64',
+  'darwin-x64',
+  'linux-arm64',
+  'linux-x64',
+  'win32-x64',
+]) {
+  const executable = target === 'win32-x64' ? 'tenet.exe' : 'tenet';
+  const source = `target/native/${target}/${executable}`;
+  const directory = `${output}/bin/${target}`;
+  const binary = `${directory}/${executable}`;
+  if (!statSync(source).size) {
+    throw new Error(`Empty binary: ${source}`);
+  }
+
+  mkdirSync(directory, { recursive: true });
+  copyFileSync(source, binary);
+  chmodSync(binary, 0o755);
+}
+
+const launcher = stripTypeScriptTypes(readFileSync('npm/launcher.ts', 'utf8'));
+writeFileSync(`${output}/tenet.js`, launcher, { mode: 0o755 });
+copyFileSync('README.md', `${output}/README.md`);
+copyFileSync('../../LICENSE', `${output}/LICENSE`);
+
+const manifest = {
+  name: '@durability/tenet',
+  version,
+  description: 'Check Cloudflare Workers RPC APIs for breaking changes',
+  license: 'ISC',
+  repository: {
+    type: 'git',
+    url: 'git+https://github.com/avenceslau/durability.git',
+    directory: 'tools/tenet',
+  },
+  type: 'module',
+  engines: { node: '>=22' },
+  bin: { tenet: 'tenet.js' },
+};
+writeFileSync(
+  `${output}/package.json`,
+  JSON.stringify(manifest, null, 2) + '\n'
+);

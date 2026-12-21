@@ -2,6 +2,7 @@
 name = "tenet"
 version = "0.1.0"
 edition = "2021"
+publish = false
 # tsrs crates (bundled-tsrs) need Rust 1.99 (edition 2024).
 rust-version = "1.99"
 
@@ -21,7 +22,8 @@ miette = { version = "7", features = ["fancy"] }
 thiserror = "2"
 rustc-hash = "2"
 rayon = "1.10"
-git2 = "0.20"
+# Local worktrees need neither SSH nor HTTPS. Avoid linking the host's libgit2.
+git2 = { version = "0.20", default-features = false, features = ["vendored-libgit2"] }
 which = "7"  # Find external tsrs binaries in PATH
 dirs = "5"   # Cache directory
 toml = "0.8"           # Parse wrangler.toml
