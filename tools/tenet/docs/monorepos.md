@@ -132,6 +132,24 @@ tenet --base ./v1 --head ./v2 --packages "@myorg/api,@myorg/worker"
 tenet --base ./v1 --head ./v2 --format json
 ```
 
+### Assert workspace coverage in CI
+
+In workspace mode, every name in `--packages` (or `packages` in `tenet.json`) must appear in the analyzed results. Tenet matches workers by package name and relative path across versions. A missing or skipped selection makes the check incomplete (exit 2). A caller can have zero RPC classes, but the comparison as a whole needs at least one.
+
+Without a filter, Tenet cannot tell if discovery missed a worker. For example, a successful run might have checked only `preview`. Assert the expected package names from `package.json` against the JSON report, not just the total count:
+
+```sh
+tenet --base ./v1 --head ./v2 --format json > report.json || exit $?
+jq -e '
+  INDEX(.packages[]; .package_name) as $packages
+  | ($packages.gateway != null)
+    and ($packages.api.classes_checked > 0)
+    and ($packages.inventory.classes_checked > 0)
+' report.json || exit 2
+```
+
+Here `gateway` only calls other workers. For `api` and `inventory`, require RPC classes in at least one version. Check `coverage.skipped_packages` for reasons discovered workers were skipped; undiscovered workers won't appear there.
+
 ## Detection Logic
 
 ### Monorepo Auto-Detection

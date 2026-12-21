@@ -1,0 +1,85 @@
+use super::{check, commit_fixture, compare, worker, workspace, SERVICE};
+use std::fs;
+
+#[test]
+fn rejects_partial_package_filter() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+
+    let output = compare(dir, dir, &["--packages", "api,typo", "--format=json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("Packages not analyzed: typo"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn check_rejects_skipped_configured_worker() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "python", "", "");
+    fs::remove_file(dir.join("workers/python/index.ts")).unwrap();
+    fs::write(dir.join("tenet.json"), r#"{"packages":["api","python"]}"#).unwrap();
+    commit_fixture(dir);
+
+    let output = check(dir)
+        .args(["--no-cache", "--no-install", "--format=json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("Packages not analyzed: python"), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn replacement_worker_at_the_same_path_does_not_count() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "inventory", "", SERVICE);
+    commit_fixture(dir);
+    fs::write(
+        dir.join("workers/inventory/package.json"),
+        r#"{"name":"preview"}"#,
+    )
+    .unwrap();
+
+    let args = ["--packages", "api,inventory", "--format=json"];
+    let output = check(dir)
+        .args(["--no-cache", "--no-install"])
+        .args(args)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("Packages not analyzed: inventory"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn selected_caller_does_not_need_rpc_classes() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(
+        dir,
+        "gateway",
+        "[[services]]\nbinding = 'API'\nservice = 'api'",
+        "export default { fetch(request, env) { return env.API.read(); } };",
+    );
+
+    let output = compare(dir, dir, &["--packages", "api,gateway", "--format=json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let packages = report["packages"].as_array().unwrap();
+    let caller = packages
+        .iter()
+        .find(|p| p["package_name"] == "gateway")
+        .unwrap();
+    assert_eq!(caller["classes_checked"], 0);
+}

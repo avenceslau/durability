@@ -2524,24 +2524,31 @@ mod monorepo {
         );
     }
 
-    #[test]
-    fn test_monorepo_cli_with_packages_filter() {
-        // Test running the CLI with --packages filter
-        use std::process::Command;
-
-        let output = Command::new(env!("CARGO_BIN_EXE_tenet"))
+    fn run_with_package_filter(package: &str) -> std::process::Output {
+        std::process::Command::new(env!("CARGO_BIN_EXE_tenet"))
             .args([
                 "--base",
                 "tests/fixtures/monorepo_basic/base",
                 "--head",
                 "tests/fixtures/monorepo_basic/head",
                 "--packages",
-                "@myorg/api-worker",
+                package,
                 "--format",
                 "json",
             ])
             .output()
-            .expect("Failed to run tenet CLI");
+            .expect("Failed to run tenet CLI")
+    }
+
+    #[test]
+    fn rejects_unmatched_package_filter() {
+        let output = run_with_package_filter("@myorg/missing");
+        super::assert_empty_analysis_error(output, "No TypeScript worker packages");
+    }
+
+    #[test]
+    fn test_monorepo_cli_with_packages_filter() {
+        let output = run_with_package_filter("@myorg/api-worker");
 
         let stdout = String::from_utf8_lossy(&output.stdout);
 
@@ -4591,6 +4598,28 @@ export class MyDO extends DurableObject {
         assert_eq!(change["class_name"], "BaseDO");
         assert_eq!(change["method_name"], "healthCheck");
     }
+}
+
+fn assert_empty_analysis_error(output: std::process::Output, message: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(message), "{stderr}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn rejects_source_directories_without_rpc_classes() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tenet"))
+        .args([
+            "--base",
+            "tests/fixtures/monorepo_basic/base/packages/shared/src",
+            "--head",
+            "tests/fixtures/monorepo_basic/head/packages/shared/src",
+        ])
+        .output()
+        .unwrap();
+
+    assert_empty_analysis_error(output, "No RPC classes");
 }
 
 // =============================================================================

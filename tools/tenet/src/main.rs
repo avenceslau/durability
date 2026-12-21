@@ -7,15 +7,15 @@
 use clap::{Args, Parser as ClapParser, Subcommand};
 use miette::{IntoDiagnostic, Result};
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tracing::{debug, info, instrument, trace, warn};
+use tracing::{debug, info, instrument, trace};
 
 use std::cell::RefCell;
 use tenet::caller_detector::{build_interface_binding_map, detect_callers_full};
-use tenet::config::{load_tenet_config, resolve, resolve_ignore_patterns, TenetProjectConfig};
-use tenet::differ::{compare_classes, compare_type_definitions};
+use tenet::config::{resolve, resolve_ignore_patterns, try_load_tenet_config, TenetProjectConfig};
+use tenet::differ::{check_comparison_depth, compare_classes, compare_type_definitions};
 use tenet::dts_generator::generate_dts;
 use tenet::error::TenetError;
 use tenet::extractor::{
@@ -41,7 +41,7 @@ use tenet::snapshot::{
 use tenet::type_checker::{Checker, TypeCheckerClient};
 use tenet::type_collector::collect_referenced_types;
 use tenet::types::{CallerDetectionResult, ClassDefinition, PackageResult};
-use tenet::workspace::{is_monorepo, WorkspaceInfo};
+use tenet::workspace::{is_monorepo, WorkspaceInfo, WorkspacePackage};
 use tenet::wrangler::{find_wrangler_config, WranglerConfig};
 
 /// TypeScript API Backwards Compatibility Checker
@@ -297,12 +297,9 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                 let config_dir = if head.is_dir() {
                     head.clone()
                 } else {
-                    std::env::current_dir().unwrap_or_else(|e| {
-                        warn!(error = %e, "Failed to get current directory for config loading");
-                        PathBuf::new()
-                    })
+                    std::env::current_dir().into_diagnostic()?
                 };
-                let config = load_tenet_config(&config_dir);
+                let config = try_load_tenet_config(&config_dir)?;
 
                 info!(
                     base = %base.display(),
@@ -441,6 +438,30 @@ impl Timer {
 }
 
 /// Run the check command - compare current directory against a git commit.
+fn check_dependencies(side: &str, result: &DepsInstallResult) -> Result<()> {
+    match result {
+        DepsInstallResult::Installed => eprintln!("{side} dependencies installed"),
+        DepsInstallResult::AlreadyPresent => eprintln!("{side} dependencies already present"),
+        DepsInstallResult::Skipped => {}
+        DepsInstallResult::NoPackageManager => {
+            eprintln!("Warning: No package manager detected for {side}");
+        }
+        DepsInstallResult::InstallFailed {
+            package_manager,
+            stderr,
+        } => {
+            miette::bail!("{side} dependency installation failed ({package_manager}): {stderr}");
+        }
+        DepsInstallResult::CommandNotFound {
+            package_manager,
+            error,
+        } => {
+            miette::bail!("Cannot install {side} dependencies with {package_manager}: {error}");
+        }
+    }
+    Ok(())
+}
+
 fn run_check(args: CheckArgs) -> Result<bool> {
     let trace = args.trace;
     let total_timer = Timer::new(trace);
@@ -459,7 +480,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     }
 
     // Load tenet.json from cwd and merge with CLI args
-    let config = load_tenet_config(&current_dir);
+    let config = try_load_tenet_config(&current_dir)?;
     // Resolve the checker before creating a worktree, so a bad checker setup fails
     // without leaving a temporary worktree behind.
     let checker = resolve_checker(args.checker_args, &config)?;
@@ -495,80 +516,21 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         eprintln!("Created worktree at {}", worktree.path.display());
     }
 
-    match &worktree.deps_result {
-        DepsInstallResult::Installed => eprintln!("Dependencies installed"),
-        DepsInstallResult::AlreadyPresent => eprintln!("Dependencies already present (cached)"),
-        DepsInstallResult::Skipped => {} // --no-install: nothing to report
-        DepsInstallResult::NoPackageManager => {
-            eprintln!("Warning: Dependencies were not installed (no lockfile or package.json found in worktree)");
+    let dependencies = check_dependencies("base", &worktree.deps_result).and_then(|_| {
+        if !needs_dependency_install(&current_dir, args.no_install) {
+            return Ok(());
         }
-        DepsInstallResult::InstallFailed {
-            package_manager,
-            stderr,
-        } => {
-            eprintln!(
-                "Warning: {} was detected but dependency installation failed",
-                package_manager
-            );
-            // Print stderr with indentation so it's visually nested under the warning
-            for line in stderr.lines() {
-                eprintln!("  {}", line);
-            }
-        }
-        DepsInstallResult::CommandNotFound {
-            package_manager,
-            error,
-        } => {
-            eprintln!(
-                "Warning: {} was detected but the command could not be executed: {}",
-                package_manager, error
-            );
-        }
-    }
-
-    // Ensure dependencies are installed for the head (current) directory too.
-    // In CI environments, the checkout is typically fresh without node_modules/,
-    // which causes type resolution to fail and produces false-positive breaking changes.
-    if needs_dependency_install(&current_dir, args.no_install) {
         timer.reset();
         eprintln!("Installing dependencies for head (current directory)...");
-        match install_dependencies(&current_dir) {
-            Ok(DepsInstallResult::Installed) => {
-                eprintln!("Head dependencies installed");
-            }
-            Ok(DepsInstallResult::AlreadyPresent) => {
-                eprintln!("Head dependencies already present");
-            }
-            Ok(DepsInstallResult::Skipped) => {}
-            Ok(DepsInstallResult::NoPackageManager) => {
-                eprintln!("Warning: No package manager detected for head directory");
-            }
-            Ok(DepsInstallResult::InstallFailed {
-                package_manager,
-                stderr,
-            }) => {
-                eprintln!(
-                    "Warning: {} was detected but dependency installation failed for head",
-                    package_manager
-                );
-                for line in stderr.lines() {
-                    eprintln!("  {}", line);
-                }
-            }
-            Ok(DepsInstallResult::CommandNotFound {
-                package_manager,
-                error,
-            }) => {
-                eprintln!(
-                    "Warning: {} was detected but the command could not be executed for head: {}",
-                    package_manager, error
-                );
-            }
-            Err(e) => {
-                eprintln!("Warning: Failed to install head dependencies: {}", e);
-            }
-        }
+        let installed = install_dependencies(&current_dir).into_diagnostic()?;
         timer.trace("install_head_dependencies");
+        check_dependencies("head", &installed)
+    });
+    if let Err(error) = dependencies {
+        if worktree.temporary {
+            cleanup_worktree(&current_dir, &worktree).into_diagnostic()?;
+        }
+        return Err(error);
     }
 
     eprintln!();
@@ -706,7 +668,7 @@ fn find_untyped_parameters(classes: &[ClassDefinition]) -> Vec<(String, String, 
 
 fn run_snapshot(args: SnapshotArgs) -> Result<bool> {
     // Load tenet.json from the snapshot source directory
-    let config = load_tenet_config(&args.dir);
+    let config = try_load_tenet_config(&args.dir)?;
 
     // Determine output path: use --out if provided, otherwise derive from wrangler config
     let output_path = match args.out {
@@ -966,6 +928,10 @@ fn run_single_directory_analysis(
             extract_classes_from_directory(head, tsconfig, checker, None, ignore_patterns)?;
         info!(count = head_classes.len(), "Found classes in head");
 
+        if base_classes.is_empty() && head_classes.is_empty() {
+            return Err(TenetError::NoRpcClasses.into());
+        }
+
         debug!("Comparing base and head classes");
         let changes = compare_classes(&base_classes, &head_classes);
 
@@ -973,6 +939,8 @@ fn run_single_directory_analysis(
     };
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
+
+    check_comparison_depth()?;
 
     // Analyze forwards compatibility if requested
     let forwards_compat_impacts = if no_callsite_analysis {
@@ -1018,6 +986,43 @@ fn run_single_directory_analysis(
     Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
 }
 
+fn matching_worker_path(head: &WorkspaceInfo, base: &WorkspacePackage) -> Option<PathBuf> {
+    let package = head.get_package(&base.name)?;
+    if !package.is_worker || package.path != base.path {
+        return None;
+    }
+
+    Some(head.package_path(package))
+}
+
+fn validate_workspace_coverage(
+    packages: &[PackageResult],
+    packages_filter: Option<&[String]>,
+) -> Result<()> {
+    if packages.is_empty() {
+        return Err(TenetError::NoWorkerPackages.into());
+    }
+
+    if let Some(selected) = packages_filter {
+        let mut missing: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+        for package in packages {
+            missing.remove(package.package_name.as_str());
+        }
+
+        if !missing.is_empty() {
+            return Err(TenetError::IncompleteWorkspace {
+                packages: missing.into_iter().collect::<Vec<_>>().join(", "),
+            }
+            .into());
+        }
+    }
+
+    if packages.iter().all(|package| package.classes_checked == 0) {
+        return Err(TenetError::NoRpcClasses.into());
+    }
+    Ok(())
+}
+
 /// Run analysis in monorepo mode.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
@@ -1061,6 +1066,7 @@ fn run_monorepo_analysis(
         );
     }
 
+    let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let worker_packages: Vec<_> = if let Some(filter) = packages_filter {
         let filter_set: HashSet<&str> = filter.iter().map(|s| s.as_str()).collect();
         base_workspace
@@ -1117,10 +1123,11 @@ fn run_monorepo_analysis(
         let _span = tracing::info_span!("analyze_package", package = %worker_pkg.name).entered();
 
         let base_pkg_path = base_workspace.package_path(worker_pkg);
-        let head_pkg_path = head_workspace.root.join(&worker_pkg.path);
-
-        if !base_pkg_path.exists() || !head_pkg_path.exists() {
-            debug!(package = %worker_pkg.name, "Skipping package (not present in both versions)");
+        let Some(head_pkg_path) = matching_worker_path(&head_workspace, worker_pkg) else {
+            coverage.skipped_packages.insert(
+                worker_pkg.name.clone(),
+                "not present in both versions".into(),
+            );
             if format == OutputFormat::Human {
                 eprintln!(
                     "Skipping {} (not present in both versions)",
@@ -1128,7 +1135,7 @@ fn run_monorepo_analysis(
                 );
             }
             continue;
-        }
+        };
 
         // A worker package can carry a wrangler config but have no analyzable
         // TypeScript (e.g. Python Workers). Skip it rather than aborting the
@@ -1136,7 +1143,9 @@ fn run_monorepo_analysis(
         if !has_typescript_files(&base_pkg_path, ignore_patterns)
             || !has_typescript_files(&head_pkg_path, ignore_patterns)
         {
-            debug!(package = %worker_pkg.name, "Skipping package (no TypeScript files)");
+            coverage
+                .skipped_packages
+                .insert(worker_pkg.name.clone(), "no TypeScript files".into());
             if format == OutputFormat::Human {
                 eprintln!("Skipping {} (no TypeScript files)", worker_pkg.name);
             }
@@ -1218,21 +1227,20 @@ fn run_monorepo_analysis(
         });
     }
 
+    validate_workspace_coverage(&package_results, packages_filter)?;
+
     // Second pass: detect callers now that every head package's classes (and thus
     // the set of RPC method names) are known. Gating the type-driven path on this
     // set avoids a type checker hover for ordinary member calls (`.map`, `.then`, ...).
     if !no_callsite_analysis {
         let rpc_method_names = collect_rpc_method_names(&head_classes_by_package);
         // One checker for every package, so each project is loaded only once.
-        let caller_checker = match TypeCheckerClient::new(checker)
+        let client = TypeCheckerClient::new(checker)
             .and_then(|mut client| client.initialize_at(&head_workspace.root).map(|_| client))
-        {
-            Ok(client) => Some(RefCell::new(client)),
-            Err(e) => {
-                debug!(error = %e, "Type checker unavailable; caller detection using heuristic only");
-                None
-            }
-        };
+            .map_err(|error| {
+                miette::miette!("Cannot initialize tsrs for caller detection: {error}")
+            })?;
+        let caller_checker = RefCell::new(client);
         for (pkg_name, head_pkg_path) in &analyzed_head_paths {
             let _span = tracing::info_span!("detect_callers", package = %pkg_name).entered();
             debug!("Detecting callers in head");
@@ -1241,7 +1249,7 @@ fn run_monorepo_analysis(
                 &head_workspace,
                 env,
                 ignore_patterns,
-                caller_checker.as_ref(),
+                &caller_checker,
                 &rpc_method_names,
             )?;
             debug!(
@@ -1297,7 +1305,7 @@ fn run_monorepo_analysis(
                 &base_classes_by_package,
                 &caller_results,
                 env,
-            )
+            )?
         };
         info!(
             count = impacts.len(),
@@ -1308,13 +1316,16 @@ fn run_monorepo_analysis(
         Vec::new()
     };
 
+    check_comparison_depth()?;
+
     // Create monorepo result
-    let result = create_monorepo_result(
+    let mut result = create_monorepo_result(
         package_results,
         service_binding_impacts,
         forwards_compat_impacts,
         env.map(String::from),
     );
+    result.coverage = Some(coverage);
 
     let mut stdout = std::io::stdout();
     report_monorepo(&mut stdout, &result, format).into_diagnostic()?;
@@ -1369,6 +1380,7 @@ fn run_monorepo_analysis_traced(
         );
     }
 
+    let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
     let worker_packages: Vec<_> = if let Some(filter) = packages_filter {
         let filter_set: HashSet<&str> = filter.iter().map(|s| s.as_str()).collect();
         base_workspace
@@ -1416,17 +1428,21 @@ fn run_monorepo_analysis_traced(
         .iter()
         .filter_map(|pkg| {
             let base_path = base_workspace.package_path(pkg);
-            let head_path = head_workspace.root.join(&pkg.path);
-            if !base_path.exists() || !head_path.exists() {
+            let Some(head_path) = matching_worker_path(&head_workspace, pkg) else {
+                coverage
+                    .skipped_packages
+                    .insert(pkg.name.clone(), "not present in both versions".into());
                 if format == OutputFormat::Human {
                     eprintln!("Skipping {} (not present in both versions)", pkg.name);
                 }
                 return None;
-            }
+            };
             if !has_typescript_files(&base_path, ignore_patterns)
                 || !has_typescript_files(&head_path, ignore_patterns)
             {
-                debug!(package = %pkg.name, "Skipping package (no TypeScript files)");
+                coverage
+                    .skipped_packages
+                    .insert(pkg.name.clone(), "no TypeScript files".into());
                 if format == OutputFormat::Human {
                     eprintln!("Skipping {} (no TypeScript files)", pkg.name);
                 }
@@ -1514,7 +1530,7 @@ fn run_monorepo_analysis_traced(
                 &head_workspace,
                 env,
                 ignore_patterns,
-                Some(&head_checker),
+                &head_checker,
                 &rpc_method_names,
             )?;
             timer.trace(&format!("    detect_callers [{}]", pkg_name));
@@ -1556,6 +1572,8 @@ fn run_monorepo_analysis_traced(
             classes_checked,
         });
     }
+
+    validate_workspace_coverage(&package_results, packages_filter)?;
 
     // Analyze service binding impacts with caller detection results
     timer.reset();
@@ -1605,7 +1623,7 @@ fn run_monorepo_analysis_traced(
                 &base_classes_by_package,
                 &caller_results,
                 env,
-            )
+            )?
         };
         info!(
             count = impacts.len(),
@@ -1617,14 +1635,17 @@ fn run_monorepo_analysis_traced(
     };
     timer.trace("  analyze_forwards_compat_impacts");
 
+    check_comparison_depth()?;
+
     // Create monorepo result
     timer.reset();
-    let result = create_monorepo_result(
+    let mut result = create_monorepo_result(
         package_results,
         service_binding_impacts,
         forwards_compat_impacts,
         env.map(String::from),
     );
+    result.coverage = Some(coverage);
     timer.trace("  create_monorepo_result");
 
     let mut stdout = std::io::stdout();
@@ -1673,7 +1694,7 @@ fn detect_callers_in_directory(
     workspace: &WorkspaceInfo,
     env: Option<&str>,
     ignore_patterns: &[String],
-    checker_client: Option<&RefCell<TypeCheckerClient>>,
+    checker_client: &RefCell<TypeCheckerClient>,
     rpc_method_names: &rustc_hash::FxHashSet<String>,
 ) -> Result<CallerDetectionResult> {
     let files = discover_typescript_files_with_ignore(dir, ignore_patterns).into_diagnostic()?;
@@ -1757,7 +1778,7 @@ fn detect_callers_in_directory(
         );
         None
     } else {
-        checker_client
+        Some(checker_client)
     };
 
     let mut combined_result = CallerDetectionResult::default();

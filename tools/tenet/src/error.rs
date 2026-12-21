@@ -35,6 +35,34 @@ pub enum TenetError {
     #[diagnostic(code(tenet::parse::no_files))]
     NoTypeScriptFiles { path: PathBuf },
 
+    #[error("No TypeScript worker packages to compare. Check the workspace and --packages.")]
+    #[diagnostic(code(tenet::analysis::no_packages))]
+    NoWorkerPackages,
+
+    #[error("Incomplete workspace analysis. Packages not analyzed: {packages}")]
+    #[diagnostic(code(tenet::analysis::incomplete_workspace))]
+    IncompleteWorkspace { packages: String },
+
+    #[error("No RPC classes found in either version. Expected WorkerEntrypoint or DurableObject.")]
+    #[diagnostic(code(tenet::analysis::no_classes))]
+    NoRpcClasses,
+
+    #[error("Cannot resolve RPC binding {caller}.{binding} to a unique class in {target}")]
+    #[diagnostic(code(tenet::analysis::unresolved_binding))]
+    UnresolvedBinding {
+        caller: String,
+        binding: String,
+        target: String,
+    },
+
+    #[error("Type comparison exceeded the depth limit; compatibility is unknown")]
+    #[diagnostic(code(tenet::analysis::depth_limit))]
+    ComparisonDepthExceeded,
+
+    #[error("Invalid Tenet configuration at {path}: {reason}")]
+    #[diagnostic(code(tenet::config::invalid))]
+    InvalidConfig { path: PathBuf, reason: String },
+
     #[error("Circular type reference detected: {type_name}")]
     #[diagnostic(code(tenet::resolve::circular))]
     CircularTypeReference { type_name: String },

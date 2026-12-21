@@ -886,6 +886,7 @@ pub fn create_monorepo_result(
     let forwards_compat_impacts_count = forwards_compat_impacts.len();
 
     MonorepoResult {
+        coverage: None,
         packages,
         service_binding_impacts,
         forwards_compat_impacts,

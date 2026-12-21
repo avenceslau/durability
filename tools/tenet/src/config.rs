@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tracing::{debug, warn};
+use tracing::warn;
 
 /// The filename tenet looks for in the project root.
 const CONFIG_FILENAME: &str = "tenet.json";
@@ -89,47 +89,31 @@ pub(crate) fn warn_retired_settings(settings: &serde_json::Value) {
 /// Returns `TenetProjectConfig::default()` if the file does not exist.
 /// Logs a warning and returns the default if the file exists but cannot be parsed.
 pub fn load_tenet_config(dir: &Path) -> TenetProjectConfig {
-    let config_path = dir.join(CONFIG_FILENAME);
+    try_load_tenet_config(dir).unwrap_or_else(|error| {
+        warn!(%error, "Using default Tenet settings");
+        TenetProjectConfig::default()
+    })
+}
 
-    if !config_path.exists() {
-        debug!(path = %config_path.display(), "No tenet.json found");
-        return TenetProjectConfig::default();
-    }
-
-    debug!(path = %config_path.display(), "Loading tenet.json");
-
-    let content = match std::fs::read_to_string(&config_path) {
-        Ok(c) => c,
-        Err(e) => {
-            warn!(
-                path = %config_path.display(),
-                error = %e,
-                "Failed to read tenet.json, using defaults"
-            );
-            return TenetProjectConfig::default();
+/// Only an absent configuration may fall back to defaults during validation.
+pub fn try_load_tenet_config(dir: &Path) -> crate::Result<TenetProjectConfig> {
+    let path = dir.join(CONFIG_FILENAME);
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(TenetProjectConfig::default());
         }
+        Err(error) => return Err(crate::TenetError::read_file(path, error)),
     };
-
-    let parsed = json5::from_str::<serde_json::Value>(&content)
-        .map_err(|e| e.to_string())
-        .and_then(|settings| {
-            warn_retired_settings(&settings);
-            serde_json::from_value::<TenetProjectConfig>(settings).map_err(|e| e.to_string())
-        });
-    match parsed {
-        Ok(config) => {
-            debug!(?config, "Loaded tenet.json");
-            config
-        }
-        Err(e) => {
-            warn!(
-                path = %config_path.display(),
-                error = %e,
-                "Failed to parse tenet.json, using defaults"
-            );
-            TenetProjectConfig::default()
-        }
-    }
+    let settings = json5::from_str(&content).map_err(|error| crate::TenetError::InvalidConfig {
+        path: path.clone(),
+        reason: error.to_string(),
+    })?;
+    warn_retired_settings(&settings);
+    serde_json::from_value(settings).map_err(|error| crate::TenetError::InvalidConfig {
+        path,
+        reason: error.to_string(),
+    })
 }
 
 /// Resolve a value with priority: CLI flag > config file > default.

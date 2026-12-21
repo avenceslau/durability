@@ -1,0 +1,200 @@
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+#[path = "rollout/workspace_selection.rs"]
+mod workspace_selection;
+
+fn worker(root: &Path, name: &str, bindings: &str, source: &str) {
+    let dir = root.join("workers").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("package.json"), format!(r#"{{"name":"{name}"}}"#)).unwrap();
+    fs::write(
+        dir.join("wrangler.toml"),
+        format!("name = '{name}'\nmain = 'index.ts'\n{bindings}"),
+    )
+    .unwrap();
+    fs::write(dir.join("index.ts"), source).unwrap();
+}
+
+fn workspace() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("pnpm-workspace.yaml"),
+        "packages: ['workers/*']",
+    )
+    .unwrap();
+    root
+}
+
+fn compare(base: &Path, head: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_tenet"))
+        .arg("--base")
+        .arg(base)
+        .arg("--head")
+        .arg(head)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+const CALLER: &str = r#"
+    import { WorkerEntrypoint } from "cloudflare:workers";
+    export class Gateway extends WorkerEntrypoint {
+        read() { return this.env.API.read(); }
+    }
+"#;
+
+const SERVICE: &str = r#"
+    import { WorkerEntrypoint } from "cloudflare:workers";
+    export default class Api extends WorkerEntrypoint {
+        read(): string { return "ok"; }
+    }
+"#;
+
+#[test]
+fn called_service_must_resolve() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    for (service, code) in [("api", 0), ("absent", 2)] {
+        let binding = format!("[[services]]\nbinding = 'API'\nservice = '{service}'");
+        worker(dir, "gateway", &binding, CALLER);
+        let output = compare(dir, dir, &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        if code == 2 {
+            assert!(stderr.contains("absent"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn depth_exhaustion_is_not_compatibility() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    for (depth, code) in [(3, 1), (70, 2)] {
+        for (dir, primitive) in [(&base, "string"), (&head, "number")] {
+            let ty = format!("{primitive}{}", "[]".repeat(depth));
+            let source = SERVICE
+                .replace("read(): string", &format!("read(): {ty}"))
+                .replace("return \"ok\";", "throw 0;");
+            fs::write(dir.path().join("index.ts"), source).unwrap();
+        }
+        let output = compare(base.path(), head.path(), &[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(code), "{stderr}");
+        if code == 2 {
+            assert!(stderr.contains("depth limit"), "{stderr}");
+        }
+    }
+}
+
+fn commit_fixture(dir: &Path) {
+    let repo = git2::Repository::init(dir).unwrap();
+    let mut index = repo.index().unwrap();
+    index
+        .add_all(["*"], git2::IndexAddOption::DEFAULT, None)
+        .unwrap();
+    index.write().unwrap();
+    let tree = repo.find_tree(index.write_tree().unwrap()).unwrap();
+    let author = git2::Signature::now("test", "test@example.org").unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "base", &tree, &[])
+        .unwrap();
+}
+
+fn check(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    command
+        .current_dir(dir)
+        .env("PATH", dir.join("no-package-managers"))
+        .env("XDG_CACHE_HOME", dir.join(".cache"))
+        .env("TMPDIR", dir.join(".tmp"))
+        .args(["check", "HEAD"]);
+    command
+}
+
+#[test]
+fn unavailable_package_manager_requires_explicit_opt_out() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("index.ts"), SERVICE).unwrap();
+    fs::write(dir.join("package.json"), "{}").unwrap();
+    commit_fixture(dir);
+    let output = check(dir)
+        .args(["--no-cache", "--no-install"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let output = check(dir).arg("--no-cache").output().unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Npm"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn caller_checker_failure_is_not_a_clean_check() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    let checker = dir.join("package-only");
+    fs::write(
+        &checker,
+        r#"#!/bin/bash
+read -r _ length
+read -r
+read -r -N "${length%$'\r'}" request
+[[ $request == */workers/api* ]] || exit 1
+reply='{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'
+printf 'Content-Length: %d\r\n\r\n%s' "${#reply}" "$reply"
+while read -r line; do :; done
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&checker, fs::Permissions::from_mode(0o700)).unwrap();
+    let path = checker.to_str().unwrap();
+    let control = compare(dir, dir, &["--tsrs-path", path, "--no-callsite-analysis"]);
+    assert!(control.status.success(), "{control:?}");
+    let output = compare(dir, dir, &["--tsrs-path", path]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("caller detection"));
+}
+
+#[test]
+fn invalid_config_is_not_an_absent_config() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("index.ts"), SERVICE).unwrap();
+    let run = || compare(dir.path(), dir.path(), &[]);
+    assert!(run().status.success());
+    fs::write(dir.path().join("tenet.json"), "{ packages: [").unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("tenet.json"));
+}
+
+#[test]
+fn json_distinguishes_skipped_workers_and_disabled_checks() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "python", "", "");
+    fs::remove_file(dir.join("workers/python/index.ts")).unwrap();
+    for (options, mode) in [
+        (vec!["--format=json"], "callsites"),
+        (
+            vec!["--format=json", "--no-callsite-analysis"],
+            "conservative",
+        ),
+    ] {
+        let output = compare(dir, dir, &options);
+        assert!(output.status.success(), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report["coverage"]["skipped_packages"]["python"],
+            "no TypeScript files"
+        );
+        assert_eq!(report["coverage"]["forward"], mode);
+    }
+}
