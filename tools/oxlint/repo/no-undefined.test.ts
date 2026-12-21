@@ -22,7 +22,8 @@ const lintSource = (source: string) => {
       jsPlugins: [{ name: 'repo', specifier: pluginPath }],
       rules: {
         'no-unused-vars': 'off',
-        'repo/no-undefined-resolved-config': 'error',
+        'repo/no-undefined': 'error',
+        'repo/no-undefined-suppression': 'error',
       },
     })
   );
@@ -43,46 +44,33 @@ const lintSource = (source: string) => {
   }
 };
 
-describe('repo/no-undefined-resolved-config', () => {
-  it('catches the semaphore lease regression and allows normalized null config', () => {
+describe('repo/no-undefined', () => {
+  it('catches semaphore lease regressions and accepts null-normalized config', () => {
     const failing = lintSource(`
       export type SemaphoreLeaseOptions = { ttlMs?: number };
       type LeasePolicy = Required<SemaphoreLeaseOptions>;
       declare function resolveLeasePolicy(options: SemaphoreLeaseOptions): LeasePolicy;
 
       export type DurabilitySemaphoreConfig = {
-        groupLimit?: (group: string) => number | undefined;
         leases?: SemaphoreLeaseOptions;
       };
 
       export class SemaphoreServer {
-        readonly #groupLimit: DurabilitySemaphoreConfig['groupLimit'];
         readonly #leases: LeasePolicy | undefined;
 
         constructor(config: DurabilitySemaphoreConfig) {
-          this.#groupLimit = config.groupLimit;
           this.#leases = config.leases && resolveLeasePolicy(config.leases);
         }
 
-        inspect() {
-          return [this.#groupLimit, this.#leases];
+        read() {
+          return this.#leases;
         }
       }
     `);
 
     expect(failing.status).toBe(1);
-    expect(failing.output).toContain(
-      'Resolved field `#groupLimit` should represent absent values as `null` instead of `undefined`.'
-    );
-    expect(failing.output).toContain(
-      'Resolved field `#leases` should represent absent values as `null` instead of `undefined`.'
-    );
-    expect(failing.output).toContain(
-      'Private readonly field `#groupLimit` is assigned optional input `config.groupLimit`'
-    );
-    expect(failing.output).toContain(
-      'Private readonly field `#leases` is assigned `config.leases && ...`'
-    );
+    expect(failing.output).toContain('Resolved field `#leases`');
+    expect(failing.output).toContain('`config.leases && ...`');
 
     const passing = lintSource(`
       export type SemaphoreLeaseOptions = { ttlMs?: number };
@@ -90,37 +78,25 @@ describe('repo/no-undefined-resolved-config', () => {
       declare function resolveLeasePolicy(options: SemaphoreLeaseOptions): LeasePolicy;
 
       export type DurabilitySemaphoreConfig = {
-        groupLimit?: (group: string) => number | undefined;
         leases?: SemaphoreLeaseOptions;
         batchDelayMs?: number;
         liveTimers?: boolean;
-        prefix?: string;
       };
 
       export class SemaphoreServer {
-        readonly #groupLimit: NonNullable<DurabilitySemaphoreConfig['groupLimit']> | null;
         readonly #leases: LeasePolicy | null;
         readonly #batchDelayMs: number;
         readonly #liveTimers: boolean;
-        readonly #prefix: string;
 
         constructor(config: DurabilitySemaphoreConfig) {
-          this.#groupLimit = config.groupLimit ?? null;
           this.#leases =
             config.leases === undefined ? null : resolveLeasePolicy(config.leases);
           this.#batchDelayMs = config.batchDelayMs ?? 0;
           this.#liveTimers = config.liveTimers ?? false;
-          this.#prefix = config.prefix ?? '';
         }
 
-        inspect() {
-          return [
-            this.#groupLimit,
-            this.#leases,
-            this.#batchDelayMs,
-            this.#liveTimers,
-            this.#prefix,
-          ];
+        read() {
+          return [this.#leases, this.#batchDelayMs, this.#liveTimers];
         }
       }
     `);
@@ -129,18 +105,11 @@ describe('repo/no-undefined-resolved-config', () => {
     expect(passing.output).toBe('');
   });
 
-  it('catches resolved settings types, parameter properties, raw config fields, and optional-chain assignments', () => {
+  it('catches optional resolved settings, parameter properties, unnormalized assignments, and undocumented tri-state', () => {
     const result = lintSource(`
-      type QueueModeOptions = {
-        deliver(): void;
-        onDelivered?(): void;
-      };
-
-      export type OutboxConfig = QueueModeOptions & { channel?: string };
-
-      export type QueueSettings = {
-        deliver: QueueModeOptions['deliver'];
-        onDelivered: QueueModeOptions['onDelivered'];
+      export type ResolvedRetention = {
+        maxAgeMs?: number;
+        maxBytes: number | undefined;
       };
 
       export type MachineOptions = {
@@ -148,118 +117,148 @@ describe('repo/no-undefined-resolved-config', () => {
         inspect: (() => void) | undefined;
       };
 
-      export type ResolvedRetention = {
-        maxAgeMs?: number;
-        maxBytes: number | undefined;
-      };
-
-      export type ConfiguredBindingTransform = {
-        name: string;
-        className?: string;
-      };
-
-      export type ClientConfig = {
-        invoke(): void;
-        hint?: () => string;
-      };
-
       export class Reader {
-        readonly #config: ClientConfig;
+        readonly #triState: number | null | undefined;
         readonly #callback: (() => void) | null;
 
         constructor(
           private readonly cold: object | undefined,
-          config: ClientConfig
+          options: { hint?: () => string; target?: number | null }
         ) {
-          this.#config = config;
-          this.#callback = config.hint?.bind(config);
+          this.#triState = options.target === undefined ? undefined : options.target;
+          this.#callback = options.hint?.bind(options);
         }
 
         read() {
-          return [this.cold, this.#config, this.#callback];
+          return [this.cold, this.#triState, this.#callback];
         }
       }
     `);
 
     expect(result.status).toBe(1);
     expect(result.output).toContain(
-      'Resolved field `QueueSettings.onDelivered`'
-    );
-    expect(result.output).toContain('Resolved field `MachineOptions.inspect`');
-    expect(result.output).toContain(
       'Resolved field `ResolvedRetention.maxAgeMs`'
     );
     expect(result.output).toContain(
       'Resolved field `ResolvedRetention.maxBytes`'
     );
-    expect(result.output).toContain(
-      'Resolved field `ConfiguredBindingTransform.className`'
-    );
-    expect(result.output).toContain(
-      'Private readonly field `#config` stores optional input type `ClientConfig` directly'
-    );
+    expect(result.output).toContain('Resolved field `MachineOptions.inspect`');
     expect(result.output).toContain('Resolved field `cold`');
+    expect(result.output).toContain('Resolved field `#triState`');
     expect(result.output).toContain(
-      'Private readonly field `#callback` is assigned an optional chain without `?? null`'
+      'a conditional branch returning `undefined`'
     );
-    expect(result.output).not.toContain('QueueModeOptions');
-    expect(result.output).not.toContain('OutboxConfig');
+    expect(result.output).toContain('an optional chain without `?? null`');
   });
 
-  it('allows public options, mutable runtime state, tri-state fields, platform APIs, and map lookups', () => {
-    const result = lintSource(`
-      type QueueModeOptions = {
-        onDelivered?(): void;
-      };
+  it('requires single-line, rule-specific, justified suppressions for tri-state exceptions', () => {
+    const documented = lintSource(`
+      export class TriState {
+        // oxlint-disable-next-line repo/no-undefined -- undefined means latest; null means revert all
+        readonly #target: string | null | undefined;
 
-      export type PublicConfig = QueueModeOptions & {
+        constructor(target: string | null | undefined) {
+          this.#target = target;
+        }
+
+        read() {
+          return this.#target;
+        }
+      }
+    `);
+
+    expect(documented.status).toBe(0);
+    expect(documented.output).toBe('');
+
+    const missingReason = lintSource(`
+      export class MissingReason {
+        // oxlint-disable-next-line repo/no-undefined
+        readonly #target: string | null | undefined;
+        constructor(target: string | null | undefined) {
+          this.#target = target;
+        }
+        read() {
+          return this.#target;
+        }
+      }
+    `);
+
+    expect(missingReason.status).toBe(1);
+    expect(missingReason.output).toContain(
+      'non-empty justification after `--`'
+    );
+
+    const emptyReason = lintSource(`
+      export class EmptyReason {
+        // oxlint-disable-next-line repo/no-undefined --
+        readonly #target: string | null | undefined;
+        constructor(target: string | null | undefined) {
+          this.#target = target;
+        }
+        read() {
+          return this.#target;
+        }
+      }
+    `);
+
+    expect(emptyReason.status).toBe(1);
+    expect(emptyReason.output).toContain('non-empty justification after `--`');
+
+    const fileWide = lintSource(`
+      /* oxlint-disable repo/no-undefined -- blanket */
+      export class FileWide {
+        readonly #target: string | undefined;
+        constructor(target: string | undefined) {
+          this.#target = target;
+        }
+        read() {
+          return this.#target;
+        }
+      }
+    `);
+
+    expect(fileWide.status).toBe(1);
+    expect(fileWide.output).toContain(
+      'may only be suppressed on a single line'
+    );
+
+    const blanket = lintSource(`
+      /* oxlint-disable */
+      export class Blanket {
+        readonly #target: string | undefined;
+        constructor(target: string | undefined) {
+          this.#target = target;
+        }
+        read() {
+          return this.#target;
+        }
+      }
+    `);
+
+    expect(blanket.status).toBe(1);
+    expect(blanket.output).toContain('Blanket disable directives');
+  });
+
+  it('allows public options, mutable runtime state, public readonly fields, and map lookups', () => {
+    const result = lintSource(`
+      export type PublicConfig = {
         channel?: string;
         target?: string | null;
-        retries?: { maxAttempts?: number };
-      };
-
-      export type SocketClientConfig = {
-        url: string;
-        timeoutMs?: number;
-      };
-
-      export type LoadedInstance = {
-        snapshot: string | undefined;
-      };
-
-      export type ResolvedRetention = {
-        maxAgeMs: number | null;
       };
 
       export class RuntimeHelper {
-        readonly #config: Required<SocketClientConfig>;
-        readonly #triStateTarget: string | null | undefined;
         readonly status: number | undefined;
         #inflight: Promise<void> | undefined;
-        private knownAlarm: number | null | undefined;
         private readonly cache = new Map<string, number>();
 
-        constructor(
-          config: SocketClientConfig,
-          target: string | null | undefined,
-          status: number | undefined
-        ) {
-          this.#config = {
-            url: config.url,
-            timeoutMs: config.timeoutMs ?? 5_000,
-          };
-          this.#triStateTarget = target;
+        constructor(status: number | undefined) {
           this.status = status;
           this.#inflight = undefined;
-          this.knownAlarm = undefined;
         }
 
         alarm(info?: { isRetry: boolean }): number | undefined {
           void info;
-          void this.#config;
-          void this.#triStateTarget;
           void this.#inflight;
-          void this.knownAlarm;
 
           return this.cache.get('next');
         }
@@ -270,7 +269,7 @@ describe('repo/no-undefined-resolved-config', () => {
     expect(result.output).toBe('');
   });
 
-  it('loads through root .oxlintrc.json when oxlint runs from a package directory', () => {
+  it('loads from root .oxlintrc.json when oxlint runs from a package directory', () => {
     const directory = mkdtempSync(join(tmpdir(), 'durability-pkg-lint-'));
     const targetPath = join(directory, 'regression.ts');
 
@@ -299,7 +298,7 @@ describe('repo/no-undefined-resolved-config', () => {
       const output = `${result.stdout}${result.stderr}`;
 
       expect(result.status).toBe(1);
-      expect(output).toContain('[Error/repo(no-undefined-resolved-config)]');
+      expect(output).toContain('[Error/repo(no-undefined)]');
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

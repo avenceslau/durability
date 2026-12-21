@@ -1,10 +1,12 @@
 import { eslintCompatPlugin } from '@oxlint/plugins';
-import { noUndefinedResolvedConfigRule } from './no-undefined-resolved-config.ts';
+import { noUndefinedRule } from './no-undefined.ts';
+import { noUndefinedSuppressionRule } from './no-undefined-suppression.ts';
 
 const repoPlugin = eslintCompatPlugin({
   meta: { name: 'repo' },
   rules: {
-    'no-undefined-resolved-config': noUndefinedResolvedConfigRule,
+    'no-undefined': noUndefinedRule,
+    'no-undefined-suppression': noUndefinedSuppressionRule,
   },
 });
 

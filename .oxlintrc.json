@@ -74,6 +74,7 @@
     "durability/no-deferred-storage-writes": "error",
     "durability/no-wait-until-in-durable-object": "error",
     "durability/transaction-sync-callback": "error",
-    "repo/no-undefined-resolved-config": "error"
+    "repo/no-undefined": "error",
+    "repo/no-undefined-suppression": "error"
   }
 }
