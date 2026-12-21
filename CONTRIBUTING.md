@@ -57,9 +57,39 @@ For explicit local investigation, run `pnpm spec retries` or pass several area n
 
 Run `pnpm --filter durability-docs dev` to edit the docs site. Guides live in `docs/src/content/docs/`. Each primitive has its own authored file under `primitives/`, and end-to-end designs with architecture/failure diagrams live under `compositions/`. Keep the primitive docs aligned with implementation changes. Only companion package references are generated from package READMEs. See [docs/README.md](./docs/README.md) for Worker preview, validation, and deployment commands.
 
+## Tenet development and releases
+
+[Tenet](./tools/tenet) builds separately from the pnpm workspace. Use Rust 1.99+ and Cargo with access to the pinned tsrs Git revision. Keep the tsrs crates on the same revision. From the repository root:
+
+```sh
+cargo test --locked --manifest-path tools/tenet/Cargo.toml
+cargo run --locked --manifest-path tools/tenet/Cargo.toml -- \
+  --base tools/tenet/tests/fixtures/method_removed/base \
+  --head tools/tenet/tests/fixtures/method_removed/head
+```
+
+The example exits 1 because the new version removes `MyDurableObject.handleMessage`. The [overview](./docs/src/content/docs/tenet/index.md) also supplies the npm README. Use plain Markdown and root-relative site links there.
+
+[Tenet pull requests](./.github/workflows/tenet.yaml) build and test the CLI on Linux x64. Only the manual [Release Tenet workflow](./.github/workflows/release-tenet.yaml) builds all five native binaries with bundled tsrs, vendored libgit2 and static zlib. It packs them into one tarball. To reproduce packaging with Node.js 24 and Cargo, extract the native artifacts into `tools/tenet/target/native/<platform>-<arch>/` and run these commands from `tools/tenet`:
+
+```sh
+node npm/stage.ts
+npm pack ./target/npm --pack-destination target
+```
+
+Tenet uses Cargo's version instead of Changesets. To publish:
+
+1. Bump `version` in `tools/tenet/Cargo.toml`, run `cargo check` there and commit the manifest and updated `Cargo.lock`.
+2. After merge, run **Release Tenet** on `main`. Both inputs default to off for a build-only run.
+3. Select **publish** to publish the packed tarball with provenance. Approve the `npm` environment if prompted.
+
+Select **smoke** to test offline installation on all five targets. Smoke tests and publishing run independently after packaging. To review smoke results first, run with **smoke** alone before starting a separate publish run.
+
+Restrict the GitHub environment to `main`. The [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) must match `avenceslau/durability`, `release-tenet.yaml` and environment `npm`. Only the publish job needs OIDC. No stored npm token is required.
+
 ## Pull requests
 
-Keep changes scoped to one concern and include tests for behavior changes. Add a changeset when a published package changes:
+Keep changes scoped to one concern and include tests for behavior changes. Add a changeset when a published workspace package changes:
 
 ```sh
 pnpm changeset

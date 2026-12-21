@@ -7,6 +7,7 @@ use super::Checker;
 use rustc_hash::FxHashMap;
 use std::path::Path;
 use std::time::Duration;
+use tower_lsp::lsp_types::Url;
 use tracing::{instrument, trace};
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -100,8 +101,16 @@ impl TypeCheckerClient {
     }
 
     pub fn initialize_at(&mut self, root: &Path) -> Result<InitializeResult, TypeCheckerError> {
-        let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        self.initialize(&format!("file://{}", root.display()))
+        self.initialize(&Self::file_uri(root)?)
+    }
+
+    pub fn file_uri(path: &Path) -> Result<String, TypeCheckerError> {
+        // Editor overlays may not exist on disk yet.
+        let absolute = path.canonicalize().or_else(|_| std::path::absolute(path))?;
+        let url = Url::from_file_path(&absolute).map_err(|_| {
+            TypeCheckerError::LspError(format!("Invalid file path: {}", absolute.display()))
+        })?;
+        Ok(url.into())
     }
 
     pub fn open_file(&mut self, uri: &str, content: &str) -> Result<(), TypeCheckerError> {
@@ -242,6 +251,38 @@ impl Drop for TypeCheckerClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_uri_encodes_project_and_missing_overlay_paths() {
+        let parent_dir = tempfile::tempdir().unwrap();
+        let root = parent_dir.path().join("project #1");
+        std::fs::create_dir(&root).unwrap();
+        let root_uri = TypeCheckerClient::file_uri(&root).unwrap();
+        assert!(root_uri.ends_with("/project%20%231"));
+        assert!(!root_uri.contains('\\'));
+
+        #[cfg(feature = "bundled-tsrs")]
+        TypeCheckerClient::new(&Checker::default())
+            .unwrap()
+            .initialize_at(&root)
+            .unwrap();
+
+        let overlay = root.canonicalize().unwrap().join("100% ready.ts");
+        assert_eq!(
+            TypeCheckerClient::file_uri(&overlay).unwrap(),
+            format!("{root_uri}/100%25%20ready.ts")
+        );
+    }
+
+    #[test]
+    fn file_uri_makes_missing_relative_paths_absolute() {
+        let path = Path::new("missing #overlay.ts");
+        let uri = TypeCheckerClient::file_uri(path).unwrap();
+        assert_eq!(
+            Url::parse(&uri).unwrap().to_file_path().unwrap(),
+            std::env::current_dir().unwrap().join(path)
+        );
+    }
 
     fn initialized_client() -> TypeCheckerClient {
         let mut client = TypeCheckerClient::new(&Checker::default()).unwrap();

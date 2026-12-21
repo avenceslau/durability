@@ -23,10 +23,13 @@ source file for every primitive.
   generated reference for the full API. Keep examples aligned with the package READMEs
   and `examples/`.
 - `src/content/docs/{transforms,storage,lint}.md`: user guides for RPC transforms,
-  storage and migrations, and lint rules, each a top-level sidebar section with its
-  guide and links to the generated or authored reference pages. Same When / Example / Why
-  shape; link to the reference for full API detail instead of copying it. Integrations stay
-  limited to TanStack DB and the Vite plugin.
+  storage and migrations, and lint rules. Same When / Example / Why shape; link to the
+  reference for full API detail instead of copying it. Integrations stay limited to
+  TanStack DB and the Vite plugin.
+- `src/content/docs/tenet/*.md`: RPC compatibility guides. Keep Tenet and Oxlint as
+  sibling groups under Static analysis, with the lint guide and reference under Oxlint.
+  Tenet's `index.md` also supplies the npm README. Use plain Markdown, standard
+  frontmatter and root-relative site links, without MDX or Nimbus-only syntax.
 - `src/content/docs/compositions/*.mdx`: end-to-end systems with code-linked
   walkthroughs. Failure sequences are walkthrough scenarios.
 - Every diagram is an interactive walkthrough. Do not add Mermaid or static images of

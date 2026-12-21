@@ -53,7 +53,9 @@ Explore [composition guides](/compositions/) for recurring billing, email delive
 
 Every [primitive](/capabilities/) has its own usage guide, paired with a dedicated deep dive in [Internals](/internals/) covering SQLite tables, alarms, recovery, and an interactive code walkthrough.
 
-Guides for [RPC transforms](/transforms/), [storage and migrations](/storage/), and [lint rules](/lint/) cover the companion packages you use alongside the primitives. [Integrations](/integrations/) connect Durability to [TanStack DB](/integrations/tanstack-db/) collections in the browser and to [Vite](/integrations/vite/) builds that wire RPC transforms and Durable Object clients from your Wrangler config.
+Use [Oxlint rules](/lint/) to catch mistakes in a single checkout and [Tenet](/tenet/) to check RPC compatibility across deployments.
+
+Guides for [RPC transforms](/transforms/) and [storage and migrations](/storage/) cover the companion packages you use alongside the primitives. [Integrations](/integrations/) connect Durability to [TanStack DB](/integrations/tanstack-db/) collections in the browser and to [Vite](/integrations/vite/) builds that wire RPC transforms and Durable Object clients from your Wrangler config.
 
 ## Know the contract
 

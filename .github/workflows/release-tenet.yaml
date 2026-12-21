@@ -1,0 +1,156 @@
+name: Release Tenet
+
+on:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: Test installation on all five targets (does not block publishing)
+        type: boolean
+        default: false
+      publish:
+        description: Publish the packed tarball to npm (main only)
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    strategy: &native
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: darwin-arm64
+          - runner: macos-15-intel
+            target: darwin-x64
+          - runner: ubuntu-22.04-arm
+            target: linux-arm64
+          - runner: ubuntu-22.04
+            target: linux-x64
+          - runner: windows-2025
+            target: win32-x64
+            extension: .exe
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Build native CLI with bundled checker
+        working-directory: tools/tenet
+        env:
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+          LIBZ_SYS_STATIC: '1'
+          VCPKGRS_DISABLE: '1'
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+          cargo +1.99.0 build --release --locked --bin tenet
+      - name: Check native dependencies
+        working-directory: tools/tenet/target/release
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux)
+              readelf -d tenet | grep NEEDED
+              ;;
+            macOS)
+              otool -L tenet
+              ;;
+            Windows)
+              llvm-readobj --needed-libs tenet.exe
+              ;;
+          esac | tee dependencies.txt
+          if grep -Eiq 'git2|ssl|libcrypto|ssh|libz[.-]|zlib' dependencies.txt; then
+            echo 'Unexpected dynamic dependency on libgit2, OpenSSL, SSH or zlib' >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: tools/tenet/target/release/tenet${{ matrix.extension }}
+          if-no-files-found: error
+
+  pack:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Download the native builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --dir tools/tenet/target/native
+      - name: Pack all five binaries
+        working-directory: tools/tenet
+        run: |
+          node npm/stage.ts
+          grep -Fxq '# Tenet' target/npm/README.md
+          grep -Fq '](https://durability.build/tenet/' target/npm/README.md
+          npm pack ./target/npm --pack-destination target
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tenet-npm
+          path: tools/tenet/target/durability-tenet-*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+  smoke:
+    if: inputs.smoke
+    needs: pack
+    strategy: *native
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - name: Download the package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name tenet-npm --dir tools/tenet/target
+      - name: Install offline and compare relative paths through the npm bin
+        working-directory: tools/tenet/target
+        shell: bash
+        run: |
+          cp -R ../tests/fixtures/method_removed 'consumer project'
+          cd 'consumer project'
+          echo '{}' > package.json
+          npm install --offline --ignore-scripts --no-audit --no-fund ../durability-tenet-*.tgz
+          version=$(node -p "require('./node_modules/@durability/tenet/package.json').version")
+          cli=node_modules/.bin/tenet
+          test "$("$cli" --version)" = "tenet $version"
+          "$cli" --base base --head base
+          mv head 'new worker'
+          status=0
+          "$cli" --base base --head 'new worker' --format json > report.json || status=$?
+          test "$status" = 1
+          grep -q '"method_name": "handleMessage"' report.json
+          status=0
+          "$cli" --base base --head missing || status=$?
+          test "$status" = 2
+
+  publish:
+    needs: pack
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      inputs.publish == true
+    environment: npm
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+      - name: Download the packed tarball
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name tenet-npm
+      - run: npx --yes npm@11.18.0 publish ./durability-tenet-*.tgz --access public --provenance --ignore-scripts

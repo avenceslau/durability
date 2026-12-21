@@ -2,7 +2,7 @@
 
 use crate::dts_parser;
 use crate::module_resolver::ModuleResolver;
-use crate::type_checker::{parse_type_string, Checker, TypeCheckerClient};
+use crate::type_checker::{parse_type_string, Checker, TypeCheckerClient, TypeCheckerError};
 use crate::types::{
     ClassDeclaration, EnumDefinition, ExportInfo, ExportKind, FunctionType, ImportInfo, ImportKind,
     IndexSignature, InterfaceDefinition, ObjectProperty, ObjectType, Parameter, ResolvedType,
@@ -193,28 +193,14 @@ impl TypeRegistry {
 
         // Store the new content
         file_contents.insert(file_path.to_string(), content.clone());
-        drop(file_contents); // Release the borrow before calling the type checker
+        drop(file_contents);
 
-        // If content changed, update the file in the type checker
         if content_changed {
-            // Build file URI
-            let file_uri = {
-                let path = std::path::Path::new(file_path);
-                let abs_path = if path.is_absolute() {
-                    path.to_path_buf()
-                } else if let Some(ref root) = self.project_root {
-                    root.join(path)
-                } else {
-                    std::env::current_dir()
-                        .map(|cwd| cwd.join(path))
-                        .unwrap_or_else(|_| path.to_path_buf())
-                };
-                format!("file://{}", abs_path.display())
-            };
-
-            // Update the file in the type checker
             let mut client = self.checker_client.borrow_mut();
-            if let Err(e) = client.update_file(&file_uri, &content) {
+            let file_update = self
+                .make_file_uri(file_path)
+                .and_then(|uri| client.update_file(&uri, &content));
+            if let Err(e) = file_update {
                 tracing::debug!(error = %e, file_path = %file_path, "Failed to update file in the type checker");
             } else {
                 tracing::trace!(file_path = %file_path, "Updated file content in the type checker");
@@ -289,22 +275,10 @@ impl TypeRegistry {
         self.file_contents.borrow().get(file_path).cloned()
     }
 
-    /// Create a file URI for the type checker from a file path.
-    pub fn make_file_uri(&self, file_path: &str) -> String {
-        if let Some(root) = &self.project_root {
-            let abs_path = root.join(file_path);
-            let canonical = abs_path.canonicalize().unwrap_or(abs_path);
-            format!("file://{}", canonical.display())
-        } else {
-            let path = std::path::Path::new(file_path);
-            let abs_path = if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                std::env::current_dir()
-                    .map(|cwd| cwd.join(path))
-                    .unwrap_or_else(|_| path.to_path_buf())
-            };
-            format!("file://{}", abs_path.display())
+    pub fn make_file_uri(&self, file_path: &str) -> Result<String, TypeCheckerError> {
+        match &self.project_root {
+            Some(root) => TypeCheckerClient::file_uri(&root.join(file_path)),
+            None => TypeCheckerClient::file_uri(Path::new(file_path)),
         }
     }
 
@@ -698,23 +672,8 @@ impl TypeRegistry {
         if let Some(content) = content {
             let mut client = self.checker_client.borrow_mut();
 
-            // Construct file URI with absolute path
-            let file_uri = if let Some(root) = &self.project_root {
-                let abs_path = root.join(file_path);
-                // Canonicalize to get absolute path
-                let canonical = abs_path.canonicalize().unwrap_or(abs_path);
-                format!("file://{}", canonical.display())
-            } else {
-                // Try to make path absolute
-                let path = std::path::Path::new(file_path);
-                let abs_path = if path.is_absolute() {
-                    path.to_path_buf()
-                } else {
-                    std::env::current_dir()
-                        .map(|cwd| cwd.join(path))
-                        .unwrap_or_else(|_| path.to_path_buf())
-                };
-                format!("file://{}", abs_path.display())
+            let Ok(file_uri) = self.make_file_uri(file_path) else {
+                return resolved;
             };
 
             // Ensure file is open in LSP
@@ -927,13 +886,7 @@ impl TypeRegistry {
         };
 
         let content = std::fs::read_to_string(&abs_path).ok()?;
-        let file_uri = format!(
-            "file://{}",
-            abs_path
-                .canonicalize()
-                .unwrap_or(abs_path.clone())
-                .display()
-        );
+        let file_uri = TypeCheckerClient::file_uri(&abs_path).ok()?;
 
         let mut client = self.checker_client.borrow_mut();
 

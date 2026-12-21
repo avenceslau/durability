@@ -94,10 +94,26 @@ const nimbusConfig = defineNimbusConfig({
         ],
       },
       {
-        label: 'Lint rules',
+        label: 'Static analysis',
         items: [
-          { label: 'Set up Oxlint', link: '/lint/' },
-          { label: 'Rule reference', link: '/reference/lint/' },
+          {
+            label: 'Oxlint',
+            items: [
+              { label: 'Set up Oxlint', link: '/lint/' },
+              { label: 'Rule reference', link: '/reference/lint/' },
+            ],
+          },
+          {
+            label: 'Tenet',
+            items: [
+              { label: 'Set up Tenet', link: '/tenet/' },
+              'tenet/comparisons',
+              'tenet/workspaces',
+              'tenet/caller-detection',
+              'tenet/type-checking',
+              'tenet/editors',
+            ],
+          },
         ],
       },
       {

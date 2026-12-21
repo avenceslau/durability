@@ -217,6 +217,31 @@ for (const [page, references] of [
   });
 }
 
+test('Tenet overview links to each guide built under /tenet/', async () => {
+  const overview = await readFile(
+    new URL('../src/content/docs/tenet/index.md', import.meta.url),
+    'utf8'
+  );
+
+  assertLeadingSections(overview, 'tenet');
+  assert.match(overview, /^---\r?\ntitle: Tenet\r?\n/u);
+  assert.match(overview, /npx tenet check origin\/main/u);
+  assert.ok(routes.includes('tenet'));
+  assert.ok(!routes.includes('tenet/development'));
+
+  for (const guide of [
+    'comparisons',
+    'workspaces',
+    'caller-detection',
+    'type-checking',
+    'editors',
+  ]) {
+    const route = `tenet/${guide}`;
+    assert.ok(overview.includes(`](/${route}/)`), `Missing link to /${route}/`);
+    assert.ok(routes.includes(route), `Missing route /${route}/`);
+  }
+});
+
 test('every diagram is an interactive walkthrough, not Mermaid', async () => {
   const content = new URL('../src/content/', import.meta.url);
 
