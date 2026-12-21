@@ -1,6 +1,7 @@
 //! Core data structures for TypeScript API compatibility checking.
 
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// Source location (1-based line and column).
@@ -899,11 +900,44 @@ pub struct TypeOrigin {
     pub type_name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CallerRevision {
+    Base,
+    Head,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct UnresolvedCaller {
+    pub revision: CallerRevision,
+    pub caller: String,
+    pub method: String,
+    pub location: String,
+}
+
+impl UnresolvedCaller {
+    pub fn diagnostic(&self) -> crate::TenetError {
+        crate::TenetError::UnresolvedCaller {
+            revision: match self.revision {
+                CallerRevision::Base => "base",
+                CallerRevision::Head => "head",
+            },
+            caller: self.caller.clone(),
+            method: self.method.clone(),
+            location: self.location.clone(),
+        }
+    }
+}
+
 /// The scope of a workspace comparison, separate from detected changes.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WorkspaceCoverage {
     pub forward: String,
-    pub skipped_packages: std::collections::BTreeMap<String, String>,
+    pub skipped_packages: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unresolved_callers: BTreeSet<UnresolvedCaller>,
 }
 
 impl WorkspaceCoverage {
@@ -916,7 +950,34 @@ impl WorkspaceCoverage {
         Self {
             forward: forward.to_string(),
             skipped_packages: Default::default(),
+            incomplete: false,
+            unresolved_callers: BTreeSet::new(),
         }
+    }
+
+    pub(crate) fn record_unresolved(
+        &mut self,
+        revision: CallerRevision,
+        caller: &str,
+        method: &str,
+        locations: &[String],
+    ) {
+        for location in locations {
+            self.incomplete = true;
+            self.unresolved_callers.insert(UnresolvedCaller {
+                revision,
+                caller: caller.to_owned(),
+                method: method.to_owned(),
+                location: location.clone(),
+            });
+        }
+    }
+
+    pub fn ensure_complete(&self) -> crate::Result<()> {
+        if let Some(first) = self.unresolved_callers.first() {
+            return Err(first.diagnostic());
+        }
+        Ok(())
     }
 }
 
@@ -1058,7 +1119,7 @@ pub enum StubSource {
 pub struct CallerDetectionResult {
     pub call_sites: Vec<RpcCallSite>,
     #[serde(skip)]
-    pub unresolved_receiver_location_by_method: std::collections::BTreeMap<String, String>,
+    pub unresolved_receiver_locations_by_method: BTreeMap<String, Vec<String>>,
 }
 
 // =============================================================================

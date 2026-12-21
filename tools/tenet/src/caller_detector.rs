@@ -813,10 +813,11 @@ impl<'a> CallerDetector<'a> {
                 let (line, column) = self
                     .source_position
                     .offset_to_position(member.property.span.start);
-                self.result.unresolved_receiver_location_by_method.insert(
-                    method.to_owned(),
-                    format!("{}:{line}:{column}", self.relative_file_path),
-                );
+                self.result
+                    .unresolved_receiver_locations_by_method
+                    .entry(method.to_owned())
+                    .or_default()
+                    .push(format!("{}:{line}:{column}", self.relative_file_path));
                 return;
             }
         };

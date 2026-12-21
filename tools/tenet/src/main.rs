@@ -28,8 +28,9 @@ use tenet::git::{
     DepsInstallResult,
 };
 use tenet::impact::{
-    analyze_forwards_compat_impacts, analyze_forwards_compat_without_callsites,
-    analyze_service_binding_impacts_with_callers, attribute_breaking_change, TypeOriginTracker,
+    analyze_forwards_compat_impacts, analyze_forwards_compat_impacts_with_coverage,
+    analyze_forwards_compat_without_callsites, analyze_service_binding_impacts_with_coverage,
+    attribute_breaking_change, TypeOriginTracker,
 };
 use tenet::parser::{discover_typescript_files_with_ignore, has_typescript_files, read_file};
 use tenet::reporter::{
@@ -1554,12 +1555,13 @@ fn run_monorepo_analysis(
         Default::default()
     };
 
-    let mut service_binding_impacts = analyze_service_binding_impacts_with_callers(
+    let mut service_binding_impacts = analyze_service_binding_impacts_with_coverage(
         &base_workspace,
         &package_results,
         &base_callers,
         &base_classes_by_package,
         env,
+        &mut coverage,
     )?;
 
     if callsites_only {
@@ -1586,13 +1588,14 @@ fn run_monorepo_analysis(
             }
             all_impacts
         } else {
-            analyze_forwards_compat_impacts(
+            analyze_forwards_compat_impacts_with_coverage(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
                 &head_classes_by_package,
                 &caller_results,
                 env,
+                &mut coverage,
             )?
         };
         info!(
@@ -1615,12 +1618,7 @@ fn run_monorepo_analysis(
     );
     result.coverage = Some(coverage);
 
-    let mut stdout = std::io::stdout();
-    report_monorepo(&mut stdout, &result, format).into_diagnostic()?;
-
-    Ok(result.summary.breaking_changes_count > 0
-        || result.summary.service_binding_impacts_count > 0
-        || result.summary.forwards_compat_impacts_count > 0)
+    report_workspace(&result, format)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1818,12 +1816,13 @@ fn run_monorepo_analysis_traced(
     };
 
     timer.reset();
-    let mut service_binding_impacts = analyze_service_binding_impacts_with_callers(
+    let mut service_binding_impacts = analyze_service_binding_impacts_with_coverage(
         &base_workspace,
         &package_results,
         &base_callers,
         &base_classes_by_package,
         env,
+        &mut coverage,
     )?;
     timer.trace("  analyze_service_binding_impacts");
 
@@ -1852,13 +1851,14 @@ fn run_monorepo_analysis_traced(
             }
             all_impacts
         } else {
-            analyze_forwards_compat_impacts(
+            analyze_forwards_compat_impacts_with_coverage(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
                 &head_classes_by_package,
                 &caller_results,
                 env,
+                &mut coverage,
             )?
         };
         info!(
@@ -1884,12 +1884,18 @@ fn run_monorepo_analysis_traced(
     result.coverage = Some(coverage);
     timer.trace("  create_monorepo_result");
 
-    let mut stdout = std::io::stdout();
-    report_monorepo(&mut stdout, &result, format).into_diagnostic()?;
+    report_workspace(&result, format)
+}
 
-    Ok(result.summary.breaking_changes_count > 0
-        || result.summary.service_binding_impacts_count > 0
-        || result.summary.forwards_compat_impacts_count > 0)
+fn report_workspace(report: &tenet::MonorepoResult, format: OutputFormat) -> Result<bool> {
+    report_monorepo(&mut std::io::stdout(), report, format).into_diagnostic()?;
+    if let Some(coverage) = &report.coverage {
+        coverage.ensure_complete()?;
+    }
+
+    Ok(report.summary.breaking_changes_count > 0
+        || report.summary.service_binding_impacts_count > 0
+        || report.summary.forwards_compat_impacts_count > 0)
 }
 
 fn workspace_config(root: &Path, config: Option<&Path>) -> Result<Option<PathBuf>> {
@@ -2023,9 +2029,13 @@ fn detect_callers_in_directory(
 
         combined_result.call_sites.extend(file_result.call_sites);
         if requires_caller_coverage {
-            combined_result
-                .unresolved_receiver_location_by_method
-                .extend(file_result.unresolved_receiver_location_by_method);
+            for (method, locations) in file_result.unresolved_receiver_locations_by_method {
+                combined_result
+                    .unresolved_receiver_locations_by_method
+                    .entry(method)
+                    .or_default()
+                    .extend(locations);
+            }
         }
     }
 

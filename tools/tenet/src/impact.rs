@@ -9,9 +9,9 @@
 use rustc_hash::FxHashMap;
 
 use crate::types::{
-    BreakingChange, CallerDetectionResult, ClassDefinition, ForwardsBreakingChange,
+    BreakingChange, CallerDetectionResult, CallerRevision, ClassDefinition, ForwardsBreakingChange,
     ForwardsCompatImpact, MethodSignature, PackageResult, ResolvedType, ResultUse, RpcCallSite,
-    ServiceBindingImpact,
+    ServiceBindingImpact, WorkspaceCoverage,
 };
 use crate::workspace::WorkspaceInfo;
 use crate::wrangler::ServiceBinding;
@@ -36,6 +36,27 @@ pub fn analyze_service_binding_impacts_with_callers(
     caller_results: &FxHashMap<String, CallerDetectionResult>,
     base_classes: &FxHashMap<String, Vec<ClassDefinition>>,
     env: Option<&str>,
+) -> crate::Result<Vec<ServiceBindingImpact>> {
+    let mut coverage = WorkspaceCoverage::new(false, false);
+    let impacts = analyze_service_binding_impacts_with_coverage(
+        workspace,
+        package_results,
+        caller_results,
+        base_classes,
+        env,
+        &mut coverage,
+    )?;
+    coverage.ensure_complete()?;
+    Ok(impacts)
+}
+
+pub fn analyze_service_binding_impacts_with_coverage(
+    workspace: &WorkspaceInfo,
+    package_results: &[PackageResult],
+    caller_results: &FxHashMap<String, CallerDetectionResult>,
+    base_classes: &FxHashMap<String, Vec<ClassDefinition>>,
+    env: Option<&str>,
+    coverage: &mut WorkspaceCoverage,
 ) -> crate::Result<Vec<ServiceBindingImpact>> {
     let mut impacts = Vec::new();
 
@@ -212,36 +233,38 @@ pub fn analyze_service_binding_impacts_with_callers(
         let Some(calls) = caller_results.get(&impact.caller_package) else {
             continue;
         };
-        if !impact.affected_call_sites.is_empty()
-            || calls.unresolved_receiver_location_by_method.is_empty()
-        {
+        let unresolved = &calls.unresolved_receiver_locations_by_method;
+        if unresolved.is_empty() {
             continue;
         }
 
         let change = &impact.breaking_change;
-        let unresolved = match change.method_name() {
-            Some(method) => calls
-                .unresolved_receiver_location_by_method
-                .get_key_value(method),
-            None => base_classes
-                .get(&impact.callee_package)
-                .and_then(|classes| {
-                    let class = classes
-                        .iter()
-                        .find(|class| class.name == change.class_name())?;
-                    calls
-                        .unresolved_receiver_location_by_method
-                        .iter()
-                        .find(|(method, _)| rpc_method(class, classes, method).is_some())
-                }),
+        let mut record = |method: &str| {
+            if let Some(locations) = unresolved.get(method) {
+                coverage.record_unresolved(
+                    CallerRevision::Base,
+                    &impact.caller_package,
+                    method,
+                    locations,
+                );
+            }
         };
-        if let Some((method, location)) = unresolved {
-            return Err(crate::TenetError::UnresolvedCaller {
-                revision: "base",
-                caller: impact.caller_package.clone(),
-                method: method.clone(),
-                location: location.clone(),
-            });
+        if let Some(method) = change.method_name() {
+            record(method);
+            continue;
+        }
+
+        let Some(classes) = base_classes.get(&impact.callee_package) else {
+            continue;
+        };
+        let Some(class) = classes
+            .iter()
+            .find(|class| class.name == change.class_name())
+        else {
+            continue;
+        };
+        for method in rpc_methods(class, classes).into_keys() {
+            record(method);
         }
     }
 
@@ -450,6 +473,29 @@ pub fn analyze_forwards_compat_impacts(
     caller_results: &FxHashMap<String, CallerDetectionResult>,
     env: Option<&str>,
 ) -> crate::Result<Vec<ForwardsCompatImpact>> {
+    let mut coverage = WorkspaceCoverage::new(true, false);
+    let impacts = analyze_forwards_compat_impacts_with_coverage(
+        base_workspace,
+        head_workspace,
+        base_classes_by_package,
+        head_classes_by_package,
+        caller_results,
+        env,
+        &mut coverage,
+    )?;
+    coverage.ensure_complete()?;
+    Ok(impacts)
+}
+
+pub fn analyze_forwards_compat_impacts_with_coverage(
+    base_workspace: &WorkspaceInfo,
+    head_workspace: &WorkspaceInfo,
+    base_classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
+    head_classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
+    caller_results: &FxHashMap<String, CallerDetectionResult>,
+    env: Option<&str>,
+    coverage: &mut WorkspaceCoverage,
+) -> crate::Result<Vec<ForwardsCompatImpact>> {
     let mut impacts = Vec::new();
 
     let deployed_names = worker_names(base_workspace, env)?;
@@ -510,7 +556,7 @@ pub fn analyze_forwards_compat_impacts(
             .iter()
             .map(|site| (site.binding_name.as_str(), &site.callee_method, None));
 
-        let unresolved_calls = &caller_detection.unresolved_receiver_location_by_method;
+        let unresolved_calls = &caller_detection.unresolved_receiver_locations_by_method;
         let bindings_by_method = if unresolved_calls.is_empty() {
             FxHashMap::default()
         } else {
@@ -522,12 +568,12 @@ pub fn analyze_forwards_compat_impacts(
                 head_classes_by_package,
             )
         };
-        let candidates = unresolved_calls.iter().flat_map(|(method, location)| {
+        let candidates = unresolved_calls.iter().flat_map(|(method, locations)| {
             bindings_by_method
                 .get(method.as_str())
                 .into_iter()
                 .flatten()
-                .map(move |&binding| (binding, method, Some(location)))
+                .map(move |&binding| (binding, method, Some(locations)))
         });
 
         for (binding, method, unknown_receiver) in calls.chain(candidates) {
@@ -588,13 +634,9 @@ pub fn analyze_forwards_compat_impacts(
             else {
                 continue;
             };
-            if let Some(location) = unknown_receiver {
-                return Err(crate::TenetError::UnresolvedCaller {
-                    revision: "head",
-                    caller: caller_package.clone(),
-                    method: method.clone(),
-                    location: location.clone(),
-                });
+            if let Some(locations) = unknown_receiver {
+                coverage.record_unresolved(CallerRevision::Head, caller_package, method, locations);
+                continue;
             }
 
             let mut affected_call_sites: Vec<_> = caller_detection
