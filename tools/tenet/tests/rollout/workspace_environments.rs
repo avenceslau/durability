@@ -133,6 +133,55 @@ fn a_called_staging_worker_cannot_resolve_by_its_default_name() {
 }
 
 #[test]
+fn caller_only_coverage_requires_a_call_to_its_own_binding() {
+    let root = mixed_workspace();
+    let dir = root.path();
+    worker(
+        dir,
+        "web",
+        "[[env.production.services]]\nbinding = 'CATALOG'\nservice = 'preview'",
+        "export function read(env: any) { return env.CATALOG.read(); }",
+    );
+    commit_fixture(dir);
+    let args = ["--env", "production", "--packages", "web"];
+    for output in comparisons(dir, dir, &args) {
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    fs::write(
+        dir.join("workers/web/index.ts"),
+        "export function read(env: any) { return env.API.read(); }",
+    )
+    .unwrap();
+    for output in comparisons(dir, dir, &args) {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("No RPC classes"));
+    }
+}
+
+#[test]
+fn filtered_environment_changes_only_block_selected_workers_and_targets() {
+    let base = mixed_workspace();
+    let head = mixed_workspace();
+    let dir = head.path();
+    commit_fixture(dir);
+    let args = ["--env", "production", "--packages", "gateway"];
+
+    worker(dir, "preview", "[env.production]", SERVICE);
+    for output in comparisons(base.path(), dir, &args) {
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    worker(dir, "api", "[env.staging]", SERVICE);
+    for output in comparisons(base.path(), dir, &args) {
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("api"), "{stderr}");
+        assert!(stderr.contains("'production' missing in head"), "{stderr}");
+    }
+}
+
+#[test]
 fn missing_requested_or_one_sided_environments_are_errors() {
     let base = mixed_workspace();
     let head = mixed_workspace();
