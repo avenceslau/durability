@@ -63,6 +63,51 @@ fn destructuring_checks_all_source_keys_not_local_names() {
 }
 
 #[test]
+fn optional_fields_can_be_absent_but_must_match_when_present() {
+    let report = compare_lookup(
+        "lookup(): Promise<{ tag: number }>",
+        "lookup(): Promise<{ found: boolean; note?: string; tag?: string }>",
+        "const { note } = await stub.lookup();
+         const { tag } = await stub.lookup();",
+    );
+    let sites = mismatch_sites(&report);
+    assert_eq!(sites.len(), 1);
+    assert_eq!(
+        sites[0]["incompatibility"],
+        "deployed result does not guarantee 'tag'"
+    );
+}
+
+#[test]
+fn switched_default_entrypoint_uses_the_new_result_contract() {
+    let base = workspace();
+    let head = workspace();
+    let deployed = SERVICE
+        .replace("read(): string", VOID)
+        .replace("return \"ok\";", "throw 0;");
+    worker(base.path(), "api", "", &deployed);
+    let sibling = deployed.replace("export default", "export");
+    let proposed = format!(
+        "{sibling}\nexport default class Next extends WorkerEntrypoint {{ {LOOKUP} {{ throw 0; }} }}"
+    );
+    worker(head.path(), "api", "", &proposed);
+    worker(
+        head.path(),
+        "gateway",
+        API_BINDING,
+        "export async function run(env: Env) { const { found } = await env.API.lookup(); }",
+    );
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = serde_json::from_slice(&output.stdout).unwrap();
+    let sites = mismatch_sites(&report);
+    assert_eq!(
+        sites[0]["incompatibility"],
+        "deployed method returns void; cannot read 'found'"
+    );
+}
+
+#[test]
 fn directly_discarded_results_do_not_require_the_new_return_type() {
     let report = compare_lookup(
         VOID,
