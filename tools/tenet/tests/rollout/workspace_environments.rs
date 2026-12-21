@@ -94,21 +94,30 @@ fn production_skips_staging_callers_and_conflicting_default_names() {
     let head = mixed_workspace();
     commit_fixture(head.path());
 
-    for (method, code) in [("read", 0), ("other", 1)] {
-        let source = SERVICE.replace("read()", &format!("{method}()"));
-        fs::write(head.path().join("workers/api/index.ts"), source).unwrap();
-        for output in comparisons(base.path(), head.path(), PRODUCTION) {
-            assert_eq!(output.status.code(), Some(code), "{output:?}");
+    let production_reports = |expected_code| {
+        comparisons(base.path(), head.path(), PRODUCTION).map(|output| {
+            assert_eq!(output.status.code(), Some(expected_code), "{output:?}");
             let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(report["packages"].as_array().unwrap().len(), 2);
             assert_eq!(
                 report["coverage"]["skipped_packages"],
                 serde_json::json!({"preview": "no Wrangler environment 'production'"})
             );
-            if code == 1 {
-                assert_removed_read(&report, "gateway", "api");
-            }
-        }
+            report
+        })
+    };
+
+    for report in production_reports(0) {
+        assert_eq!(report["service_binding_impacts"], serde_json::json!([]));
+    }
+
+    fs::write(
+        head.path().join("workers/api/index.ts"),
+        SERVICE.replace("read()", "other()"),
+    )
+    .unwrap();
+    for report in production_reports(1) {
+        assert_removed_read(&report, "gateway", "api");
     }
 }
 

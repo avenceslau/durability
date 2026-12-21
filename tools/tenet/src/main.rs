@@ -991,11 +991,11 @@ fn validate_workspace_coverage(
     packages_filter: Option<&[String]>,
     head: &WorkspaceInfo,
     callers: &rustc_hash::FxHashMap<String, CallerDetectionResult>,
-    check_forwards: bool,
+    forward_checks_enabled: bool,
 ) -> Result<()> {
     let mut has_calls = false;
     for (name, calls) in callers {
-        if !check_forwards || calls.call_sites.is_empty() {
+        if !forward_checks_enabled || calls.call_sites.is_empty() {
             continue;
         }
         let Some(package) = head.get_package(name) else {
@@ -1032,6 +1032,53 @@ fn validate_workspace_coverage(
         return Err(TenetError::NoRpcClasses.into());
     }
     Ok(())
+}
+
+fn load_workspaces(
+    base: &Path,
+    head: &Path,
+    packages_filter: Option<&[String]>,
+    env: Option<&str>,
+    coverage: &mut tenet::types::WorkspaceCoverage,
+    format: OutputFormat,
+    timer: &mut Timer,
+) -> Result<(WorkspaceInfo, WorkspaceInfo)> {
+    debug!("Detecting base workspace");
+    let mut base_workspace = WorkspaceInfo::detect(base)
+        .into_diagnostic()?
+        .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
+    timer.trace("  WorkspaceInfo::detect(base)");
+
+    timer.reset();
+    debug!("Detecting head workspace");
+    let mut head_workspace = WorkspaceInfo::detect(head)
+        .into_diagnostic()?
+        .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
+    timer.trace("  WorkspaceInfo::detect(head)");
+
+    info!(
+        manager = %base_workspace.manager,
+        package_count = base_workspace.packages.len(),
+        "Detected workspace"
+    );
+
+    if format == OutputFormat::Human {
+        eprintln!(
+            "Detected monorepo: {} workspace with {} packages",
+            base_workspace.manager,
+            base_workspace.packages.len()
+        );
+    }
+
+    select_environment(
+        &mut base_workspace,
+        &mut head_workspace,
+        packages_filter,
+        env,
+        coverage,
+        format,
+    )?;
+    Ok((base_workspace, head_workspace))
 }
 
 fn select_environment(
@@ -1122,20 +1169,19 @@ fn callee_packages(
         return HashSet::new();
     };
     let mut scripts = HashSet::new();
-    for config in names
+    for environment in names
         .iter()
         .filter_map(|name| workspace.get_package(name)?.wrangler_config.as_ref())
+        .flat_map(|config| binding_environments(config, env))
     {
-        for env in binding_environments(config, env) {
-            scripts.extend(env.services.iter().map(|binding| &binding.service));
-            if let Some(objects) = &env.durable_objects {
-                scripts.extend(
-                    objects
-                        .bindings
-                        .iter()
-                        .filter_map(|binding| binding.script_name.as_ref()),
-                );
-            }
+        scripts.extend(environment.services.iter().map(|binding| &binding.service));
+        if let Some(objects) = &environment.durable_objects {
+            scripts.extend(
+                objects
+                    .bindings
+                    .iter()
+                    .filter_map(|binding| binding.script_name.as_ref()),
+            );
         }
     }
     workspace
@@ -1188,6 +1234,16 @@ fn paired_workers<'a>(
             pairs.push((old, new));
         }
     }
+
+    let shared_count = base.shared_packages().len();
+    info!(worker_count = pairs.len(), shared_count, "Found packages");
+    if format == OutputFormat::Human {
+        eprintln!(
+            "Found {} worker packages, {shared_count} shared packages",
+            pairs.len()
+        );
+    }
+
     Ok(pairs)
 }
 
@@ -1202,10 +1258,6 @@ fn detect_workspace_callers(
     let mut callers = rustc_hash::FxHashMap::default();
     for package in workspace.worker_packages() {
         if filter.is_some_and(|names| !names.contains(&package.name)) {
-            continue;
-        }
-        let path = workspace.package_path(package);
-        if !has_typescript_files(&path, ignore_patterns) {
             continue;
         }
         let Some(config) = &package.wrangler_config else {
@@ -1227,8 +1279,22 @@ fn detect_workspace_callers(
             continue;
         }
 
-        let calls =
-            detect_callers_in_directory(&path, &bindings, ignore_patterns, checker, methods)?;
+        let path = workspace.package_path(package);
+        let files = match discover_typescript_files_with_ignore(&path, ignore_patterns) {
+            Ok(files) => files,
+            Err(TenetError::NoTypeScriptFiles { .. } | TenetError::DirectoryNotFound { .. }) => {
+                continue
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let calls = detect_callers_in_directory(
+            &path,
+            &files,
+            &bindings,
+            ignore_patterns,
+            checker,
+            methods,
+        )?;
         callers.insert(package.name.clone(), calls);
     }
     Ok(callers)
@@ -1253,40 +1319,16 @@ fn run_monorepo_analysis(
     ignore_patterns: &[String],
     format: OutputFormat,
 ) -> Result<bool> {
-    debug!("Detecting base workspace");
-    let mut base_workspace = WorkspaceInfo::detect(base)
-        .into_diagnostic()?
-        .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
-
-    debug!("Detecting head workspace");
-    let mut head_workspace = WorkspaceInfo::detect(head)
-        .into_diagnostic()?
-        .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
-
-    info!(
-        manager = %base_workspace.manager,
-        package_count = base_workspace.packages.len(),
-        "Detected workspace"
-    );
-
-    if format == OutputFormat::Human {
-        eprintln!(
-            "Detected monorepo: {} workspace with {} packages",
-            base_workspace.manager,
-            base_workspace.packages.len()
-        );
-    }
-
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
-    select_environment(
-        &mut base_workspace,
-        &mut head_workspace,
+    let (base_workspace, head_workspace) = load_workspaces(
+        base,
+        head,
         packages_filter,
         env,
         &mut coverage,
         format,
+        &mut Timer::new(false),
     )?;
-
     let worker_packages = paired_workers(
         &base_workspace,
         &head_workspace,
@@ -1296,20 +1338,6 @@ fn run_monorepo_analysis(
         &mut coverage,
         format,
     )?;
-
-    info!(
-        worker_count = worker_packages.len(),
-        shared_count = base_workspace.shared_packages().len(),
-        "Found packages"
-    );
-
-    if format == OutputFormat::Human {
-        eprintln!(
-            "Found {} worker packages, {} shared packages",
-            worker_packages.len(),
-            base_workspace.shared_packages().len()
-        );
-    }
 
     let base_workspace_packages: rustc_hash::FxHashMap<String, PathBuf> = base_workspace
         .packages
@@ -1536,43 +1564,16 @@ fn run_monorepo_analysis_traced(
 ) -> Result<bool> {
     let mut timer = Timer::new(trace);
 
-    debug!("Detecting base workspace");
-    let mut base_workspace = WorkspaceInfo::detect(base)
-        .into_diagnostic()?
-        .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
-    timer.trace("  WorkspaceInfo::detect(base)");
-
-    timer.reset();
-    debug!("Detecting head workspace");
-    let mut head_workspace = WorkspaceInfo::detect(head)
-        .into_diagnostic()?
-        .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
-    timer.trace("  WorkspaceInfo::detect(head)");
-
-    info!(
-        manager = %base_workspace.manager,
-        package_count = base_workspace.packages.len(),
-        "Detected workspace"
-    );
-
-    if format == OutputFormat::Human {
-        eprintln!(
-            "Detected monorepo: {} workspace with {} packages",
-            base_workspace.manager,
-            base_workspace.packages.len()
-        );
-    }
-
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
-    select_environment(
-        &mut base_workspace,
-        &mut head_workspace,
+    let (base_workspace, head_workspace) = load_workspaces(
+        base,
+        head,
         packages_filter,
         env,
         &mut coverage,
         format,
+        &mut timer,
     )?;
-
     let worker_packages = paired_workers(
         &base_workspace,
         &head_workspace,
@@ -1582,20 +1583,6 @@ fn run_monorepo_analysis_traced(
         &mut coverage,
         format,
     )?;
-
-    info!(
-        worker_count = worker_packages.len(),
-        shared_count = base_workspace.shared_packages().len(),
-        "Found packages"
-    );
-
-    if format == OutputFormat::Human {
-        eprintln!(
-            "Found {} worker packages, {} shared packages",
-            worker_packages.len(),
-            base_workspace.shared_packages().len()
-        );
-    }
 
     // Build workspace package mappings
     let base_workspace_packages: rustc_hash::FxHashMap<String, PathBuf> = base_workspace
@@ -1851,15 +1838,15 @@ fn collect_rpc_method_names(
 ///
 /// Scans TypeScript files in the directory and identifies calls to service bindings
 /// and durable object stubs based on the wrangler configuration.
-#[instrument(level = "debug", skip(bindings, ignore_patterns, checker_client, rpc_method_names), fields(dir = %dir.display()))]
+#[instrument(level = "debug", skip(files, bindings, ignore_patterns, checker_client, rpc_method_names), fields(dir = %dir.display()))]
 fn detect_callers_in_directory(
     dir: &Path,
+    files: &[PathBuf],
     bindings: &[String],
     ignore_patterns: &[String],
     checker_client: &RefCell<TypeCheckerClient>,
     rpc_method_names: &rustc_hash::FxHashSet<String>,
 ) -> Result<CallerDetectionResult> {
-    let files = discover_typescript_files_with_ignore(dir, ignore_patterns).into_diagnostic()?;
     trace!(
         file_count = files.len(),
         "Discovered TypeScript files for caller detection"
