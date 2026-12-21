@@ -254,8 +254,8 @@ mod tests {
 
     #[test]
     fn file_uri_encodes_project_and_missing_overlay_paths() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("project #1");
+        let parent_dir = tempfile::tempdir().unwrap();
+        let root = parent_dir.path().join("project #1");
         std::fs::create_dir(&root).unwrap();
         let root_uri = TypeCheckerClient::file_uri(&root).unwrap();
         assert!(root_uri.ends_with("/project%20%231"));

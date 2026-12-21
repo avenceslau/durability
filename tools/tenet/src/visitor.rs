@@ -797,7 +797,6 @@ impl<'a> TypeExtractor<'a> {
         let client_ref = self.registry.get_checker_client();
         let mut client = client_ref.borrow_mut();
 
-        // Construct file URI
         let file_uri = self.registry.make_file_uri(&self.file_path).ok()?;
 
         // Ensure file is open

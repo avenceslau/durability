@@ -193,15 +193,14 @@ impl TypeRegistry {
 
         // Store the new content
         file_contents.insert(file_path.to_string(), content.clone());
-        drop(file_contents); // Release the borrow before calling the type checker
+        drop(file_contents);
 
-        // If content changed, update the file in the type checker
         if content_changed {
             let mut client = self.checker_client.borrow_mut();
-            let result = self
+            let file_update = self
                 .make_file_uri(file_path)
                 .and_then(|uri| client.update_file(&uri, &content));
-            if let Err(e) = result {
+            if let Err(e) = file_update {
                 tracing::debug!(error = %e, file_path = %file_path, "Failed to update file in the type checker");
             } else {
                 tracing::trace!(file_path = %file_path, "Updated file content in the type checker");
@@ -276,7 +275,6 @@ impl TypeRegistry {
         self.file_contents.borrow().get(file_path).cloned()
     }
 
-    /// Create a file URI for the type checker from a file path.
     pub fn make_file_uri(&self, file_path: &str) -> Result<String, TypeCheckerError> {
         match &self.project_root {
             Some(root) => TypeCheckerClient::file_uri(&root.join(file_path)),
