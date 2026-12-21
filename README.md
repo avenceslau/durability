@@ -30,15 +30,21 @@ This repository uses pnpm. Libraries require Node.js 22 or newer; building the d
 
 ```sh
 pnpm install
-pnpm check
+pnpm format:check
+pnpm lint
+pnpm build
+pnpm typecheck
+pnpm pack:check
 ```
 
-The validation suite formats, lints, builds, type-checks, tests, and validates the publishable package manifests. Run an individual task with a workspace filter when needed:
+Run individual test suites from the root, for example:
 
 ```sh
-pnpm --filter durability test
+pnpm --filter durability test:unit
 pnpm --filter @durability/transforms test
 ```
+
+See [Contributing](./CONTRIBUTING.md) for all suite commands. CI checks only affected formal specification areas on pull requests and skips them on pushes to `main`.
 
 The Worker integration tests run locally through `@cloudflare/vitest-pool-workers`; they do not require Cloudflare credentials.
 

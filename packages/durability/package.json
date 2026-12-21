@@ -15,7 +15,10 @@
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
     "lint": "oxlint",
     "prepack": "pnpm build",
-    "test": "vitest run && vitest run --config vitest.workers.config.ts && vitest run --config vitest.machine.config.ts",
+    "test": "pnpm test:unit && pnpm test:workers && pnpm test:machine",
+    "test:unit": "vitest run",
+    "test:workers": "vitest run --config vitest.workers.config.ts",
+    "test:machine": "vitest run --config vitest.machine.config.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json"
   },
   "exports": {
