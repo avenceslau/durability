@@ -39,6 +39,10 @@ pub enum TenetError {
     #[diagnostic(code(tenet::analysis::no_packages))]
     NoWorkerPackages,
 
+    #[error("Incomplete workspace analysis. Packages not analyzed: {packages}")]
+    #[diagnostic(code(tenet::analysis::incomplete_workspace))]
+    IncompleteWorkspace { packages: String },
+
     #[error("No RPC classes found in either version. Expected WorkerEntrypoint or DurableObject.")]
     #[diagnostic(code(tenet::analysis::no_classes))]
     NoRpcClasses,
