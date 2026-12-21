@@ -318,12 +318,7 @@ fn rejecting_callsites_only_releases_the_temporary_checkout() {
 fn assert_checkout_released(dir: &Path) {
     let repo = git2::Repository::open(dir).unwrap();
     assert!(repo.worktrees().unwrap().is_empty());
-    assert_eq!(
-        fs::read_dir(dir.join(".tmp/tenet-worktrees"))
-            .unwrap()
-            .count(),
-        0
-    );
+    assert_eq!(fs::read_dir(dir.join(".tmp")).unwrap().count(), 0);
 }
 
 #[test]
