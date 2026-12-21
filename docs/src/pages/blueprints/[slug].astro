@@ -1,0 +1,145 @@
+---
+import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { root } from 'astro:config/server';
+import NimbusHead from '@cloudflare/nimbus-docs/components/NimbusHead.astro';
+import Logo from '../../components/Logo.astro';
+import { blueprints } from '../../blueprints/catalog';
+import Routing from '../../blueprints/routing/Routing.astro';
+import Socket from '../../blueprints/socket/Socket.astro';
+import Client from '../../blueprints/client/Client.astro';
+import Outbox from '../../blueprints/outbox/Outbox.astro';
+import Log from '../../blueprints/log/Log.astro';
+import Fanout from '../../blueprints/fanout/Fanout.astro';
+import Scheduler from '../../blueprints/scheduler/Scheduler.astro';
+import Operations from '../../blueprints/operations/Operations.astro';
+import Alarms from '../../blueprints/Alarms.astro';
+import Schedule from '../../blueprints/schedule/Schedule.astro';
+import Semaphore from '../../blueprints/semaphore/Semaphore.astro';
+import Tracker from '../../blueprints/Tracker.astro';
+import capsules from '../../blueprints/capsules.ts?raw';
+import site from '../../blueprints/site.ts?raw';
+
+export function getStaticPaths() {
+  return blueprints.map(({ slug }, index) => ({ params: { slug }, props: { index } }));
+}
+
+const { index } = Astro.props;
+const entry = blueprints[index];
+const previous = blueprints.at(index - 1);
+const next = blueprints[(index + 1) % blueprints.length];
+
+if (!entry || !previous || !next) {
+  throw new Error(`Invalid blueprint index: ${index}`);
+}
+
+const { slug, title, figure, note } = entry;
+const guide = slug === 'tiered-cache' ? '/transforms/' : `/primitives/${slug}/`;
+
+const originals = import.meta.glob<string>('../../blueprints/upstream/*.html', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+});
+
+const customDrawings = new Map([
+  ['alarms', Alarms],
+  ['operations', Operations],
+  ['scheduler', Scheduler],
+  ['fanout', Fanout],
+  ['log', Log],
+  ['routing', Routing],
+  ['socket', Socket],
+  ['client', Client],
+  ['outbox', Outbox],
+  ['schedule', Schedule],
+  ['tracker', Tracker],
+  ['semaphore', Semaphore],
+  ['semaphore-queue', Semaphore],
+]);
+
+const CustomDrawing = customDrawings.get(slug);
+const original = originals[`../../blueprints/upstream/${slug}.html`];
+
+if (!original && !CustomDrawing) {
+  throw new Error(`Missing blueprint for ${slug}`);
+}
+
+// Vite refuses public asset requests from the sandbox's opaque origin.
+function asset(path: string, type: string) {
+  if (!import.meta.env.DEV) {
+    return path;
+  }
+
+  return `data:${type};base64,${readFileSync(new URL('public' + path, root), 'base64')}`;
+}
+---
+<!doctype html>
+<html lang="en" data-standalone-plate="true" data-prev-href={`/blueprints/${previous.slug}/`} data-next-href={`/blueprints/${next.slug}/`}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <NimbusHead
+      title={`${entry.name} — Interactive blueprint`}
+      description={entry.summary}
+      socialImage={`/og/blueprints/${slug}.png`}
+    />
+    <link rel="stylesheet" href={asset('/blueprints/vendor/styles.css', 'text/css')} />
+    <noscript><style is:inline>.autoplay-bar, .plate-controls .ctrl-group, .theme-toggle, .shortcuts { display: none; }</style></noscript>
+  </head>
+  <body data-pagefind-ignore>
+    <main class="page-wrap">
+      <header class="site-nav-inner">
+        <h1>
+          <span class="brand-stamp">FIG_{String(figure).padStart(3, '0')}</span>
+          {title.startsWith('Durability ') ? <><Logo src={asset('/favicon.svg', 'image/svg+xml')} />{title.slice('Durability'.length)}</> : title}
+        </h1>
+        <button class="theme-toggle" type="button" data-theme-toggle>
+          <span class="t-opt t-opt-paper">Paper</span>
+          <span class="t-opt t-opt-cyano">Cyanotype</span>
+        </button>
+      </header>
+      {CustomDrawing ? <CustomDrawing /> : <Fragment set:html={original} />}
+      {note && <p class="scope">{note}</p>}
+      <footer class="site-footer">
+        <span>{original || slug === 'routing' ? 'Adapted from Thomas Ankcorn' : 'Durability docs illustration · Based on Thomas Ankcorn’s visual style'}</span>
+        <span class="shortcuts">← / → Blueprints · Space Play or pause · I Invert</span>
+      </footer>
+      <nav class="sheet-pager" aria-label="Blueprint pages">
+        <a class="btn" href={`/blueprints/${previous.slug}/`}>← {previous.title}</a>
+        <a class="btn pager-center" href="/#interactive-blueprints">All blueprints</a>
+        <a class="btn pager-next" href={`/blueprints/${next.slug}/`}>{next.title} →</a>
+      </nav>
+      <p class="references">
+        Illustrative scenarios, not the API contract. <a href={guide}>Read the guide</a> ·
+        <a href="https://github.com/Ankcorn/durability-blueprints">Thomas Ankcorn’s source</a>
+      </p>
+    </main>
+    {(original || slug === 'tracker') && <script is:inline set:html={stripTypeScriptTypes(capsules)}></script>}
+    <script is:inline set:html={stripTypeScriptTypes(site)}></script>
+  </body>
+</html>
+<style is:global>
+  .page-wrap { padding-top: .5rem; }
+  .site-nav-inner { padding-inline: 0; }
+  .brand-stamp { margin-right: .5rem; }
+  h1 { font-size: 1rem; overflow-wrap: anywhere; }
+  .site-footer { padding: 1rem 0; }
+  .sheet-pager { margin-top: 0; }
+  .references, .scope { margin-top: 1rem; }
+  .scope { color: var(--body-text); font: 1rem/1.5 var(--font-sans); max-width: 82ch; }
+  [data-state] { font-size: 11px; }
+  [data-standalone-plate] .page-wrap { overflow-wrap: anywhere; }
+  [data-embed] :is(.sheet-pager, .references) { display: none; }
+  .autoplay-bar { flex-wrap: wrap; max-width: 100%; }
+  .plate .readout.fill-ok { fill: var(--ok-tint); stroke: var(--ok); }
+  :focus-visible { outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
+  @media (max-width: 640px) {
+    .plate .btn, .theme-toggle { min-height: 36px; }
+    .plate.is-expanded .btn { min-height: 0; }
+    .sheet-pager .btn { overflow-wrap: anywhere; }
+  }
+</style>

@@ -1,0 +1,29 @@
+---
+import Instrument from '../instruments/Instrument.astro';
+import { schedule } from './finish';
+import playback from './motion.ts?raw';
+import styles from './schedule.css?raw';
+---
+<Instrument
+  id="schedule"
+  viewBox="0 0 1240 520"
+  role="group"
+  heading="One schedule. A tick every minute."
+  description="A steam-actuated clock releases one marble per tick onto a long or short run. Each arrival produces an outcome ticket."
+  drawing={schedule}
+  playback={playback}
+>
+  <div class="buttons">
+    <button id="handoff">Jump to finish</button>
+  </div>
+  <div class="buttons" role="group" aria-label="Schedule scenarios">
+    <button id="overlap">Overlap runs</button>
+    <button id="retry">Retry outcome</button>
+    <button id="miss">Miss 3 ticks</button>
+  </div>
+  <div class="buttons">
+    <button id="sound" aria-pressed="false">Sound off</button>
+  </div>
+  <p slot="fallback">The 10:01 run can finish before the 10:00 run. A failed outcome callback retries the stored outcome, not the run. If the object wakes at 10:02:30, only the earliest missed tick runs and the cursor advances to 10:03.</p>
+</Instrument>
+<style is:inline set:html={styles}></style>
