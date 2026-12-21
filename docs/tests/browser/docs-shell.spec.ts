@@ -63,17 +63,25 @@ test('Static analysis keeps Oxlint and Tenet in separate groups', async ({
   page,
 }) => {
   await page.goto('/');
+
   const analysis = page.locator('[data-nb-sidebar] details').filter({
     has: page.locator('summary', { hasText: /^\s*Static analysis\s*$/u }),
   });
+
   const groups = analysis.locator('details');
   await expect(groups.locator('summary')).toHaveText(['Oxlint', 'Tenet']);
 
-  const oxlint = groups.filter({ has: page.getByText('Oxlint', { exact: true }) });
+  const oxlint = groups.filter({
+    has: page.getByText('Oxlint', { exact: true }),
+  });
+
   await expect(oxlint.locator('a[href="/lint/"]')).toBeVisible();
   await expect(oxlint.locator('a[href="/reference/lint/"]')).toBeVisible();
 
-  const tenet = groups.filter({ has: page.getByText('Tenet', { exact: true }) });
+  const tenet = groups.filter({
+    has: page.getByText('Tenet', { exact: true }),
+  });
+
   await expect(tenet.locator('a[href="/tenet/"]')).toBeVisible();
   await tenet.locator('a[href="/tenet/comparisons/"]').click();
   await expect(page).toHaveURL(/\/tenet\/comparisons\/$/u);

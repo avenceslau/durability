@@ -14,12 +14,12 @@ npx tenet check origin/main --ignore '**/*.test.ts' --trace
 
 Tenet reuses local Git worktrees. It can invoke pnpm, Yarn or npm with `--ignore-scripts` to install dependencies for the base and the current checkout. A failed frozen install can fall back to a regular install. Only run this on trusted projects.
 
-| Option | Effect |
-| --- | --- |
-| `--no-install` | Skip dependency installation on both sides. Missing types can reduce coverage. |
-| `--no-cache` | Create a temporary worktree and clean it up after the check. |
-| `--clear-cache` | Remove this repository's cached worktrees and exit **without comparing**. |
-| `--trace` | Print timings to stderr. |
+| Option          | Effect                                                                         |
+| --------------- | ------------------------------------------------------------------------------ |
+| `--no-install`  | Skip dependency installation on both sides. Missing types can reduce coverage. |
+| `--no-cache`    | Create a temporary worktree and clean it up after the check.                   |
+| `--clear-cache` | Remove this repository's cached worktrees and exit **without comparing**.      |
+| `--trace`       | Print timings to stderr.                                                       |
 
 ## Compare two directories
 
@@ -60,10 +60,10 @@ npx tenet check origin/main --format json > tenet-report.json || status=$?
 exit "$status"
 ```
 
-| Exit | Meaning | Action |
-| --- | --- | --- |
-| 0 | Complete, no findings in scope. | Check that the expected workers were covered. |
-| 1 | Complete, backward or forward incompatibilities found. | Review the API change and rollout order. |
-| 2 | Error or incomplete analysis. | Fail the check, investigate stderr and retain any partial report. |
+| Exit | Meaning                                                | Action                                                            |
+| ---- | ------------------------------------------------------ | ----------------------------------------------------------------- |
+| 0    | Complete, no findings in scope.                        | Check that the expected workers were covered.                     |
+| 1    | Complete, backward or forward incompatibilities found. | Review the API change and rollout order.                          |
+| 2    | Error or incomplete analysis.                          | Fail the check, investigate stderr and retain any partial report. |
 
 With [workspace call-site filtering](/tenet/caller-detection/), Tenet can print confirmed findings **before** exiting 2. An incomplete report takes precedence over exit 1. Other errors can leave no JSON at all. Never infer success from a parseable file or from the backward change count alone.

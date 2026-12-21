@@ -36,18 +36,10 @@ npm pack ./target/npm --pack-destination target
 
 The workflow packs once, then installs that tarball offline with scripts disabled on every target. Review the installed CLI's version and exit-code checks (0, 1 and 2). Pull requests validate only. Neither pushes nor tags publish.
 
-## First publication
+## Publish a release
 
-Run **Release Tenet** manually on `main` with **publish** unchecked. After all five smoke tests pass, download and unzip the `tenet-npm` artifact. A maintainer with npm scope access publishes that exact tarball once, without rebuilding it. For version 0.0.1:
-
-```sh
-npm publish ./durability-tenet-0.0.1.tgz --access public
-```
-
-Configure npm trusted publishing for `avenceslau/durability`, workflow `release-tenet.yaml`, environment `npm`. Restrict that GitHub environment to `main` and require reviewer approval. Only the publish job needs OIDC; no stored npm token is required.
-
-## Subsequent releases
+Maintainers publish through GitHub Actions. The [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) must match `avenceslau/durability`, workflow `release-tenet.yaml` and environment `npm`. Restrict that environment to `main`. Only the publish job needs OIDC; no stored npm token is required.
 
 1. Bump `version` in `tools/tenet/Cargo.toml`, run `cargo check` in that directory and commit the manifest and updated `Cargo.lock`.
-2. After merge, run **Release Tenet** on `main` with **publish** checked.
-3. Review the smoke tests and package size before approving the `npm` environment. The job publishes the tested tarball with provenance, without repacking.
+2. After merge, run **Release Tenet** on `main`. Leave **publish** unchecked for a build-only run, or check it to publish after the smoke tests pass.
+3. If the `npm` environment requires approval, review the smoke tests and package size before approving. The job publishes the tested tarball with provenance, without repacking.

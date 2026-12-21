@@ -34,13 +34,13 @@ Without `--env`, Tenet considers top-level and named environments. With `--env s
 
 ## Control the scope
 
-| Goal | `check` flag | `tenet.json` setting |
-| --- | --- | --- |
-| Select packages | `--packages gateway,catalog` | `"packages": ["gateway", "catalog"]` |
-| Select an environment | `--env staging` | `"env": "staging"` |
-| Report only backward changes with detected base calls | `--callsites-only` | `"callsitesOnly": true` |
-| Disable forward checks | `--no-check-forwards` | `"noCheckForwards": true` |
-| Skip caller scans and compare forward contracts even without calls | `--no-callsite-analysis` | `"noCallsiteAnalysis": true` |
+| Goal                                                               | `check` flag                 | `tenet.json` setting                 |
+| ------------------------------------------------------------------ | ---------------------------- | ------------------------------------ |
+| Select packages                                                    | `--packages gateway,catalog` | `"packages": ["gateway", "catalog"]` |
+| Select an environment                                              | `--env staging`              | `"env": "staging"`                   |
+| Report only backward changes with detected base calls              | `--callsites-only`           | `"callsitesOnly": true`              |
+| Disable forward checks                                             | `--no-check-forwards`        | `"noCheckForwards": true`            |
+| Skip caller scans and compare forward contracts even without calls | `--no-callsite-analysis`     | `"noCallsiteAnalysis": true`         |
 
 For `--base` and `--head`, use the same flags **except** `--callsites-only` and `--no-check-forwards`: set those in the [head configuration](/tenet/type-checking/) instead. On `check`, append `=false` to either of those two flags to override a configured `true`.
 

@@ -31,11 +31,11 @@ Check `affected_call_sites` for the file, line, column, enclosing function and `
 
 For each forward impact, read `breaking_change.type`:
 
-| Evidence | Interpretation |
-| --- | --- |
-| `MethodNotInBase` | The deployed class doesn't expose the method. Deploy it before using it. |
+| Evidence                                                         | Interpretation                                                                                              |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `MethodNotInBase`                                                | The deployed class doesn't expose the method. Deploy it before using it.                                    |
 | `SignatureMismatch` with `affected_call_sites[].incompatibility` | Tenet found a specific problem at that site, such as a rejected literal argument or a missing result field. |
-| `SignatureMismatch` without a site reason | Review `breaking_change.changes` as a potential mismatch, not a proven failure at that site. |
+| `SignatureMismatch` without a site reason                        | Review `breaking_change.changes` as a potential mismatch, not a proven failure at that site.                |
 
 Check each site separately. For forward changes, `old_type` is what head expects and `new_type` is what base supplies. If the deployed method returns `Promise<void>`, reading `(await cart.add('book')).total` can confirm a mismatch. Passing the whole result elsewhere can leave the risk uncertain. Discarding the result avoids a return-only finding, not a missing method or incompatible argument.
 
