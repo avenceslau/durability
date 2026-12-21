@@ -26,7 +26,7 @@ Each package has its own API documentation. Complete example Workers for every p
 
 ## Tools
 
-[Tenet](./tools/tenet) checks TypeScript RPC signatures across two versions of a Worker. Use it before a rolling deployment to catch changes that can break callers still running the previous version.
+[Tenet](https://durability.build/tenet/) checks TypeScript RPC signatures across two versions of a Worker. Use it before a rolling deployment to catch changes that can break callers still running the previous version.
 
 ## Development
 

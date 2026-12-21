@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/release-tenet.yaml
       - tools/tenet/**
+      - docs/src/content/docs/tenet/index.md
       - LICENSE
   workflow_dispatch:
     inputs:
@@ -87,6 +88,8 @@ jobs:
         working-directory: tools/tenet
         run: |
           node npm/stage.ts
+          grep -Fxq '# Tenet' target/npm/README.md
+          grep -Fq '](https://durability.build/tenet/' target/npm/README.md
           npm pack ./target/npm --pack-destination target
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -44,7 +44,15 @@ const launcher = readFileSync('npm/launcher.ts', 'utf8');
 writeFileSync(`${output}/tenet.js`, stripTypeScriptTypes(launcher), {
   mode: executableMode,
 });
-copyFileSync('README.md', `${output}/README.md`);
+
+const guide = readFileSync(
+  '../../docs/src/content/docs/tenet/index.md',
+  'utf8'
+);
+const readme = guide
+  .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/u, '# Tenet\n')
+  .replace(/\]\(\/(?!\/)/gu, '](https://durability.build/');
+writeFileSync(`${output}/README.md`, readme);
 copyFileSync('../../LICENSE', `${output}/LICENSE`);
 
 const manifest = {
@@ -52,6 +60,7 @@ const manifest = {
   version,
   description: 'Check Cloudflare Workers RPC APIs for breaking changes',
   license: 'ISC',
+  homepage: 'https://durability.build/tenet/',
   repository: {
     type: 'git',
     url: 'git+https://github.com/avenceslau/durability.git',
