@@ -36,8 +36,20 @@ fn workspace() -> tempfile::TempDir {
     root
 }
 
+const CACHE_DIR: &str = ".home/Library/Caches";
+
+fn tenet(dir: &Path) -> Command {
+    let dir = dir.canonicalize().unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    command
+        .env("HOME", dir.join(".home"))
+        .env("XDG_CACHE_HOME", dir.join(CACHE_DIR));
+    command
+}
+
 fn compare(base: &Path, head: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_tenet"))
+    let root = tempfile::tempdir().unwrap();
+    tenet(root.path())
         .arg("--base")
         .arg(base)
         .arg("--head")
@@ -113,13 +125,12 @@ fn commit_fixture(dir: &Path) {
 }
 
 fn check(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    let mut command = tenet(dir);
     command
         .current_dir(dir)
         .env("PATH", dir.join("no-package-managers"))
-        .env("XDG_CACHE_HOME", dir.join(".cache"))
         .env("TMPDIR", dir.join(".tmp"))
-        .args(["check", "HEAD", "--ignore=.tmp/**", "--ignore=.cache/**"]);
+        .args(["check", "HEAD", "--ignore=.tmp/**", "--ignore=.home/**"]);
     command
 }
 
@@ -929,9 +940,10 @@ fn disabling_forwards_overrides_conservative_mode() {
 }
 
 fn snapshot(dir: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tenet"));
+    let mut command = tenet(dir);
     command
         .arg("snapshot")
+        .arg("--ignore=.home/**")
         .arg("--dir")
         .arg(dir)
         .arg("--out")
@@ -1034,7 +1046,7 @@ fn workspace_tsconfig_is_relative_to_each_revision() {
 fn cached_baseline(dir: &Path) -> std::path::PathBuf {
     let output = check(dir).arg("--no-install").output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let cache = dir.join(".cache/tenet/worktrees");
+    let cache = dir.join(CACHE_DIR).join("tenet/worktrees");
     let repo = fs::read_dir(cache).unwrap().next().unwrap().unwrap().path();
     let hash = git2::Repository::open(dir)
         .unwrap()
@@ -1107,6 +1119,31 @@ fn cached_missing_dependencies_are_not_treated_as_installed() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Npm"));
     fs::create_dir(cached.join("node_modules")).unwrap();
     assert!(run().status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_temp_parent_leaves_no_worktrees_after_comparison() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let source = dir.join("api.ts");
+    fs::write(&source, SERVICE).unwrap();
+    commit_fixture(dir);
+
+    let checkout_parent = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(checkout_parent.path(), dir.join(".tmp")).unwrap();
+    let repo = git2::Repository::open(dir).unwrap();
+
+    for (method, code) in [("read()", 0), ("other()", 1)] {
+        fs::write(&source, SERVICE.replace("read()", method)).unwrap();
+        let output = check(dir)
+            .args(["--no-cache", "--no-install"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(repo.worktrees().unwrap().is_empty());
+        assert_eq!(fs::read_dir(checkout_parent.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]
