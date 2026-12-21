@@ -285,7 +285,7 @@ mod binding_ambiguity {
     }
 
     #[test]
-    fn direct_call_is_exact_and_factory_keeps_both_candidates() {
+    fn ambiguous_call_sites_include_all_candidate_bindings() {
         let deployed = workspace();
         let updated = workspace();
         worker(deployed.path(), "api", "", SERVICE);
@@ -323,7 +323,8 @@ mod binding_ambiguity {
             let direct = secondary.iter().find(|site| site["line"] == 7).unwrap();
             assert_eq!(direct["binding_name"], "SECONDARY");
             assert!(direct.get("ambiguous_bindings").is_none());
-            serde_json::from_value::<tenet::RpcCallSite>(direct.clone()).unwrap();
+            let exact = serde_json::from_value::<tenet::RpcCallSite>(direct.clone()).unwrap();
+            assert!(exact.ambiguous_bindings.is_empty());
 
             for (binding, calls) in [("PRIMARY", primary), ("SECONDARY", secondary)] {
                 let factory = calls.iter().find(|site| site["line"] == 8).unwrap();
@@ -617,10 +618,12 @@ fn migrated_caller_does_not_hide_deployed_call_sites() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         let impact = &report["service_binding_impacts"][0];
         assert_eq!(impact["caller_package"], "gateway");
-        assert_eq!(
-            impact["affected_call_sites"].as_array().map_or(0, Vec::len),
-            count
-        );
+        if count == 0 {
+            assert!(impact.get("affected_call_sites").is_none(), "{impact}");
+        } else {
+            let sites = impact["affected_call_sites"].as_array().unwrap();
+            assert_eq!(sites.len(), 1, "{impact}");
+        }
     }
 }
 

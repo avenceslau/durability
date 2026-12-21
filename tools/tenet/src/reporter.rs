@@ -273,7 +273,6 @@ fn report_human<W: Write>(
     Ok(())
 }
 
-/// Format a single breaking change for human output.
 fn format_change<W: Write>(writer: &mut W, change: &BreakingChange) -> std::io::Result<()> {
     match change {
         BreakingChange::ClassRemoved { class_name, .. } => {
@@ -588,7 +587,6 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
         }
     }
 
-    // Report service binding impacts
     let mut service_calls = CallSites::default();
     if !result.service_binding_impacts.is_empty() {
         writeln!(writer, "=== Service Binding Impacts ===")?;
@@ -636,7 +634,6 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
         service_calls.format_ambiguous(writer)?;
     }
 
-    // Report forwards compatibility issues
     if !result.forwards_compat_impacts.is_empty() {
         let mut forwards_calls = CallSites::default();
         writeln!(writer, "=== Forwards Compatibility Issues ===")?;
@@ -795,7 +792,6 @@ impl<'a> CallSites<'a> {
     }
 }
 
-/// Format a service binding impact for human output.
 fn format_service_binding_impact<W: Write>(
     writer: &mut W,
     impact: &ServiceBindingImpact,
@@ -895,7 +891,6 @@ fn format_call_site<W: Write>(writer: &mut W, site: &RpcCallSite) -> std::io::Re
     )
 }
 
-/// Format a forwards compatibility impact for human output.
 fn format_forwards_compat_impact<W: Write>(
     writer: &mut W,
     impact: &ForwardsCompatImpact,

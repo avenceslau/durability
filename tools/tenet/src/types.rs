@@ -467,7 +467,6 @@ impl fmt::Display for ClassKind {
     }
 }
 
-/// Breaking change variants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BreakingChange {
@@ -710,7 +709,6 @@ impl BreakingChange {
         }
     }
 
-    /// Set the package name for this breaking change.
     pub fn with_package_name(mut self, pkg_name: Option<String>) -> Self {
         match &mut self {
             BreakingChange::ClassRemoved { package_name, .. }
@@ -734,8 +732,6 @@ impl BreakingChange {
         self
     }
 
-    /// Get the method name associated with this breaking change.
-    /// Returns None for type definition changes that aren't method-specific.
     pub fn method_name(&self) -> Option<&str> {
         match self {
             BreakingChange::MethodRemoved { method_name, .. }
@@ -756,7 +752,6 @@ impl BreakingChange {
         }
     }
 
-    /// Get the source location of this breaking change.
     pub fn location(&self) -> Option<SourceSpan> {
         match self {
             BreakingChange::ClassRemoved { .. } => None,
@@ -994,29 +989,19 @@ pub struct MonorepoSummary {
 // Caller Detection Types
 // =============================================================================
 
-/// A detected RPC call site in the codebase.
-///
-/// Represents a location where code calls a method on a service binding or
-/// durable object stub. Used to correlate breaking changes with their
-/// affected call sites.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
     /// File where the call occurs (relative path)
     pub file_path: String,
-    /// Function/method name containing the call
     pub caller_function: String,
     /// Line number of the call (1-based)
     pub line: u32,
     /// Column number of the call (1-based)
     pub column: u32,
-    /// Binding checked for this call (e.g., "BACKEND", "USER_DO")
     pub binding_name: String,
-    /// All candidate bindings, including binding_name, when the receiver is ambiguous.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ambiguous_bindings: Vec<String>,
-    /// Method being called on the stub
     pub callee_method: String,
-    /// How the stub was obtained
     pub stub_source: StubSource,
 }
 
