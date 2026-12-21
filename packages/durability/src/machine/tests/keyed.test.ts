@@ -1,6 +1,6 @@
 import { createAsyncLogic, setup, types } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
-import { MachineNotStartedError } from '../../errors';
+import { MachineNotStartedError } from '../errors';
 import { contextFor, FakeStorage } from '../../test-fakes';
 import { DurabilityMachine, type DurabilityMachineEvent } from '../index';
 import { readDeletionSequence } from '../persistence/store';

@@ -204,9 +204,9 @@ function overlapArea(a: Rect, b: Rect): number {
   return width > 0 && height > 0 ? width * height : 0
 }
 
-function boundingRect(rects: ReadonlyArray<Rect>): Rect | undefined {
+function boundingRect(rects: ReadonlyArray<Rect>): Rect | null {
   if (rects.length === 0) {
-    return undefined
+    return null
   }
 
   const left = Math.min(...rects.map((rect) => rect.x))
@@ -223,11 +223,11 @@ function boundingRect(rects: ReadonlyArray<Rect>): Rect | undefined {
   }
 }
 
-function groupRect(members: ReadonlyArray<Rect>, scale: number): Rect | undefined {
+function groupRect(members: ReadonlyArray<Rect>, scale: number): Rect | null {
   const box = boundingRect(members)
 
-  if (box === undefined) {
-    return undefined
+  if (box === null) {
+    return null
   }
 
   const padding = GROUP.padding * scale
@@ -263,7 +263,7 @@ function groupBoxes(
 
     const rect = groupRect([...memberRects(group), ...inner], scale)
 
-    if (rect !== undefined) {
+    if (rect !== null) {
       boxes.set(group.id, rect)
     }
   }
@@ -578,16 +578,16 @@ function isotonic(values: ReadonlyArray<number>, weights: ReadonlyArray<number>)
   return blocks.flatMap((block) => Array<number>(block.count).fill(block.value))
 }
 
-function mean(values: ReadonlyArray<number>): number | undefined {
-  return values.length === 0 ? undefined : values.reduce((sum, value) => sum + value, 0) / values.length
+function mean(values: ReadonlyArray<number>): number | null {
+  return values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length
 }
 
 /** The median keeps a chain straight when one neighbour pulls off to the side, where the mean would bend it. */
-function median(values: ReadonlyArray<number>): number | undefined {
+function median(values: ReadonlyArray<number>): number | null {
   const sorted = [...values].sort((a, b) => a - b)
   const middle = Math.floor(sorted.length / 2)
 
-  return sorted.length % 2 === 1 ? sorted[middle] : mean(sorted.slice(middle - 1, middle + 1))
+  return sorted.length % 2 === 1 ? (sorted[middle] ?? null) : mean(sorted.slice(middle - 1, middle + 1))
 }
 
 interface RankedGraph {
@@ -1170,29 +1170,29 @@ export function spreadPorts(
 }
 
 /** The other side an edge could use: across the other axis, facing the other node, if it is off to that side. */
-function facingSide(self: Rect, other: Rect, side: Side): Side | undefined {
+function facingSide(self: Rect, other: Rect, side: Side): Side | null {
   const [sx, sy] = rectCenter(self)
   const [ox, oy] = rectCenter(other)
 
   if (side === "left" || side === "right") {
-    return oy > sy + 1 ? "bottom" : oy < sy - 1 ? "top" : undefined
+    return oy > sy + 1 ? "bottom" : oy < sy - 1 ? "top" : null
   }
 
-  return ox > sx + 1 ? "right" : ox < sx - 1 ? "left" : undefined
+  return ox > sx + 1 ? "right" : ox < sx - 1 ? "left" : null
 }
 
 function sideOptions(from: Rect, to: Rect, primary: SidePair): ReadonlyArray<SidePair> {
   const fromAlternative = facingSide(from, to, primary[0])
   const toAlternative = facingSide(to, from, primary[1])
 
-  const options: Array<readonly [Side | undefined, Side | undefined]> = [
+  const options: Array<readonly [Side | null, Side | null]> = [
     primary,
     [primary[0], toAlternative],
     [fromAlternative, primary[1]],
     [fromAlternative, toAlternative],
   ]
 
-  return options.flatMap(([a, b]) => (a === undefined || b === undefined ? [] : [[a, b] as const]))
+  return options.flatMap(([a, b]) => (a === null || b === null ? [] : [[a, b] as const]))
 }
 
 const SAMPLES = 12
@@ -2105,11 +2105,11 @@ export function layoutStage(request: LayoutRequest, everyNode: ReadonlyArray<Dia
   ])
 
   const scale =
-    box === undefined
+    box === null
       ? 1
       : Math.min(1, (canvas.width - MARGIN * 2) / box.width, (canvas.height - MARGIN * 2) / box.height)
 
-  const boxCentre: Point = box === undefined ? [0, 0] : rectCenter(box)
+  const boxCentre: Point = box === null ? [0, 0] : rectCenter(box)
 
   const toCanvas = ([x, y]: Point): Point => [
     canvas.width / 2 + (x - boxCentre[0]) * scale,

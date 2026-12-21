@@ -1,4 +1,4 @@
-import type { SerializedError } from '../errors.js';
+import type { SerializedError } from '../shared/errors.js';
 
 /** Completion counts and timings cover the same rolling observation window. */
 export type ProcessingLoad = {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { claimAttempt } from './storage';
+import { claimAttempt } from './shared/storage';
 import { FakeStorage } from './test-fakes';
 
 const table = { name: 'attempts', key: 'id' };

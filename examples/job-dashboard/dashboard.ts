@@ -59,7 +59,7 @@ export class Dashboard extends DurableObject<Env> {
     get: async (id) => {
       const row = this.readRow(id);
 
-      return row && toRecord(row);
+      return row === null ? undefined : toRecord(row);
     },
     list: async ({ limit, cursor, status, name }) => {
       const [createdAt, afterId] =
@@ -185,10 +185,12 @@ export class Dashboard extends DurableObject<Env> {
     }
   }
 
-  private readRow(id: string): JobRow | undefined {
-    return this.sql
-      .exec<JobRow>('SELECT * FROM jobs WHERE id = ?', id)
-      .toArray()[0];
+  private readRow(id: string): JobRow | null {
+    return (
+      this.sql
+        .exec<JobRow>('SELECT * FROM jobs WHERE id = ?', id)
+        .toArray()[0] ?? null
+    );
   }
 
   override fetch(request: Request) {

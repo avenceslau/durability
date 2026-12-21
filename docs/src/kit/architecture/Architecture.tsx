@@ -484,9 +484,9 @@ function Packets({ geometry, color, both }: {
   )
 }
 
-function frameRect(frame: NodeFrame | undefined): Rect | undefined {
+function frameRect(frame: NodeFrame | undefined): Rect | null {
   if (frame === undefined) {
-    return undefined
+    return null
   }
 
   const width = frame.size[0] * frame.scale
@@ -587,7 +587,7 @@ export function Architecture({
     const fromRect = frameRect(frame.nodes.get(edgeFrame?.from ?? edge.from))
     const toRect = frameRect(frame.nodes.get(edgeFrame?.to ?? edge.to))
 
-    if (edgeFrame === undefined || fromRect === undefined || toRect === undefined) {
+    if (edgeFrame === undefined || fromRect === null || toRect === null) {
       return []
     }
 

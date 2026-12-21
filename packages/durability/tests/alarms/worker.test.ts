@@ -5,6 +5,7 @@ import {
   runInDurableObject,
 } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
+import { DurabilityAlarms, every } from '../../src';
 import type { NamedAlarmTestObject } from './worker';
 
 declare global {
@@ -32,6 +33,55 @@ const waitFor = async (
 };
 
 describe('durability in workerd', () => {
+  it('lets a running handler cancel its replacement without aborting itself', async () => {
+    const stub = env.ALARM_TEST.get(env.ALARM_TEST.newUniqueId());
+    await runInDurableObject(stub, async (_, context) => {
+      let cancelled = false;
+      let aborted: boolean | undefined;
+
+      const alarms = new DurabilityAlarms({
+        context,
+        channel: 'replacement',
+        handlers: {
+          tick: async ({ signal }): Promise<void> => {
+            await alarms.tick(Date.now() + 60_000);
+            cancelled = await alarms.tick.cancel();
+            aborted = signal.aborted;
+          },
+        },
+      });
+
+      await alarms.tick(Date.now());
+      await alarms.alarm();
+      expect(cancelled).toBe(true);
+      expect(aborted).toBe(false);
+      await expect(alarms.tick.cancel()).resolves.toBe(false);
+    });
+  });
+
+  it('does not commit an overflowing successor after success', async () => {
+    const stub = env.ALARM_TEST.get(env.ALARM_TEST.newUniqueId());
+    await runInDurableObject(stub, async (_, context) => {
+      let runs = 0;
+
+      const alarms = new DurabilityAlarms({
+        context,
+        channel: 'overflow',
+        handlers: {
+          tick: every(Number.MAX_SAFE_INTEGER, () => {
+            runs += 1;
+          }),
+        },
+      });
+
+      await alarms.tick(Date.now());
+      await alarms.alarm();
+      expect(runs).toBe(1);
+      await expect(alarms.tick.cancel()).resolves.toBe(false);
+      expect(await context.storage.getAlarm()).toBeNull();
+    });
+  });
+
   it('starts a nearby named alarm at its scheduled time', async () => {
     const stub = env.ALARM_TEST.get(env.ALARM_TEST.newUniqueId());
     const scheduledTime = Date.now() + 50;

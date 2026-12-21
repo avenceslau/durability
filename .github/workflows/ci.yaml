@@ -14,6 +14,42 @@ permissions:
   contents: read
 
 jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    outputs:
+      areas: ${{ steps.select.outputs.areas }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+
+      - &pnpm
+        name: Setup pnpm
+        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+
+      - &node
+        name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - &install
+        name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Select affected specifications
+        id: select
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node --experimental-strip-types packages/durability/specs/select.ts "$BASE" "$HEAD" >> "$GITHUB_OUTPUT"
+
+      - run: pnpm format:check
+
   check:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -21,51 +57,92 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Format
-            command: pnpm format:check
           - name: Lint
             command: pnpm lint
-          # The docs tests read the built site, so they run where it is built.
           - name: Build
-            command: pnpm build && pnpm --filter durability-docs test
+            command: pnpm build
           - name: Typecheck
             command: pnpm typecheck
-          - name: Test
-            command: pnpm test --filter=!durability-docs
-          # Publint only needs the published packages, not the docs site.
           - name: Package validation
             command: pnpm build --filter=./packages/* && pnpm pack:check
+    steps:
+      - &checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - *pnpm
+      - *node
+      - *install
+      - name: ${{ matrix.name }}
+        run: ${{ matrix.command }}
+
+  suite:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Durability unit
+            command: pnpm --filter durability test:unit
+          - name: Durability Workers
+            command: pnpm --filter durability test:workers
+          - name: XState Workers
+            command: pnpm --filter durability test:machine
+          - name: '@durability/lint'
+            command: pnpm --filter @durability/lint test
+          - name: '@durability/transforms'
+            command: pnpm --filter @durability/transforms test
+          - name: '@durability/tanstack-db'
+            command: pnpm --filter @durability/tanstack-db test
+          - name: Examples
+            command: pnpm --filter durability-examples test
+          - name: Docs Node
+            command: pnpm --filter durability-docs test
+            docs: true
           - name: Docs browser checks
             command: pnpm --filter durability-docs test:browser
-            build: true
+            docs: true
             browser: true
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          fetch-depth: 0
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
-
-      - name: Setup Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
 
       - name: Install docs browser
         if: matrix.browser == true
         run: pnpm --filter durability-docs exec playwright install --with-deps chromium
 
-      # Tests build their dependencies through Turbo. The docs browser checks
-      # need build output explicitly on their own runner.
-      - name: Build packages for validation
-        if: matrix.build == true
-        run: pnpm build
+      - name: Build docs
+        if: matrix.docs == true
+        run: pnpm --filter durability-docs build
 
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
+
+  test:
+    name: Test
+    needs: suite
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.suite.result }}" = success
+
+  spec:
+    name: Formal specifications (${{ matrix.area }})
+    needs: format
+    if: >-
+      !cancelled() && github.event_name == 'pull_request' &&
+      needs.format.outputs.areas != '' && needs.format.outputs.areas != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        area: ${{ fromJSON(needs.format.outputs.areas) }}
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - run: pnpm spec "$AREA"
+        env:
+          AREA: ${{ matrix.area }}

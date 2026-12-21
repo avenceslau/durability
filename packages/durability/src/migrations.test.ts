@@ -7,7 +7,7 @@ import {
   durabilityOperationMigrations,
   migrate,
 } from './index';
-import { migrateCapability } from './migrations';
+import { migrateCapability } from './shared/migrations';
 import { contextFor, FakeStorage } from './test-fakes';
 
 afterEach(() => {

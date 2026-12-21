@@ -76,19 +76,21 @@ export class HolderStore {
     );
   }
 
-  nextPendingAt(): number | undefined {
-    return v.parse(
-      v.optional(v.pick(grantRowSchema, ['expires_at'])),
-      this.sql
-        .exec(
-          `SELECT expires_at FROM durability_semaphore_grants
-           WHERE channel = ? AND claimed < permits
-           ORDER BY expires_at ASC
-           LIMIT 1`,
-          this.channel
-        )
-        .toArray()[0]
-    )?.expires_at;
+  nextPendingAt(): number | null {
+    return (
+      v.parse(
+        v.optional(v.pick(grantRowSchema, ['expires_at'])),
+        this.sql
+          .exec(
+            `SELECT expires_at FROM durability_semaphore_grants
+             WHERE channel = ? AND claimed < permits
+             ORDER BY expires_at ASC
+             LIMIT 1`,
+            this.channel
+          )
+          .toArray()[0]
+      )?.expires_at ?? null
+    );
   }
 
   insert(row: GrantRow): boolean {

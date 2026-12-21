@@ -1,19 +1,19 @@
-import type { EventObject, InspectionEvent, TimerKey } from 'xstate';
 import {
   DurabilityDestroyedError,
-  MachineSnapshotError,
   reportFailure,
-} from '../../errors.js';
+} from '../../shared/errors.js';
+import { MachineSnapshotError } from '../errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type {
   AfterCommitTask,
+  InstanceHooks,
   LoadedInstance,
   MachineExecution,
   UnconfirmedCommit,
 } from '../runtime/concepts.js';
 import { createExecution } from '../runtime/execution.js';
 import type { MachineOptions } from '../options.js';
-import { decodeSnapshot, pendingWork } from './snapshot.js';
+import { restoreInstance } from './snapshot.js';
 import { failedDeliveryRetryMs } from '../runtime/timers.js';
 import {
   keysWithLiveWork,
@@ -34,19 +34,6 @@ const stopsActors = (task: AfterCommitTask): boolean =>
   task.kind === 'stopActors' ||
   (task.kind === 'actorEffect' && task.effect.effect.type === '@xstate.stop');
 
-type InstanceHooks = {
-  performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
-  deliverActorEvent: (instance: LoadedInstance, event: EventObject) => void;
-  scheduleTimer: (
-    sourceActorAddress: string,
-    timer: TimerKey,
-    delayMs: number
-  ) => void;
-  cancelTimer: (sourceActorAddress: string, timer: TimerKey) => void;
-  inspect: ((event: InspectionEvent) => void) | undefined;
-  afterCommitsChecked: () => void;
-};
-
 export class Instances {
   readonly #engine: Engine;
   readonly #options: MachineOptions;
@@ -63,6 +50,7 @@ export class Instances {
   readonly #unconfirmed = new Set<LoadedInstance>();
   /** Unconfirmed deletions with a sequence number, while it may still stand. */
   readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
+  #deletedStarts: Map<string, string> | null = null;
   #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
@@ -106,21 +94,51 @@ export class Instances {
     return this.#loaded.values();
   }
 
+  deletedStartDuringTimerPass(key: string): string | undefined {
+    return this.#deletedStarts?.get(key);
+  }
+
+  // Keeps only the first start id deleted for each key in the active timer pass
+  // so subsequent deletions or restarts cannot mask the start that was listed.
+  recordDeletedStart(key: string, startId: string): void {
+    if (this.#deletedStarts && !this.#deletedStarts.has(key)) {
+      this.#deletedStarts.set(key, startId);
+    }
+  }
+
+  withDeletedStartTracking<Result>(run: () => Result): Result {
+    this.#deletedStarts = new Map();
+
+    try {
+      return run();
+    } finally {
+      this.#deletedStarts = null;
+    }
+  }
+
   newExecution(
     instance: LoadedInstance,
     transitionIndex: number
   ): MachineExecution {
     const hooks = this.#hooks;
 
-    return createExecution(this.#options.machine, {
+    const execution: MachineExecution = createExecution(this.#options.machine, {
       initialTransitionIndex: transitionIndex,
-      deliverActorEvent: (event) => {
-        hooks.deliverActorEvent(instance, event);
+      deliverActorEvent: (source, event) => {
+        hooks.deliverActorEvent({
+          kind: 'actorEvent',
+          target: instance,
+          execution,
+          source,
+          event,
+        });
       },
       scheduleTimer: hooks.scheduleTimer,
       cancelTimer: hooks.cancelTimer,
       inspect: hooks.inspect,
     });
+
+    return execution;
   }
 
   keysWithLiveWork(): ReadonlySet<string> {
@@ -399,45 +417,11 @@ export class Instances {
 
     const execution = this.newExecution(instance, row.transition_index);
 
-    try {
-      const stored = decodeSnapshot(row.snapshot, machine.version);
-      const [snapshot, effects] = execution.restore(stored.persisted);
+    const hasLiveWork = restoreInstance(instance, execution, row, machine);
+    this.setLiveWork(instance, hasLiveWork);
 
-      if (
-        stored.beforeMigration !== undefined &&
-        pendingWork(execution.checkpoint(snapshot).snapshot) !==
-          stored.beforeMigration
-      ) {
-        throw new Error(
-          'A snapshot migration must preserve pending timers and active actor IDs'
-        );
-      }
-
-      instance.revision = row.revision;
-      instance.startId = row.start_id;
-      instance.pendingActorRestarts = [];
-
-      // The other effects re-arm the timers, whose rows already stand.
-      for (const restored of effects) {
-        const { effect } = restored;
-
-        if (effect.kind === 'builtin' && effect.type === '@xstate.start') {
-          instance.pendingActorRestarts.push({ ...restored, effect });
-        }
-      }
-
-      instance.execution = execution;
-      instance.snapshot = snapshot;
-      this.setLiveWork(instance, stored.hasLiveWork);
-
-      if (stored.hasLiveWork) {
-        this.#interrupted.set(instance.key, restartAt);
-      }
-    } catch (cause) {
-      throw new MachineSnapshotError(
-        `Machine "${machine.id}" cannot restore its stored snapshot`,
-        cause
-      );
+    if (hasLiveWork) {
+      this.#interrupted.set(instance.key, restartAt);
     }
   }
 

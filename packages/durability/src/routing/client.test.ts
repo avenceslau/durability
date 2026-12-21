@@ -113,4 +113,23 @@ describe('routing client', () => {
       new Map([['hot', snapshot]])
     );
   });
+
+  it('preserves the config object as receiver for sharding and invoke', async () => {
+    const config = {
+      prefix: 'tenant-',
+      invokedOn: new Array<string>(),
+      sharding(input: string) {
+        return `${this.prefix}${input}`;
+      },
+      async invoke(address: { shard: string }) {
+        this.invokedOn.push(address.shard);
+
+        return accepted();
+      },
+    };
+
+    const router = new RoutingClient(config);
+    await expect(router.push('acme')).resolves.toMatchObject({ success: true });
+    expect(config.invokedOn).toEqual(['tenant-acme']);
+  });
 });

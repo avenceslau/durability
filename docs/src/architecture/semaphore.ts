@@ -1,4 +1,6 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
+import round from '../../../packages/durability/src/semaphore/round.ts?raw';
+import grants from '../../../packages/durability/src/semaphore/grants.ts?raw';
 import semaphore from '../../../packages/durability/src/semaphore/index.ts?raw';
 import leases from '../../../packages/durability/src/semaphore/leases.ts?raw';
 import server from '../../../packages/durability/src/semaphore/server.ts?raw';
@@ -11,6 +13,8 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
+const roundFile = 'packages/durability/src/semaphore/round.ts';
+const grantsFile = 'packages/durability/src/semaphore/grants.ts';
 const semaphoreFile = 'packages/durability/src/semaphore/index.ts';
 const serverFile = 'packages/durability/src/semaphore/server.ts';
 const storeFile = 'packages/durability/src/semaphore/store.ts';
@@ -35,8 +39,8 @@ const route = sourceExcerpt(
 );
 
 const outstanding = sourceExcerpt(
-  server,
-  serverFile,
+  grants,
+  grantsFile,
   'outstanding',
   'Permits a grant still holds',
   '/** Unclaimed permits are reclaimed once the claim window passes. */',
@@ -80,30 +84,30 @@ const runRound = sourceExcerpt(
 );
 
 const allocate = sourceExcerpt(
-  server,
-  serverFile,
+  round,
+  roundFile,
   'allocate',
   'Allocate grants and leases',
-  '  #allocate(',
-  '      leaseEvents = outcome.events;'
+  'export const allocate = (',
+  '    leaseEvents = outcome.events;'
 );
 
 const applyReports = sourceExcerpt(
-  server,
-  serverFile,
+  grants,
+  grantsFile,
   'apply-reports',
   'Apply cumulative reports',
-  '  #applyReports(',
-  '    return results;\n  }'
+  'export const applyGrantReports = (',
+  '  return grantResults;\n};'
 );
 
 const reclaim = sourceExcerpt(
-  server,
-  serverFile,
+  grants,
+  grantsFile,
   'reclaim',
   'Reclaim unclaimed permits',
-  '  #reclaim(',
-  '      this.#emit(event);\n    }\n  }'
+  'export const reclaimGrants = (',
+  '  return { grants: kept, events };\n};'
 );
 
 const nextPendingAt = sourceExcerpt(
@@ -111,8 +115,8 @@ const nextPendingAt = sourceExcerpt(
   storeFile,
   'next-pending',
   'The alarm follows unclaimed grants',
-  '  nextPendingAt(): number | undefined {',
-  '    )?.expires_at;\n  }'
+  '  nextPendingAt(): number | null {',
+  '      )?.expires_at ?? null\n    );\n  }'
 );
 
 const leaseReports = sourceExcerpt(
@@ -410,11 +414,11 @@ export const walkthrough = validateWalkthrough({
           id: 'leases',
           title: 'Lease what is left',
           description:
-            'In strict mode leases share the limit with grants: the lease budget is what grants left, and a live lease’s unreleased permits stay reserved from the same pool. Only clients that sent a leases array are candidates.',
+            'The holder counts existing and newly issued grants before assigning leases. If a lower limit leaves grants above their share, that excess reduces the lease budget. Only clients that sent a leases array are candidates.',
           stage: ['focus:leases'],
           source: sourceFocus(
             allocate,
-            'const leaseBudget = budget.shared',
+            'const leaseBudget = leaseCapacity(budget, total + granted);',
             'leaseEvents = outcome.events;'
           ),
           durable: 'New lease rows with an expiry ttlMs away.',
@@ -485,7 +489,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runRound,
             'round = await this.#engine.transaction(() =>',
-            'this.#allocate(pending, limit, policies, now)'
+            '          now,\n        })'
           ),
           durable:
             'Unclaimed grant rows count until reclaim; unknown lease rows count indefinitely.',
@@ -556,7 +560,7 @@ export const walkthrough = validateWalkthrough({
           id: 'charged',
           title: 'Claimed permits stay charged',
           description:
-            'A claimed permit counts until the client reports it released. The holder cannot stop external work; a client that never reports keeps that capacity in use, and a lowered limit only stops new admissions.',
+            'A claimed permit counts until the client reports it released. Lowering a limit stops the holder from issuing new permits at capacity; it cannot cancel running work or revoke a local draw already reserved by a lease.',
           stage: ['focus:grants'],
           source: sourceFocus(
             outstanding,
@@ -595,7 +599,7 @@ export const walkthrough = validateWalkthrough({
           id: 'heartbeat',
           title: 'Reports keep the lease alive',
           description:
-            'Every request or sync that reports a live lease moves its expiry ttlMs forward and advances the released count, clamped to what was drawn.',
+            'A report advances the released count, clamped to what was drawn. It renews a live lease while leasing is enabled. After leasing is disabled the holder responds with a retirement notice instead.',
           stage: ['focus:leases'],
           source: sourceFocus(
             leaseReports,

@@ -1,9 +1,9 @@
 import {
   TopologyUnavailableError,
   type TopologyFallbackReason,
-} from '../errors.js';
-import { assertPositiveInteger } from '../policy.js';
-import { isFunction } from '../predicates.js';
+} from './errors.js';
+import { assertPositiveInteger } from '../shared/policy.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   decodeSnapshot,
   type TopologyMemberInput,
@@ -63,10 +63,18 @@ const jittered = (ms: number): number =>
 
 /** Read-only. Created by `DurabilityTopology.client`. */
 export class TopologyClient<Meta = undefined> {
-  readonly #config: TopologyClientConfig<Meta>;
+  readonly #readStore: TopologyClientConfig<Meta>['read'];
   readonly #readTimeoutMs: number;
   readonly #ttlMs: number;
   readonly #negativeTtlMs: number;
+  readonly #staleIfErrorMs: number | null;
+  readonly #seed: NonNullable<TopologyClientConfig<Meta>['seed']> | null;
+  readonly #fallbackRead: NonNullable<
+    TopologyClientConfig<Meta>['fallback']
+  > | null;
+  readonly #onFallback: NonNullable<
+    TopologyClientConfig<Meta>['onFallback']
+  > | null;
   readonly #cache = new Map<string, Entry<Meta>>();
   readonly #inflight = new Map<string, Promise<TopologyView<Meta>>>();
 
@@ -75,6 +83,7 @@ export class TopologyClient<Meta = undefined> {
       throw new TypeError('A topology client needs a read function');
     }
 
+    this.#readStore = config.read.bind(config);
     this.#readTimeoutMs = config.readTimeoutMs ?? 1_000;
     this.#ttlMs = config.ttlMs ?? 30_000;
     this.#negativeTtlMs = config.negativeTtlMs ?? 5_000;
@@ -82,15 +91,21 @@ export class TopologyClient<Meta = undefined> {
     assertPositiveInteger('ttlMs', this.#ttlMs);
     assertPositiveInteger('negativeTtlMs', this.#negativeTtlMs);
 
+    const staleIfErrorMs = config.staleIfErrorMs ?? null;
+
     if (
-      config.staleIfErrorMs !== undefined &&
-      (!Number.isSafeInteger(config.staleIfErrorMs) ||
-        config.staleIfErrorMs < 0)
+      staleIfErrorMs !== null &&
+      (!Number.isSafeInteger(staleIfErrorMs) || staleIfErrorMs < 0)
     ) {
       throw new RangeError('staleIfErrorMs must be a non-negative integer');
     }
 
-    this.#config = config;
+    this.#staleIfErrorMs = staleIfErrorMs;
+    this.#seed = config.seed === undefined ? null : config.seed.bind(config);
+    this.#fallbackRead =
+      config.fallback === undefined ? null : config.fallback.bind(config);
+    this.#onFallback =
+      config.onFallback === undefined ? null : config.onFallback.bind(config);
   }
 
   /**
@@ -156,7 +171,7 @@ export class TopologyClient<Meta = undefined> {
             version: view.version,
           },
           expiresAt,
-          staleUntil: expiresAt + (this.#config.staleIfErrorMs ?? 0),
+          staleUntil: expiresAt + (this.#staleIfErrorMs ?? 0),
         });
 
         return view;
@@ -200,7 +215,7 @@ export class TopologyClient<Meta = undefined> {
 
     try {
       encoded = await Promise.race([
-        Promise.resolve().then(() => this.#config.read(group)),
+        Promise.resolve().then(() => this.#readStore(group)),
         new Promise<never>((_resolve, reject) => {
           timer = setTimeout(
             () => reject(new ReadTimeoutError()),
@@ -242,11 +257,14 @@ export class TopologyClient<Meta = undefined> {
   ): Promise<TopologyView<Meta>> {
     const { reason, cause } = entry.failure!;
 
-    const notify = (source: TopologySource | 'none') =>
-      this.#config.onFallback?.({ group, reason, source });
+    const notify = (source: TopologySource | 'none') => {
+      if (this.#onFallback !== null) {
+        this.#onFallback({ group, reason, source });
+      }
+    };
 
     if (
-      this.#config.staleIfErrorMs !== undefined &&
+      this.#staleIfErrorMs !== null &&
       entry.view !== undefined &&
       Date.now() < entry.staleUntil
     ) {
@@ -255,7 +273,7 @@ export class TopologyClient<Meta = undefined> {
       return { ...entry.view, source: 'stale' };
     }
 
-    const seeded = this.#config.seed?.(group);
+    const seeded = this.#seed === null ? undefined : this.#seed(group);
 
     if (seeded !== undefined && seeded.length > 0) {
       notify('seed');
@@ -272,7 +290,10 @@ export class TopologyClient<Meta = undefined> {
       };
     }
 
-    const fallback = await this.#config.fallback?.(group, reason);
+    const fallback =
+      this.#fallbackRead === null
+        ? undefined
+        : await this.#fallbackRead(group, reason);
 
     if (fallback !== undefined) {
       notify('fallback');

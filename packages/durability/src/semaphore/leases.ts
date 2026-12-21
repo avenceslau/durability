@@ -1,46 +1,10 @@
-import { assertPositiveInteger } from '../policy.js';
-import { isNumber } from '../predicates.js';
+import type { LeasePolicy } from './provisioning.js';
 import type {
   LeaseGrant,
   LeaseReport,
   SemaphoreBlockedReason,
 } from './protocol.js';
 import type { HolderStore, LeaseRow } from './store.js';
-
-/**
- * Where lease capacity comes from.
- *
- * - `over`: leases draw from a separate budget above the limit, so the
- *   ceiling is `limit + extra` (the original gatekeeper behaviour).
- * - `under`: a slice of the limit is reserved for leases; grants may use at
- *   most `limit - reserve`, and always at least one permit. Nothing ever
- *   exceeds the limit and leases have guaranteed headroom.
- * - `strict`: grants and live lease footprint share the limit, grants first.
- */
-export type SemaphoreProvisioning =
-  | { mode: 'strict' }
-  | { mode: 'under'; reserve: number | { ratio: number } }
-  | { mode: 'over'; extra: number | { ratio: number } };
-
-export type SemaphoreLeaseOptions = {
-  provisioning: SemaphoreProvisioning;
-  /** Permits per lease. Defaults to 64. */
-  permitsPerLease?: number;
-  /** A lease not reported for this long is swept. Defaults to 30 minutes. */
-  ttlMs?: number;
-  /** Groups that may receive new leases in one round, oldest demand first. Defaults to 100. */
-  maxGroups?: number;
-  /** Clients per group that may receive new leases in one round. Defaults to 100. */
-  maxClientsPerGroup?: number;
-  /**
-   * Groups with a `groupLimit`: `exclude` them from leases (exact steady
-   * state only, as gatekeeper does) or lease `withinGroupLimit`. Defaults to
-   * `exclude`.
-   */
-  limitedGroups?: 'exclude' | 'withinGroupLimit';
-};
-
-export type LeasePolicy = Required<SemaphoreLeaseOptions>;
 
 export type LeaseEvent = {
   entityKind: 'semaphore';
@@ -70,84 +34,7 @@ export const ownedBy = (
   row.client_id === client.clientId &&
   row.client_channel === client.clientChannel;
 
-type GroupPolicy = { limit?: number; blocked?: SemaphoreBlockedReason };
-
-const maxDelayMs = 2 ** 31 - 1;
-
-export const resolveLeasePolicy = (
-  options: SemaphoreLeaseOptions
-): LeasePolicy => {
-  const policy: LeasePolicy = {
-    provisioning: options.provisioning,
-    permitsPerLease: options.permitsPerLease ?? 64,
-    ttlMs: options.ttlMs ?? 30 * 60_000,
-    maxGroups: options.maxGroups ?? 100,
-    maxClientsPerGroup: options.maxClientsPerGroup ?? 100,
-    limitedGroups: options.limitedGroups ?? 'exclude',
-  };
-
-  for (const name of [
-    'permitsPerLease',
-    'ttlMs',
-    'maxGroups',
-    'maxClientsPerGroup',
-  ] as const) {
-    assertPositiveInteger(`leases.${name}`, policy[name]);
-  }
-
-  if (policy.ttlMs > maxDelayMs) {
-    throw new RangeError(`leases.ttlMs must be at most ${maxDelayMs}`);
-  }
-
-  const amount =
-    policy.provisioning.mode === 'under'
-      ? policy.provisioning.reserve
-      : policy.provisioning.mode === 'over'
-        ? policy.provisioning.extra
-        : undefined;
-
-  if (amount !== undefined) {
-    const value = isNumber(amount) ? amount : amount.ratio;
-
-    if (!Number.isFinite(value) || value < 0) {
-      throw new RangeError('lease provisioning amounts must be non-negative');
-    }
-  }
-
-  return policy;
-};
-
-const scaled = (amount: number | { ratio: number }, limit: number): number =>
-  isNumber(amount) ? amount : Math.floor(limit * amount.ratio);
-
-type PermitBudget = { grants: number; leases: number; shared: boolean };
-
-/** Permits grants may use, and permits leases may hold, for one limit. */
-export const budgets = (
-  provisioning: SemaphoreProvisioning,
-  limit: number
-): PermitBudget => {
-  if (provisioning.mode === 'over') {
-    return {
-      grants: limit,
-      leases: scaled(provisioning.extra, limit),
-      shared: false,
-    };
-  }
-
-  if (provisioning.mode === 'under') {
-    // The reserve never takes the last permit: groups excluded from leases and
-    // clients without lease support would otherwise never be admitted.
-    const reserve = Math.min(
-      Math.max(0, limit - 1),
-      scaled(provisioning.reserve, limit)
-    );
-
-    return { grants: limit - reserve, leases: reserve, shared: false };
-  }
-
-  return { grants: limit, leases: limit, shared: true };
-};
+export type GroupPolicy = { limit?: number; blocked?: SemaphoreBlockedReason };
 
 export const leaseFootprint = (lease: LeaseRow): number =>
   Math.max(0, lease.permits - lease.released);
@@ -176,15 +63,9 @@ export type LeaseReportOutcome = {
   drawn: Map<string, number>;
 };
 
-/**
- * Applies one client's lease reports: heartbeats live leases, advances the
- * release high-water mark, retires leases the holder forgot or that expired,
- * and charges their reported live footprint so a forgotten lease cannot
- * over-admit for the rest of this round.
- */
 export const applyLeaseReports = (
   store: HolderStore,
-  policy: LeasePolicy,
+  policy: LeasePolicy | null,
   client: SemaphoreClientIdentity,
   reports: LeaseReport[],
   now: number
@@ -207,7 +88,8 @@ export const applyLeaseReports = (
       });
       // Client-reported usage is untrusted: clamp before it can affect budget.
       const live = Math.max(0, report.drawn - Math.max(0, report.released));
-      outcome.unknownDebt += Math.min(live, policy.permitsPerLease);
+      const maxUnknownDebt = policy === null ? 0 : policy.permitsPerLease;
+      outcome.unknownDebt += Math.min(live, maxUnknownDebt);
       continue;
     }
 
@@ -223,7 +105,10 @@ export const applyLeaseReports = (
     // Only the client's own retired report shrinks a lease to what it drew:
     // until then it may still be drawing, whoever asked it to stop.
     const retired =
-      lease.retired === 1 || report.retired === true || lease.expires_at <= now;
+      policy === null ||
+      lease.retired === 1 ||
+      report.retired === true ||
+      lease.expires_at <= now;
 
     const permits =
       report.retired === true ? Math.max(released, drawn) : lease.permits;

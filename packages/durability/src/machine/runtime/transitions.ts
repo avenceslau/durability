@@ -3,22 +3,35 @@ import * as v from 'valibot';
 import {
   MachineNotStartedError,
   MachineTransitionInProgressError,
-  reportFailure,
-  serializeError,
-} from '../../errors.js';
+  MachineUnsupportedError,
+} from '../errors.js';
+import { reportFailure, serializeError } from '../../shared/errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type { Committer } from './commit.js';
-import type { AfterCommitTask, LoadedInstance } from './concepts.js';
+import type {
+  ActorEvent,
+  AfterCommitTask,
+  LoadedInstance,
+} from './concepts.js';
 import { publicKey, type Instances } from '../persistence/instances.js';
 import type { EmitEvent } from '../lifecycle.js';
 import type { MachineOptions } from '../options.js';
+import { isCurrentSender } from './sender.js';
 import type { TimerRow } from '../persistence/store.js';
 
-/**
- * Who brought an event: the application, through `send()`, or the helper
- * itself, for a timer that is due or for what a child actor sent.
- */
-export type EventOrigin = 'application' | 'helper';
+type Delivery =
+  | ActorEvent
+  | {
+      kind: 'application' | 'interrupted';
+      target: LoadedInstance;
+      event: EventObject;
+    }
+  | {
+      kind: 'timer';
+      target: LoadedInstance;
+      event: EventObject;
+      row: TimerRow;
+    };
 
 const actorEventSchema = v.looseObject({ actorId: v.string() });
 
@@ -56,16 +69,13 @@ export class Transitions {
       return;
     }
 
-    this.#options.inspect?.(event);
+    if (this.#options.inspect !== null) {
+      this.#options.inspect(event);
+    }
   }
 
-  deferActorEvent(target: LoadedInstance, event: EventObject): void {
-    this.#afterCommit.push({
-      kind: 'actorEvent',
-      target,
-      execution: target.execution,
-      event,
-    });
+  deferActorEvent(delivery: ActorEvent): void {
+    this.#afterCommit.push(delivery);
   }
 
   start(instance: LoadedInstance, input: unknown): void {
@@ -95,25 +105,61 @@ export class Transitions {
     });
   }
 
-  apply(
-    instance: LoadedInstance,
-    event: EventObject,
-    origin: EventOrigin,
-    firedTimer?: TimerRow
-  ): boolean {
+  apply(input: Delivery): boolean {
+    const { target: instance } = input;
     this.#instances.sync(instance);
+
+    const firedTimer = input.kind === 'timer' ? input.row : undefined;
+
+    if (firedTimer !== undefined) {
+      const deletedStartId = this.#instances.deletedStartDuringTimerPass(
+        instance.key
+      );
+
+      if (deletedStartId !== undefined && instance.startId !== deletedStartId) {
+        // A rolled_back listener during sync() can delete this key inside a
+        // transaction that rolls back; re-sync before rejecting as stale.
+        this.#instances.sync(instance);
+
+        if (instance.startId !== deletedStartId) {
+          return false;
+        }
+      }
+    }
 
     const { execution, snapshot: previous } = instance;
 
     if (execution === undefined || previous === undefined) {
-      if (origin === 'application') {
+      if (input.kind === 'application') {
         throw new MachineNotStartedError(publicKey(instance.key));
       }
 
       return false;
     }
 
+    if (
+      firedTimer !== undefined &&
+      firedTimer.source !== execution.rootAddress
+    ) {
+      throw new MachineUnsupportedError(
+        `The timer ${firedTimer.timer} of machine "${this.#options.machine.id}" was set by the actor "${firedTimer.source}", which is not the machine`
+      );
+    }
+
+    if (
+      input.kind === 'actorEvent' &&
+      (input.execution !== execution ||
+        !isCurrentSender(
+          input.source,
+          execution.rootAddress,
+          previous.children
+        ))
+    ) {
+      return false;
+    }
+
     return this.#inTransition(instance, () => {
+      let { event } = input;
       let computed = execution.transition(previous, event);
       const [afterTimer, timerEffects] = computed;
       const delivery = timerEffects[0]?.effect;
@@ -147,7 +193,7 @@ export class Transitions {
       // payload, which it reports as an effect.
       const accepted = !isUnhandled(previous, computed) && next !== previous;
 
-      if (!accepted && origin === 'application') {
+      if (!accepted && input.kind === 'application') {
         this.#emit(instance.key, {
           type: 'event_refused',
           event: event.type,

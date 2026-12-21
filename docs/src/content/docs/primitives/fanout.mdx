@@ -3,8 +3,6 @@ title: DurabilityFanout
 description: Durable acceptance and independently retried message-target deliveries.
 ---
 
-Import `DurabilityFanout` from `durability`. Looking for SQLite tables, settlement RPC flows, and the interactive code walkthrough? See [DurabilityFanout internals](/internals/fanout/).
-
 ## When should you use it?
 
 Use `DurabilityFanout` when every accepted message must be delivered to one or more static targets — such as a consumer Worker and an archive bucket — and each target must succeed, retry, or dead-letter on its own schedule without affecting its siblings.
@@ -152,7 +150,7 @@ targets: {
 batchDelayMs: 100,
 ```
 
-Await settlement calls. Storage targets acknowledge successful writes in one transaction per batch. Failed writes retry independently of consumer targets. Writes must be idempotent by the supplied delivery identity.
+Await settlement calls. Storage targets acknowledge successful writes in one transaction per batch. When one write hangs, Fanout still acknowledges writes that succeeded before the timeout. Each rejected write keeps its own error for retries and dead-letter handoff. A late completion cannot acknowledge a timed-out delivery. Writes must be idempotent by the supplied delivery identity.
 
 ## Channels
 
@@ -208,3 +206,5 @@ A fresh registration resets attempts; using the DLQ entry ID as `deduplicationKe
 ## Related
 
 See the [email delivery composition](/compositions/email-delivery/) for a full sharded system with routing and R2.
+
+The interactive walkthrough in [DurabilityFanout internals](/internals/fanout/) shows how Fanout stores deliveries in SQLite and handles settlement RPCs.

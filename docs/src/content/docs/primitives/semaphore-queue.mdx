@@ -3,7 +3,7 @@ title: DurabilitySemaphoreQueue
 description: Queue and admit work against a shared semaphore budget.
 ---
 
-Import `DurabilitySemaphoreQueue` from `durability/experimental/semaphore`. Experimental APIs may change in a minor release; pin an exact version of `durability`. It is the durable client-side admission queue for a [`DurabilitySemaphore`](/primitives/semaphore/) holder. Looking for local queue/grant tables, internal outbox reporting, and the interactive code walkthrough? See [DurabilitySemaphoreQueue internals](/internals/semaphore-queue/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -117,11 +117,13 @@ Calling a `DurabilitySemaphore` holder directly from each client shard requires 
 ## Item states and releasing
 
 - **States.** An item is `queued` until permits arrive, `claiming` while the holder confirms the claim, and `admitted` once confirmed; `admit()` is then handed the item. Items drawn from a lease skip `claiming` and are admitted at once; `AdmittedItem.via` indicates which path admitted an item. `admit()` retries under `retries.delay` until it returns. `release(id)` returns the permit; `cancel(id)` removes an item that is still `queued`.
+- **Identity.** Use a stable, unique ID per job within a queue. Do not reuse a released ID for different work: a late `finished()` result or lifecycle release identifies the job by ID alone.
 - **Releasing.** Call `release(id)` when the work ends and supply `finished(ids)`. The queue asks `finished` about each admitted item `finishedCheckMs` (default 60 seconds) after `admit()` returned, and again at that interval, releasing any IDs it reports done.
 
 ## Requests, blocked attribution, and composition
 
 - **Requests.** Each key is asked at most once per `nextRequestAt`, with demand aggregated per group from the oldest queued items. Failed requests or ones unanswered after `attemptTimeoutMs` retry with backoff. Requests for due keys run alongside pending `admit()` and `finished()` calls, not after them. Items whose key already holds unclaimed permits (for example from a grant sized for demand that was later cancelled) are admitted without a request.
+- **Batch limits.** Each request covers up to 100 groups from the oldest 200 queued items for the key, plus up to 200 grant reports and 200 lease reports. Larger sets rotate across successful rounds. The outbox also sends cumulative updates independently. If all 200 items stay blocked, later items can wait indefinitely.
 - **Blocked attribution.** `status(id)` on a queued item carries the holder's most recent reason for that key and group (`limit`, `group_limit`, …); `blocked` lifecycle events report counts per group.
 - **Composition.** The queue shares the scheduler with every other helper in the object and creates its own internal outbox channel on it (one queue per channel). Pass `DurabilitySemaphore.client()` as `server` — caller transforms apply to every `request` and `sync`.
 
@@ -136,3 +138,5 @@ Records of a queue channel that no instance attached are kept unchanged until it
 ## Related
 
 See the [account concurrency composition](/compositions/account-concurrency/) and [`examples/account-concurrency`](https://github.com/avenceslau/durability/blob/main/examples/account-concurrency) for the complete system.
+
+The interactive walkthrough in [DurabilitySemaphoreQueue internals](/internals/semaphore-queue/) shows how clients store queued jobs and grants locally and report claims and releases through the Outbox.

@@ -1,5 +1,9 @@
 import type { DurableMigrations } from '@durability/storage';
-import { isFunction, isNonEmptyString, isThenable } from '../predicates.js';
+import {
+  isFunction,
+  isNonEmptyString,
+  isThenable,
+} from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -57,7 +61,7 @@ type Definition<Options, Queries, Mutations> = PrimitiveSchema & {
 };
 
 export type SourceSchedule = {
-  nextAt(sql: SqlStorage): number | undefined;
+  nextAt(sql: SqlStorage): number | null;
   runDue(sql: SqlStorage, now: number): void;
 };
 
@@ -151,20 +155,28 @@ export function definePrimitive<
         options,
       });
 
-      const timing: SourceSchedule | undefined = schedule && {
-        nextAt(sql) {
-          const due = synchronous(schedule.next(context(sql)), 'schedule.next');
+      const timing: SourceSchedule | null = schedule
+        ? {
+            nextAt(sql) {
+              const due = synchronous(
+                schedule.next(context(sql)),
+                'schedule.next'
+              );
 
-          if (due !== undefined && (!Number.isSafeInteger(due) || due < 0)) {
-            throw new RangeError(`Invalid deadline for "${name}"`);
+              if (
+                due !== undefined &&
+                (!Number.isSafeInteger(due) || due < 0)
+              ) {
+                throw new RangeError(`Invalid deadline for "${name}"`);
+              }
+
+              return due ?? null;
+            },
+            runDue(sql, now) {
+              synchronous(schedule.run(context(sql, now)), 'schedule.run');
+            },
           }
-
-          return due;
-        },
-        runDue(sql, now) {
-          synchronous(schedule.run(context(sql, now)), 'schedule.run');
-        },
-      };
+        : null;
 
       engine.registerSource(schema, channel, timing);
 

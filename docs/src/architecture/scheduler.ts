@@ -1,3 +1,10 @@
+import permitSource from '../../../packages/durability/src/scheduler/permits.ts?raw';
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
+import alarmSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
+import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
+import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
+import optionsSource from '../../../packages/durability/src/scheduler/options.ts?raw';
+import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
@@ -7,6 +14,19 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const permitSourceFile = 'packages/durability/src/scheduler/permits.ts';
+
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
+
+const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
+const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
+
+const participantsSourceFile =
+  'packages/durability/src/scheduler/participants.ts';
+
+const optionsSourceFile = 'packages/durability/src/scheduler/options.ts';
+const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
@@ -20,12 +40,12 @@ const subscription = sourceExcerpt(
 );
 
 const engineState = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'engine-state',
   'What the engine keeps in memory',
   'export class Engine {',
-  '  private readonly activeByTable = new Map<string, Set<string>>();'
+  '  private readonly channels = new ChannelParticipants(this, this.participants);'
 );
 
 const attach = sourceExcerpt(
@@ -38,26 +58,26 @@ const attach = sourceExcerpt(
 );
 
 const configure = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  optionsSource,
+  optionsSourceFile,
   'configure',
   'Merge scheduler options',
-  '  attach(\n    context: DurabilityContext,',
-  '      waiter(this.createRelease());\n    }\n  }'
+  '  merge(options: DurabilitySchedulerOptions): void {',
+  '    this.explicitOptions = merged;\n  }'
 );
 
 const register = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  participantsSource,
+  participantsSourceFile,
   'register',
   'Register a helper’s channel',
-  '  register(participant: Participant): void {',
-  '      this.resume(participant.nextPendingAt, onError);\n    }\n  }'
+  '  registerChannel(participant: ChannelParticipant): void {',
+  '      table: { ...table, channel },\n    });\n  }'
 );
 
 const unattached = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  participantsSource,
+  participantsSourceFile,
   'unattached',
   'Postpone channels nothing attached',
   '  private async postponeUnattachedChannels(',
@@ -65,8 +85,8 @@ const unattached = sourceExcerpt(
 );
 
 const transaction = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'transaction',
   'Write rows and the alarm together',
   '  async transaction<T>(write: (sql: SqlStorage) => T): Promise<T> {',
@@ -74,8 +94,8 @@ const transaction = sourceExcerpt(
 );
 
 const reconcile = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  physicalSource,
+  physicalSourceFile,
   'reconcile',
   'Set the object alarm from every table',
   '  private alarmChange(',
@@ -83,48 +103,48 @@ const reconcile = sourceExcerpt(
 );
 
 const earlyTimer = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'early-timer',
   'Start near-due work from memory',
-  '  private scheduleEarlyAlarm(timestamp: number | undefined): void {',
+  '  scheduleEarlyAlarm(timestamp: number | null): void {',
   '    this.earlyAlarm = { timestamp, cancel };\n  }'
 );
 
 const permits = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  permitSource,
+  permitSourceFile,
   'permits',
   'Share one pool of permits',
-  '  tryAcquirePermit(): (() => void) | undefined {',
+  '  function tryAcquirePermit(): (() => void) | undefined {',
   '    };\n  }'
 );
 
 const alarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
-  '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  async alarm(',
   '    this.scheduleEarlyAlarm(Date.now() + delay);\n  }'
 );
 
 const runAlarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'run-alarm',
   'Run every helper’s due work',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '  private async runAlarm(',
+  '      await this.handleAlarmFailure(error, invocation);\n    }\n  }'
 );
 
 const execute = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  attemptsSource,
+  attemptsSourceFile,
   'execute',
   'Claim, run, and settle one attempt',
-  '  startExecution<Result>(\n    spec: ExecutionSpec<Result>,',
-  '    return execution;\n  }'
+  '  run<Result>(\n    spec: ExecutionSpec<Result>,',
+  '      settleActive();\n    });\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -379,7 +399,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             configure,
             'for (const key of schedulerOptionKeys) {',
-            'Object.assign(merged, { [key]: value });'
+            'Object.assign(merged, { [key]: supplied });'
           ),
           durable: 'Nothing is written yet.',
           volatile:
@@ -395,7 +415,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             register,
             'registerChannel(participant: ChannelParticipant): void {',
-            'this.claimChannel(table.name, channel, helper);'
+            'this.engine.claimChannel(table.name, channel, helper);'
           ),
           durable:
             'durability_calls and durability_alarms exist in this object’s storage.',
@@ -422,11 +442,11 @@ export const walkthrough = validateWalkthrough({
           id: 'earliest',
           title: 'The alarm serves the earliest row of any table',
           description:
-            'Reconciliation asks every attached table for its earliest pending time, across all of its channels, and sets the one alarm to the minimum, but no sooner than alarmMinDelayMs. Every helper on the object goes through this engine, so no other code moves the alarm.',
+            'Synchronous writes during the alarm read join the transaction as savepoints. After the read, the scheduler checks the surviving rows across all tables and channels. It keeps a valid alarm and calculates any new fallback from that moment.',
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const next = this.earliestPending().physical;',
+            'current = await physicalAlarm.getAlarm();',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'One alarm time for both tables.',
@@ -441,8 +461,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:timer'],
           source: sourceFocus(
             earlyTimer,
-            'if (!this.liveTimers && delay >= this.alarmMinDelayMs) {',
-            'const execution = this.alarm().catch(onError);'
+            'if (!this.options.liveTimers && delay >= this.options.alarmMinDelayMs) {',
+            "const execution = this.alarm(undefined, 'timer').catch(onError);"
           ),
           durable: 'The alarm stays set as the fallback.',
           volatile: 'The timer exists only in this instance.',
@@ -457,7 +477,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'const execution = Promise.all(',
-            'participant.runDue(startedAt, info)'
+            'participant.runDue(startedAt, invocation)'
           ),
           durable: 'Due rows are read from both tables.',
           volatile: 'The alarm pass and its running attempts.',
@@ -471,8 +491,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:scheduler'],
           source: sourceFocus(
             permits,
-            'tryAcquirePermit(): (() => void) | undefined {',
-            'this.permitWaiters.push(resolve);'
+            'function tryAcquirePermit(): (() => void) | undefined {',
+            'permitWaiters.push(resolve);'
           ),
           durable: 'The chargeInvoice row is committed either way.',
           volatile: 'Permits and waiters exist only in this instance.',
@@ -495,7 +515,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             engineState,
             'private readonly participants: (Participant | RegisteredSource)[] = [];',
-            'private readonly activeByTable = new Map<string, Set<string>>();'
+            'private readonly channels = new ChannelParticipants(this, this.participants);'
           ),
           durable: 'Rows in both tables, their attempt counts, and the alarm.',
           volatile:
@@ -510,7 +530,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);'
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);'
           ),
           durable: 'The alarm time.',
           volatile: 'The timer is gone.',
@@ -540,7 +560,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'this.participants.map((participant) =>',
-            'participant.runDue(startedAt, info)'
+            'participant.runDue(startedAt, invocation)'
           ),
           durable: 'Due rows are read from both tables.',
           volatile: 'The due lists for this pass.',
@@ -590,10 +610,11 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:alarm'],
           source: sourceFocus(
             alarm,
-            'if (!(await this.armFallbackAlarm())) {',
+            'const armed = await this.armFallbackAlarm();',
             'reportFailure('
           ),
-          durable: 'A new alarm time is written directly to storage.',
+          durable:
+            'A separate transaction sets the retry alarm so a rollback in another helper cannot undo it.',
           volatile: 'The failed pass and its error.',
           status: 'recovery',
         },
@@ -605,7 +626,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:scheduler'],
           source: sourceFocus(
             alarm,
-            'this.notifyAlarmRetry(serializeError(error), info);'
+            'this.notifyAlarmRetry(serializeError(error), invocation);'
           ),
           durable: 'Nothing beyond the fallback alarm.',
           volatile: 'The hook call and its promise.',
@@ -645,8 +666,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:run'],
           source: sourceFocus(
             runAlarm,
-            'if (result === handoff) {',
-            'await this.armForHandoff(Date.now());'
+            'if (outcome === handoff) {',
+            'await this.physical.armForHandoff(Date.now());'
           ),
           durable: 'The next alarm is stored before the pass returns.',
           volatile: 'The running attempts and their promises.',

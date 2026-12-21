@@ -99,7 +99,7 @@ const evaluateWorkerLayout = (
   workers: WranglerConfigInfo[],
   mode: LayoutMode,
   hasExplicitRoot: boolean
-): LayoutFinding | undefined => {
+): LayoutFinding | null => {
   const currentSegments = pathSegments(scanRoot, currentWorker.directory);
   const workerLabel = displayPath(scanRoot, currentWorker.directory);
 
@@ -139,13 +139,13 @@ const evaluateWorkerLayout = (
   const serviceLabel = displayPath(scanRoot, serviceDir);
   const siblingsCount = workersByService.get(serviceDir) ?? 0;
 
-  const singleWorkerFinding = (): LayoutFinding | undefined =>
+  const singleWorkerFinding = (): LayoutFinding | null =>
     siblingsCount < MIN_WORKERS_PER_SERVICE
       ? {
           messageId: 'singleWorkerService',
           data: { service: serviceLabel, worker: workerLabel },
         }
-      : undefined;
+      : null;
 
   if (mode === 'single-service') {
     return workersByService.size > 1
@@ -161,7 +161,7 @@ const evaluateWorkerLayout = (
   }
 
   if (mode === 'auto' && workersByService.size === 1) {
-    return undefined;
+    return null;
   }
 
   const commonPrefixLen = longestCommonPrefixLength(

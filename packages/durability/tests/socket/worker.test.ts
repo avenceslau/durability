@@ -32,7 +32,7 @@ class TestWebSocket extends EventTarget {
   static instances: TestWebSocket[] = [];
 
   readyState = 0;
-  #ws: WebSocket | undefined;
+  #ws: WebSocket | null = null;
 
   constructor(url: string) {
     super();

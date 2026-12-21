@@ -30,15 +30,15 @@ const notCached = (status: number): Response =>
 function resolveTarget<Target extends object>(
   options: ServeCachedOptions<Target>,
   instance: string
-): object | undefined {
+): object | null {
   if ('target' in options) {
-    return instance === nonDurableObjectInstance ? options.target : undefined;
+    return instance === nonDurableObjectInstance ? options.target : null;
   }
 
   try {
     return options.namespace.get(options.namespace.idFromString(instance));
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -88,7 +88,7 @@ export async function serveCached<
 
   const target = resolveTarget(options, call.instance);
 
-  if (target === undefined) {
+  if (target === null) {
     return notCached(400);
   }
 
@@ -98,6 +98,9 @@ export async function serveCached<
   if (!isFunction(method)) {
     return notCached(404);
   }
+
+  const onError =
+    options.onError === undefined ? null : options.onError.bind(options);
 
   let body: string;
 
@@ -111,14 +114,19 @@ export async function serveCached<
 
     body = encodeCacheEntry(toCacheEntry(methodResult));
   } catch (error) {
-    options.onError?.(error, call);
+    if (onError !== null) {
+      onError(error, call);
+    }
 
     return notCached(503);
   }
 
   return new Response(body, {
     headers: {
-      'cache-control': cacheControl(policy.location, policy.staleIfErrorMs),
+      'cache-control': cacheControl(
+        policy.location,
+        policy.staleIfErrorMs ?? null
+      ),
       'content-type': 'application/json',
     },
   });

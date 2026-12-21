@@ -1,10 +1,10 @@
-import { reportFailure, type SerializedError } from '../errors.js';
-import type { LifecycleHook, OutboxMode } from '../lifecycle.js';
+import { reportFailure, type SerializedError } from '../shared/errors.js';
+import type { LifecycleHook, OutboxMode } from '../shared/lifecycle.js';
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
-} from '../policy.js';
-import { isFunction } from '../predicates.js';
+} from '../shared/policy.js';
+import { isFunction } from '../shared/predicates.js';
 import {
   assertChannel,
   defaultChannel,
@@ -44,7 +44,8 @@ type QueueModeOptions<Value, Reply> = {
    * that deletes the entry, so a write made here, such as another helper's
    * synchronous `send`, commits with the settlement or not at all. It must be
    * synchronous. A throw rolls the settlement back: the entry stays, the
-   * failure is reported, and the entry is delivered again after 15 seconds.
+   * failure is reported, and the live instance waits 15 seconds before
+   * redelivery. Eviction resets this wait.
    *
    * The receiver can get an entry twice, but its reply is applied once: if
    * the object stops between the delivery and this commit, nothing of the
@@ -114,8 +115,12 @@ export type ReplaceSettings<Value> = SharedSettings &
 export type QueueSettings<Value, Reply> = SharedSettings & {
   mode: 'queue';
   deliver: QueueModeOptions<Value, Reply>['deliver'];
-  onDelivered: QueueModeOptions<Value, Reply>['onDelivered'];
-  onDeadLettered: QueueModeOptions<Value, Reply>['onDeadLettered'];
+  onDelivered: NonNullable<
+    QueueModeOptions<Value, Reply>['onDelivered']
+  > | null;
+  onDeadLettered: NonNullable<
+    QueueModeOptions<Value, Reply>['onDeadLettered']
+  > | null;
   maxAttempts: number;
 };
 
@@ -182,11 +187,17 @@ const retryDelayOf =
     const policy =
       retries.delay ?? ((failed: number) => jitter(exponential(failed)));
 
-    try {
-      const delay = Math.round(policy(attempt));
+    let delay = retryPolicyFallbackMs;
 
-      if (Number.isSafeInteger(delay) && delay >= 0 && delay <= maxDelayMs) {
-        return Math.min(Math.max(delay, atLeastMs), maxDelayMs);
+    try {
+      const requested = Math.round(policy(attempt));
+
+      if (
+        Number.isSafeInteger(requested) &&
+        requested >= 0 &&
+        requested <= maxDelayMs
+      ) {
+        delay = requested;
       }
     } catch (error) {
       reportFailure(
@@ -196,7 +207,7 @@ const retryDelayOf =
       );
     }
 
-    return retryPolicyFallbackMs;
+    return Math.min(Math.max(delay, Math.ceil(atLeastMs)), maxDelayMs);
   };
 
 const replaceSettings = <Value>(
@@ -250,8 +261,8 @@ const queueSettings = <Value, Reply>(
     ...shared,
     mode: 'queue',
     deliver: config.deliver,
-    onDelivered: config.onDelivered,
-    onDeadLettered: config.onDeadLettered,
+    onDelivered: config.onDelivered ?? null,
+    onDeadLettered: config.onDeadLettered ?? null,
     maxAttempts,
   };
 };

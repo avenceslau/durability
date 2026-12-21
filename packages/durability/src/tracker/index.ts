@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import { traceMethods } from '../dev.js';
-import { SharedTimer } from '../shared-timer.js';
+import { traceMethods } from '../shared/dev.js';
+import { SharedTimer } from '../shared/timer.js';
 import type { AnyDurabilityAlarms, DurabilityAlarms } from '../alarms/index.js';
 import type {
   AnyDurability,

@@ -60,17 +60,17 @@ function isEnvRoot(
 
 function kindOfEnvProperty(
   bindings: WranglerBindings,
-  name: string | undefined
-): ConfiguredBindingKind | undefined {
+  name: string | null | undefined
+): ConfiguredBindingKind | null {
   if (!name) {
-    return undefined;
+    return null;
   }
 
   if (bindings.durableObjectBindingNames.has(name)) {
     return 'namespace';
   }
 
-  return bindings.stubBindingNames.has(name) ? 'stub' : undefined;
+  return bindings.stubBindingNames.has(name) ? 'stub' : null;
 }
 
 /**
@@ -107,7 +107,7 @@ export function configuredBindingKind(
     return undefined;
   }
 
-  return kindOfEnvProperty(bindings, propertyName(node));
+  return kindOfEnvProperty(bindings, propertyName(node)) ?? undefined;
 }
 
 export function configuredBindingName(
@@ -135,14 +135,16 @@ export function configuredBindingName(
 
 function setKind(
   binding: Binding | undefined,
-  kind: ConfiguredBindingKind | undefined,
+  kind: ConfiguredBindingKind | null | undefined,
   wrapReferences: boolean,
-  bindingName?: string
+  bindingName?: string | null
 ): boolean {
+  const resolvedName = bindingName ?? undefined;
+
   if (
     !binding ||
     !kind ||
-    (binding.kind === kind && binding.bindingName === bindingName)
+    (binding.kind === kind && binding.bindingName === resolvedName)
   ) {
     return false;
   }
@@ -150,8 +152,8 @@ function setKind(
   binding.kind = kind;
   binding.wrapReferences = wrapReferences;
 
-  if (bindingName !== undefined) {
-    binding.bindingName = bindingName;
+  if (resolvedName !== undefined) {
+    binding.bindingName = resolvedName;
   } else {
     delete binding.bindingName;
   }
@@ -159,10 +161,9 @@ function setKind(
   return true;
 }
 
-function destructuredPropertyName(property: SyntaxNode): string | undefined {
+function destructuredPropertyName(property: SyntaxNode): string | null {
   const key = syntaxNode(property.key);
-
-  const literal = isStringLiteral(key) ? key.value : undefined;
+  const literal = isStringLiteral(key) ? key.value : null;
 
   return property.computed === true
     ? literal

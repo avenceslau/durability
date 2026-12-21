@@ -66,19 +66,19 @@ const extractObjectProperties = (
 
 const resolvedObjectProperty = (
   context: ScopeContext,
-  candidateNode: AstNode | undefined,
+  candidateNode: AstNode | null | undefined,
   key: string
-): AstNode | undefined => {
+): AstNode | null => {
   const objectNode = resolveLocalValue(context, candidateNode);
 
   return objectNode?.type === 'ObjectExpression'
-    ? extractObjectProperties(context, objectNode).get(key)
-    : undefined;
+    ? (extractObjectProperties(context, objectNode).get(key) ?? null)
+    : null;
 };
 
-const staticNumberValue = (node: AstNode | undefined): number | undefined => {
+const staticNumberValue = (node: AstNode | null | undefined): number | null => {
   if (!node) {
-    return undefined;
+    return null;
   }
 
   if (isNumberLiteral(node)) {
@@ -91,14 +91,10 @@ const staticNumberValue = (node: AstNode | undefined): number | undefined => {
   ) {
     const inner = staticNumberValue(unwrapNode(node.argument));
 
-    return inner === undefined
-      ? undefined
-      : node.operator === '-'
-        ? -inner
-        : inner;
+    return inner === null ? null : node.operator === '-' ? -inner : inner;
   }
 
-  return undefined;
+  return null;
 };
 
 const checkStepDoRetries = (

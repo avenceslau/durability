@@ -1,3 +1,7 @@
+import { docsOrigin } from './site.ts';
+
+const canonicalHost = new URL(docsOrigin).hostname;
+
 type Env = {
   ASSETS: { fetch(request: Request): Promise<Response> };
 };
@@ -8,7 +12,7 @@ export default {
 
     if (url.hostname === 'shirei.dev') {
       url.protocol = 'https:';
-      url.hostname = 'durability.shirei.dev';
+      url.hostname = canonicalHost;
       url.port = '';
 
       return Response.redirect(url.href, 308);

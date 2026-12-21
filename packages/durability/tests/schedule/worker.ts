@@ -5,7 +5,7 @@ import {
   DurabilitySchedule,
   type ScheduleDefinition,
 } from '../../src/experimental';
-import { isFunction } from '../../src/predicates';
+import { isFunction } from '../../src/shared/predicates';
 
 type Cursor = SqlStorageCursor<Record<string, SqlStorageValue>>;
 

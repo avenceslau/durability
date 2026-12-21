@@ -162,7 +162,7 @@ const toSeconds = (ms: number): number =>
 
 export function cacheControl(
   location: CacheWindows,
-  staleIfErrorMs: number | undefined
+  staleIfErrorMs: number | null
 ): string {
   const { freshMs, staleMs } = location;
 

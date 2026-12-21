@@ -12,8 +12,8 @@ import {
 import {
   resolveNamespace,
   type DurableObjectTarget,
-} from '../durable-object-target.js';
-import { SemaphoreProtocolError } from '../errors.js';
+} from '../shared/durable-object-target.js';
+import { SemaphoreProtocolError } from './errors.js';
 import { SemaphoreClient, type SemaphoreClientConfig } from './client.js';
 import {
   type PermitGrant,
@@ -25,7 +25,7 @@ import {
 } from './protocol.js';
 import { DurabilitySemaphoreServer } from './server.js';
 
-export { SemaphoreProtocolError } from '../errors.js';
+export { SemaphoreProtocolError } from './errors.js';
 
 export {
   durabilitySemaphoreMigrations,
@@ -48,13 +48,14 @@ export type { SemaphoreAddress, SemaphoreClientConfig } from './client.js';
 
 export { SemaphoreClient } from './client.js';
 
-export type {
-  DurabilitySemaphoreConfig,
-  DurabilitySemaphoreEvent,
-  SemaphoreUsage,
-} from './server.js';
+export type { DurabilitySemaphoreConfig } from './server.js';
 
-export type { SemaphoreLeaseOptions, SemaphoreProvisioning } from './leases.js';
+export type { DurabilitySemaphoreEvent, SemaphoreUsage } from './round.js';
+
+export type {
+  SemaphoreLeaseOptions,
+  SemaphoreProvisioning,
+} from './provisioning.js';
 
 export {
   DurabilitySemaphoreQueue,
@@ -64,7 +65,7 @@ export {
   type SemaphoreHolder,
   type SemaphoreInput,
   type SemaphoreItemStatus,
-} from './queue.js';
+} from './queue/index.js';
 
 export type SemaphoreSession = {
   request(key: string, message: PermitRequest): Promise<PermitGrant>;

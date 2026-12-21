@@ -243,8 +243,30 @@ export const postponeTimer = (
   sql: SqlStorage,
   channel: string,
   timer: TimerRow,
-  dueAt: number
+  dueAt: number,
+  expectedStartId?: string
 ): void => {
+  if (expectedStartId !== undefined) {
+    sql.exec(
+      `UPDATE durability_machine_timers SET due_at = ?
+       WHERE channel = ? AND machine = ? AND source = ? AND timer = ?
+         AND occurrence IS ?
+         AND EXISTS (SELECT 1 FROM durability_machines
+                     WHERE channel = ? AND key = ? AND start_id = ?)`,
+      dueAt,
+      channel,
+      timer.machine,
+      timer.source,
+      timer.timer,
+      timer.occurrence,
+      channel,
+      timer.machine,
+      expectedStartId
+    );
+
+    return;
+  }
+
   sql.exec(
     `UPDATE durability_machine_timers SET due_at = ?
      WHERE channel = ? AND machine = ? AND source = ? AND timer = ?

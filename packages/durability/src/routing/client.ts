@@ -1,5 +1,5 @@
-import { RoutingError } from '../errors.js';
-import { isNonEmptyString, isString } from '../predicates.js';
+import { RoutingError } from './errors.js';
+import { isNonEmptyString, isString } from '../shared/predicates.js';
 import type { EnqueueResult, LoadSnapshot } from './load.js';
 
 export type RoutingTarget =
@@ -30,7 +30,8 @@ export type RoutingClientConfig<Input, Value, Context = unknown> = {
  * Only caller policy decides whether, where, or when to retry.
  */
 export class RoutingClient<Input, Value, Context = unknown> {
-  readonly #config: RoutingClientConfig<Input, Value, Context>;
+  readonly #invoke: RoutingClientConfig<Input, Value, Context>['invoke'];
+  readonly #sharding: Sharding<Input, Context> | null;
   readonly #observations = new Map<string, LoadSnapshot>();
   readonly #limit: number;
   #width = 1;
@@ -43,7 +44,9 @@ export class RoutingClient<Input, Value, Context = unknown> {
       throw new RangeError('softBacklogLimit must be a positive safe integer');
     }
 
-    this.#config = config;
+    this.#invoke = config.invoke.bind(config);
+    this.#sharding =
+      config.sharding === undefined ? null : config.sharding.bind(config);
   }
 
   /** Returns a copy; stale observations cannot influence custom routing. */
@@ -62,9 +65,10 @@ export class RoutingClient<Input, Value, Context = unknown> {
   async push(input: Input, context?: Context): Promise<EnqueueResult<Value>> {
     const observed = this.observations();
 
-    const target = this.#config.sharding
-      ? await this.#config.sharding(input, context, observed)
-      : this.#select(observed);
+    const target =
+      this.#sharding !== null
+        ? await this.#sharding(input, context, observed)
+        : this.#select(observed);
 
     const address = isString(target) ? { shard: target } : target;
 
@@ -74,7 +78,7 @@ export class RoutingClient<Input, Value, Context = unknown> {
       );
     }
 
-    const response = await this.#config.invoke(address, input);
+    const response = await this.#invoke(address, input);
     const prior = this.#observations.get(address.shard);
 
     if (!prior || response.load.observedAt >= prior.observedAt) {
@@ -91,7 +95,7 @@ export class RoutingClient<Input, Value, Context = unknown> {
       }
     }
 
-    if (!this.#config.sharding) {
+    if (this.#sharding === null) {
       this.#resize(response.load);
     }
 

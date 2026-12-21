@@ -71,9 +71,8 @@ const resolveSectionHref = (href: string): string =>
   <div class="mx-auto flex items-center justify-between gap-3 h-14 px-4 lg:px-6">
     <div class="flex items-center gap-3 min-w-0">
       <slot name="brand">
-        <a href={homeHref} class="flex shrink-0 items-center gap-2 text-foreground no-underline transition-opacity hover:opacity-70">
-          <Logo class="h-6 w-6 shrink-0" />
-          <span class="text-sm font-semibold tracking-tight">Durability</span>
+        <a href={homeHref} class="shrink-0 text-foreground no-underline transition-opacity hover:opacity-70">
+          <Logo />
         </a>
       </slot>
 

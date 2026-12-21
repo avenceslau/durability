@@ -9,8 +9,8 @@ import {
   NonRetryableError,
   type DurableCall,
 } from '../index';
-import { migrateCapability } from '../migrations';
-import { serialize } from '../serialization';
+import { migrateCapability } from '../shared/migrations';
+import { serialize } from '../shared/serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { durabilityMemoMigrations } from './migrations';
 

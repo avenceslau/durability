@@ -141,13 +141,13 @@ type PipelineNode = {
 type StubSource<TTarget extends object> = {
   stub: TTarget;
   broken: boolean;
-  reopen?: () => TTarget;
+  reopen: (() => TTarget) | null;
 };
 
 function currentStub<TTarget extends object>(
   source: StubSource<TTarget>
 ): TTarget {
-  if (source.broken && source.reopen) {
+  if (source.broken && source.reopen !== null) {
     source.stub = source.reopen();
     source.broken = false;
   }
@@ -241,7 +241,10 @@ export function createTransformStub<TTarget extends object>(
     return target;
   }
 
-  return createSourceStub({ stub: target, broken: false }, transforms);
+  return createSourceStub(
+    { stub: target, broken: false, reopen: null },
+    transforms
+  );
 }
 
 /** The namespace methods the Vite plugin rewrites into restorable stub factories. */
@@ -427,7 +430,7 @@ function createSourceStub<TTarget extends object>(
           const transform = transforms[index];
 
           if (!transform) {
-            return source.reopen
+            return source.reopen !== null
               ? callRestorable(context)
               : call(source.stub, context);
           }
@@ -468,7 +471,7 @@ function createSourceStub<TTarget extends object>(
             );
           }
 
-          if (!source.reopen) {
+          if (source.reopen === null) {
             return Reflect.apply(method, accessedStub, initialArgs);
           }
 

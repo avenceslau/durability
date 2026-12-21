@@ -273,4 +273,20 @@ describe('browser multipart client', () => {
       'completion'
     );
   });
+
+  it('preserves the options object as receiver for onProgress', async () => {
+    const { file, transport } = uploadFixture();
+    const reported: number[] = [];
+
+    const options = {
+      reported,
+      onProgress(progress: { uploadedBytes: number }) {
+        this.reported.push(progress.uploadedBytes);
+      },
+    };
+
+    await uploadR2Multipart(file, transport, options);
+    expect(options.reported[0]).toBe(0);
+    expect(options.reported[options.reported.length - 1]).toBe(file.size);
+  });
 });

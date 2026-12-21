@@ -13,12 +13,12 @@ export type RecordedAlarm = {
 };
 
 export class NamedAlarmTestObject extends DurableObject {
-  private releaseTimeoutAttempt: (() => void) | undefined;
-  private releaseBoundedHandlers: (() => void) | undefined;
+  private releaseTimeoutAttempt: (() => void) | null = null;
+  private releaseBoundedHandlers: (() => void) | null = null;
   private readonly boundedGate = new Promise<void>((resolve) => {
     this.releaseBoundedHandlers = resolve;
   });
-  private releaseOldReuse: (() => void) | undefined;
+  private releaseOldReuse: (() => void) | null = null;
   private boundedActive = 0;
   private boundedMax = 0;
   private boundedCompleted = 0;

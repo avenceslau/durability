@@ -152,24 +152,24 @@ const stripTomlComment = (line: string): string =>
     match.startsWith('#') ? '' : match
   );
 
-const unquoteToml = (raw: string): string | undefined => {
+const unquoteToml = (raw: string): string | null => {
   const trimmed = raw.trim();
 
   return (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
     (trimmed.startsWith("'") && trimmed.endsWith("'"))
     ? trimmed.slice(1, -1)
-    : undefined;
+    : null;
 };
 
 const parseTomlHeader = (
   line: string
-): { isArrayTable: boolean; section: string } | undefined => {
+): { isArrayTable: boolean; section: string } | null => {
   if (line.startsWith('[[')) {
     const end = line.indexOf(']]', 2);
 
     return end > 2
       ? { isArrayTable: true, section: line.slice(2, end).trim() }
-      : undefined;
+      : null;
   }
 
   if (line.startsWith('[')) {
@@ -177,10 +177,10 @@ const parseTomlHeader = (
 
     return end > 1
       ? { isArrayTable: false, section: line.slice(1, end).trim() }
-      : undefined;
+      : null;
   }
 
-  return undefined;
+  return null;
 };
 
 const parseTomlWranglerConfig = (raw: string): ParsedWranglerConfig => {
@@ -225,7 +225,7 @@ const parseTomlWranglerConfig = (raw: string): ParsedWranglerConfig => {
     const rawVal = line.slice(eq + 1).trim();
     const strVal = unquoteToml(rawVal);
 
-    if (section === '' && strVal !== undefined) {
+    if (section === '' && strVal !== null) {
       if (key === 'name') {
         name = strVal;
       } else if (key === 'main') {
