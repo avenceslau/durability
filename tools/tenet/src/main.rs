@@ -7,7 +7,7 @@
 use clap::{Args, Parser as ClapParser, Subcommand};
 use miette::{IntoDiagnostic, Result};
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing::{debug, info, instrument, trace};
@@ -986,10 +986,28 @@ fn run_single_directory_analysis(
     Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
 }
 
-fn validate_workspace_coverage(packages: &[PackageResult]) -> Result<()> {
+fn validate_workspace_coverage(
+    packages: &[PackageResult],
+    packages_filter: Option<&[String]>,
+) -> Result<()> {
     if packages.is_empty() {
         return Err(TenetError::NoWorkerPackages.into());
     }
+
+    if let Some(selected) = packages_filter {
+        let mut missing: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
+        for package in packages {
+            missing.remove(package.package_name.as_str());
+        }
+
+        if !missing.is_empty() {
+            return Err(TenetError::IncompleteWorkspace {
+                packages: missing.into_iter().collect::<Vec<_>>().join(", "),
+            }
+            .into());
+        }
+    }
+
     if packages.iter().all(|package| package.classes_checked == 0) {
         return Err(TenetError::NoRpcClasses.into());
     }
@@ -1202,7 +1220,7 @@ fn run_monorepo_analysis(
         });
     }
 
-    validate_workspace_coverage(&package_results)?;
+    validate_workspace_coverage(&package_results, packages_filter)?;
 
     // Second pass: detect callers now that every head package's classes (and thus
     // the set of RPC method names) are known. Gating the type-driven path on this
@@ -1549,7 +1567,7 @@ fn run_monorepo_analysis_traced(
         });
     }
 
-    validate_workspace_coverage(&package_results)?;
+    validate_workspace_coverage(&package_results, packages_filter)?;
 
     // Analyze service binding impacts with caller detection results
     timer.reset();
