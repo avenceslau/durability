@@ -43,7 +43,7 @@ use tenet::type_checker::{Checker, TypeCheckerClient};
 use tenet::type_collector::collect_referenced_types;
 use tenet::types::{CallerDetectionResult, ClassDefinition, PackageResult};
 use tenet::workspace::{is_monorepo, WorkspaceInfo, WorkspacePackage};
-use tenet::wrangler::{find_wrangler_config, EnvironmentConfig, WranglerConfig};
+use tenet::wrangler::{find_wrangler_config, WranglerConfig};
 
 /// TypeScript API Backwards Compatibility Checker
 #[derive(ClapParser, Debug)]
@@ -119,6 +119,7 @@ enum SetupEditor {
     Vscode,
 }
 
+/// Arguments for the `check` subcommand
 #[derive(Args, Debug)]
 struct CheckArgs {
     /// Resolve imports using this tsconfig relative to each revision.
@@ -311,54 +312,23 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                     cli.no_callsite_analysis || config.no_callsite_analysis.unwrap_or(false);
 
                 let checker = resolve_checker(cli.checker_args, &config)?;
-                let format_str = resolve(cli.format, config.format, "human".to_string());
-                let format: OutputFormat = format_str
-                    .parse()
-                    .map_err(|e: String| TenetError::internal(e))
-                    .into_diagnostic()?;
+                let format = resolve_format(cli.format, config.format)?;
 
                 let env = cli.env.or(config.env);
                 let packages = cli.packages.or(config.packages);
 
-                // Check if we're in monorepo mode
-                let base_is_monorepo = is_monorepo(&base);
-                let head_is_monorepo = is_monorepo(&head);
-
-                debug!(
-                    base_is_monorepo,
-                    head_is_monorepo, "Monorepo detection complete"
-                );
-
-                if base_is_monorepo || head_is_monorepo {
-                    info!("Running in monorepo mode");
-                    run_monorepo_analysis(
-                        &base,
-                        &head,
-                        cli.tsconfig.as_deref(),
-                        &checker,
-                        env.as_deref(),
-                        packages.as_deref(),
-                        callsites_only,
-                        check_forwards,
-                        no_callsite_analysis,
-                        &ignore_patterns,
-                        format,
-                    )
-                } else {
-                    info!("Running in single directory mode");
-                    run_single_directory_analysis(
-                        &base,
-                        &head,
-                        cli.tsconfig.as_deref(),
-                        &checker,
-                        &ignore_patterns,
-                        format,
-                        env.as_deref(),
-                        callsites_only,
-                        check_forwards,
-                        no_callsite_analysis,
-                    )
-                }
+                let options = ComparisonOptions {
+                    checker: &checker,
+                    tsconfig: cli.tsconfig.as_deref(),
+                    ignore_patterns: &ignore_patterns,
+                    format,
+                    env: env.as_deref(),
+                    packages_filter: packages.as_deref(),
+                    callsites_only,
+                    check_forwards,
+                    no_callsite_analysis,
+                };
+                run_comparison(&base, &head, options, Extraction::PerPackage, false)
             } else {
                 // No subcommand and no --base/--head: show help
                 eprintln!("Error: Provide --base and --head flags to compare versions, or use a subcommand.");
@@ -437,7 +407,13 @@ impl Timer {
     }
 }
 
-/// Run the check command - compare current directory against a git commit.
+fn resolve_format(cli: Option<String>, configured: Option<String>) -> Result<OutputFormat> {
+    resolve(cli, configured, "human".to_string())
+        .parse()
+        .map_err(TenetError::internal)
+        .into_diagnostic()
+}
+
 fn check_dependencies(side: &str, result: &DepsInstallResult) -> Result<()> {
     match result {
         DepsInstallResult::Installed => eprintln!("{side} dependencies installed"),
@@ -462,6 +438,7 @@ fn check_dependencies(side: &str, result: &DepsInstallResult) -> Result<()> {
     Ok(())
 }
 
+/// Run the check command - compare current directory against a git commit.
 fn run_check(args: CheckArgs) -> Result<bool> {
     let trace = args.trace;
     let total_timer = Timer::new(trace);
@@ -485,7 +462,6 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     // without leaving a temporary worktree behind.
     let checker = resolve_checker(args.checker_args, &config)?;
 
-    // Resolve CLI args with config file defaults
     let ignore_patterns = resolve_ignore_patterns(&args.ignore_patterns, &config);
     let callsites_only = resolve(args.callsites_only, config.callsites_only, false);
     let no_check_forwards = resolve(args.no_check_forwards, config.no_check_forwards, false);
@@ -493,11 +469,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     let no_callsite_analysis =
         args.no_callsite_analysis || config.no_callsite_analysis.unwrap_or(false);
 
-    let format_str = resolve(args.format, config.format, "human".to_string());
-    let format: OutputFormat = format_str
-        .parse()
-        .map_err(|e: String| TenetError::internal(e))
-        .into_diagnostic()?;
+    let format = resolve_format(args.format, config.format)?;
 
     let env = args.env.or(config.env);
     let packages = args.packages.or(config.packages);
@@ -556,53 +528,24 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     eprintln!("  Head (current): {}", current_dir.display());
     eprintln!();
 
-    // Check if we're in monorepo mode
-    timer.reset();
-    let base_is_monorepo = is_monorepo(&worktree.path);
-    let head_is_monorepo = is_monorepo(&current_dir);
-    timer.trace("is_monorepo (both)");
-
-    let result = if base_is_monorepo || head_is_monorepo {
-        info!("Running in monorepo mode");
-        timer.reset();
-        let r = run_monorepo_analysis_traced(
-            &worktree.path,
-            &current_dir,
-            args.tsconfig.as_deref(),
-            &checker,
-            env.as_deref(),
-            packages.as_deref(),
-            callsites_only,
-            check_forwards,
-            no_callsite_analysis,
-            &ignore_patterns,
-            format,
-            trace,
-        );
-        timer.trace("run_monorepo_analysis");
-        r
-    } else if callsites_only {
-        Err(miette::miette!(
-            "--callsites-only requires workspace caller and binding information"
-        ))
-    } else {
-        info!("Running in single directory mode");
-        timer.reset();
-        let r = run_single_directory_analysis(
-            &worktree.path,
-            &current_dir,
-            args.tsconfig.as_deref(),
-            &checker,
-            &ignore_patterns,
-            format,
-            env.as_deref(),
-            callsites_only,
-            check_forwards,
-            no_callsite_analysis,
-        );
-        timer.trace("run_single_directory_analysis");
-        r
+    let options = ComparisonOptions {
+        checker: &checker,
+        tsconfig: args.tsconfig.as_deref(),
+        ignore_patterns: &ignore_patterns,
+        format,
+        env: env.as_deref(),
+        packages_filter: packages.as_deref(),
+        callsites_only,
+        check_forwards,
+        no_callsite_analysis,
     };
+    let result = run_comparison(
+        &worktree.path,
+        &current_dir,
+        options,
+        Extraction::Shared,
+        trace,
+    );
 
     timer.reset();
     let cleanup = if worktree.temporary {
@@ -776,6 +719,7 @@ fn generate_snapshot_data_from_directory(
 ) -> Result<SnapshotData> {
     debug!(dir = %dir.display(), "Generating snapshot data from directory");
 
+    // Extract classes with registry (same as dump command)
     let (classes, registry) = extract_snapshot_classes(dir, tsconfig, checker, ignore_patterns)?;
 
     // Parse all external imports to find types from node_modules
@@ -788,6 +732,9 @@ fn generate_snapshot_data_from_directory(
         .map_err(|e| TenetError::internal(format!("Failed to collect types: {}", e)))
         .into_diagnostic()?;
 
+    // Generate .d.ts content and re-parse it to ensure consistent type representation.
+    // This is crucial for mixed mode comparison (snapshot vs directory) because the
+    // types must be normalized the same way they would be in a persisted snapshot file.
     let dts_content = generate_dts(&classes, &collected_types, false);
 
     debug!(
@@ -802,6 +749,7 @@ fn generate_snapshot_data_from_directory(
     load_snapshot_full_from_source(&dts_content, &snapshot_path).into_diagnostic()
 }
 
+/// Load full snapshot data from either a .d.ts snapshot file or a source directory.
 fn load_snapshot_data_from_path(
     path: &Path,
     tsconfig: Option<&Path>,
@@ -831,30 +779,66 @@ fn load_snapshot_data_from_path(
     }
 }
 
-// =============================================================================
-// Original Analysis Functions
-// =============================================================================
-
-/// Run analysis in single directory or snapshot mode.
-/// Handles both directories and .d.ts snapshot files.
-#[instrument(level = "debug", skip(tsconfig, checker, ignore_patterns, format))]
-#[allow(clippy::too_many_arguments)]
-fn run_single_directory_analysis(
-    base: &PathBuf,
-    head: &PathBuf,
-    tsconfig: Option<&Path>,
-    checker: &Checker,
-    ignore_patterns: &[String],
+struct ComparisonOptions<'a> {
+    checker: &'a Checker,
+    tsconfig: Option<&'a Path>,
+    ignore_patterns: &'a [String],
     format: OutputFormat,
-    env: Option<&str>,
+    env: Option<&'a str>,
+    packages_filter: Option<&'a [String]>,
     callsites_only: bool,
     check_forwards: bool,
     no_callsite_analysis: bool,
+}
+
+enum Extraction {
+    PerPackage,
+    Shared,
+}
+
+fn run_comparison(
+    base: &Path,
+    head: &Path,
+    options: ComparisonOptions<'_>,
+    extraction: Extraction,
+    trace: bool,
 ) -> Result<bool> {
-    if callsites_only {
+    let mut timer = Timer::new(trace);
+    let base_is_monorepo = is_monorepo(base);
+    let head_is_monorepo = is_monorepo(head);
+    timer.trace("is_monorepo (both)");
+    timer.reset();
+    if base_is_monorepo || head_is_monorepo {
+        info!("Running in monorepo mode");
+        let result = run_monorepo_analysis(base, head, options, extraction, trace);
+        timer.trace("run_monorepo_analysis");
+        return result;
+    }
+    if options.callsites_only {
         miette::bail!("--callsites-only requires workspace caller and binding information");
     }
+    info!("Running in single directory mode");
+    let result = run_single_directory_analysis(base, head, options);
+    timer.trace("run_single_directory_analysis");
+    result
+}
 
+#[instrument(level = "debug", skip(options))]
+fn run_single_directory_analysis(
+    base: &Path,
+    head: &Path,
+    options: ComparisonOptions<'_>,
+) -> Result<bool> {
+    let ComparisonOptions {
+        checker,
+        tsconfig,
+        ignore_patterns,
+        format,
+        env,
+        check_forwards,
+        no_callsite_analysis,
+        ..
+    } = options;
     // Check if inputs are snapshot files
     let base_is_snapshot = base.is_file() && is_snapshot_file(base);
     let head_is_snapshot = head.is_file() && is_snapshot_file(head);
@@ -959,6 +943,7 @@ fn run_single_directory_analysis(
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
 
+    let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
     let worker_config = if check_forwards && !base_is_snapshot && !head_is_snapshot {
         find_wrangler_config(head)
     } else {
@@ -973,8 +958,8 @@ fn run_single_directory_analysis(
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, package_name);
         info!(count = impacts.len(), "Forwards compat issues detected");
         Some(impacts)
-    } else if let Some(path) = &worker_config {
-        let config = WranglerConfig::parse(path)?;
+    } else if let Some(path) = worker_config {
+        let config = WranglerConfig::parse(&path)?;
         let name = config.get_name(env).unwrap_or("worker").to_owned();
         let base_config = find_wrangler_config(base)
             .map(|path| WranglerConfig::parse(&path))
@@ -992,37 +977,25 @@ fn run_single_directory_analysis(
                 }
             }
         }
-        let methods = head_classes
-            .iter()
-            .flat_map(|class| &class.methods)
-            .map(|method| method.name.clone())
-            .collect();
+        let base_map = [(name.clone(), base_classes)].into_iter().collect();
+        let head_map = [(name, head_classes)].into_iter().collect();
         let calls = detect_workspace_callers(
             &new,
             None,
             env,
             ignore_patterns,
-            &caller_checker(checker, head)?,
-            &methods,
+            &caller_checker(checker, head, None)?,
+            &collect_rpc_method_names(&head_map),
             false,
         )?;
         Some(analyze_forwards_compat_impacts(
-            &old,
-            &new,
-            &[(name.clone(), base_classes.clone())].into_iter().collect(),
-            &[(name, head_classes.clone())].into_iter().collect(),
-            &calls,
-            env,
+            &old, &new, &base_map, &head_map, &calls, env,
         )?)
     } else {
         None
     };
     check_comparison_depth()?;
 
-    // Count total classes
-    let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
-
-    // Generate report
     let mut stdout = std::io::stdout();
     if let Some(impacts) = &forwards_compat_impacts {
         report_with_forwards_compat(
@@ -1055,16 +1028,14 @@ fn retain_called_changes(
     }
 }
 
-fn validate_workspace_coverage(
+fn include_caller_packages(
     packages: &mut Vec<PackageResult>,
-    packages_filter: Option<&[String]>,
     head: &WorkspaceInfo,
     callers: &rustc_hash::FxHashMap<String, CallerDetectionResult>,
-    forward_checks_enabled: bool,
-) -> Result<()> {
+) -> bool {
     let mut has_calls = false;
     for (name, calls) in callers {
-        if !forward_checks_enabled || calls.call_sites.is_empty() {
+        if calls.call_sites.is_empty() {
             continue;
         }
         let Some(package) = head.get_package(name) else {
@@ -1080,12 +1051,20 @@ fn validate_workspace_coverage(
             });
         }
     }
+    has_calls
+}
+
+fn validate_workspace_coverage(
+    packages: &[PackageResult],
+    packages_filter: Option<&[String]>,
+    has_calls: bool,
+) -> Result<()> {
     if packages.is_empty() {
         return Err(TenetError::NoWorkerPackages.into());
     }
     if let Some(selected) = packages_filter {
         let mut missing: BTreeSet<&str> = selected.iter().map(String::as_str).collect();
-        for package in packages.iter() {
+        for package in packages {
             missing.remove(package.package_name.as_str());
         }
 
@@ -1103,53 +1082,6 @@ fn validate_workspace_coverage(
     Ok(())
 }
 
-fn load_workspaces(
-    base: &Path,
-    head: &Path,
-    packages_filter: Option<&[String]>,
-    env: Option<&str>,
-    coverage: &mut tenet::types::WorkspaceCoverage,
-    format: OutputFormat,
-    timer: &mut Timer,
-) -> Result<(WorkspaceInfo, WorkspaceInfo)> {
-    debug!("Detecting base workspace");
-    let mut base_workspace = WorkspaceInfo::detect(base)
-        .into_diagnostic()?
-        .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
-    timer.trace("  WorkspaceInfo::detect(base)");
-
-    timer.reset();
-    debug!("Detecting head workspace");
-    let mut head_workspace = WorkspaceInfo::detect(head)
-        .into_diagnostic()?
-        .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
-    timer.trace("  WorkspaceInfo::detect(head)");
-
-    info!(
-        manager = %base_workspace.manager,
-        package_count = base_workspace.packages.len(),
-        "Detected workspace"
-    );
-
-    if format == OutputFormat::Human {
-        eprintln!(
-            "Detected monorepo: {} workspace with {} packages",
-            base_workspace.manager,
-            base_workspace.packages.len()
-        );
-    }
-
-    select_environment(
-        &mut base_workspace,
-        &mut head_workspace,
-        packages_filter,
-        env,
-        coverage,
-        format,
-    )?;
-    Ok((base_workspace, head_workspace))
-}
-
 fn select_environment(
     base: &mut WorkspaceInfo,
     head: &mut WorkspaceInfo,
@@ -1162,7 +1094,7 @@ fn select_environment(
         return Ok(());
     };
 
-    let names: std::collections::BTreeSet<_> = base
+    let names: BTreeSet<_> = base
         .worker_packages()
         .into_iter()
         .chain(head.worker_packages())
@@ -1217,19 +1149,6 @@ fn select_environment(
     Ok(())
 }
 
-fn binding_environments<'a>(
-    config: &'a WranglerConfig,
-    env: Option<&'a str>,
-) -> impl Iterator<Item = &'a EnvironmentConfig> {
-    let first = match env {
-        Some(name) => config.environments.get(name),
-        None => Some(&config.default_env),
-    };
-    first
-        .into_iter()
-        .chain(config.environments.values().filter(move |_| env.is_none()))
-}
-
 fn callee_packages(
     workspace: &WorkspaceInfo,
     base: &WorkspaceInfo,
@@ -1239,28 +1158,20 @@ fn callee_packages(
     let Some(names) = filter else {
         return HashSet::new();
     };
-    let mut scripts = HashSet::new();
-    for environment in names
+    let scripts: HashSet<_> = names
         .iter()
         .filter_map(|name| workspace.get_package(name)?.wrangler_config.as_ref())
-        .flat_map(|config| binding_environments(config, env))
-    {
-        scripts.extend(environment.services.iter().map(|binding| &binding.service));
-        if let Some(objects) = &environment.durable_objects {
-            scripts.extend(
-                objects
-                    .bindings
-                    .iter()
-                    .filter_map(|binding| binding.script_name.as_ref()),
-            );
-        }
-    }
+        .flat_map(|config| config.selected_environments(env))
+        .flat_map(|(_, environment)| environment.rpc_bindings())
+        .filter_map(|binding| binding.script)
+        .collect();
     base.worker_packages()
         .into_iter()
         .filter_map(|pkg| {
             let config = pkg.wrangler_config.as_ref()?;
-            binding_environments(config, env)
-                .any(|env| scripts.contains(&env.effective_name))
+            config
+                .selected_environments(env)
+                .any(|(_, env)| scripts.contains(env.effective_name.as_str()))
                 .then(|| pkg.name.clone())
         })
         .collect()
@@ -1281,43 +1192,39 @@ fn paired_workers<'a>(
         if filter.is_some_and(|names| !names.contains(&old.name)) && !callees.contains(&old.name) {
             continue;
         }
-        let new = head.get_package(&old.name).filter(|pkg| pkg.is_worker);
         let had_typescript = has_typescript_files(&base.package_path(old), ignore_patterns);
-        let has_typescript =
-            new.is_some_and(|pkg| has_typescript_files(&head.package_path(pkg), ignore_patterns));
-        if !had_typescript && !has_typescript {
-            coverage
-                .skipped_packages
-                .insert(old.name.clone(), "no TypeScript files".into());
-            if format == OutputFormat::Human {
-                eprintln!("Skipping {} (no TypeScript files)", old.name);
+        let new = head.get_package(&old.name).filter(|pkg| {
+            pkg.is_worker && has_typescript_files(&head.package_path(pkg), ignore_patterns)
+        });
+        match (had_typescript, new) {
+            (true, Some(new)) => pairs.push((old, new)),
+            (false, None) => {
+                coverage
+                    .skipped_packages
+                    .insert(old.name.clone(), "no TypeScript files".into());
+                if format == OutputFormat::Human {
+                    eprintln!("Skipping {} (no TypeScript files)", old.name);
+                }
             }
-            continue;
-        }
-        if !had_typescript || !has_typescript {
-            miette::bail!(
-                "Cannot compare {}: TypeScript worker not present in both versions",
-                old.name
-            );
-        }
-        if let Some(new) = new {
-            pairs.push((old, new));
+            _ => {
+                miette::bail!(
+                    "Cannot compare {}: TypeScript worker not present in both versions",
+                    old.name
+                );
+            }
         }
     }
-
-    let shared_count = base.shared_packages().len();
-    info!(worker_count = pairs.len(), shared_count, "Found packages");
-    if format == OutputFormat::Human {
-        eprintln!(
-            "Found {} worker packages, {shared_count} shared packages",
-            pairs.len()
-        );
-    }
-
     Ok(pairs)
 }
 
-fn caller_checker(checker: &Checker, root: &Path) -> Result<RefCell<TypeCheckerClient>> {
+fn caller_checker(
+    checker: &Checker,
+    root: &Path,
+    existing: Option<TypeCheckerClient>,
+) -> Result<RefCell<TypeCheckerClient>> {
+    if let Some(client) = existing {
+        return Ok(RefCell::new(client));
+    }
     let mut client = TypeCheckerClient::new(checker)
         .map_err(|error| miette::miette!("Cannot start tsrs for caller detection: {error}"))?;
     client
@@ -1343,18 +1250,11 @@ fn detect_workspace_callers(
         let Some(config) = &package.wrangler_config else {
             continue;
         };
-        let mut bindings = Vec::new();
-        for environment in binding_environments(config, env) {
-            bindings.extend(
-                environment
-                    .services
-                    .iter()
-                    .map(|service| service.binding.clone()),
-            );
-            if let Some(objects) = &environment.durable_objects {
-                bindings.extend(objects.bindings.iter().map(|binding| binding.name.clone()));
-            }
-        }
+        let bindings: Vec<_> = config
+            .selected_environments(env)
+            .flat_map(|(_, environment)| environment.rpc_bindings())
+            .map(|binding| binding.name.to_owned())
+            .collect();
         if bindings.is_empty() {
             continue;
         }
@@ -1381,280 +1281,109 @@ fn detect_workspace_callers(
     Ok(callers)
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(
-    level = "debug",
-    skip(tsconfig, checker, packages_filter, ignore_patterns, format)
-)]
-fn run_monorepo_analysis(
-    base: &PathBuf,
-    head: &PathBuf,
+fn extraction_input<'a>(
+    workspace: &WorkspaceInfo,
+    packages: impl Iterator<Item = &'a WorkspacePackage>,
     tsconfig: Option<&Path>,
-    checker: &Checker,
-    env: Option<&str>,
-    packages_filter: Option<&[String]>,
-    callsites_only: bool,
-    check_forwards: bool,
-    no_callsite_analysis: bool,
-    ignore_patterns: &[String],
-    format: OutputFormat,
-) -> Result<bool> {
-    if callsites_only && no_callsite_analysis {
-        miette::bail!("--callsites-only requires call site analysis");
-    }
-    let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
-    let (base_workspace, head_workspace) = load_workspaces(
-        base,
-        head,
-        packages_filter,
-        env,
-        &mut coverage,
-        format,
-        &mut Timer::new(false),
-    )?;
-    let worker_packages = paired_workers(
-        &base_workspace,
-        &head_workspace,
-        packages_filter,
-        env,
-        ignore_patterns,
-        &mut coverage,
-        format,
-    )?;
-
-    let base_workspace_packages: rustc_hash::FxHashMap<String, PathBuf> = base_workspace
+) -> Result<SideExtractionInput> {
+    let workspace_packages = workspace
         .packages
         .values()
-        .map(|pkg| (pkg.name.clone(), base_workspace.root.join(&pkg.path)))
+        .map(|pkg| (pkg.name.clone(), workspace.package_path(pkg)))
         .collect();
-
-    let head_workspace_packages: rustc_hash::FxHashMap<String, PathBuf> = head_workspace
-        .packages
-        .values()
-        .map(|pkg| (pkg.name.clone(), head_workspace.root.join(&pkg.path)))
+    let package_paths = packages
+        .map(|pkg| {
+            let path = workspace.package_path(pkg);
+            let config = find_package_tsconfig(&path);
+            (pkg.name.clone(), path, config)
+        })
         .collect();
-
-    let mut package_results = Vec::new();
-    let mut caller_results: rustc_hash::FxHashMap<String, CallerDetectionResult> =
-        rustc_hash::FxHashMap::default();
-    // Store base classes by package for forwards compat analysis
-    let mut base_classes_by_package: rustc_hash::FxHashMap<String, Vec<ClassDefinition>> =
-        rustc_hash::FxHashMap::default();
-    // Store head classes by package for no-callsite forwards compat analysis and
-    // for building the type-driven caller-detection method-name gate.
-    let mut head_classes_by_package: rustc_hash::FxHashMap<String, Vec<ClassDefinition>> =
-        rustc_hash::FxHashMap::default();
-    let type_tracker = TypeOriginTracker::new();
-
-    let base_config = workspace_config(base, tsconfig)?;
-    let head_config = workspace_config(head, tsconfig)?;
-    for (worker_pkg, head_pkg) in &worker_packages {
-        let _span = tracing::info_span!("analyze_package", package = %worker_pkg.name).entered();
-
-        let base_pkg_path = base_workspace.package_path(worker_pkg);
-        let head_pkg_path = head_workspace.package_path(head_pkg);
-
-        let base_tsconfig = base_config
-            .clone()
-            .or_else(|| find_package_tsconfig(&base_pkg_path));
-        let head_tsconfig = head_config
-            .clone()
-            .or_else(|| find_package_tsconfig(&head_pkg_path));
-
-        debug!("Extracting classes from base");
-        let base_classes = extract_classes_from_directory(
-            &base_pkg_path,
-            base_tsconfig.as_deref(),
-            checker,
-            Some(base_workspace_packages.clone()),
-            ignore_patterns,
-        )?;
-        debug!(count = base_classes.len(), "Found classes in base");
-
-        base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
-
-        // Extract classes from head with workspace package mappings
-        debug!("Extracting classes from head");
-        let head_classes = extract_classes_from_directory(
-            &head_pkg_path,
-            head_tsconfig.as_deref(),
-            checker,
-            Some(head_workspace_packages.clone()),
-            ignore_patterns,
-        )?;
-        debug!(count = head_classes.len(), "Found classes in head");
-
-        // Store head classes for the no-callsite forwards-compat path and for the
-        // caller-detection method-name gate built after this loop.
-        if !head_classes.is_empty() && (!no_callsite_analysis || check_forwards) {
-            head_classes_by_package.insert(worker_pkg.name.clone(), head_classes.clone());
-        }
-        if packages_filter.is_some_and(|names| !names.contains(&worker_pkg.name)) {
-            continue;
-        }
-        debug!("Comparing classes");
-        let mut breaking_changes = compare_classes(&base_classes, &head_classes);
-        debug!(count = breaking_changes.len(), "Breaking changes found");
-
-        breaking_changes = breaking_changes
-            .into_iter()
-            .map(|c| attribute_breaking_change(c, &worker_pkg.name, &type_tracker))
-            .collect();
-
-        let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
-
-        info!(
-            package = %worker_pkg.name,
-            classes = classes_checked,
-            breaking_changes = breaking_changes.len(),
-            "Package analysis complete"
-        );
-
-        package_results.push(PackageResult {
-            package_name: worker_pkg.name.clone(),
-            package_path: head_pkg.path.to_string_lossy().to_string(),
-            breaking_changes,
-            classes_checked,
-        });
-    }
-
-    // Second pass: detect callers now that every head package's classes (and thus
-    // the set of RPC method names) are known. Gating the type-driven path on this
-    // set avoids a type checker hover for ordinary member calls (`.map`, `.then`, ...).
-    if !no_callsite_analysis {
-        let rpc_method_names = collect_rpc_method_names(&head_classes_by_package);
-        let head_checker = caller_checker(checker, &head_workspace.root)?;
-        caller_results = detect_workspace_callers(
-            &head_workspace,
-            packages_filter,
-            env,
-            ignore_patterns,
-            &head_checker,
-            &rpc_method_names,
-            callsites_only,
-        )?;
-    }
-
-    validate_workspace_coverage(
-        &mut package_results,
-        packages_filter,
-        &head_workspace,
-        &caller_results,
-        check_forwards,
-    )?;
-
-    let base_callers = if !no_callsite_analysis
-        && package_results
-            .iter()
-            .any(|pkg| !pkg.breaking_changes.is_empty())
-    {
-        detect_workspace_callers(
-            &base_workspace,
-            None,
-            env,
-            ignore_patterns,
-            &caller_checker(checker, &base_workspace.root)?,
-            &collect_rpc_method_names(&base_classes_by_package),
-            callsites_only,
-        )?
-    } else {
-        Default::default()
-    };
-
-    let mut service_binding_impacts = analyze_service_binding_impacts_with_coverage(
-        &base_workspace,
-        &package_results,
-        &base_callers,
-        &base_classes_by_package,
-        env,
-        &mut coverage,
-    )?;
-
-    if callsites_only {
-        retain_called_changes(&mut package_results, &mut service_binding_impacts);
-    }
-
-    let forwards_compat_impacts = if check_forwards {
-        let impacts = if no_callsite_analysis {
-            let mut all_impacts = Vec::new();
-            for pkg_result in &package_results {
-                if let Some(base_classes) = base_classes_by_package.get(&pkg_result.package_name) {
-                    if let Some(head_classes) =
-                        head_classes_by_package.get(&pkg_result.package_name)
-                    {
-                        let impacts = analyze_forwards_compat_without_callsites(
-                            base_classes,
-                            head_classes,
-                            &pkg_result.package_name,
-                        );
-                        all_impacts.extend(impacts);
-                    }
-                }
-            }
-            all_impacts
-        } else {
-            analyze_forwards_compat_impacts_with_coverage(
-                &base_workspace,
-                &head_workspace,
-                &base_classes_by_package,
-                &head_classes_by_package,
-                &caller_results,
-                env,
-                &mut coverage,
-            )?
-        };
-        info!(
-            count = impacts.len(),
-            "Forwards compatibility issues detected"
-        );
-        impacts
-    } else {
-        Vec::new()
-    };
-
-    check_comparison_depth()?;
-
-    // Create monorepo result
-    let mut result = create_monorepo_result(
-        package_results,
-        service_binding_impacts,
-        forwards_compat_impacts,
-        env.map(String::from),
-    );
-    result.coverage = Some(coverage);
-
-    report_workspace(&result, format)
+    Ok(SideExtractionInput {
+        tsconfig: workspace_config(&workspace.root, tsconfig)?,
+        workspace: workspace.clone(),
+        workspace_packages,
+        package_paths,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_monorepo_analysis_traced(
+fn extract_per_package(
+    input: SideExtractionInput,
+    checker: &Checker,
+    ignore_patterns: &[String],
+) -> Result<rustc_hash::FxHashMap<String, Vec<ClassDefinition>>> {
+    let mut classes = rustc_hash::FxHashMap::default();
+    for (name, path, config) in input.package_paths {
+        let definitions = extract_classes_from_directory(
+            &path,
+            input.tsconfig.as_deref().or(config.as_deref()),
+            checker,
+            Some(input.workspace_packages.clone()),
+            ignore_patterns,
+        )?;
+        classes.insert(name, definitions);
+    }
+    Ok(classes)
+}
+
+#[instrument(level = "debug", skip(options, extraction))]
+fn run_monorepo_analysis(
     base: &Path,
     head: &Path,
-    tsconfig: Option<&Path>,
-    checker: &Checker,
-    env: Option<&str>,
-    packages_filter: Option<&[String]>,
-    callsites_only: bool,
-    check_forwards: bool,
-    no_callsite_analysis: bool,
-    ignore_patterns: &[String],
-    format: OutputFormat,
+    options: ComparisonOptions<'_>,
+    extraction: Extraction,
     trace: bool,
 ) -> Result<bool> {
+    let ComparisonOptions {
+        tsconfig,
+        checker,
+        env,
+        packages_filter,
+        callsites_only,
+        check_forwards,
+        no_callsite_analysis,
+        ignore_patterns,
+        format,
+    } = options;
     let mut timer = Timer::new(trace);
+
+    debug!("Detecting base workspace");
+    let mut base_workspace = WorkspaceInfo::detect(base)
+        .into_diagnostic()?
+        .ok_or_else(|| TenetError::internal("Base directory is not a valid workspace"))?;
+    timer.trace("  WorkspaceInfo::detect(base)");
+
+    timer.reset();
+    debug!("Detecting head workspace");
+    let mut head_workspace = WorkspaceInfo::detect(head)
+        .into_diagnostic()?
+        .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
+    timer.trace("  WorkspaceInfo::detect(head)");
+
+    info!(
+        manager = %base_workspace.manager,
+        package_count = base_workspace.packages.len(),
+        "Detected workspace"
+    );
+
+    if format == OutputFormat::Human {
+        eprintln!(
+            "Detected monorepo: {} workspace with {} packages",
+            base_workspace.manager,
+            base_workspace.packages.len()
+        );
+    }
 
     if callsites_only && no_callsite_analysis {
         miette::bail!("--callsites-only requires call site analysis");
     }
     let mut coverage = tenet::types::WorkspaceCoverage::new(check_forwards, no_callsite_analysis);
-    let (base_workspace, head_workspace) = load_workspaces(
-        base,
-        head,
+    select_environment(
+        &mut base_workspace,
+        &mut head_workspace,
         packages_filter,
         env,
         &mut coverage,
         format,
-        &mut timer,
     )?;
     let worker_packages = paired_workers(
         &base_workspace,
@@ -1666,72 +1395,59 @@ fn run_monorepo_analysis_traced(
         format,
     )?;
 
-    // Build workspace package mappings
-    let base_workspace_packages: rustc_hash::FxHashMap<String, PathBuf> = base_workspace
-        .packages
-        .values()
-        .map(|pkg| (pkg.name.clone(), base_workspace.root.join(&pkg.path)))
-        .collect();
-
-    let head_workspace_packages: rustc_hash::FxHashMap<String, PathBuf> = head_workspace
-        .packages
-        .values()
-        .map(|pkg| (pkg.name.clone(), head_workspace.root.join(&pkg.path)))
-        .collect();
-
-    let base_input = SideExtractionInput {
-        tsconfig: workspace_config(base, tsconfig)?,
-        workspace: base_workspace.clone(),
-        workspace_packages: base_workspace_packages,
-        package_paths: worker_packages
-            .iter()
-            .map(|(old, _)| {
-                let path = base_workspace.package_path(old);
-                let config = find_package_tsconfig(&path);
-                (old.name.clone(), path, config)
-            })
-            .collect(),
-    };
-    let head_input = SideExtractionInput {
-        tsconfig: workspace_config(head, tsconfig)?,
-        workspace: head_workspace.clone(),
-        workspace_packages: head_workspace_packages,
-        package_paths: worker_packages
-            .iter()
-            .map(|(_, new)| {
-                let path = head_workspace.package_path(new);
-                let config = find_package_tsconfig(&path);
-                (new.name.clone(), path, config)
-            })
-            .collect(),
-    };
-
-    // Extract classes from base and head in parallel using rayon
-    timer.reset();
-    if trace {
-        eprintln!("[TRACE] Extracting classes from base and head in parallel...");
-    }
-
-    let checker_owned = checker.clone();
-    let ignore_patterns_owned: Vec<String> = ignore_patterns.to_vec();
-
-    let (base_result, head_result) = rayon::join(
-        || extract_all_packages_for_side(base_input, &checker_owned, &ignore_patterns_owned),
-        || extract_all_packages_for_side(head_input, &checker_owned, &ignore_patterns_owned),
+    info!(
+        worker_count = worker_packages.len(),
+        shared_count = base_workspace.shared_packages().len(),
+        "Found packages"
     );
 
-    let base_result = base_result?;
-    let base_classes_by_package = base_result.classes_by_package;
-    let head_result = head_result?;
-    let head_classes_by_package = head_result.classes_by_package;
-    let head_checker = RefCell::new(head_result.checker_client);
+    if format == OutputFormat::Human {
+        eprintln!(
+            "Found {} worker packages, {} shared packages",
+            worker_packages.len(),
+            base_workspace.shared_packages().len()
+        );
+    }
 
-    // Method names of head RPC classes, used to gate the type-driven caller path.
-    let rpc_method_names = collect_rpc_method_names(&head_classes_by_package);
+    let base_input = extraction_input(
+        &base_workspace,
+        worker_packages.iter().map(|(old, _)| *old),
+        tsconfig,
+    )?;
+    let head_input = extraction_input(
+        &head_workspace,
+        worker_packages.iter().map(|(_, new)| *new),
+        tsconfig,
+    )?;
+    timer.reset();
+    let (base_classes_by_package, head_classes_by_package, base_client, head_client) =
+        match extraction {
+            Extraction::PerPackage => (
+                extract_per_package(base_input, checker, ignore_patterns)?,
+                extract_per_package(head_input, checker, ignore_patterns)?,
+                None,
+                None,
+            ),
+            Extraction::Shared => {
+                if trace {
+                    eprintln!("[TRACE] Extracting classes from base and head in parallel...");
+                }
+                let (old, new) = rayon::join(
+                    || extract_all_packages_for_side(base_input, checker, ignore_patterns),
+                    || extract_all_packages_for_side(head_input, checker, ignore_patterns),
+                );
+                let old = old?;
+                let new = new?;
+                timer.trace("  extract_all_packages (parallel base + head)");
+                (
+                    old.classes_by_package,
+                    new.classes_by_package,
+                    Some(old.checker_client),
+                    Some(new.checker_client),
+                )
+            }
+        };
 
-    timer.trace("  extract_all_packages (parallel base + head)");
-
-    // Now compare and detect callers for each package
     let mut package_results = Vec::new();
     let mut caller_results: rustc_hash::FxHashMap<String, CallerDetectionResult> =
         rustc_hash::FxHashMap::default();
@@ -1746,16 +1462,15 @@ fn run_monorepo_analysis_traced(
 
         let base_classes = base_classes_by_package
             .get(pkg_name)
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
         let head_classes = head_classes_by_package
             .get(pkg_name)
-            .cloned()
+            .map(Vec::as_slice)
             .unwrap_or_default();
 
-        // Compare and detect breaking changes
         timer.reset();
-        let mut breaking_changes = compare_classes(&base_classes, &head_classes);
+        let mut breaking_changes = compare_classes(base_classes, head_classes);
         timer.trace(&format!("    compare_classes [{}]", pkg_name));
 
         breaking_changes = breaking_changes
@@ -1763,7 +1478,7 @@ fn run_monorepo_analysis_traced(
             .map(|c| attribute_breaking_change(c, pkg_name, &type_tracker))
             .collect();
 
-        let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
+        let classes_checked = tenet::differ::class_count(base_classes, head_classes);
 
         info!(
             package = %pkg_name,
@@ -1787,20 +1502,19 @@ fn run_monorepo_analysis_traced(
             packages_filter,
             env,
             ignore_patterns,
-            &head_checker,
-            &rpc_method_names,
+            &caller_checker(checker, &head_workspace.root, head_client)?,
+            &collect_rpc_method_names(&head_classes_by_package),
             callsites_only,
         )?;
         timer.trace("  detect_callers");
     }
 
-    validate_workspace_coverage(
-        &mut package_results,
-        packages_filter,
-        &head_workspace,
-        &caller_results,
-        check_forwards,
-    )?;
+    let has_calls = if check_forwards {
+        include_caller_packages(&mut package_results, &head_workspace, &caller_results)
+    } else {
+        false
+    };
+    validate_workspace_coverage(&package_results, packages_filter, has_calls)?;
 
     let base_callers = if !no_callsite_analysis
         && package_results
@@ -1812,7 +1526,7 @@ fn run_monorepo_analysis_traced(
             None,
             env,
             ignore_patterns,
-            &RefCell::new(base_result.checker_client),
+            &caller_checker(checker, &base_workspace.root, base_client)?,
             &collect_rpc_method_names(&base_classes_by_package),
             callsites_only,
         )?
@@ -1836,43 +1550,38 @@ fn run_monorepo_analysis_traced(
     }
 
     timer.reset();
-    let forwards_compat_impacts = if check_forwards {
-        let impacts = if no_callsite_analysis {
-            let mut all_impacts = Vec::new();
-            for pkg_result in &package_results {
-                if let Some(base_classes) = base_classes_by_package.get(&pkg_result.package_name) {
-                    if let Some(head_classes) =
-                        head_classes_by_package.get(&pkg_result.package_name)
-                    {
-                        let impacts = analyze_forwards_compat_without_callsites(
-                            base_classes,
-                            head_classes,
-                            &pkg_result.package_name,
-                        );
-                        all_impacts.extend(impacts);
-                    }
-                }
-            }
-            all_impacts
-        } else {
-            analyze_forwards_compat_impacts_with_coverage(
-                &base_workspace,
-                &head_workspace,
-                &base_classes_by_package,
-                &head_classes_by_package,
-                &caller_results,
-                env,
-                &mut coverage,
-            )?
-        };
-        info!(
-            count = impacts.len(),
-            "Forwards compatibility issues detected"
-        );
+    let forwards_compat_impacts = if !check_forwards {
+        Vec::new()
+    } else if no_callsite_analysis {
+        let mut impacts = Vec::new();
+        for package in &package_results {
+            let name = &package.package_name;
+            let (Some(old), Some(new)) = (
+                base_classes_by_package.get(name),
+                head_classes_by_package.get(name),
+            ) else {
+                continue;
+            };
+            impacts.extend(analyze_forwards_compat_without_callsites(old, new, name));
+        }
         impacts
     } else {
-        Vec::new()
+        analyze_forwards_compat_impacts_with_coverage(
+            &base_workspace,
+            &head_workspace,
+            &base_classes_by_package,
+            &head_classes_by_package,
+            &caller_results,
+            env,
+            &mut coverage,
+        )?
     };
+    if check_forwards {
+        info!(
+            count = forwards_compat_impacts.len(),
+            "Forwards compatibility issues detected"
+        );
+    }
     timer.trace("  analyze_forwards_compat_impacts");
 
     check_comparison_depth()?;

@@ -41,10 +41,6 @@ pub fn report<W: Write>(
     }
 }
 
-/// Report breaking changes and forwards compat impacts to the given writer.
-///
-/// This is an extended version of `report` that also includes forwards
-/// compatibility issues.
 pub fn report_with_forwards_compat<W: Write>(
     writer: &mut W,
     changes: &[BreakingChange],
@@ -128,15 +124,21 @@ fn report_human_with_forwards_compat<W: Write>(
             writeln!(writer, "{}:", class_name)?;
 
             for impact in impacts {
-                if impact.affected_call_sites.is_empty() {
-                    format_forwards_compat_impact_simple(writer, impact)?;
-                } else {
-                    let exact = calls.group(
-                        &impact.caller_package,
-                        impact.environment.as_deref(),
-                        &impact.affected_call_sites,
-                    );
-                    format_forwards_compat_impact(writer, impact, &exact)?;
+                match &impact.breaking_change {
+                    ForwardsBreakingChange::MethodNotInBase {
+                        method_name,
+                        class_name,
+                    } if impact.affected_call_sites.is_empty() => {
+                        writeln!(writer, "  + {class_name}.{method_name}() is new in HEAD")?;
+                    }
+                    _ => {
+                        let exact = calls.group(
+                            &impact.caller_package,
+                            impact.environment.as_deref(),
+                            &impact.affected_call_sites,
+                        );
+                        format_forwards_compat_impact(writer, impact, &exact)?;
+                    }
                 }
             }
 
@@ -161,40 +163,6 @@ fn report_human_with_forwards_compat<W: Write>(
         forwards_label
     )?;
 
-    Ok(())
-}
-
-/// Format a forwards compat impact simply (without the cross-package context).
-fn format_forwards_compat_impact_simple<W: Write>(
-    writer: &mut W,
-    impact: &ForwardsCompatImpact,
-) -> std::io::Result<()> {
-    let change = &impact.breaking_change;
-    match change {
-        ForwardsBreakingChange::SignatureMismatch {
-            class_name,
-            method_name,
-            changes,
-        } => {
-            writeln!(
-                writer,
-                "  ! Deployed {class_name}.{method_name}() may not satisfy the new contract"
-            )?;
-            for change in changes {
-                format_change(writer, change)?;
-            }
-        }
-        ForwardsBreakingChange::MethodNotInBase {
-            method_name,
-            class_name,
-        } => {
-            writeln!(
-                writer,
-                "  + {}.{}() is new in HEAD",
-                class_name, method_name
-            )?;
-        }
-    }
     Ok(())
 }
 

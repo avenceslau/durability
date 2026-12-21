@@ -37,6 +37,32 @@ pub struct EnvironmentConfig {
     pub services: Vec<ServiceBinding>,
 }
 
+pub struct RpcBinding<'a> {
+    pub name: &'a str,
+    pub script: Option<&'a str>,
+    pub class_name: Option<&'a str>,
+}
+
+impl EnvironmentConfig {
+    pub fn rpc_bindings(&self) -> impl Iterator<Item = RpcBinding<'_>> {
+        let services = self.services.iter().map(|service| RpcBinding {
+            name: &service.binding,
+            script: Some(&service.service),
+            class_name: service.entrypoint.as_deref(),
+        });
+        let objects = self
+            .durable_objects
+            .iter()
+            .flat_map(|config| &config.bindings)
+            .map(|object| RpcBinding {
+                name: &object.name,
+                script: object.script_name.as_deref(),
+                class_name: Some(&object.class_name),
+            });
+        services.chain(objects)
+    }
+}
+
 /// Durable objects configuration.
 #[derive(Debug, Clone, Default)]
 pub struct DurableObjectsConfig {
@@ -360,6 +386,25 @@ impl WranglerConfig {
             default_env,
             environments,
         })
+    }
+
+    pub fn selected_environments<'a>(
+        &'a self,
+        env: Option<&'a str>,
+    ) -> impl Iterator<Item = (Option<&'a str>, &'a EnvironmentConfig)> {
+        let named = self
+            .environments
+            .iter()
+            .filter(move |_| env.is_none())
+            .map(|(name, config)| (Some(name.as_str()), config));
+        let selected = match env {
+            Some(name) => self.environments.get(name),
+            None => Some(&self.default_env),
+        };
+        selected
+            .into_iter()
+            .map(move |config| (env, config))
+            .chain(named)
     }
 
     /// Get configuration for a specific environment, falling back to default.

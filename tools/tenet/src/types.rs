@@ -468,7 +468,7 @@ impl fmt::Display for ClassKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BreakingChange {
     ClassRemoved {
