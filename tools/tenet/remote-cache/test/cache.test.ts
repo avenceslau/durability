@@ -39,7 +39,10 @@ function commit(cwd: string) {
 
 function fixture(root: string, name: string, source: string) {
   const cwd = join(root, name);
-  cpSync(resolve('../tests/fixtures', source), cwd, { recursive: true });
+  cpSync(resolve('../tests/fixtures', source), cwd, {
+    recursive: true,
+  });
+
   execFileSync('git', ['init', '-q'], { cwd });
   commit(cwd);
 
@@ -221,10 +224,13 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   assert.ok(typed && forward && compatible && breaking);
   assert.match(typed.output, /InventoryRpc/);
 
+  gateway.results.length = 0;
+
   const denied = await compare(['old', 'new'], {
     TENET_CACHE_CLIENT_SECRET: 'invalid',
   });
 
+  assert.deepEqual(gateway.results, [403]);
   assert.equal(denied.code, 1);
   assert.equal(denied.out, breaking.output);
 
@@ -263,13 +269,17 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   assert.equal(detected.out, forward.output);
   assert.deepEqual(gateway.results, [200]);
 
+  gateway.results.length = 0;
+
   const invalidRepo = await compare(args, {
     TENET_CACHE_REPO: '../unsafe',
     GITHUB_REPOSITORY: 'acme/payments',
   });
 
   assert.equal(invalidRepo.code, 1);
-  assert.deepEqual(gateway.results, [200]);
+  assert.deepEqual(gateway.results, []);
+
+  gateway.results.length = 0;
 
   const other = await compare(args, {
     TENET_CACHE_REPO: undefined,
@@ -277,7 +287,7 @@ test('private R2 and exact Tenet comparisons', async (context) => {
     GITHUB_SERVER_URL: 'https://git.example.org',
   });
 
-  assert.deepEqual(gateway.results, [200, 404, 204]);
+  assert.deepEqual(gateway.results, [404, 204]);
   assert.deepEqual(diagnostics(other.out), diagnostics(forward.output));
 
   const enterprise = (await keys()).find((key) =>
@@ -387,11 +397,20 @@ test('identity includes actual source, config, dependencies and tool bytes', (co
     options: ['--format', 'json'],
   };
 
-  const key = () => identity(process.execPath, input, repository);
-  const original = key();
+  const executable = join(root, 'tenet');
+  const key = () => identity(executable, input, repository);
 
+  writeFileSync(executable, 'version 1', {
+    mode: 0o755,
+  });
+
+  const first = key();
+  assert.ok(first);
+
+  writeFileSync(executable, 'version 2');
+  const original = key();
   assert.ok(original);
-  assert.notEqual(identity(binary, input, repository), original);
+  assert.notEqual(original, first);
 
   const other = join(root, 'other');
   const nested = join(other, 'nested');
@@ -401,7 +420,7 @@ test('identity includes actual source, config, dependencies and tool bytes', (co
 
   const ambiguous = { ...input, head: `${root}/link/../head` };
 
-  assert.equal(identity(process.execPath, ambiguous, repository), null);
+  assert.equal(identity(executable, ambiguous, repository), null);
 
   appendFileSync(join(head, 'worker.ts'), '\n');
   assert.equal(key(), null);

@@ -36,6 +36,23 @@ function checkMetadata(path: string) {
   }
 }
 
+function checkReferences(name: string, bytes: Buffer) {
+  if (!/\.(?:[cm]?[jt]sx?|jsonc?|ya?ml)$/.test(name)) {
+    return;
+  }
+
+  const source = bytes.toString();
+
+  if (
+    /["'`]\/|\.\.\\|\\[ux/]|\.git\//.test(source) ||
+    source.includes('../'.repeat(name.split(sep).length)) ||
+    /\.\.\/(?:[^/\s"']+\/)+\.\.\//.test(source) ||
+    source.includes('\uFFFD')
+  ) {
+    throw new Error('Potential external reference');
+  }
+}
+
 function checkout(directory: string) {
   const root = realpathSync.native(directory);
 
@@ -92,12 +109,14 @@ function checkout(directory: string) {
     for (const entry of readdirSync(path, { withFileTypes: true })) {
       const file = join(path, entry.name);
 
-      if (entry.name === '.git' && path === root && entry.isDirectory()) {
+      const isRootGitEntry = entry.name === '.git' && path === root;
+
+      if (isRootGitEntry && entry.isDirectory()) {
         checkMetadata(file);
         continue;
       }
 
-      if (entry.name === '.git' && path === root && entry.isFile()) {
+      if (isRootGitEntry && entry.isFile()) {
         continue;
       }
 
@@ -124,20 +143,7 @@ function checkout(directory: string) {
       }
 
       const bytes = readFileSync(file);
-
-      if (/\.(?:[cm]?[jt]sx?|jsonc?|ya?ml)$/.test(name)) {
-        const source = bytes.toString();
-        const depth = name.split(sep).length - 1;
-
-        if (
-          /["'`]\/|\.\.\\|\\[ux/]|\.git\//.test(source) ||
-          source.includes('../'.repeat(depth + 1)) ||
-          /\.\.\/(?:[^/\s"']+\/)+\.\.\//.test(source) ||
-          source.includes('\uFFFD')
-        ) {
-          throw new Error('Potential external reference');
-        }
-      }
+      checkReferences(name, bytes);
 
       hash.update('file');
       hash.update(createHash('sha256').update(bytes).digest());
