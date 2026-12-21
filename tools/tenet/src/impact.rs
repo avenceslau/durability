@@ -129,17 +129,28 @@ pub fn analyze_service_binding_impacts_with_callers(
                     continue;
                 };
 
+                let classes = base_classes.get(&callee_name);
                 let target = service_binding.entrypoint.as_deref().or_else(|| {
-                    let classes = base_classes.get(&callee_name)?;
-                    default_entrypoint(workspace, &callee_name, classes)
+                    default_entrypoint(workspace, &callee_name, classes?)
                         .map(|class| class.name.as_str())
                 });
                 for change in &callee_result.breaking_changes {
                     if target.is_some_and(|name| name != change.class_name()) {
                         continue;
                     }
-                    if target.is_none() && base_classes.contains_key(&callee_name) {
-                        continue;
+                    if let (None, Some(classes)) = (target, classes) {
+                        let is_worker = classes.iter().any(|class| {
+                            class.extends == crate::types::ClassKind::WorkerEntrypoint
+                                && class.name == change.class_name()
+                        });
+                        if !is_worker {
+                            continue;
+                        }
+                        return Err(crate::TenetError::UnresolvedBinding {
+                            caller: caller_pkg.name.clone(),
+                            binding: service_binding.binding.clone(),
+                            target: callee_name,
+                        });
                     }
                     let impact_key = (
                         service_binding.binding.clone(),
@@ -156,7 +167,7 @@ pub fn analyze_service_binding_impacts_with_callers(
                     let affected_call_sites = find_affected_call_sites(
                         caller_detection,
                         &service_binding.binding,
-                        change.method_name(),
+                        change,
                     );
 
                     impacts.push(ServiceBindingImpact {
@@ -210,11 +221,8 @@ pub fn analyze_service_binding_impacts_with_callers(
                         seen_impacts.insert(impact_key);
 
                         // Find matching call sites in the caller
-                        let affected_call_sites = find_affected_call_sites(
-                            caller_detection,
-                            &do_binding.name,
-                            change.method_name(),
-                        );
+                        let affected_call_sites =
+                            find_affected_call_sites(caller_detection, &do_binding.name, change);
 
                         impacts.push(ServiceBindingImpact {
                             caller_package: caller_pkg.name.clone(),
@@ -271,18 +279,20 @@ fn worker_names<'a>(
 fn find_affected_call_sites(
     caller_detection: Option<&CallerDetectionResult>,
     binding_name: &str,
-    method_name: Option<&str>,
+    change: &BreakingChange,
 ) -> Vec<RpcCallSite> {
     let Some(detection) = caller_detection else {
         return Vec::new();
     };
 
+    let class_removed = matches!(change, BreakingChange::ClassRemoved { .. });
+    let method = change.method_name();
     detection
         .call_sites
         .iter()
         .filter(|site| {
             site.binding_name == binding_name
-                && method_name.is_none_or(|method| site.callee_method == method)
+                && (class_removed || method == Some(site.callee_method.as_str()))
         })
         .cloned()
         .collect()
@@ -396,6 +406,15 @@ fn default_entrypoint<'a>(
     let allocator = oxc::allocator::Allocator::default();
     let parsed = crate::parser::parse_typescript(&source, &path, &allocator).ok()?;
     let name = parsed.program.body.iter().find_map(|statement| {
+        if let Statement::ExportNamedDeclaration(export) = statement {
+            if export.source.is_some() || export.export_kind.is_type() {
+                return None;
+            }
+            return export.specifiers.iter().find_map(|specifier| {
+                (!specifier.export_kind.is_type() && specifier.exported.name() == "default")
+                    .then(|| specifier.local.name().as_str())
+            });
+        }
         let Statement::ExportDefaultDeclaration(export) = statement else {
             return None;
         };
@@ -784,6 +803,37 @@ mod tests {
             callee_method: method.to_string(),
             stub_source: StubSource::DirectEnvAccess,
         }
+    }
+
+    #[test]
+    fn only_class_removal_matches_every_method_on_a_binding() {
+        let calls = CallerDetectionResult {
+            call_sites: vec![make_call_site("API", "read", "handler")],
+        };
+        let removed = BreakingChange::ClassRemoved {
+            class_name: "Api".into(),
+            file_path: "index.ts".into(),
+            package_name: None,
+        };
+        let property = BreakingChange::TypeDefinitionPropertyRemoved {
+            type_name: "Item".into(),
+            property_name: "id".into(),
+            file_path: "index.ts".into(),
+            package_name: None,
+            location: None,
+        };
+        let member = BreakingChange::EnumMemberRemoved {
+            enum_name: "State".into(),
+            member_name: "Active".into(),
+            file_path: "index.ts".into(),
+            package_name: None,
+            location: None,
+        };
+
+        let sites = |change: &BreakingChange| find_affected_call_sites(Some(&calls), "API", change);
+        assert_eq!(sites(&removed).len(), 1);
+        assert!(sites(&property).is_empty());
+        assert!(sites(&member).is_empty());
     }
 
     // Helper to create a workspace with packages
