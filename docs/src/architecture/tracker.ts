@@ -1,8 +1,9 @@
+import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import dashboard from '../../../examples/job-dashboard/dashboard.ts?raw';
 import pipeline from '../../../examples/job-dashboard/pipeline.ts?raw';
 import worker from '../../../examples/job-dashboard/worker.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/tracking.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/watchers.ts?raw';
 import tracker from '../../../packages/durability/src/tracker/index.ts?raw';
 import {
   sourceExcerpt,
@@ -11,11 +12,12 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const dashboardFile = 'examples/job-dashboard/dashboard.ts';
 const pipelineFile = 'examples/job-dashboard/pipeline.ts';
 const workerFile = 'examples/job-dashboard/worker.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const durabilityFile = 'packages/durability/src/operations/tracking.ts';
+const schedulerFile = 'packages/durability/src/scheduler/watchers.ts';
 const trackerFile = 'packages/durability/src/tracker/index.ts';
 
 const pipelineObject = sourceExcerpt(
@@ -59,8 +61,8 @@ const operationSource = sourceExcerpt(
   durabilityFile,
   'operation-source',
   'Durability as a tracked source',
-  '  #trackedSource(): UntypedSource {',
-  '        this.#engine.watch(this.#table, id, () => listener()),\n    };\n  }'
+  'export function trackedCalls(',
+  '    watch: (id, listener) => engine.watch(table, id, () => listener()),\n  };\n}'
 );
 
 const get = sourceExcerpt(
@@ -100,12 +102,12 @@ const watchers = sourceExcerpt(
 );
 
 const settle = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  attemptsSource,
+  attemptsSourceFile,
   'settle',
   'Notify after the completion commits',
   '        // One transaction: a failed memo cleanup must undo the completion, not orphan the memos.',
-  '          this.notify(spec.table, key, row);'
+  '          this.engine.notify(spec.table, key, row);'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -476,8 +478,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:durability'],
           source: sourceFocus(
             settle,
-            'const timestamp = this.transactionSync((sql) => {',
-            'this.notify(spec.table, key, row);'
+            'const timestamp = this.engine.transactionSync((sql) => {',
+            'this.engine.notify(spec.table, key, row);'
           ),
           durable: 'The row is completed with its JSON result.',
           volatile: 'The listener runs once, then is removed.',
@@ -528,7 +530,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:recover'],
           source: sourceFocus(
             watchers,
-            'for (const listener of this.watchers.get(tableOwner(table))?.get(key) ??',
+            'for (const listener of watchers.get(tableOwner(table))?.get(key)',
             'listener(completed);'
           ),
           durable: 'The row is completed.',

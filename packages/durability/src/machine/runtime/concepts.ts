@@ -1,4 +1,5 @@
 import type {
+  AnyActor,
   AnyMachineSnapshot,
   AnyStateMachine,
   EventObject,
@@ -7,6 +8,7 @@ import type {
   SendToExecutableEffect,
   StartExecutableEffect,
   StopExecutableEffect,
+  TimerKey,
 } from 'xstate';
 import type { DurableEffect, DurableExecution } from 'xstate/durable';
 import type { Engine } from '../../scheduler/index.js';
@@ -54,6 +56,14 @@ export type ActorEffect = DurableEffect<
   StartExecutableEffect | StopExecutableEffect | SendToExecutableEffect
 >;
 
+export type ActorEvent = {
+  kind: 'actorEvent';
+  target: LoadedInstance;
+  execution: MachineExecution;
+  source: AnyActor | undefined;
+  event: EventObject;
+};
+
 export type AfterCommitTask =
   | { kind: 'emit'; event: MachineEventDetail }
   | {
@@ -62,12 +72,7 @@ export type AfterCommitTask =
       next: AnyMachineSnapshot;
       eventType: string | undefined;
     }
-  | {
-      kind: 'actorEvent';
-      target: LoadedInstance;
-      execution: MachineExecution | undefined;
-      event: EventObject;
-    }
+  | ActorEvent
   | { kind: 'actorEffect'; effect: ActorEffect }
   /** Stops the child actors of a snapshot that was deleted. */
   | { kind: 'stopActors'; snapshot: AnyMachineSnapshot }
@@ -83,6 +88,19 @@ export type UnconfirmedCommit = {
    */
   deletionSequence?: number;
   rolledBack?: boolean;
+};
+
+export type InstanceHooks = {
+  performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
+  deliverActorEvent: (delivery: ActorEvent) => void;
+  scheduleTimer: (
+    sourceActorAddress: string,
+    timer: TimerKey,
+    delayMs: number
+  ) => void;
+  cancelTimer: (sourceActorAddress: string, timer: TimerKey) => void;
+  inspect: ((event: InspectionEvent) => void) | null;
+  afterCommitsChecked: () => void;
 };
 
 export type MachineModules = {

@@ -80,27 +80,44 @@ export {
 
 export {
   DurabilityDestroyedError,
-  DuplicateDurableCallError,
-  DuplicateDurablePayloadError,
-  DurableAlarmTimeoutError,
   DurableAttemptsExhaustedError,
-  DurableAttemptTimeoutError,
-  DurableResultSerializationError,
   DurableRetryPolicyError,
-  DurableMemoLimitError,
-  DurableMemoSerializationError,
   NonRetryableError,
   RetryAfterError,
+} from './shared/errors.js';
+
+export {
+  DuplicateDurableCallError,
+  DuplicateDurablePayloadError,
+  DurableAttemptTimeoutError,
+  DurableResultSerializationError,
+} from './operations/errors.js';
+
+export { DurableAlarmTimeoutError } from './alarms/errors.js';
+
+export {
+  DurableMemoLimitError,
+  DurableMemoSerializationError,
+} from './memoize/errors.js';
+
+export { RoutingError } from './routing/errors.js';
+
+export {
   FanoutTimeoutError,
   FanoutSettlementError,
   FanoutEnqueueError,
+} from './fanout/errors.js';
+
+export {
   LogAppendError,
   LogLeaseError,
   LogTruncatedError,
-  RoutingError,
-} from './errors.js';
+} from './log/errors.js';
 
-export type { DurabilityLifecycleEvent, LifecycleHook } from './lifecycle.js';
+export type {
+  DurabilityLifecycleEvent,
+  LifecycleHook,
+} from './shared/lifecycle.js';
 
 export { durabilityNamedAlarmMigrations } from './alarms/migrations.js';
 
@@ -120,7 +137,7 @@ export {
   type DurabilityMigrationResult,
   type MigrateOptions,
   type MigrationCapability,
-} from './migrations.js';
+} from './shared/migrations.js';
 
 export type { DurableMigrations } from '@durability/storage';
 
@@ -128,4 +145,4 @@ export type {
   DurabilityAlarmMethodOptions,
   DurabilityMethodOptions,
   DurabilityRetryOptions,
-} from './policy.js';
+} from './shared/policy.js';

@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DurabilityScheduler } from '../index';
-import { SemaphoreClient } from './client';
+import { SemaphoreClient, type SemaphoreClientConfig } from './client';
 import {
   permitGrantSchema,
   permitSyncResultSchema,
@@ -12,10 +12,10 @@ import {
 import {
   DurabilitySemaphoreServer,
   type DurabilitySemaphoreConfig,
-  type DurabilitySemaphoreEvent,
 } from './server';
-import type { SemaphoreProvisioning } from './leases';
-import { FakeStorage } from '../test-fakes';
+import type { DurabilitySemaphoreEvent } from './round';
+import type { SemaphoreProvisioning } from './provisioning';
+import { contextFor, FakeStorage } from '../test-fakes';
 
 /** What an RPC peer can send without following the protocol. */
 type PeerMessage = { type: string };
@@ -50,8 +50,8 @@ const leasing = (
   leases,
 });
 
-const leased = (grant: PermitGrant) =>
-  (grant.leases ?? []).map(({ group, permits, expiresAt }) => ({
+const leased = (response: Pick<PermitGrant, 'leases'>) =>
+  (response.leases ?? []).map(({ group, permits, expiresAt }) => ({
     group,
     permits,
     retired: expiresAt <= Date.now(),
@@ -96,6 +96,46 @@ describe('semaphore', () => {
 
     return { storage, scheduler, semaphore, events, round, grantOf };
   };
+
+  it.each<SemaphoreProvisioning>([
+    { mode: 'under', reserve: 0.5 },
+    { mode: 'over', extra: 0.5 },
+    { mode: 'under', reserve: 2 ** 53 },
+    { mode: 'over', extra: 2 ** 53 },
+  ])('rejects invalid absolute provisioning: %j', (provisioning) => {
+    expect(() => fixture({ leases: { provisioning } })).toThrow(/safe integer/);
+  });
+
+  it.each<SemaphoreProvisioning>([
+    { mode: 'under', reserve: { ratio: Number.MAX_VALUE } },
+    { mode: 'over', extra: Number.MAX_SAFE_INTEGER },
+  ])('rejects unsafe static budgets at construction: %j', (provisioning) => {
+    expect(() => fixture({ limit: 2, leases: { provisioning } })).toThrow(
+      /safe integer/
+    );
+  });
+
+  it.each([Number.MAX_SAFE_INTEGER, { ratio: Number.MAX_VALUE }])(
+    'rejects unsafe combined capacity for extra %j before allocation',
+    async (extra) => {
+      const { semaphore } = fixture({
+        limit: () => 2,
+        leases: { provisioning: { mode: 'over', extra } },
+      });
+
+      await expect(semaphore.usage()).rejects.toThrow(/safe integer/);
+
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      await expect(
+        Promise.all([
+          semaphore.handle(
+            leasing('a', [{ group: 'g', count: 2, oldestAt: 1 }])
+          ),
+          vi.advanceTimersByTimeAsync(1_000),
+        ])
+      ).rejects.toThrow(/safe integer/);
+    }
+  );
 
   it('allocates one round in arrival order and attributes the limit', async () => {
     const { semaphore, round, events } = fixture();
@@ -438,6 +478,22 @@ describe('semaphore', () => {
       expect(second!.leases).toBeUndefined();
     });
 
+    it('under: preserves one grant permit even when the reserve exceeds the limit', async () => {
+      const { round } = fixture({
+        limit: 2,
+        leases: { provisioning: { mode: 'under', reserve: 3 } },
+      });
+
+      const [reply] = await round(
+        leasing('a', [{ group: 'g', count: 2, oldestAt: 1 }])
+      );
+
+      expect(given(reply!)).toEqual([{ group: 'g', permits: 1 }]);
+      expect(leased(reply!)).toEqual([
+        { group: 'g', permits: 1, retired: false },
+      ]);
+    });
+
     it('under: a reserve inside the limit is kept for leases', async () => {
       const { semaphore, round } = fixture({
         limit: 10,
@@ -458,6 +514,170 @@ describe('semaphore', () => {
         leased: 4,
         available: 0,
       });
+    });
+
+    it.each([
+      { mode: 'under', reserve: 2 },
+      { mode: 'over', extra: { ratio: 1 } },
+    ] satisfies SemaphoreProvisioning[])(
+      '$mode: outstanding leases leave no room for grants after a limit reduction',
+      async (provisioning) => {
+        let limit = 2;
+
+        const { semaphore, round, events } = fixture({
+          limit: () => limit,
+          leases: { provisioning },
+        });
+
+        const [first] = await round(
+          leasing('a', [{ group: 'old', count: 2, oldestAt: 1 }])
+        );
+
+        const grant = first!.grants[0]!;
+        const lease = first!.leases![0]!;
+        const ceiling = provisioning.mode === 'under' ? 1 : 2;
+        expect(lease.permits).toBe(ceiling);
+
+        await semaphore.handle({
+          type: 'sync',
+          v: 1,
+          clientId: 'a',
+          grants: [
+            {
+              grantId: grant.grantId,
+              claimed: grant.permits,
+              released: grant.permits,
+            },
+          ],
+          leases: [{ leaseId: lease.leaseId, drawn: ceiling, released: 0 }],
+        });
+
+        limit = 1;
+        const before = await semaphore.usage();
+        const demand = request('b', [{ group: 'new', count: 1, oldestAt: 2 }]);
+        const [blocked] = await round(demand);
+
+        expect(given(blocked!)).toEqual([]);
+        expect(before).toMatchObject({
+          granted: 0,
+          leased: ceiling,
+          available: 0,
+        });
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: 'round',
+            granted: 0,
+            usage: expect.objectContaining({ available: 0, leased: ceiling }),
+          })
+        );
+
+        const [, admitted] = await round(
+          leasing(
+            'a',
+            [],
+            [{ leaseId: lease.leaseId, drawn: ceiling, released: 1 }]
+          ),
+          demand
+        );
+
+        expect(given(admitted!)).toEqual([{ group: 'new', permits: 1 }]);
+      }
+    );
+
+    it('under: existing grants constrain new leases even when the reserve is unused', async () => {
+      let limit = 3;
+
+      const { semaphore, round } = fixture({
+        limit: () => limit,
+        leases: { provisioning: { mode: 'under', reserve: 1 } },
+      });
+
+      const [first] = await round(
+        request('a', [{ group: 'old', count: 2, oldestAt: 1 }])
+      );
+
+      const grantId = first!.grants[0]!.grantId;
+
+      await semaphore.handle({
+        type: 'sync',
+        v: 1,
+        clientId: 'a',
+        grants: [{ grantId, claimed: 2, released: 0 }],
+      });
+
+      limit = 2;
+      const demand = leasing('b', [{ group: 'new', count: 1, oldestAt: 2 }]);
+      const [blocked] = await round(demand);
+      expect(leased(blocked!)).toEqual([]);
+      expect(given(blocked!)).toEqual([]);
+      expect(await semaphore.usage()).toMatchObject({ granted: 2, leased: 0 });
+
+      const [, admitted] = await round(
+        request('a', [], [{ grantId, claimed: 2, released: 1 }]),
+        demand
+      );
+
+      expect(leased(admitted!)).toEqual([
+        { group: 'new', permits: 1, retired: false },
+      ]);
+    });
+
+    it('does not increase inherited excess while a retired lease awaits confirmation', async () => {
+      let limit = 3;
+
+      const { semaphore, round } = fixture({
+        limit: () => limit,
+        leases: { provisioning: { mode: 'under', reserve: 2 } },
+      });
+
+      const [first] = await round(
+        leasing('a', [{ group: 'old', count: 1, oldestAt: 1 }])
+      );
+
+      const grantId = first!.grants[0]!.grantId;
+      const leaseId = first!.leases![0]!.leaseId;
+      limit = 1;
+
+      const [retired, blocked] = await round(
+        {
+          ...leasing('a', [], [{ leaseId, drawn: 1, released: 0 }]),
+          grants: [{ grantId, claimed: 1, released: 1 }],
+        },
+        request('b', [{ group: 'new', count: 1, oldestAt: 2 }])
+      );
+
+      expect(leased(retired!)).toEqual([
+        { group: 'old', permits: 2, retired: true },
+      ]);
+      expect(given(blocked!)).toEqual([]);
+      expect(await semaphore.usage()).toMatchObject({
+        granted: 0,
+        leased: 2,
+        available: 0,
+      });
+    });
+
+    it('strict: an unknown lease consumes grant room only in the reporting round', async () => {
+      const { round, events } = fixture({
+        limit: 2,
+        leases: { provisioning: { mode: 'strict' } },
+      });
+
+      const demand = request('b', [{ group: 'g', count: 2, oldestAt: 1 }]);
+
+      const [, partial] = await round(
+        leasing('a', [], [{ leaseId: 'forgotten', drawn: 2, released: 1 }]),
+        demand
+      );
+
+      expect(given(partial!)).toEqual([{ group: 'g', permits: 1 }]);
+      expect(events[0]).toMatchObject({
+        type: 'round',
+        usage: { granted: 1, available: 0 },
+      });
+
+      const [next] = await round(demand);
+      expect(given(next!)).toEqual([{ group: 'g', permits: 1 }]);
     });
 
     it('strict: grants and lease footprint share the limit, grants first', async () => {
@@ -1060,6 +1280,87 @@ describe('semaphore', () => {
       expect(given(c!)).toEqual([]);
       expect(leased(c!)).toEqual([]);
     });
+
+    it('retires and settles outstanding leases after leasing is disabled', async () => {
+      const storage = new FakeStorage();
+
+      const withLeases = new DurabilitySemaphoreServer({
+        context: contextFor(storage),
+        limit: 4,
+        grantTimeoutMs: 60_000,
+        leases: {
+          provisioning: { mode: 'strict' },
+          permitsPerLease: 3,
+        },
+      });
+
+      const pendingFirst = withLeases.handle(
+        leasing('a', [{ group: 'g', count: 1, oldestAt: 1 }])
+      );
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      const first = v.parse(permitGrantSchema, await pendingFirst);
+      expect(leased(first)).toEqual([
+        { group: 'g', permits: 3, retired: false },
+      ]);
+
+      const issuedLease = first.leases?.[0];
+
+      if (issuedLease === undefined) {
+        throw new Error('Expected an issued lease');
+      }
+
+      const leaseId = issuedLease.leaseId;
+
+      const withoutLeases = new DurabilitySemaphoreServer({
+        context: contextFor(storage),
+        limit: 4,
+        grantTimeoutMs: 60_000,
+      });
+
+      expect(await withoutLeases.usage()).toMatchObject({
+        limit: 4,
+        granted: 1,
+        leased: 3,
+        available: 0,
+      });
+
+      const synced = v.parse(
+        permitSyncResultSchema,
+        await withoutLeases.handle({
+          type: 'sync',
+          v: 1,
+          clientId: 'a',
+          grants: [],
+          leases: [{ leaseId, drawn: 2, released: 1 }],
+        })
+      );
+
+      expect(leased(synced)).toEqual([
+        { group: 'g', permits: 3, retired: true },
+      ]);
+
+      const pendingSettled = withoutLeases.handle(
+        leasing(
+          'a',
+          [{ group: 'g', count: 2, oldestAt: 2 }],
+          [{ leaseId, drawn: 2, released: 2, retired: true }]
+        )
+      );
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      const settled = v.parse(permitGrantSchema, await pendingSettled);
+      expect(given(settled)).toEqual([{ group: 'g', permits: 2 }]);
+      expect(leased(settled)).toEqual([
+        { group: 'g', permits: 2, retired: true },
+      ]);
+      expect(await withoutLeases.usage()).toMatchObject({
+        limit: 4,
+        granted: 3,
+        leased: 0,
+        available: 1,
+      });
+    });
   });
 
   it('drives the holder through SemaphoreClient', async () => {
@@ -1099,6 +1400,45 @@ describe('semaphore', () => {
       broken.sync('', { type: 'sync', v: 1, clientId: 'c', grants: [] })
     ).rejects.toThrow(/non-empty/);
   });
+
+  it('preserves the config object as receiver for SemaphoreClient callbacks', async () => {
+    const { semaphore } = fixture();
+    const seen: string[] = [];
+
+    const config: SemaphoreClientConfig & {
+      region: DurableObjectLocationHint;
+      seen: string[];
+    } = {
+      region: 'weur',
+      seen,
+      locationHint() {
+        return this.region;
+      },
+      invoke(address, message) {
+        this.seen.push(`${address.key}:${address.locationHint}`);
+
+        return semaphore.handle(message);
+      },
+    };
+
+    const client = new SemaphoreClient(config);
+
+    const reply = client.request(
+      'acct',
+      request('c', [{ group: 'g', count: 1, oldestAt: 1 }])
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reply;
+    await client.sync('acct', {
+      type: 'sync',
+      v: 1,
+      clientId: 'c',
+      grants: [],
+    });
+
+    expect(config.seen).toEqual(['acct:weur', 'acct:weur']);
+  });
 });
 
 describe('semaphore schema upgrades', () => {
@@ -1110,7 +1450,7 @@ describe('semaphore schema upgrades', () => {
       durabilitySemaphoreQueueMigrations,
     } = await import('./migrations');
 
-    const { migrateCapability } = await import('../migrations');
+    const { migrateCapability } = await import('../shared/migrations');
     const storage = new FakeStorage();
     migrateCapability(
       storage,
@@ -1143,6 +1483,7 @@ describe('semaphore schema upgrades', () => {
         'durability_0010_add_semaphore_queue_leases',
         'durability_0011_renew_semaphore_queue_leases',
         'durability_0021_semaphore_queue_channels',
+        'durability_0037_semaphore_queue_request_page',
       ],
     });
     expect(

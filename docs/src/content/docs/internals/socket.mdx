@@ -34,4 +34,4 @@ There are no durable per-client event acknowledgements or delivery cursors. Even
 
 See [live job dashboards](/compositions/job-dashboard/) for composition with a durable read model, and [DurabilitySocketClient internals](/internals/client/) for the browser side.
 
-Implementation: [`socket/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/index.ts) (`DurabilitySocketCore`, publication/replay) and [`socket/protocol.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/protocol.ts).
+Implementation: [`socket/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/index.ts) (`DurabilitySocketCore`), [`socket/events.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/events.ts) (publication and replay), and [`socket/protocol.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/socket/protocol.ts).

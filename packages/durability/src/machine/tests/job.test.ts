@@ -1,6 +1,6 @@
 import { createAsyncLogic, setup, types } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
-import { NonRetryableError } from '../../errors';
+import { NonRetryableError } from '../../shared/errors';
 import { DurabilityOutbox, type QueuedOutboxEntry } from '../../outbox/index';
 import { DurabilityScheduler } from '../../scheduler/index';
 import { contextFor, FakeStorage } from '../../test-fakes';

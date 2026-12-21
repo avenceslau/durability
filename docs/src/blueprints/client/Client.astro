@@ -1,0 +1,19 @@
+---
+import Instrument from '../instruments/Instrument.astro';
+import { receiver } from './receiver';
+import playback from './calls.ts?raw';
+---
+<Instrument
+  id="client"
+  heading="Inside receiver B."
+  description="The browser sends save(), loses the reply and queues list() while the connection recovers."
+  drawing={receiver}
+  playback={playback}
+>
+  <div class="buttons" role="group" aria-label="Connection loss">
+    <button id="drop">Jump to drop</button>
+    <button id="reconnect">Reconnect</button>
+    <button id="timeout">Offline timeout</button>
+  </div>
+  <p slot="fallback"><strong>Lost reply:</strong> save() may have succeeded. The client rejects the call without repeating it. A new list() call waits for reconnection unless it times out first.</p>
+</Instrument>

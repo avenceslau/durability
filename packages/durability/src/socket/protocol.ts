@@ -1,7 +1,7 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec';
-import type { SerializedError } from '../errors.js';
-import { isJsonObject, isString } from '../predicates.js';
-import type { Json, JsonObject } from '../serialization.js';
+import type { SerializedError } from '../shared/errors.js';
+import { isJsonObject, isString } from '../shared/predicates.js';
+import type { Json, JsonObject } from '../shared/serialization.js';
 
 export const socketProtocolVersion = 1;
 
@@ -31,9 +31,9 @@ const isSerializedError = (value: Json | undefined): value is SerializedError =>
   typeof value['name'] === 'string' &&
   typeof value['message'] === 'string';
 
-const parseFrame = (text: string): JsonObject | undefined => {
+const parseFrame = (text: string): JsonObject | null => {
   if (text.length > socketMaxFrameLength) {
-    return undefined;
+    return null;
   }
 
   let parsed: Json;
@@ -41,11 +41,11 @@ const parseFrame = (text: string): JsonObject | undefined => {
   try {
     parsed = JSON.parse(text);
   } catch {
-    return undefined;
+    return null;
   }
 
   if (!isJsonObject(parsed) || parsed['v'] !== socketProtocolVersion) {
-    return undefined;
+    return null;
   }
 
   return parsed;

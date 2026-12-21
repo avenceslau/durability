@@ -3,8 +3,6 @@ title: DurabilityAlarms
 description: Persist named reminders and replace their pending occurrences.
 ---
 
-Import `DurabilityAlarms` from `durability`. Looking for SQLite tables, alarm reconciliation, and the interactive code walkthrough? See [DurabilityAlarms internals](/internals/alarms/).
-
 ## When should you use it?
 
 Use `DurabilityAlarms` when a Durable Object needs deferred or periodic reminders keyed by a handler name — such as renewing a subscription in 30 days, expiring a trial, or running an activity-based cleanup sweep — where rescheduling the same name should replace its pending occurrence.
@@ -127,17 +125,18 @@ export class Shard extends DurableObject<Env> {
 }
 ```
 
-- **Periods.** A period is milliseconds or a function returning them, such as one adding jitter. `periods` is one period for every level, or periods keyed by level, where `'*'` covers levels without their own key. The level keys are checked against `activity`'s return type, and `run` receives the `level` the attempt started at.
+- **Periods.** A period is a positive, finite number of milliseconds or a function returning one. Durability rounds the delay up to whole milliseconds before adding it to the current time, so even a fraction of a millisecond advances the deadline. `periods` is one period for every level, or periods keyed by level, where `'*'` covers levels without their own key. The level keys are checked against `activity`'s return type, and `run` receives the `level` the attempt started at.
+- **Deadline limits.** The next timestamp must be a non-negative safe integer (at most `Number.MAX_SAFE_INTEGER`). If the period is invalid or the sum overflows, `raiseActivity()` rejects without committing changes. At settlement, Durability reports `durability.alarm.recurrence_failed` and stops the cadence. It deletes a successful occurrence without retrying the handler and keeps a terminal failure as a failed row. Schedule the name again to restart it after correcting the period.
 - **Levels without a period.** An alarm runs only at the levels it lists a period for. An occurrence due at another level completes without calling `run` and is not scheduled again.
 - **Starting and raising.** Schedule the first occurrence with the alarm's method, as for any named alarm. When state changes that `activity` will report on, `await alarms.raiseActivity('active')` moves every recurring alarm to that level's period if that is sooner, and schedules the ones that have no occurrence. It never delays an occurrence, and it leaves one that is running or waiting to retry alone; the next run reads `activity` and settles the cadence.
-- **Failures.** Retries follow the alarm's policy. An occurrence that fails for good is replaced by the next one, so the alarm keeps its cadence; the failure is reported through lifecycle events only.
+- **Failures.** Retries follow the alarm's policy. If the current level has a valid next deadline, the next occurrence replaces a terminal failure and only lifecycle events retain the error. Otherwise the failed row remains.
 - **Replacing and cancelling.** Scheduling the name by hand replaces the pending occurrence, and the run after it continues the cadence. `cancel()` stops it: a running attempt that settles after the cancel schedules nothing. `purgeBefore()` also deletes a pending occurrence created before its cutoff, which stops the alarm until it is scheduled again.
 
 `activity` and period functions run inside storage transactions: they must be synchronous and must not throw. `options` holds the same policy as `methods.<name>`; setting both for one name throws.
 
 ## `cancel` (named alarm method)
 
-`alarms.<name>.cancel(): Promise<boolean>` (experimental) deletes the alarm's pending occurrence and its memos and reconciles the physical alarm in one transaction, then aborts the `signal` of a running attempt of it. That attempt's settlement can no longer retry it. It resolves `true` when a pending occurrence was deleted. Failed occurrences are left for `purgeBefore()`.
+`alarms.<name>.cancel(): Promise<boolean>` (experimental) deletes the alarm's pending occurrence and its memos and reconciles the physical alarm in one transaction, then aborts the `signal` only if the running attempt belongs to the deleted occurrence. Cancelling a replacement does not abort an earlier handler still running under the same name. The deleted occurrence cannot retry. It resolves `true` when a pending occurrence was deleted. Failed occurrences are left for `purgeBefore()`.
 
 Gives up: cancelling does not stop later scheduling. A call to the scheduling method after `cancel()`, including one from the running handler before it returns, schedules a new occurrence.
 
@@ -163,3 +162,5 @@ Each channel holds one instance per object: constructing a second on a channel a
 ## Related
 
 See [recurring billing](/compositions/recurring-billing/) for composition with operations.
+
+The interactive walkthrough in [DurabilityAlarms internals](/internals/alarms/) shows how named reminders are stored in SQLite and share one physical alarm.

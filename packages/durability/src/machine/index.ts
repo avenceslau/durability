@@ -6,18 +6,20 @@ import type {
   SnapshotFrom,
 } from 'xstate';
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../dev.js';
-import { MachineNotStartedError, reportFailure } from '../errors.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.js';
+import { MachineNotStartedError } from './errors.js';
+import { reportFailure } from '../shared/errors.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
-import { isFunction, isNonEmptyString } from '../predicates.js';
+} from '../shared/migrations.js';
+import { isFunction, isNonEmptyString } from '../shared/predicates.js';
 import { engineFor } from '../scheduler/index.js';
-import type { DurableTable } from '../storage.js';
+import type { DurableTable } from '../shared/storage.js';
 import { ActorRunner } from './runtime/actors.js';
 import { Committer } from './runtime/commit.js';
 import type {
+  ActorEvent,
   AfterCommitTask,
   LoadedInstance,
   MachineModules,
@@ -58,16 +60,16 @@ export {
   MachineSnapshotError,
   MachineTransitionInProgressError,
   MachineUnsupportedError,
-} from '../errors.js';
+} from './errors.js';
 
 export { durabilityMachineMigrations } from './persistence/migrations.js';
 
 const machinesTable: DurableTable = { name: 'durability_machines', key: 'key' };
 
-const earliest = (...times: Array<number | undefined>): number | undefined => {
-  const known = times.filter((time) => time !== undefined);
+const earliest = (...times: Array<number | null>): number | null => {
+  const known = times.filter((time) => time !== null);
 
-  return known.length === 0 ? undefined : Math.min(...known);
+  return known.length === 0 ? null : Math.min(...known);
 };
 
 /**
@@ -108,7 +110,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const emit = lifecycleEmitter(
       traceLifecycle(
-        engine.emitter<DurabilityMachineEvent>(config.onLifecycleEvent)
+        engine.emitter<DurabilityMachineEvent>(config.onLifecycleEvent ?? null)
       )
     );
 
@@ -116,15 +118,12 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const instances = new Instances(engine, options, {
       performTask: (instance, task) => this.#performTask(instance, task),
-      deliverActorEvent: (instance, event) =>
-        this.#deliverActorEvent(instance, event),
+      deliverActorEvent: (delivery) => this.#deliverActorEvent(delivery),
       scheduleTimer: (source, timer, delayMs) =>
         committer.scheduleTimer(source, timer, delayMs),
       cancelTimer: (source, timer) => committer.cancelTimer(source, timer),
       inspect:
-        options.inspect === undefined
-          ? undefined
-          : (event) => transitions.inspect(event),
+        options.inspect === null ? null : (event) => transitions.inspect(event),
       afterCommitsChecked: () => this.#actors.resolveIfNoActorsAreRunning(),
     });
 
@@ -177,7 +176,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
   }
 
   get snapshot(): SnapshotFrom<TMachine> | undefined {
-    return this.#snapshotOf(defaultKey);
+    return this.#snapshotOf(defaultKey) ?? undefined;
   }
 
   start(
@@ -225,7 +224,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     };
 
     Object.defineProperty(instance, 'snapshot', {
-      get: () => this.#snapshotOf(key),
+      get: () => this.#snapshotOf(key) ?? undefined,
       enumerable: true,
     });
 
@@ -253,12 +252,14 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
     };
   }
 
-  #snapshotOf(key: string): SnapshotFrom<TMachine> | undefined {
+  #snapshotOf(key: string): SnapshotFrom<TMachine> | null {
     // SAFETY: every snapshot of an instance comes from the machine the
     // helper was constructed with, which is TMachine.
-    return this.#modules.instances.load(key).snapshot as
-      | SnapshotFrom<TMachine>
-      | undefined;
+    return (
+      (this.#modules.instances.load(key).snapshot as
+        | SnapshotFrom<TMachine>
+        | undefined) ?? null
+    );
   }
 
   #started(instance: LoadedInstance): SnapshotFrom<TMachine> {
@@ -290,26 +291,27 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const instance = this.#modules.instances.load(key);
 
-    const accepted = this.#modules.transitions.apply(
-      instance,
-      parsed,
-      'application'
-    );
+    const accepted = this.#modules.transitions.apply({
+      kind: 'application',
+      target: instance,
+      event: parsed,
+    });
 
     return { accepted, snapshot: this.#started(instance) };
   }
 
-  #deliverActorEvent(instance: LoadedInstance, event: EventObject): void {
+  #deliverActorEvent(delivery: ActorEvent): void {
+    const { target: instance, event } = delivery;
     const { engine, transitions, instances, options } = this.#modules;
 
     if (transitions.transitioning) {
-      transitions.deferActorEvent(instance, event);
+      transitions.deferActorEvent(delivery);
 
       return;
     }
 
     try {
-      transitions.apply(instance, event, 'helper');
+      transitions.apply(delivery);
     } catch (error) {
       reportFailure(
         'durability.machine.actor_event_failed',
@@ -347,9 +349,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       }
 
       case 'actorEvent': {
-        if (task.target.execution === task.execution) {
-          this.#deliverActorEvent(task.target, task.event);
-        }
+        this.#deliverActorEvent(task);
 
         return;
       }
@@ -361,7 +361,9 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       }
 
       case 'inspect': {
-        this.#modules.options.inspect?.(task.event);
+        if (this.#modules.options.inspect !== null) {
+          this.#modules.options.inspect(task.event);
+        }
 
         return;
       }
@@ -420,9 +422,9 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
    * long as it is stored: inside an alarm invocation the platform's
    * redelivery covers it, and outside one this is the alarm that adopts it.
    */
-  #nextPendingAt(sql: SqlStorage): number | undefined {
+  #nextPendingAt(sql: SqlStorage): number | null {
     if (this.#stopped) {
-      return undefined;
+      return null;
     }
 
     const { instances, options } = this.#modules;
@@ -431,10 +433,10 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       return alreadyDue;
     }
 
-    return earliestTimer(sql, options.channel);
+    return earliestTimer(sql, options.channel) ?? null;
   }
 
-  #nextTimerAt(sql: SqlStorage): number | undefined {
+  #nextTimerAt(sql: SqlStorage): number | null {
     if (this.#destroyIsDue()) {
       return alreadyDue;
     }
@@ -443,14 +445,14 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     return earliest(
       ...instances.interrupted().values(),
-      earliestTimer(sql, options.channel)
+      earliestTimer(sql, options.channel) ?? null
     );
   }
 
   #destroyIsDue(phase: 'schedule' | 'alarm' = 'schedule'): boolean {
     const { engine, instances, options } = this.#modules;
 
-    if (options.destroyOnDone === undefined) {
+    if (options.destroyOnDone === null) {
       return false;
     }
 

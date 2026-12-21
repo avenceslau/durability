@@ -11,7 +11,7 @@ import {
   type DurabilityOutboxConfig,
   type QueuedOutboxEntry,
 } from '../experimental';
-import { migrateCapability } from '../migrations';
+import { migrateCapability } from '../shared/migrations';
 import { engineFor } from '../scheduler/index';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { durabilityOutboxMigrations } from './migrations';
@@ -346,6 +346,91 @@ describe('DurabilityOutbox in queue mode', () => {
     ).toMatchObject({
       error: { name: 'NonRetryableError', message: 'unknown order' },
     });
+  });
+
+  it('rounds a fractional retry floor up and lets the queue drain', async () => {
+    const { storage, outbox } = setup();
+    const attempts: Array<[string, number]> = [];
+    const dead = vi.fn();
+
+    const orders = outbox({
+      retries: { maxAttempts: 2, delay: () => 0 },
+      deliver: ({ key, attempt }) => {
+        attempts.push([key, attempt]);
+
+        if (key === 'first') {
+          throw new RetryAfterError('busy', 1.25);
+        }
+      },
+      onDeadLettered: dead,
+    });
+
+    await stageTwoOrders(orders);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toEqual([['first', 1]]);
+    expect(entryRows(storage)).toMatchObject([{ attempt: 1 }, { attempt: 0 }]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toEqual(retriedHead);
+    expect(dead).toHaveBeenCalledOnce();
+    expect(entryRows(storage)).toEqual([]);
+  });
+
+  it.each([
+    { delay: -1, floor: 90_000, expected: 90_000 },
+    { delay: 0, floor: 2 ** 31, expected: 2 ** 31 - 1 },
+  ])(
+    'schedules a retry floor of $floor with policy $delay',
+    async ({ delay, floor, expected }) => {
+      const { events, outbox } = setup();
+
+      const orders = outbox({
+        retries: { delay: () => delay },
+        deliver: () => {
+          throw new RetryAfterError('busy', floor);
+        },
+      });
+
+      await orders.stage('a', { order: 'A' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'attempt_settled',
+          outcome: 'retry_scheduled',
+          nextAttemptAt: Date.now() + expected,
+        })
+      );
+    }
+  );
+
+  it('settles with the stored attempt even if deliver edits its entry', async () => {
+    const { events, outbox } = setup();
+    const attempts: number[] = [];
+    const dead = vi.fn();
+
+    const orders = outbox({
+      retries: { maxAttempts: 2, delay: () => 1 },
+      deliver: (entry) => {
+        attempts.push(entry.attempt);
+        entry.attempt = 5;
+        throw new Error('busy');
+      },
+      onDeadLettered: dead,
+    });
+
+    await orders.stage('a', { order: 'A' });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts).toEqual([1, 2]);
+    expect(dead).toHaveBeenCalledWith(
+      expect.objectContaining({ attempt: 2 }),
+      expect.objectContaining({ message: 'busy' })
+    );
+    expect(
+      events.filter((event) => event.type === 'attempt_settled')
+    ).toMatchObject([
+      { attempt: 1, outcome: 'retry_scheduled' },
+      { attempt: 2, outcome: 'failed' },
+    ]);
   });
 
   it('waits at least the retry-after delay of the error', async () => {
@@ -750,6 +835,88 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
   const registeredKeys = (events: DurabilityLifecycleEvent[]): string[] =>
     events.flatMap((event) => (event.type === 'registered' ? [event.id] : []));
 
+  const rollBackOrder = (
+    storage: FakeStorage,
+    orders: DurabilityOutbox<Order>
+  ) => {
+    let position: number | undefined;
+
+    expect(() =>
+      storage.transactionSync(() => {
+        position = orders.stageSync('a', { order: 'A' });
+
+        throw new Error('order refused');
+      })
+    ).toThrow('order refused');
+
+    return position;
+  };
+
+  it('keeps the first insertion when a getter stages the same key', async () => {
+    const { events, outbox, storage } = setup();
+    const delivered: string[] = [];
+
+    const orders = outbox({
+      deliver: ({ value }) => {
+        delivered.push(value.order);
+      },
+    });
+
+    const position = orders.stageSync('a', {
+      get order() {
+        orders.stageSync('b', { order: 'before' });
+        orders.stageSync('a', { order: 'inner' });
+
+        return 'outer';
+      },
+    });
+
+    expect(position).toBe(2);
+    expect(entryRows(storage)).toMatchObject([
+      { entry_key: 'b', position: 1 },
+      { entry_key: 'a', position: 2 },
+    ]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registeredKeys(events)).toEqual(['b', 'a']);
+    expect(delivered).toEqual(['before', 'inner']);
+  });
+
+  it('appends after a getter rolls back its own stage of the same key', async () => {
+    const { events, outbox, storage } = setup();
+    const deliver = vi.fn();
+    const orders = outbox({ deliver });
+
+    const position = orders.stageSync('a', {
+      get order() {
+        rollBackOrder(storage, orders);
+
+        return 'outer';
+      },
+    });
+
+    expect(position).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registeredKeys(events)).toEqual(['a']);
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ value: { order: 'outer' } })
+    );
+  });
+
+  it('does not inspect a duplicate value', async () => {
+    const { outbox } = setup();
+    const orders = outbox({ deliver: () => undefined });
+
+    const duplicate = {
+      get order(): string {
+        throw new Error('unexpected inspection');
+      },
+    };
+
+    orders.stageSync('a', { order: 'first' });
+    expect(orders.stageSync('a', duplicate)).toBe(1);
+    expect(await orders.stage('a', duplicate)).toBe(1);
+  });
+
   it('writes nothing while the entry waits behind another, and keeps its first value', async () => {
     const { storage, events, outbox } = setup();
     const deliveries: Received[] = [];
@@ -890,13 +1057,7 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
       deliver: () => new Promise<void>(() => undefined),
     });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        orders.stageSync('a', { order: 'A' });
-
-        throw new Error('order refused');
-      })
-    ).toThrow('order refused');
+    rollBackOrder(storage, orders);
     await vi.advanceTimersByTimeAsync(0);
     expect(registeredKeys(events)).toEqual([]);
 
@@ -910,19 +1071,12 @@ describe('DurabilityOutbox staging a key again in queue mode', () => {
 
   it('announces only the committed stage when a rolled-back one had the same position, key, value and time', async () => {
     const { storage, events, outbox } = setup();
-    let rolledBackPosition: number | undefined;
 
     const orders = outbox({
       deliver: () => new Promise<void>(() => undefined),
     });
 
-    expect(() =>
-      storage.transactionSync(() => {
-        rolledBackPosition = orders.stageSync('a', { order: 'A' });
-
-        throw new Error('order refused');
-      })
-    ).toThrow('order refused');
+    const rolledBackPosition = rollBackOrder(storage, orders);
 
     expect(orders.stageSync('a', { order: 'A' })).toBe(rolledBackPosition);
     await vi.advanceTimersByTimeAsync(0);

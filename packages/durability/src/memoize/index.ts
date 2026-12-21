@@ -1,29 +1,27 @@
 import * as v from 'valibot';
-import { traceFunction } from '../dev.js';
+import { traceFunction } from '../shared/dev.js';
 import {
   DurableMemoLimitError,
   DurableMemoSerializationError,
-} from '../errors.js';
-import { isNonEmptyString } from '../predicates.js';
-import { deserialize, serialize } from '../serialization.js';
+} from './errors.js';
+import { isNonEmptyString } from '../shared/predicates.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 import {
   channelBindings,
   pendingGeneration,
   tableOwner,
   type AttemptRef,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
 
 /**
- * Runs `callback` once per key for a durable operation or named alarm
- * occurrence and persists its result, so a retried attempt returns the result
- * instead of running the callback again. A callback that throws persists
- * nothing and runs again on the next call with that key.
+ * Returns the saved result for `key`, or runs `callback` and saves its result.
+ * A retry can run the callback again if the previous attempt lost ownership
+ * before saving. Within one attempt, a second call for a running key rejects.
  *
- * Calls with the same key return the same result, within one attempt and
- * across attempts. A call for a key whose callback is still running rejects,
- * including one made from that callback. Results are deleted when the
- * operation, alarm occurrence, or fanout delivery settles.
+ * Once a retry starts, calls from the previous attempt reject even for saved
+ * keys. Results are deleted when the operation, alarm occurrence, or fanout
+ * delivery settles.
  *
  * At most {@link maxMemosPerRecord} keys and {@link maxMemoBytes} per result;
  * exceeding either fails the work with `DurableMemoLimitError`.
@@ -156,15 +154,14 @@ export const createMemoize = (
         .toArray()[0]
     );
 
+    if (lookup.owned === 0) {
+      throw supersededError(key);
+    }
+
     if (lookup.result !== null) {
       // SAFETY: only save() writes memos, with the result of the callback
       // memoized under this key, which has type T on every attempt.
       return deserialize(lookup.result) as T;
-    }
-
-    // A rescheduled or purged attempt must not start side effects it can never record.
-    if (lookup.owned === 0) {
-      throw supersededError(key);
     }
 
     // Waiting on the running call would deadlock a callback that memoizes its own key.

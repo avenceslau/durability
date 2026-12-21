@@ -23,9 +23,13 @@ export type BindingTransformsPluginOptions = DoTransformsPluginOptions & {
   cloudflare?: Omit<PluginConfig, 'config' | 'configPath'>;
 };
 
-export type ConfiguredBindingTransform = BindingTransform & {
+export type ConfiguredBindingTransform = Omit<
+  BindingTransform,
+  'coordinator'
+> & {
   name: string;
-  className?: string;
+  className: string | null;
+  coordinator: NonNullable<BindingTransform['coordinator']> | null;
 };
 
 export type GeneratedBindingConfig = {

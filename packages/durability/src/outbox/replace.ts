@@ -1,18 +1,15 @@
-import {
-  OutboxTimeoutError,
-  serializeError,
-  type SerializedError,
-} from '../errors.js';
-import type { Emit } from '../lifecycle.js';
-import { isNonEmptyString } from '../predicates.js';
+import { OutboxTimeoutError } from './errors.js';
+import { serializeError, type SerializedError } from '../shared/errors.js';
+import type { Emit } from '../shared/lifecycle.js';
+import { isNonEmptyString } from '../shared/predicates.js';
 import type { Engine } from '../scheduler/index.js';
-import { deserialize, serialize } from '../serialization.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 import {
   claimAttempt,
   deleteAttempt,
   updateAttempt,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
 import { maxDelayMs, type ReplaceSettings } from './config.js';
 import { entityOf, type OutboxEntry, type Staging } from './entries.js';
 import * as v from 'valibot';
@@ -110,7 +107,7 @@ export class ReplaceMode<Value> {
   readonly #settings: ReplaceSettings<Value>;
   readonly #emit: Emit;
   readonly #table: DurableTable;
-  #publishRun: Promise<void> | undefined;
+  #publishRun: Promise<void> | null = null;
   #stopped = false;
 
   constructor(engine: Engine, settings: ReplaceSettings<Value>, emit: Emit) {
@@ -274,7 +271,7 @@ export class ReplaceMode<Value> {
   #exclusive(run: () => Promise<void>): Promise<void> {
     const running = run().finally(() => {
       if (this.#publishRun === running) {
-        this.#publishRun = undefined;
+        this.#publishRun = null;
       }
     });
 

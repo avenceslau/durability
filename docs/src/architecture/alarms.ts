@@ -1,7 +1,9 @@
+import occurrences from '../../../packages/durability/src/alarms/occurrences.ts?raw';
+import alarmStore from '../../../packages/durability/src/alarms/store.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import durabilityAlarms from '../../../packages/durability/src/alarms/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -9,10 +11,12 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const occurrencesFile = 'packages/durability/src/alarms/occurrences.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
+const alarmStoreFile = 'packages/durability/src/alarms/store.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/physical-alarm.ts';
 
 const subscription = sourceExcerpt(
   example,
@@ -42,11 +46,11 @@ const schedule = sourceExcerpt(
 );
 
 const invoke = sourceExcerpt(
-  durabilityAlarms,
-  alarmsFile,
+  occurrences,
+  occurrencesFile,
   'invoke',
   'Call the handler',
-  '  #invoke(',
+  '  invoke(',
   '    return handler(alarmInfo);\n  }'
 );
 
@@ -60,12 +64,12 @@ const cancel = sourceExcerpt(
 );
 
 const runDue = sourceExcerpt(
-  durabilityAlarms,
-  alarmsFile,
+  alarmStore,
+  alarmStoreFile,
   'run-due',
   'Find due occurrences',
-  '  async #runDue(',
-  '      throw failures[0];\n    }\n  }'
+  'export function dueAlarms(',
+  '  );\n}'
 );
 
 const execute = sourceExcerpt(
@@ -91,8 +95,8 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the charge operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -348,7 +352,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'The alarm is stored with the row it serves.',
@@ -581,8 +585,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarms'],
           source: sourceFocus(
             cancel,
-            'const cancelled = await this.#engine.transaction((sql) => {',
-            'deleteMemos(sql, this.#table, key);'
+            'const generation = await this.#engine.transaction((sql) => {',
+            'deleteMemos(sql, this.#table, name);'
           ),
           durable:
             'The row is gone; the alarm moves to other pending work or is deleted.',
@@ -591,14 +595,14 @@ export const walkthrough = validateWalkthrough({
         },
         {
           id: 'abort',
-          title: 'A running attempt is only aborted',
+          title: 'Only the deleted occurrence is aborted',
           description:
-            'After the commit, cancel() aborts the running attempt’s signal. The handler must honour it; an effect already sent is not undone, and the handler can still call renew() and schedule a new occurrence.',
+            'After the commit, cancel() compares generations before aborting the signal. Cancelling a replacement leaves the earlier handler running. An abort cannot undo an effect already sent or prevent the handler from calling renew() again.',
           stage: ['focus:renew'],
           source: sourceFocus(
             cancel,
-            'this.#active',
-            '?.controller?.abort(new Error(`Durable alarm "${name}" was cancelled`));'
+            'const running = this.#active.get(name);',
+            'new Error(`Durable alarm "${name}" was cancelled`)'
           ),
           durable:
             'Settlement writes match no row, so the attempt cannot retry.',

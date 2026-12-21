@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as v from 'valibot';
-import { isSchemaCurrent, migrateCapability } from '../migrations.js';
+import { partSizeBytes, readPart, reservePart } from './parts.js';
+import { isSchemaCurrent, migrateCapability } from '../shared/migrations.js';
 import { durabilityR2MultipartMigrations } from './migrations.js';
 import type {
   R2MultipartSetup,
@@ -18,12 +19,10 @@ export type {
   R2MultipartTransport,
 } from './types.js';
 
-const partSizeBytes = 5 * 1024 * 1024;
 const maxKeyBytes = 1024;
 const maxParts = 10_000;
 const maxConcurrentParts = 3;
 const uploadLifetimeMs = 24 * 60 * 60 * 1000;
-const partReadTimeoutMs = 60_000;
 const completionMarker = 'durability-upload';
 const invalidKey = 'Expected an R2 key of 1–1024 UTF-8 bytes without NUL';
 const invalidSize = `Expected upload size from 1 to ${maxParts * partSizeBytes} bytes`;
@@ -58,48 +57,10 @@ type UploadRow = R2MultipartSetup & {
   etag: string | null;
 };
 
-type PartRow = { digest: string; etag: string | null };
-
 const assertUnexpired = (row: UploadRow): void => {
   if (Date.now() >= row.expires_at) {
     throw new Error('Multipart upload has expired');
   }
-};
-
-const readPart = async (body: ReadableStream<Uint8Array>, size: number) => {
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  const abort = new AbortController();
-
-  const timer = setTimeout(() => {
-    abort.abort(new Error('Multipart part read timed out'));
-  }, partReadTimeoutMs);
-
-  try {
-    await body.pipeTo(
-      new WritableStream<Uint8Array>({
-        write(chunk) {
-          if (offset + chunk.byteLength > size) {
-            throw new RangeError(
-              `Expected exactly ${size} bytes for this part`
-            );
-          }
-
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        },
-      }),
-      { signal: abort.signal }
-    );
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (offset !== size) {
-    throw new RangeError(`Expected exactly ${size} bytes for this part`);
-  }
-
-  return bytes;
 };
 
 /** A single resumable multipart upload per SQLite-backed Durable Object. */
@@ -107,7 +68,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
   UPLOAD_BUCKET: R2Bucket;
 }> {
   readonly #parts = new Map<number, Promise<R2UploadedPart>>();
-  #control: Promise<unknown> | undefined;
+  #control: Promise<unknown> | null = null;
 
   constructor(ctx: DurableObjectState, env: { UPLOAD_BUCKET: R2Bucket }) {
     super(ctx, env);
@@ -317,7 +278,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
 
     const release = () => {
       if (this.#control === pending) {
-        this.#control = undefined;
+        this.#control = null;
       }
     };
 
@@ -328,10 +289,12 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
     return pending;
   }
 
-  #readUpload(): UploadRow | undefined {
-    return this.ctx.storage.sql
-      .exec<UploadRow>('SELECT * FROM durability_r2_multipart')
-      .toArray()[0];
+  #readUpload(): UploadRow | null {
+    return (
+      this.ctx.storage.sql
+        .exec<UploadRow>('SELECT * FROM durability_r2_multipart')
+        .toArray()[0] ?? null
+    );
   }
 
   #upload(): UploadRow {
@@ -397,17 +360,16 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
     partNumber: number,
     body: ReadableStream<Uint8Array>
   ): Promise<R2UploadedPart> {
-    const size = Math.min(
-      row.size - (partNumber - 1) * partSizeBytes,
-      partSizeBytes
-    );
-
-    const bytes = await readPart(body, size);
+    const bytes = await readPart(body, row.size, partNumber);
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     const digest = btoa(String.fromCharCode(...hash));
     assertUnexpired(row);
 
-    const acknowledgedEtag = await this.#reservePart(partNumber, digest);
+    const acknowledgedEtag = await reservePart(
+      this.ctx.storage,
+      partNumber,
+      digest
+    );
 
     if (acknowledgedEtag !== null) {
       return { partNumber, etag: acknowledgedEtag };
@@ -421,38 +383,6 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
     );
 
     return part;
-  }
-
-  async #reservePart(
-    partNumber: number,
-    digest: string
-  ): Promise<string | null> {
-    const sql = this.ctx.storage.sql;
-
-    const existing = sql
-      .exec<PartRow>(
-        'SELECT digest, etag FROM durability_r2_multipart_parts WHERE part_number = ?',
-        partNumber
-      )
-      .toArray()[0];
-
-    if (existing) {
-      if (existing.digest !== digest) {
-        throw new Error(`Conflicting bytes for multipart part ${partNumber}`);
-      }
-
-      return existing.etag;
-    }
-
-    // A retry after an uncertain R2 write may replace the part, but only with the same bytes.
-    sql.exec(
-      'INSERT INTO durability_r2_multipart_parts (part_number, digest) VALUES (?, ?)',
-      partNumber,
-      digest
-    );
-    await this.ctx.storage.sync();
-
-    return null;
   }
 
   async #findCompleted(row: UploadRow): Promise<R2Object | null> {

@@ -15,6 +15,7 @@ import {
   permitGrantSchema,
   permitSyncResultSchema,
   type PermitGrant,
+  type PermitRequest,
   type PermitSync,
 } from './protocol';
 import { FakeStorage } from '../test-fakes';
@@ -77,6 +78,7 @@ describe('semaphore queue', () => {
       return server;
     };
 
+    const requests: PermitRequest[] = [];
     const calls = { request: 0, sync: 0 };
     const admitted: AdmittedItem<string>[] = [];
     const events: DurabilitySemaphoreQueueEvent[] = [];
@@ -89,6 +91,7 @@ describe('semaphore queue', () => {
       server: {
         request: async (key, message) => {
           calls.request += 1;
+          requests.push(message);
 
           return v.parse(
             permitGrantSchema,
@@ -118,11 +121,213 @@ describe('semaphore queue', () => {
       scheduler,
       queue: queued,
       holderFor,
+      requests,
       calls,
       admitted,
       events,
     };
   };
+
+  const groupedItems = (start: number, count: number) =>
+    Array.from({ length: count }, (_, index) => {
+      const id = String(start + index).padStart(3, '0');
+
+      return { id, key: 'pool', group: id, body: id };
+    });
+
+  it('drains 101 demand groups without cancelling any items', async () => {
+    const { queue, requests, admitted } = fixture({ limit: 101 });
+
+    await queue.enqueue(groupedItems(0, 101));
+    await settle(5_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100, 1]);
+    expect(new Set(admitted.map(({ id }) => id)).size).toBe(101);
+  });
+
+  it('reaches group 101 even when the first demand page stays blocked', async () => {
+    const { queue, requests, admitted } = fixture({
+      groupLimit: (group) => (group === '100' ? 1 : 0),
+    });
+
+    await queue.enqueue(groupedItems(0, 101));
+    await settle(5_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100, 1]);
+    expect(admitted.map(({ id }) => id)).toEqual(['100']);
+  });
+
+  it('reaches blocked later demand pages across repeated queue evictions', async () => {
+    const storage = storageFor();
+
+    const holder = new DurabilitySemaphoreServer({
+      scheduler: schedulerFor(storageFor()),
+      limit: 10,
+      groupLimit: (group) => (Number(group) >= 100 ? 1 : 0),
+      roundWaitMs: 10,
+      roundPeriodMs: 1_000,
+    });
+
+    const requests: PermitRequest[] = [];
+    const admitted: AdmittedItem<string>[] = [];
+
+    const bootQueue = () => {
+      const scheduler = new DurabilityScheduler({
+        context: { storage: new Proxy(storage, {}) },
+      });
+
+      const queue = new DurabilitySemaphoreQueue<string>({
+        scheduler,
+        clientId: 'shard-1',
+        server: {
+          request: async (_key, message) => {
+            requests.push(message);
+
+            return v.parse(permitGrantSchema, await holder.handle(message));
+          },
+          sync: async (_key, message) =>
+            v.parse(permitSyncResultSchema, await holder.handle(message)),
+        },
+        admit: (admittedBatch) => {
+          admitted.push(...admittedBatch);
+        },
+      });
+
+      return { scheduler, queue };
+    };
+
+    const discardEvictedInstanceTimersPreservingClock = () => {
+      const now = Date.now();
+      vi.clearAllTimers();
+      vi.setSystemTime(now);
+    };
+
+    const runEvictedWake = async (
+      scheduler: DurabilityScheduler,
+      advanceMs = 0
+    ) => {
+      if (advanceMs > 0) {
+        await vi.advanceTimersByTimeAsync(advanceMs);
+      }
+
+      const wake = scheduler.alarm();
+      await settle(50);
+      await wake;
+      discardEvictedInstanceTimersPreservingClock();
+    };
+
+    const first = bootQueue();
+    await first.queue.enqueue(groupedItems(0, 101));
+    await runEvictedWake(first.scheduler);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100]);
+    expect(admitted).toEqual([]);
+
+    const second = bootQueue();
+    await runEvictedWake(second.scheduler, 1_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([100, 1]);
+    expect(admitted.map(({ id }) => id)).toEqual(['100']);
+
+    await second.queue.enqueue(groupedItems(101, 1));
+    await runEvictedWake(second.scheduler, 1_000);
+
+    const third = bootQueue();
+    await runEvictedWake(third.scheduler, 1_000);
+
+    expect(requests.map(({ demand }) => demand.length)).toEqual([
+      100, 1, 100, 1,
+    ]);
+    expect(admitted.map(({ id }) => id)).toEqual(['100', '101']);
+  });
+
+  it('rotates grant reports past 200 outstanding grants in one group', async () => {
+    const { queue, requests, admitted, holderFor } = fixture({
+      limit: 203,
+      roundWaitMs: 1,
+      roundPeriodMs: 10,
+    });
+
+    const holder = holderFor('pool');
+    const handleRequest = holder.handle.bind(holder);
+    const issued: string[] = [];
+
+    // The holder issues one grant per demand entry. Split the two setup batches
+    // into single permits without replaying every earlier report per item.
+    vi.spyOn(holder, 'handle').mockImplementation(async (message) => {
+      if (message.type !== 'request') {
+        return handleRequest(message);
+      }
+
+      const demand = message.demand.flatMap((entry) =>
+        Array.from({ length: entry.count }, () => ({ ...entry, count: 1 }))
+      );
+
+      const reply = await handleRequest({ ...message, demand });
+
+      if (reply.type === 'grant') {
+        issued.push(...reply.grants.map(({ grantId }) => grantId));
+      }
+
+      return reply;
+    });
+
+    const items = groupedItems(0, 203).map((item) => ({
+      ...item,
+      group: 'same',
+    }));
+
+    for (const count of [100, 100, 1, 1, 1]) {
+      // eslint-disable-next-line no-await-in-loop
+      await queue.enqueue(items.splice(0, count));
+      // eslint-disable-next-line no-await-in-loop
+      await settle(20);
+    }
+
+    expect(admitted).toHaveLength(203);
+    expect(issued).toHaveLength(203);
+    expect(new Set(issued).size).toBe(203);
+    expect(requests.map(({ grants }) => grants.length)).toEqual([
+      0, 100, 200, 200, 2,
+    ]);
+
+    const reports = requests.slice(-2).flatMap(({ grants }) => grants);
+    const reported = new Set(reports.map(({ grantId }) => grantId));
+
+    expect(reported.size).toBe(202);
+    expect(reported).toEqual(new Set(issued.slice(0, 202)));
+  });
+
+  it('rotates lease reports past 200 and settles the last draw', async () => {
+    const { queue, requests, admitted, holderFor } = fixture({
+      limit: 221,
+      leases: {
+        provisioning: { mode: 'under', reserve: 220 },
+        permitsPerLease: 1,
+      },
+    });
+
+    let start = 0;
+
+    for (const count of [100, 100, 1, 1, 1]) {
+      // eslint-disable-next-line no-await-in-loop
+      await queue.enqueue(groupedItems(start, count));
+      // eslint-disable-next-line no-await-in-loop
+      await settle(4_000);
+      start += count;
+    }
+
+    expect(admitted).toHaveLength(203);
+    expect(Math.max(...requests.map(({ leases }) => leases?.length ?? 0))).toBe(
+      200
+    );
+    const reports = requests.slice(-2).flatMap(({ leases }) => leases ?? []);
+    expect(new Set(reports.map(({ leaseId }) => leaseId)).size).toBe(202);
+
+    await queue.release('202');
+    await settle();
+    expect((await holderFor('pool').usage()).leased).toBe(202);
+  });
 
   it('keeps requesting queued permits while admission is slow without spinning', async () => {
     const { queue, scheduler, calls } = fixture(
@@ -285,6 +490,59 @@ describe('semaphore queue', () => {
     await settle(2_000);
     expect(admitted.map((item) => item.id)).toEqual(['a', 'b', 'c']);
     expect(calls.request).toBe(2);
+  });
+
+  it.each([5_000, 30_000])(
+    'returns unusable %i ms leases so grants can serve the group',
+    async (ttlMs) => {
+      const { queue, admitted, holderFor } = fixture({
+        groupLimit: () => 1,
+        leases: {
+          provisioning: { mode: 'under', reserve: 1 },
+          limitedGroups: 'withinGroupLimit',
+          ttlMs,
+        },
+      });
+
+      await queue.enqueue(groupedItems(0, 2));
+      await settle(2_000);
+      expect(admitted.map(({ id }) => id)).toEqual(['000']);
+      await queue.release('000');
+      await settle(8_000);
+
+      expect(admitted.map(({ via }) => via)).toEqual(['grant', 'grant']);
+      expect((await holderFor('pool').usage()).leased).toBe(0);
+    }
+  );
+
+  it('returns an idle lease received after expiry without losing grant capacity', async () => {
+    const { queue, holderFor, admitted } = fixture({
+      grantTimeoutMs: 45_000,
+      leases: { provisioning: { mode: 'strict' }, ttlMs: 31_000 },
+    });
+
+    const holder = holderFor('pool');
+    const handleBeforeDelay = holder.handle.bind(holder);
+
+    vi.spyOn(holder, 'handle').mockImplementationOnce(async (message) => {
+      const grant = await handleBeforeDelay(message);
+      await new Promise((resolve) => setTimeout(resolve, 32_000));
+
+      return grant;
+    });
+
+    await queue.enqueue(groupedItems(0, 1));
+    await settle(34_000);
+    expect(admitted.map(({ id }) => id)).toEqual(['000']);
+    await queue.release('000');
+    await settle(65_000);
+    await queue.alarm();
+    await settle();
+
+    expect(await holder.usage()).toMatchObject({ leased: 0, available: 2 });
+    await queue.enqueue(groupedItems(1, 2));
+    await settle(2_000);
+    expect(admitted).toHaveLength(3);
   });
 
   it('draws from leases locally and keeps drawn permits one-shot', async () => {
@@ -589,6 +847,41 @@ describe('semaphore queue', () => {
       released: 0,
       retired: true,
     });
+  });
+
+  it('lateRefreshDoesNotReviveRetiredLease', async () => {
+    const lease = {
+      leaseId: 'stopped',
+      group: '',
+      permits: 2,
+      expiresAt: Date.now() + 31_000,
+    };
+
+    const { queue, admitted } = scripted({
+      request: async () => ({
+        ...grantOf('unused', 0),
+        grants: [],
+        leases: [lease],
+      }),
+      sync: async () => {
+        const expiresAt = Date.now() + 120_000;
+        await new Promise((resolve) => setTimeout(resolve, 32_000));
+
+        return {
+          type: 'synced',
+          v: 1,
+          grantResults: [],
+          leases: [{ ...lease, expiresAt }],
+        };
+      },
+    });
+
+    await queue.enqueue([{ id: 'a', key: 'pool', body: 'A' }]);
+    await settle(33_000);
+    await queue.enqueue([{ id: 'b', key: 'pool', body: 'B' }]);
+
+    expect(admitted.map(({ id }) => id)).toEqual(['a']);
+    expect(await queue.status('b')).toMatchObject({ state: 'queued' });
   });
 
   it('returns idle lease headroom when the holder is contended, and stops drawing from it', async () => {

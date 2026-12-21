@@ -1,6 +1,10 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
-import queue from '../../../packages/durability/src/semaphore/queue.ts?raw';
-import queueStore from '../../../packages/durability/src/semaphore/queue-store.ts?raw';
+import admission from '../../../packages/durability/src/semaphore/queue/admission.ts?raw';
+import requests from '../../../packages/durability/src/semaphore/queue/requests.ts?raw';
+import types from '../../../packages/durability/src/semaphore/queue/types.ts?raw';
+import claims from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
+import queue from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
+import queueStore from '../../../packages/durability/src/semaphore/queue/store.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -9,8 +13,12 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
-const queueFile = 'packages/durability/src/semaphore/queue.ts';
-const storeFile = 'packages/durability/src/semaphore/queue-store.ts';
+const admissionFile = 'packages/durability/src/semaphore/queue/admission.ts';
+const requestsFile = 'packages/durability/src/semaphore/queue/requests.ts';
+const typesFile = 'packages/durability/src/semaphore/queue/types.ts';
+const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
+const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
+const storeFile = 'packages/durability/src/semaphore/queue/store.ts';
 
 const jobShard = sourceExcerpt(
   example,
@@ -31,8 +39,8 @@ const routing = sourceExcerpt(
 );
 
 const finishedOption = sourceExcerpt(
-  queue,
-  queueFile,
+  types,
+  typesFile,
   'finished-option',
   'The finished() check',
   '   * Returns which of these admitted items are done. The queue asks on its own',
@@ -45,7 +53,7 @@ const construct = sourceExcerpt(
   'construct',
   'Attach to the object storage',
   '    const scheduler = config.scheduler ?? new DurabilityScheduler(config);',
-  '            this.#finished !== undefined && this.#checking === undefined,\n        }),\n    });'
+  '      nextTimerAt: () => this.#admission.nextTimerAt(),\n    });'
 );
 
 const enqueue = sourceExcerpt(
@@ -72,96 +80,96 @@ const runDue = sourceExcerpt(
   'run-due',
   'Run due work from the alarm',
   '  async #runDue(now: number): Promise<void> {',
-  '        .map(({ key }) => this.#request(key)),\n    ]);\n  }'
+  '      ...this.#requests.requestDue(keys),\n    ]);\n  }'
 );
 
 const request = sourceExcerpt(
-  queue,
-  queueFile,
+  requests,
+  requestsFile,
   'request',
   'Ask the holder for permits',
-  '  async #request(key: string): Promise<void> {',
+  '  async #requestPermitsForQueuedItems(',
   '        throw error;\n      }'
 );
 
 const claimLocally = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'claim-locally',
   'Claim items against grants',
-  '  #claimLocally(key: string): void {',
+  '  claimLocally(key: string): void {',
   '    this.#drawLeases(key);\n  }'
 );
 
 const drawLeases = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'draw-leases',
   'Draw from a lease',
   '  #drawLeases(key: string): void {',
-  '      this.#stageLeaseReport(lease);\n    }\n  }'
+  '      this.reports.stageLease(lease);\n    }\n  }'
 );
 
 const returnIdleLeases = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'return-idle-leases',
   'Return idle lease permits',
   '  #returnIdleLeases(key: string): void {',
-  '      this.#stageLeaseReport(returned);\n    }\n  }'
+  '      this.reports.stageLease(returned);\n    }\n  }'
 );
 
 const applyLeaseGrants = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'apply-lease-grants',
   'Store leases from the holder',
-  '  #applyLeaseGrants(key: string, grants: LeaseGrant[]): void {',
-  '        confirmed: 0,\n      });\n    }\n  }'
+  '  #applyLeaseGrants(',
+  '        ...renewal(now, grant.expiresAt),\n      });\n    }\n  }'
 );
 
 const renewLeases = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'renew-leases',
   'Report leases in use',
-  '  async #renewLeases(now: number): Promise<void> {',
-  '        this.#stageLeaseReport(lease);\n      }\n    });\n  }'
+  '  async renewLeases(now: number): Promise<void> {',
+  '        this.reports.stageLease(lease);\n      }\n    });\n  }'
 );
 
 const applyResults = sourceExcerpt(
-  queue,
-  queueFile,
+  claims,
+  claimsFile,
   'apply-results',
   'Admit confirmed claims',
-  '  #applyResults(key: string, results: GrantResult[]): void {',
+  '  #applyResults(key: string, grantResults: GrantResult[]): void {',
   '        store.updateGrant(updated);\n      }\n    }\n  }'
 );
 
 const publishReports = sourceExcerpt(
-  queue,
-  queueFile,
+  requests,
+  requestsFile,
   'publish-reports',
   'Sync reports to the holder',
-  '  async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {',
-  '    this.#engine.waitUntil(this.#notify().catch(onError), onError);\n  }'
+  '  async publishReports(',
+  '    this.engine.waitUntil(notify().catch(onError), onError);\n  }'
 );
 
 const checkFinished = sourceExcerpt(
-  queue,
-  queueFile,
+  admission,
+  admissionFile,
   'check-finished',
   'Release what finished() reports done',
-  '  async #releaseFinished(now: number): Promise<void> {',
-  '        await this.release(id);\n      }\n    }\n  }'
+  '  async releaseFinished(',
+  '      await release(id);\n    }\n  }'
 );
 
 const notifyBatch = sourceExcerpt(
-  queue,
-  queueFile,
+  admission,
+  admissionFile,
   'notify-batch',
   'Hand admitted items to admit()',
-  '  async #notify(): Promise<void> {',
+  '  async notify(): Promise<void> {',
   '    } finally {\n      release();\n    }\n  }'
 );
 
@@ -171,7 +179,7 @@ const nextPendingAt = sourceExcerpt(
   'next-pending',
   'When the queue next needs the alarm',
   '  nextPendingAt({',
-  '    return isNumber(at) ? at : undefined;\n  }'
+  '    return isNumber(at) ? at : null;\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -424,7 +432,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             enqueue,
             'if (store.insertItem(row)) {',
-            'this.#refreshKey(key);'
+            'this.#claims.refreshKey(key);'
           ),
           durable: 'Queued item rows and the key row.',
           volatile: 'Nothing; the RPC resolves after the commit.',
@@ -449,12 +457,12 @@ export const walkthrough = validateWalkthrough({
           id: 'request',
           title: 'Ask the holder for permits',
           description:
-            'When the key is due, the queue builds demand per group from its oldest queued items and attaches cumulative reports. It first moves the key’s next request time to a deadline attemptTimeoutMs away, then calls the holder, which answers when its round runs.',
+            'When the key is due, the queue rotates through groups in its oldest 200 queued items and attaches bounded pages of cumulative reports. It first moves the key’s next request time to a deadline attemptTimeoutMs away, then calls the holder, which answers when its round runs.',
           stage: ['holder', 'holder-object', 'focus:holder'],
           source: sourceFocus(
             request,
-            'next_request_at: Date.now() + this.#attemptTimeoutMs,',
-            'this.#server.request(key, message)'
+            'next_request_at: Date.now() + this.attempts.timeoutMs,',
+            'this.server.request(key, message)'
           ),
           durable: 'The key row holds the request deadline.',
           volatile: 'The open RPC and the key’s entry in the in-flight set.',
@@ -469,7 +477,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             claimLocally,
             'grant.claimed += 1;',
-            'this.#stageReport(grant);'
+            'this.reports.stageGrant(grant);'
           ),
           durable:
             'This object’s grant rows, claiming items, and an outbox row, together.',
@@ -500,8 +508,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['jobs', 'flow:admit'],
           source: sourceFocus(
             notifyBatch,
-            'const claimed = await this.#engine.transaction(() => {',
-            "await this.#deadline('admit', () => this.#admit(admitted));"
+            'const claimed = await this.engine.transaction(() => {',
+            'this.options.admit(admitted)'
           ),
           durable: 'The attempt count, then notified = 1.',
           volatile: 'The admit() call and a scheduler permit.',
@@ -539,7 +547,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             release,
             'store.removeItem(id);',
-            'this.#stageReport(updated);'
+            'this.#reports.stageGrant(updated);'
           ),
           durable: 'The item is gone and the report is an outbox row.',
           volatile: 'Nothing.',
@@ -553,8 +561,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:permits'],
           source: sourceFocus(
             publishReports,
-            'const grants: GrantReport[] = [];',
-            'released: entry.value.released,'
+            'const { grants, leases } = reportsForSync(keyEntries);',
+            'this.server.sync(key, {'
           ),
           durable: 'The outbox row stays until the sync succeeds.',
           volatile: 'The sync in flight.',
@@ -568,8 +576,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:jobs'],
           source: sourceFocus(
             checkFinished,
-            'const later = now + this.#finishedCheckMs;',
-            'await this.release(id);'
+            'const later = now + this.options.finishedCheckMs;',
+            'await release(id);'
           ),
           durable: 'The next check time, then the release.',
           volatile: 'The finished() call.',
@@ -637,7 +645,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runDue,
             'const keys = this.#store.listDueKeys(now);',
-            '.map(({ key }) => this.#request(key))'
+            '...this.#requests.requestDue(keys),'
           ),
           durable: 'Rows are read; requests write as before.',
           volatile: 'The new requests.',
@@ -682,7 +690,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             '// A claim the holder has not heard about within its grant window is',
-            'Math.min(this.#retryDelay(attempt), maxReportRetryMs),'
+            'Math.min(this.#attempts.retryDelay(attempt), maxReportRetryMs),'
           ),
           durable: 'The newest counts per grant and lease.',
           volatile: 'The failed sync.',
@@ -700,12 +708,12 @@ export const walkthrough = validateWalkthrough({
           id: 'store',
           title: 'Store a lease from the holder',
           description:
-            'A reply can carry a lease: permits this object may draw without asking. The queue stores it with the holder’s expiry and a renewal time at half the remaining lifetime.',
+            'A reply can carry a lease: permits this object may draw without asking. The queue schedules renewal halfway to expiry. If 30 seconds or less remain, it stops drawing and reports retirement instead.',
           stage: ['*', 'focus:holder'],
           source: sourceFocus(
             applyLeaseGrants,
-            'store.insertLease({',
-            'confirmed: 0,'
+            'const received: QueueLeaseRow = {',
+            'this.reports.stageLease(received);'
           ),
           durable: 'This object’s lease row.',
           volatile: 'Nothing.',
@@ -720,7 +728,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             drawLeases,
             'lease.drawn += 1;',
-            'this.#stageLeaseReport(lease);'
+            'this.reports.stageLease(lease);'
           ),
           durable: 'Admitted items, the drawn count, and an outbox row.',
           volatile: 'Nothing.',
@@ -734,8 +742,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             renewLeases,
-            'for (const lease of this.#store.listRenewalsDue(now, 100)) {',
-            'this.#stageLeaseReport(lease);'
+            'for (const lease of this.store.listRenewalsDue(now, maxRenewalsPerPass)) {',
+            'this.reports.stageLease(lease);'
           ),
           durable: 'The next renewal time and a staged report.',
           volatile: 'Nothing.',
@@ -750,7 +758,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             returnIdleLeases,
             'const returned = { ...lease, permits: lease.drawn, expires_at: now };',
-            'this.#stageLeaseReport(returned);'
+            'this.reports.stageLease(returned);'
           ),
           durable: 'The shrunken lease and its report.',
           volatile: 'Nothing.',

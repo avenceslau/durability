@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DurabilitySemaphoreQueue } from './queue';
-import { QueueStore } from './queue-store';
+import { QueueStore } from './queue/store';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 afterEach(() => {
@@ -52,19 +52,35 @@ describe('queue storage', () => {
       changed: 1,
     });
     expect(store.getKey(key.key)).toEqual(rescheduled);
+
+    store.upsertKey(rescheduled, true);
+    expect(storage.sql.exec('SELECT changes() AS changed').one()).toEqual({
+      changed: 1,
+    });
+    expect(store.listDueKeys(25)).toMatchObject([
+      { ...rescheduled, request_page: 1 },
+    ]);
+
+    store.upsertKey(rescheduled);
+    expect(storage.sql.exec('SELECT changes() AS changed').one()).toEqual({
+      changed: 0,
+    });
+    expect(store.listDueKeys(25)).toMatchObject([
+      { ...rescheduled, request_page: 1 },
+    ]);
   });
-  it('uses one statement and returns undefined when every source is empty', () => {
+  it('uses one statement and returns null when every source is empty', () => {
     const { storage, store } = fixture();
     const exec = vi.spyOn(storage.sql, 'exec');
 
     expect(
       store.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
     expect(exec).toHaveBeenCalledTimes(1);
     exec.mockClear();
     expect(
       store.nextPendingAt({ unnotified: true, notified: true })
-    ).toBeUndefined();
+    ).toBeNull();
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
@@ -109,11 +125,11 @@ describe('queue storage', () => {
     expect(store.nextPendingAt({ unnotified: false, notified: true })).toBe(10);
     expect(
       store.nextPendingAt({ unnotified: false, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
     store.removeItem('unnotified');
     expect(
       store.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
     expect(store.nextPendingAt({ unnotified: true, notified: true })).toBe(10);
   });
 
@@ -156,7 +172,7 @@ describe('queue storage', () => {
     store.removeKey('account');
     expect(
       store.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
   });
 
   it('scopes items, grants, keys, leases, and due times to one channel', () => {
@@ -206,7 +222,16 @@ describe('queue storage', () => {
     expect(store.nextPendingAt({ unnotified: true, notified: false })).toBe(50);
     expect(side.nextPendingAt({ unnotified: true, notified: false })).toBe(10);
     expect(store.listDueKeys(20)).toEqual([]);
-    expect(side.listDueKeys(20)).toHaveLength(1);
+    side.upsertKey(
+      {
+        key: 'account',
+        next_request_at: 10,
+        queued: 1,
+      },
+      true
+    );
+    expect(side.listDueKeys(20)).toMatchObject([{ request_page: 1 }]);
+    expect(store.listDueKeys(50)).toMatchObject([{ request_page: 0 }]);
 
     side.removeItem('same');
     side.removeGrant('g');
@@ -225,6 +250,6 @@ describe('queue storage', () => {
     expect(store.getKey('account')).toBeDefined();
     expect(
       side.nextPendingAt({ unnotified: true, notified: false })
-    ).toBeUndefined();
+    ).toBeNull();
   });
 });

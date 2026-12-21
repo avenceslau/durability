@@ -49,6 +49,26 @@ describe('durable log', () => {
     });
   });
 
+  it('rejects malformed keys before allocating offsets or parts', async () => {
+    const stub = objectFor(crypto.randomUUID());
+    const body = { topic: 'a', value: 1 };
+
+    const rejectedBatch = await stub.append([
+      { deduplicationKey: '\ud800', body },
+      { deduplicationKey: '\ud801', body },
+    ]);
+
+    expect({
+      rejectedBatch,
+      bounds: await stub.bounds(),
+      page: await stub.read(0),
+    }).toMatchObject({
+      rejectedBatch: { success: false },
+      bounds: { nextOffset: 0 },
+      page: { records: [] },
+    });
+  });
+
   it('flushes to R2 beyond retention and rehydrates a late reader', async () => {
     const stub = objectFor(crypto.randomUUID());
     await stub.append(
@@ -102,6 +122,33 @@ describe('durable log', () => {
     expect(await revived.cursor('search')).toBeUndefined();
     await revived.ackLease('search', first!.batchId);
     expect(await revived.cursor('search')).toBe(2);
+  });
+
+  it('retains both sides of a discard gap across eviction and late ACKs', async () => {
+    const name = crypto.randomUUID();
+    const stub = objectFor(name);
+    await stub.append(
+      [0, 1, 2, 3].map((value) => ({ body: { topic: 'a', value } }))
+    );
+
+    const original = await stub.lease('search', 4);
+    await stub.nackLease('search', original!.batchId);
+    expect(await stub.trim()).toBe(1);
+    expect(await stub.discardBefore(2)).toBe(1);
+
+    await evictDurableObject(stub);
+    const revived = objectFor(name);
+    await expect(async () => {
+      await revived.lease('search');
+    }).rejects.toThrow(/offset 1 was trimmed/);
+    const prefix = await revived.lease('search');
+    const suffix = await revived.lease('search');
+    expect(prefix?.records.map(({ offset }) => offset)).toEqual([0]);
+    expect(suffix?.records.map(({ offset }) => offset)).toEqual([2, 3]);
+    await revived.ackLease('search', suffix!.batchId);
+    expect(await revived.cursor('search')).toBeUndefined();
+    await revived.ackLease('search', prefix!.batchId);
+    expect(await revived.cursor('search')).toBe(4);
   });
 
   it('acks a late range behind a hundred settled ones', async () => {

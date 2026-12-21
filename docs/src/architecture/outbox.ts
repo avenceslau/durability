@@ -1,8 +1,10 @@
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
+import participantsSource from '../../../packages/durability/src/scheduler/participants.ts?raw';
 import worker from '../../../packages/durability/tests/outbox/worker.ts?raw';
 import config from '../../../packages/durability/src/outbox/config.ts?raw';
 import outbox from '../../../packages/durability/src/outbox/index.ts?raw';
 import replace from '../../../packages/durability/src/outbox/replace.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -10,11 +12,17 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
+
+const participantsSourceFile =
+  'packages/durability/src/scheduler/participants.ts';
+
 const workerFile = 'packages/durability/tests/outbox/worker.ts';
 const configFile = 'packages/durability/src/outbox/config.ts';
 const outboxFile = 'packages/durability/src/outbox/index.ts';
 const replaceFile = 'packages/durability/src/outbox/replace.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 
 const outboxObject = sourceExcerpt(
   worker,
@@ -62,8 +70,8 @@ const stage = sourceExcerpt(
 );
 
 const registerChannel = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  participantsSource,
+  participantsSourceFile,
   'register-channel',
   'Run attached channels, retain the rest',
   '  registerChannel(participant: ChannelParticipant): void {',
@@ -112,7 +120,7 @@ const retryDelay = sourceExcerpt(
   'retry-delay',
   'Never strand an entry',
   'const retryDelayOf =',
-  '    return retryPolicyFallbackMs;\n  };'
+  '    return Math.min(Math.max(delay, Math.ceil(atLeastMs)), maxDelayMs);\n  };'
 );
 
 const deadline = sourceExcerpt(
@@ -134,8 +142,8 @@ const transaction = sourceExcerpt(
 );
 
 const reconcile = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  physicalSource,
+  physicalSourceFile,
   'reconcile',
   'Set the object alarm',
   '  private alarmChange(',
@@ -414,7 +422,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             transaction,
             'const committed = this.storage.transaction(async (transaction) => {',
-            'await this.reconcilePhysicalAlarm(transaction);'
+            'await this.physical.reconcilePhysicalAlarm(transaction, this.runs);'
           ),
           durable:
             'The counter, the outbox row, and its version commit together.',
@@ -517,8 +525,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             registerChannel,
-            'runDue: async (now, info) => {',
-            '[...created.values()].map((attached) => attached.runDue(now, info))'
+            'runDue: async (now, invocation) => {',
+            'attached.runDue(now, invocation)'
           ),
           durable:
             'Due rows of unattached channels move 60 seconds later; nothing is deleted.',
@@ -728,8 +736,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:outbox'],
           source: sourceFocus(
             retryDelay,
-            'const delay = Math.round(policy(attempt));',
-            'return retryPolicyFallbackMs;'
+            'const requested = Math.round(policy(attempt));',
+            'return Math.min(Math.max(delay, Math.ceil(atLeastMs)), maxDelayMs);'
           ),
           durable: 'The next attempt time chosen here.',
           volatile: 'Nothing.',
@@ -743,7 +751,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable:

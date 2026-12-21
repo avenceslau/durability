@@ -126,8 +126,8 @@ pnpm --filter durability-docs deploy:check
 
 `pnpm --filter durability-docs test` includes the kit's own tests and the diagram layout
 test. Browser tests cover all scenario transitions, code/graph synchronization, keyboard controls,
-client navigation, theme changes, mobile overflow, and no-JavaScript content. `pnpm check`
-includes normal docs tasks through Turbo; CI also runs browser checks. `deploy:check` is
+client navigation, theme changes, mobile overflow, and no-JavaScript content. CI runs the Node
+and browser suites as separate checks against the built site. `deploy:check` is
 only a Wrangler dry run. Do not deploy or change live domains without user authorization.
 
 ## Styling and framework updates

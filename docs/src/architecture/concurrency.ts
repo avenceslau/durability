@@ -1,5 +1,9 @@
 import example from '../../../examples/account-concurrency/worker.ts?raw';
-import queueSource from '../../../packages/durability/src/semaphore/queue.ts?raw';
+import admissionSource from '../../../packages/durability/src/semaphore/queue/admission.ts?raw';
+import requestsSource from '../../../packages/durability/src/semaphore/queue/requests.ts?raw';
+import claimsSource from '../../../packages/durability/src/semaphore/queue/claims.ts?raw';
+import grantsSource from '../../../packages/durability/src/semaphore/grants.ts?raw';
+import queueSource from '../../../packages/durability/src/semaphore/queue/index.ts?raw';
 import serverSource from '../../../packages/durability/src/semaphore/server.ts?raw';
 import {
   sourceExcerpt,
@@ -9,7 +13,11 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/account-concurrency/worker.ts';
-const queueFile = 'packages/durability/src/semaphore/queue.ts';
+const admissionFile = 'packages/durability/src/semaphore/queue/admission.ts';
+const requestsFile = 'packages/durability/src/semaphore/queue/requests.ts';
+const claimsFile = 'packages/durability/src/semaphore/queue/claims.ts';
+const grantsFile = 'packages/durability/src/semaphore/grants.ts';
+const queueFile = 'packages/durability/src/semaphore/queue/index.ts';
 const serverFile = 'packages/durability/src/semaphore/server.ts';
 
 const accountLimit = sourceExcerpt(
@@ -58,29 +66,29 @@ const enqueue = sourceExcerpt(
 );
 
 const request = sourceExcerpt(
-  queueSource,
-  queueFile,
+  requestsSource,
+  requestsFile,
   'request',
   'Ask AccountLimit for permits',
-  '  async #request(key: string): Promise<void> {',
+  '  async #requestPermitsForQueuedItems(',
   '      this.#requesting.delete(key);\n    }\n  }'
 );
 
 const claim = sourceExcerpt(
-  queueSource,
-  queueFile,
+  claimsSource,
+  claimsFile,
   'claim',
   'Claim grants and draw leases',
-  '  #claimLocally(key: string): void {',
-  '      this.#stageLeaseReport(lease);\n    }\n  }'
+  '  claimLocally(key: string): void {',
+  '      this.reports.stageLease(lease);\n    }\n  }'
 );
 
 const notify = sourceExcerpt(
-  queueSource,
-  queueFile,
+  admissionSource,
+  admissionFile,
   'notify',
   'Hand admitted items to admit()',
-  '  async #notify(): Promise<void> {',
+  '  async notify(): Promise<void> {',
   '    } finally {\n      release();\n    }\n  }'
 );
 
@@ -94,21 +102,21 @@ const release = sourceExcerpt(
 );
 
 const checkFinished = sourceExcerpt(
-  queueSource,
-  queueFile,
+  admissionSource,
+  admissionFile,
   'check-finished',
   'Ask finished() about admitted items',
-  '  async #releaseFinished(now: number): Promise<void> {',
-  '        await this.release(id);\n      }\n    }\n  }'
+  '  async releaseFinished(',
+  '      await release(id);\n    }\n  }'
 );
 
 const publish = sourceExcerpt(
-  queueSource,
-  queueFile,
+  requestsSource,
+  requestsFile,
   'publish',
   'Send outbox reports to AccountLimit',
-  '  async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {',
-  '    this.#engine.waitUntil(this.#notify().catch(onError), onError);\n  }'
+  '  async publishReports(',
+  '    this.engine.waitUntil(notify().catch(onError), onError);\n  }'
 );
 
 const handle = sourceExcerpt(
@@ -130,12 +138,12 @@ const runRound = sourceExcerpt(
 );
 
 const reclaim = sourceExcerpt(
-  serverSource,
-  serverFile,
+  grantsSource,
+  grantsFile,
   'reclaim',
   'Reclaim unclaimed grants',
-  '  #reclaim(store: HolderStore',
-  '    return { grants: kept, events };\n  }'
+  'export const reclaimGrants = (',
+  '  return { grants: kept, events };\n};'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -442,8 +450,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:queue'],
           source: sourceFocus(
             request,
-            'next_request_at: Date.now() + this.#attemptTimeoutMs,',
-            'this.#server.request(key, message)'
+            'next_request_at: Date.now() + this.attempts.timeoutMs,',
+            'this.server.request(key, message)'
           ),
           durable: 'The key’s request deadline commits before the RPC call.',
           volatile: 'The RPC call is in flight.',
@@ -475,7 +483,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             claim,
             "status: 'admitted',",
-            'this.#stageLeaseReport(lease);'
+            'this.reports.stageLease(lease);'
           ),
           durable:
             'Admitted or claiming items and their outbox reports commit together.',
@@ -490,8 +498,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['jobs', 'focus:shard-sql'],
           source: sourceFocus(
             notify,
-            'const claimed = await this.#engine.transaction(() => {',
-            "await this.#deadline('admit', () => this.#admit(admitted));"
+            'const claimed = await this.engine.transaction(() => {',
+            'this.options.admit(admitted)'
           ),
           durable:
             'Each row’s attempt and deadline commit before admit() is called.',
@@ -539,7 +547,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             release,
             'const released = await this.#engine.transaction(() => {',
-            'this.#stageReport(updated);'
+            'this.#reports.stageGrant(updated);'
           ),
           durable:
             'The release and its outbox report commit in the shard; AccountLimit learns of it when sync succeeds.',
@@ -715,8 +723,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:recover'],
           source: sourceFocus(
             checkFinished,
-            'const later = now + this.#finishedCheckMs;',
-            'done = await this.#deadline('
+            'const later = now + this.options.finishedCheckMs;',
+            'done = await this.attempts.deadline('
           ),
           durable: 'The next check time is written before finished() runs.',
           volatile: 'A fresh queue helper with nothing in memory.',
@@ -745,8 +753,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:limit'],
           source: sourceFocus(
             publish,
-            "synced = await this.#deadline('sync', () =>",
-            'this.#server.sync(key, {'
+            "synced = await this.attempts.deadline('sync', () =>",
+            'this.server.sync(key, {'
           ),
           durable:
             'The release in the shard, then the updated counts in AccountLimit.',
@@ -785,7 +793,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             request,
             "'durability.semaphore_queue.request_failed',",
-            'await this.#retryAfter(key, queued.length, this.#retryDelay(1));'
+            'await this.#retryAfter(key, queued.length, this.attempts.retryDelay(1));'
           ),
           durable: 'The shard’s queued rows are unchanged.',
           volatile: 'The pending request in AccountLimit is gone.',
@@ -815,7 +823,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runRound,
             'round = await this.#engine.transaction(() =>',
-            'this.#allocate(pending, limit, policies, now)'
+            '          now,\n        })'
           ),
           durable: 'The new grants commit before the reply is sent.',
           volatile: 'The round’s pending list.',

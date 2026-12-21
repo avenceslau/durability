@@ -8,8 +8,8 @@ import {
   MachineActionError,
   MachineSnapshotError,
   MachineUnsupportedError,
-} from '../../errors.js';
-import { isObject, isThenable } from '../../predicates.js';
+} from '../errors.js';
+import { isObject, isThenable } from '../../shared/predicates.js';
 import type {
   AfterCommitTask,
   LoadedInstance,
@@ -105,7 +105,7 @@ type OpenCommit = {
 export class Committer {
   readonly #instances: Instances;
   readonly #options: MachineOptions;
-  #open: OpenCommit | undefined;
+  #open: OpenCommit | null = null;
 
   constructor(instances: Instances, options: MachineOptions) {
     this.#instances = instances;
@@ -142,7 +142,7 @@ export class Committer {
           this.#carryOutEffect(commit, effect);
         }
       } finally {
-        this.#open = undefined;
+        this.#open = null;
       }
 
       if (next !== previous) {
@@ -189,6 +189,7 @@ export class Committer {
       return false;
     }
 
+    const startId = instance.startId;
     // The instance may have been created by a commit of this turn, which a
     // rollback can undo together with the deletion.
     const needsSequence = instance.unconfirmed.length > 0;
@@ -214,6 +215,8 @@ export class Committer {
       return sequence;
     });
 
+    instances.recordDeletedStart(instance.key, startId);
+
     instances.deferUntilConfirmed(
       instance,
       [
@@ -235,7 +238,7 @@ export class Committer {
   scheduleTimer(source: string, timer: TimerKey, delayMs: number): void {
     const commit = this.#open;
 
-    if (commit === undefined) {
+    if (commit === null) {
       return;
     }
 
@@ -259,7 +262,7 @@ export class Committer {
   cancelTimer(source: string, timer: TimerKey): void {
     const commit = this.#open;
 
-    if (commit === undefined) {
+    if (commit === null) {
       return;
     }
 

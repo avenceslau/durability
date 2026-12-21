@@ -1,0 +1,388 @@
+import {
+  DurabilityDestroyedError,
+  isNonRetryable,
+  reportFailure,
+  retryAfterMsOf,
+  serializeError,
+} from '../../shared/errors.js';
+import { OutboxTimeoutError } from '../errors.js';
+import type { Emit } from '../../shared/lifecycle.js';
+import { isNonEmptyString, isThenable } from '../../shared/predicates.js';
+import type { Engine } from '../../scheduler/index.js';
+import { deserialize, serialize } from '../../shared/serialization.js';
+import type { QueueSettings } from '../config.js';
+import { entityOf, type QueuedOutboxEntry, type Staging } from '../entries.js';
+import {
+  queueTable,
+  readQueued,
+  readHead,
+  readHeadTime,
+  deleteEntry,
+  retryEntry,
+  insertEntry,
+  type EntryRow,
+  type HeadTime,
+} from './store.js';
+
+type Delivery<Reply> =
+  | { status: 'delivered'; reply: Reply }
+  | { status: 'failed'; error: unknown };
+
+const unrecordedSettlementRetryMs = 15_000;
+
+const entity = (channel: string, row: EntryRow) =>
+  entityOf('queue', channel, {
+    key: row.entry_key,
+    generation: row.position,
+  });
+
+export class QueueMode<Value, Reply> {
+  readonly #engine: Engine;
+  readonly #settings: QueueSettings<Value, Reply>;
+  readonly #emit: Emit;
+  #lastInsertId: string | null = null;
+  #deliveryRun: Promise<void> | null = null;
+  #unrecordedSettlement: { key: string; notBefore: number } | null = null;
+  #attemptController: AbortController | null = null;
+  #stopped = false;
+
+  constructor(
+    engine: Engine,
+    settings: QueueSettings<Value, Reply>,
+    emit: Emit
+  ) {
+    this.#engine = engine;
+    this.#settings = settings;
+    this.#emit = emit;
+    const { channel } = settings;
+
+    engine.registerChannel({
+      table: queueTable,
+      channel,
+      helper: 'An outbox',
+      runDue: () => this.#runDue(),
+      nextPendingAt: (sql) =>
+        readHeadTime(sql, channel)?.next_attempt_at ?? null,
+      nextTimerAt: (sql) => this.#nextDeliveryAt(sql),
+      stop: (abandoned) => this.#stop(abandoned),
+    });
+  }
+
+  stage(sql: SqlStorage, key: string, value: Value): Staging {
+    if (!isNonEmptyString(key)) {
+      throw new TypeError('Outbox keys must be non-empty strings');
+    }
+
+    const { channel } = this.#settings;
+    const queued = readQueued(sql, channel, key);
+
+    if (queued !== undefined) {
+      return queued;
+    }
+
+    const lastInsertId = this.#lastInsertId;
+    const payload = serialize(value);
+
+    // A getter can stage synchronously. Only rescan the channel if it inserted.
+    if (this.#lastInsertId !== lastInsertId) {
+      const inserted = readQueued(sql, channel, key);
+
+      if (inserted !== undefined) {
+        return inserted;
+      }
+    }
+
+    const staged = insertEntry(sql, channel, key, payload);
+    this.#lastInsertId = staged.generationId;
+
+    return staged;
+  }
+
+  isStored(sql: SqlStorage, staged: Staging): boolean {
+    return (
+      sql
+        .exec(
+          `SELECT 1 FROM durability_outbox_queue
+           WHERE channel = ? AND position = ? AND generation_id = ?`,
+          this.#settings.channel,
+          staged.generation,
+          staged.generationId
+        )
+        .toArray().length > 0
+    );
+  }
+
+  #nextDeliveryAt(sql: SqlStorage): number | null {
+    // A run delivers the next due entry itself; a timer for an entry that is
+    // already due would only start the alarm again and again meanwhile.
+    if (this.#deliveryRun !== null) {
+      return null;
+    }
+
+    const head = readHeadTime(sql, this.#settings.channel);
+
+    if (head === undefined) {
+      return null;
+    }
+
+    return this.#deliverableAt(head);
+  }
+
+  #deliverableAt(head: HeadTime): number {
+    const notBefore =
+      this.#unrecordedSettlement?.key === head.entry_key
+        ? this.#unrecordedSettlement.notBefore
+        : 0;
+
+    return Math.max(head.next_attempt_at, notBefore);
+  }
+
+  #runDue(): Promise<void> {
+    this.#deliveryRun ??= this.#deliverDue().finally(() => {
+      this.#deliveryRun = null;
+
+      // A stage committed while the run was ending set no timer of its own.
+      if (!this.#stopped) {
+        this.#engine.refreshEarlyAlarm();
+      }
+    });
+
+    return this.#deliveryRun;
+  }
+
+  async #stop(abandoned: AbortSignal): Promise<void> {
+    this.#stopped = true;
+    abandoned.addEventListener(
+      'abort',
+      () => this.#attemptController?.abort(abandoned.reason),
+      { once: true }
+    );
+    // The caller that started the run gets its failure; this only waits.
+    await this.#deliveryRun?.catch(() => undefined);
+  }
+
+  async #deliverDue(): Promise<void> {
+    let head = this.#dueHead();
+
+    while (head !== null) {
+      // eslint-disable-next-line no-await-in-loop
+      const release = await this.#engine.acquirePermit();
+
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await this.#deliverHead(head);
+      } finally {
+        release();
+      }
+
+      head = this.#dueHead();
+    }
+  }
+
+  #dueHead(): EntryRow | null {
+    if (this.#stopped) {
+      return null;
+    }
+
+    const head = readHead(this.#engine.sql, this.#settings.channel);
+
+    if (head === undefined || this.#deliverableAt(head) > Date.now()) {
+      return null;
+    }
+
+    return head;
+  }
+
+  async #deliverHead(row: EntryRow): Promise<void> {
+    // Destroying may have begun while the delivery waited for its permit.
+    if (this.#stopped) {
+      return;
+    }
+
+    this.#unrecordedSettlement = null;
+    const controller = new AbortController();
+    this.#attemptController = controller;
+    const startedAt = Date.now();
+
+    const entry: QueuedOutboxEntry<Value> = {
+      key: row.entry_key,
+      // SAFETY: stage is the only writer of payloads, each serialized from a
+      // Value.
+      value: deserialize(row.payload) as Value,
+      attempt: row.attempt + 1,
+      stagedAt: row.created_at,
+      signal: controller.signal,
+    };
+
+    this.#emit({
+      ...entity(this.#settings.channel, row),
+      type: 'attempt_started',
+      timestamp: startedAt,
+      attempt: entry.attempt,
+    });
+
+    const delivery = await this.#callDeliver(entry, controller);
+    this.#attemptController = null;
+
+    // The storage is being deleted; the entry goes with it.
+    if (this.#stopped) {
+      return;
+    }
+
+    try {
+      this.#settle(row, entry, delivery, startedAt);
+    } catch (error) {
+      // Nothing of the attempt is recorded, so the entry still reads as due.
+      // Delivering it again at once would repeat for as long as the storage
+      // keeps failing.
+      this.#unrecordedSettlement = {
+        key: row.entry_key,
+        notBefore: Date.now() + unrecordedSettlementRetryMs,
+      };
+      reportFailure(
+        'durability.outbox.settle_failed',
+        { channel: this.#settings.channel },
+        error
+      );
+    }
+  }
+
+  #callDeliver(
+    entry: QueuedOutboxEntry<Value>,
+    controller: AbortController
+  ): Promise<Delivery<Reply>> {
+    const delivered = Promise.resolve().then(() => {
+      if (this.#stopped) {
+        throw new DurabilityDestroyedError();
+      }
+
+      // Settlement needs the original attempt and key even if deliver edits its argument.
+      return this.#settings.deliver({ ...entry });
+    });
+
+    // After a timeout nothing awaits the delivery, which may still reject.
+    void delivered.catch(() => undefined);
+
+    return this.#engine.timer
+      .withTimeout(delivered, this.#settings.attemptTimeoutMs, () => {
+        const error = new OutboxTimeoutError(this.#settings.attemptTimeoutMs);
+        controller.abort(error);
+
+        return error;
+      })
+      .then(
+        (reply): Delivery<Reply> => ({ status: 'delivered', reply }),
+        (error: unknown): Delivery<Reply> => ({ status: 'failed', error })
+      );
+  }
+
+  #settle(
+    row: EntryRow,
+    entry: QueuedOutboxEntry<Value>,
+    delivery: Delivery<Reply>,
+    startedAt: number
+  ): void {
+    const timestamp = Date.now();
+
+    const settled = {
+      ...entity(this.#settings.channel, row),
+      type: 'attempt_settled' as const,
+      timestamp,
+      attempt: entry.attempt,
+      durationMs: Math.max(0, timestamp - startedAt),
+    };
+
+    if (delivery.status === 'delivered') {
+      const onDelivered = this.#settings.onDelivered;
+
+      const deleted = this.#deleteSettled(row, 'onDelivered', () =>
+        onDelivered === null
+          ? undefined
+          : onDelivered.call(this.#settings, entry, delivery.reply)
+      );
+
+      if (deleted) {
+        this.#emit({ ...settled, outcome: 'completed' });
+      }
+
+      return;
+    }
+
+    const error = serializeError(delivery.error);
+
+    if (
+      isNonRetryable(delivery.error) ||
+      entry.attempt >= this.#settings.maxAttempts
+    ) {
+      const onDeadLettered = this.#settings.onDeadLettered;
+
+      const deleted = this.#deleteSettled(row, 'onDeadLettered', () =>
+        onDeadLettered === null
+          ? undefined
+          : onDeadLettered.call(this.#settings, entry, error)
+      );
+
+      if (!deleted) {
+        return;
+      }
+
+      this.#emit({ ...settled, outcome: 'failed', error });
+
+      if (onDeadLettered === null) {
+        reportFailure(
+          'durability.outbox.dead_lettered',
+          { channel: this.#settings.channel, key: row.entry_key },
+          delivery.error
+        );
+      }
+
+      return;
+    }
+
+    const nextAttemptAt =
+      timestamp +
+      this.#settings.retryDelay(entry.attempt, retryAfterMsOf(delivery.error));
+
+    const retried = this.#engine.commit((sql) =>
+      retryEntry(sql, this.#settings.channel, row, {
+        attempt: entry.attempt,
+        nextAttemptAt,
+        error,
+      })
+    );
+
+    if (retried) {
+      this.#emit({
+        ...settled,
+        outcome: 'retry_scheduled',
+        nextAttemptAt,
+        error,
+      });
+    }
+  }
+
+  #deleteSettled(
+    row: EntryRow,
+    handlerName: 'onDelivered' | 'onDeadLettered',
+    callHandler: () => void
+  ): boolean {
+    return this.#engine.commit((sql) => {
+      if (!deleteEntry(sql, this.#settings.channel, row)) {
+        return false;
+      }
+
+      const returned: unknown = callHandler();
+
+      if (isThenable(returned)) {
+        // Nothing awaits the promise, so its rejection must not go unhandled.
+        Promise.resolve(returned).catch(() => undefined);
+
+        throw new TypeError(
+          `${handlerName} returned a promise; it runs inside the commit that settles the entry and must be synchronous`
+        );
+      }
+
+      return true;
+    });
+  }
+}

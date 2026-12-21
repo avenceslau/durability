@@ -1,7 +1,8 @@
+import occurrences from '../../../packages/durability/src/alarms/occurrences.ts?raw';
 import source from '../../../examples/subscription-renewals/worker.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
-import durabilitySource from '../../../packages/durability/src/operations/index.ts?raw';
-import schedulerSource from '../../../packages/durability/src/scheduler/index.ts?raw';
+import durabilitySource from '../../../packages/durability/src/operations/store.ts?raw';
+import schedulerSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -9,10 +10,11 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const occurrencesFile = 'packages/durability/src/alarms/occurrences.ts';
 const file = 'examples/subscription-renewals/worker.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
+const schedulerFile = 'packages/durability/src/scheduler/alarm-run.ts';
 
 const fetchHandler = sourceExcerpt(
   source,
@@ -96,11 +98,11 @@ const scheduleAlarm = sourceExcerpt(
 );
 
 const invokeAlarm = sourceExcerpt(
-  alarmsSource,
-  alarmsFile,
+  occurrences,
+  occurrencesFile,
   'invoke-alarm',
   'Call the handler',
-  '  #invoke(',
+  '  invoke(',
   '    return handler(alarmInfo);\n  }'
 );
 
@@ -109,8 +111,8 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the charge operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 const runDue = sourceExcerpt(
@@ -118,8 +120,8 @@ const runDue = sourceExcerpt(
   durabilityFile,
   'run-due',
   'Find due operations',
-  '  async #runDue(now: number): Promise<void> {',
-  '    });\n  }'
+  'export function dueCalls(',
+  '  );\n}'
 );
 
 const runAlarm = sourceExcerpt(
@@ -127,8 +129,8 @@ const runAlarm = sourceExcerpt(
   schedulerFile,
   'run-alarm',
   'One alarm pass for every table',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '  private async runAlarm(',
+  '      await this.handleAlarmFailure(error, invocation);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -498,7 +500,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             runAlarm,
             'this.participants.map((participant) =>',
-            'participant.runDue(startedAt, info)'
+            'participant.runDue(startedAt, invocation)'
           ),
           durable:
             'Rows are read; each attempt is claimed before its handler runs.',

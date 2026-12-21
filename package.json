@@ -17,6 +17,7 @@
     "lint": "turbo run lint",
     "pack:check": "pnpm --filter durability --filter @durability/storage --filter @durability/transforms --filter @durability/lint --filter @durability/tanstack-db exec publint",
     "release": "pnpm build && changeset publish",
+    "spec": "node --experimental-strip-types packages/durability/specs/check.ts",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
     "version-packages": "changeset version && pnpm install --lockfile-only && pnpm format"
@@ -28,6 +29,7 @@
     "oxlint": "1.73.0",
     "pkg-pr-new": "0.0.88",
     "publint": "^0.3.21",
+    "tla": "0.0.22",
     "turbo": "^2.10.5"
   }
 }

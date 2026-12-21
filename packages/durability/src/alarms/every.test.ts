@@ -213,6 +213,86 @@ describe('every', () => {
     ]);
   });
 
+  it('rounds a positive period up before adding it to the clock', async () => {
+    startClock();
+    const storage = new FakeStorage();
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(storage),
+      activity: (): Level => 'active',
+      handlers: { tick: every(0.00001, () => undefined) },
+    });
+
+    const start = Date.now();
+
+    await alarms.tick(start);
+    await runNextOccurrence(storage, alarms);
+    expect(readAlarms(storage)[0]?.next_attempt_at).toBe(start + 1);
+
+    await alarms.tick.cancel();
+    await alarms.raiseActivity('active');
+    expect(readAlarms(storage)[0]?.next_attempt_at).toBe(start + 1);
+  });
+
+  it.each([Number.MAX_SAFE_INTEGER, 0, NaN])(
+    'settles a successful run without retrying when the period returns %s',
+    async (delay) => {
+      startClock();
+      const storage = new FakeStorage();
+
+      const report = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => undefined);
+
+      const run = vi.fn();
+
+      const alarms = new DurabilityAlarms({
+        context: contextFor(storage),
+        activity: (): Level => 'active',
+        handlers: { tick: every(() => delay, run) },
+      });
+
+      await alarms.tick(Date.now());
+      await runNextOccurrence(storage, alarms);
+      expect(readAlarms(storage)).toEqual([]);
+      expect(storage.alarmAt).toBeNull();
+      expect(report).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'durability.alarm.recurrence_failed' })
+      );
+      await alarms.alarm();
+      expect(run).toHaveBeenCalledTimes(1);
+
+      await expect(alarms.raiseActivity('active')).rejects.toThrow(RangeError);
+      expect(readAlarms(storage)).toEqual([]);
+    }
+  );
+
+  it('retains the terminal failure when the next timestamp overflows', async () => {
+    startClock();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const storage = new FakeStorage();
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(storage),
+      handlers: {
+        tick: every(
+          Number.MAX_SAFE_INTEGER,
+          () => {
+            throw new Error('failed');
+          },
+          { retries: { maxAttempts: 1 } }
+        ),
+      },
+    });
+
+    await alarms.tick(Date.now());
+    await runNextOccurrence(storage, alarms);
+    expect(readAlarms(storage)).toEqual([
+      expect.objectContaining({ status: 'failed', attempt: 1 }),
+    ]);
+    expect(storage.alarmAt).toBeNull();
+  });
+
   it('raises activity by moving occurrences earlier, never later', async () => {
     startClock();
     const storage = new FakeStorage();
@@ -380,5 +460,23 @@ describe('every', () => {
   it('rejects periods that are not positive', () => {
     expect(() => every(0, () => undefined)).toThrow(RangeError);
     expect(() => every({ active: -1 }, () => undefined)).toThrow(RangeError);
+  });
+
+  it('keeps the alarms instance as the activity callback receiver', async () => {
+    startClock();
+    const storage = new FakeStorage();
+    const activity = vi.fn((): Level => 'active');
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(storage),
+      activity,
+      handlers: { sweep: every({ active: 30_000 }, () => undefined) },
+    });
+
+    await alarms.sweep(Date.now());
+    await runNextOccurrence(storage, alarms);
+
+    expect(activity.mock.contexts[0]).toBe(alarms);
+    expect(activity.mock.contexts[1]).toBe(alarms);
   });
 });

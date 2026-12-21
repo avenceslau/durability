@@ -1,23 +1,24 @@
 import type {
+  AnyActor,
   AnyStateMachine,
   EventObject,
   InspectionEvent,
   TimerKey,
 } from 'xstate';
 import { createDurable } from 'xstate/durable';
-import { MachineUnsupportedError } from '../../errors.js';
+import { MachineUnsupportedError } from '../errors.js';
 import type { MachineExecution } from './concepts.js';
 
 export type ExecutionHost = {
   initialTransitionIndex: number;
-  deliverActorEvent(event: EventObject): void;
+  deliverActorEvent(source: AnyActor | undefined, event: EventObject): void;
   scheduleTimer(
     sourceActorAddress: string,
     timer: TimerKey,
     delayMs: number
   ): void;
   cancelTimer(sourceActorAddress: string, timer: TimerKey): void;
-  inspect: ((event: InspectionEvent) => void) | undefined;
+  inspect: ((event: InspectionEvent) => void) | null;
 };
 
 const neverCalled = (operation: string) => (): never => {
@@ -47,9 +48,7 @@ export const createExecution = (
       cancelTimer: (source, timer) => {
         host.cancelTimer(source.address, timer);
       },
-      enqueueRootEvent: (_source, event) => {
-        host.deliverActorEvent(event);
-      },
+      enqueueRootEvent: host.deliverActorEvent,
       runStep: () => {
         throw new MachineUnsupportedError(
           'A child actor of a durable machine runs in memory, so its steps are not recorded; stage a message in an outbox for work that must not repeat'
@@ -58,5 +57,5 @@ export const createExecution = (
       executeAction: neverCalled('executeAction'),
       waitForEvent: neverCalled('waitForEvent'),
     },
-    host.inspect === undefined ? {} : { inspect: host.inspect }
+    host.inspect === null ? {} : { inspect: host.inspect }
   );

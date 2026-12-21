@@ -1,3 +1,4 @@
+import socketEvents from '../../../packages/durability/src/socket/events.ts?raw';
 import example from '../../../examples/realtime-todos/worker.ts?raw';
 import migrations from '../../../packages/durability/src/socket/migrations.ts?raw';
 import socket from '../../../packages/durability/src/socket/index.ts?raw';
@@ -8,6 +9,7 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const socketEventsFile = 'packages/durability/src/socket/events.ts';
 const exampleFile = 'examples/realtime-todos/worker.ts';
 const migrationsFile = 'packages/durability/src/socket/migrations.ts';
 const socketFile = 'packages/durability/src/socket/index.ts';
@@ -76,21 +78,21 @@ const call = sourceExcerpt(
 );
 
 const subscribe = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'subscribe',
   'Subscribe and replay',
-  '  #subscribe(',
+  '  subscribe(',
   '    return true;\n  }'
 );
 
 const publish = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'publish',
   'Store, trim, and push an event',
-  '  #publish(name: string, payload: unknown): void {',
-  '      sendFrame(ws, frame);\n    }\n  }'
+  '  publish(name: string, payload: unknown): void {',
+  '      sendFrame(socket, frame);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -343,7 +345,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['websockets', 'focus:websockets'],
           source: sourceFocus(
             accept,
-            'const metadata = await this.#metadata?.(request);',
+            'const metadata =',
             'return new Response(null, { status: 101, webSocket: client });'
           ),
           durable: 'Nothing in SQLite.',
@@ -359,7 +361,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:websockets'],
           source: sourceFocus(
             subscribe,
-            'const attachment = readAttachment(ws);',
+            'const attachment = readAttachment(socket);',
             'replayed,'
           ),
           durable: 'Retained event rows are read, not changed.',
@@ -420,8 +422,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:push'],
           source: sourceFocus(
             publish,
-            'for (const ws of this.#context.getWebSockets()) {',
-            'sendFrame(ws, frame);'
+            'for (const socket of this.#context.getWebSockets()) {',
+            'sendFrame(socket, frame);'
           ),
           durable: 'Nothing new; delivery is not recorded per client.',
           volatile: 'The frames in flight.',
@@ -503,7 +505,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:push'],
           source: sourceFocus(
             publish,
-            'for (const ws of this.#context.getWebSockets()) {',
+            'for (const socket of this.#context.getWebSockets()) {',
             '!attachment.names.includes(name)'
           ),
           durable: 'The new event row.',
@@ -572,7 +574,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publish,
             '`INSERT INTO durability_socket_events (channel, seq, name, payload, created_at)',
-            'if (ws.readyState !== WebSocket.OPEN) {'
+            'if (socket.readyState !== WebSocket.OPEN) {'
           ),
           durable: 'The event row.',
           volatile: 'Nothing is sent.',

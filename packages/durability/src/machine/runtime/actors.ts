@@ -5,7 +5,7 @@ import {
   type StartExecutableEffect,
 } from 'xstate';
 import type { DurableEffect } from 'xstate/durable';
-import { reportFailure } from '../../errors.js';
+import { reportFailure } from '../../shared/errors.js';
 import type {
   ActorEffect,
   LoadedInstance,
@@ -33,8 +33,8 @@ const childActors = (
 export class ActorRunner {
   readonly #modules: MachineModules;
   readonly #started = new WeakSet<object>();
-  #resolveNoActorsRunning: (() => void) | undefined;
-  #noActorsRunning: Promise<void> | undefined;
+  #resolveNoActorsRunning: (() => void) | null = null;
+  #noActorsRunning: Promise<void> | null = null;
 
   constructor(modules: MachineModules) {
     this.#modules = modules;
@@ -144,9 +144,12 @@ export class ActorRunner {
       return;
     }
 
-    this.#resolveNoActorsRunning?.();
-    this.#resolveNoActorsRunning = undefined;
-    this.#noActorsRunning = undefined;
+    if (this.#resolveNoActorsRunning !== null) {
+      this.#resolveNoActorsRunning();
+    }
+
+    this.#resolveNoActorsRunning = null;
+    this.#noActorsRunning = null;
   }
 
   #running(): boolean {
@@ -199,7 +202,11 @@ export class ActorRunner {
     emit(instance.key, { type: 'actor_interrupted', actorId: effect.id });
 
     try {
-      transitions.apply(instance, interruptedEvent(effect.id), 'helper');
+      transitions.apply({
+        kind: 'interrupted',
+        target: instance,
+        event: interruptedEvent(effect.id),
+      });
     } catch (error) {
       reportFailure(
         'durability.machine.actor_restart_failed',

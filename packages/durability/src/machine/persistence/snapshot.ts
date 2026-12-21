@@ -1,7 +1,11 @@
 import type { Snapshot } from 'xstate';
 import * as v from 'valibot';
-import { serializeError } from '../../errors.js';
-import { isPlainObject, toJson } from '../../serialization.js';
+import { MachineSnapshotError } from '../errors.js';
+import { serializeError } from '../../shared/errors.js';
+import type { MachineOptions } from '../options.js';
+import type { LoadedInstance, MachineExecution } from '../runtime/concepts.js';
+import type { MachineRow } from './store.js';
+import { isPlainObject, toJson } from '../../shared/serialization.js';
 
 const persistedSnapshotSchema = v.looseObject({
   status: v.picklist(['active', 'done', 'error', 'stopped']),
@@ -70,7 +74,7 @@ export const encodeSnapshot = (
   };
 };
 
-export const pendingWork = (snapshot: Snapshot<unknown>): string => {
+const pendingWork = (snapshot: Snapshot<unknown>): string => {
   const persisted = v.parse(persistedSnapshotSchema, snapshot);
 
   const actors = Object.keys(persisted.children)
@@ -86,7 +90,7 @@ export const pendingWork = (snapshot: Snapshot<unknown>): string => {
   return JSON.stringify({ timers, actors });
 };
 
-export const decodeSnapshot = (json: string, version: string | undefined) => {
+const decodeSnapshot = (json: string, version: string | undefined) => {
   const parsed: unknown = JSON.parse(json);
   const stored = v.parse(persistedSnapshotSchema, parsed);
 
@@ -101,3 +105,48 @@ export const decodeSnapshot = (json: string, version: string | undefined) => {
       stored.machine?.version === version ? undefined : pendingWork(persisted),
   };
 };
+
+export function restoreInstance(
+  instance: LoadedInstance,
+  execution: MachineExecution,
+  row: MachineRow,
+  machine: MachineOptions['machine']
+): boolean {
+  try {
+    const stored = decodeSnapshot(row.snapshot, machine.version);
+    const [snapshot, effects] = execution.restore(stored.persisted);
+
+    if (
+      stored.beforeMigration !== undefined &&
+      pendingWork(execution.checkpoint(snapshot).snapshot) !==
+        stored.beforeMigration
+    ) {
+      throw new Error(
+        'A snapshot migration must preserve pending timers and active actor IDs'
+      );
+    }
+
+    instance.revision = row.revision;
+    instance.startId = row.start_id;
+    instance.pendingActorRestarts = [];
+
+    // The other effects re-arm the timers, whose rows already stand.
+    for (const restored of effects) {
+      const { effect } = restored;
+
+      if (effect.kind === 'builtin' && effect.type === '@xstate.start') {
+        instance.pendingActorRestarts.push({ ...restored, effect });
+      }
+    }
+
+    instance.execution = execution;
+    instance.snapshot = snapshot;
+
+    return stored.hasLiveWork;
+  } catch (cause) {
+    throw new MachineSnapshotError(
+      `Machine "${machine.id}" cannot restore its stored snapshot`,
+      cause
+    );
+  }
+}

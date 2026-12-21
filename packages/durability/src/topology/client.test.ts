@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TopologyUnavailableError } from '../errors';
+import { TopologyUnavailableError } from './errors';
 import { DurabilityTopology } from './index';
 import type { TopologyClientConfig } from './client';
 import { encodeSnapshot, type TopologySnapshot } from './snapshot';
@@ -222,6 +222,13 @@ describe('topology client', () => {
     expect(await reasonOf(lenient.client.get('acme'))).toBe('error');
 
     failure = undefined;
+    const zeroWindow = clientFor(read, { staleIfErrorMs: 0 });
+    await zeroWindow.client.get('acme');
+    failure = 'error';
+    vi.advanceTimersByTime(10_000);
+    expect(await reasonOf(zeroWindow.client.get('acme'))).toBe('error');
+
+    failure = undefined;
     const deleted = clientFor(read, { staleIfErrorMs: 60_000 });
     await deleted.client.get('acme');
     failure = 'missing';
@@ -256,6 +263,44 @@ describe('topology client', () => {
     expect(fallback).toHaveBeenCalledWith('acme', 'missing');
     expect(unseeded.fallbacks).toEqual([
       { reason: 'missing', source: 'fallback' },
+    ]);
+  });
+
+  it('preserves the config object as receiver for TopologyClient callbacks', async () => {
+    const calls: string[] = [];
+
+    const config = {
+      calls,
+      async read(group: string) {
+        this.calls.push(`read:${group}`);
+
+        return null;
+      },
+      seed(group: string) {
+        this.calls.push(`seed:${group}`);
+
+        return undefined;
+      },
+      async fallback(group: string) {
+        this.calls.push(`fallback:${group}`);
+
+        return snapshot(9);
+      },
+      onFallback(event: { group: string; source: string }) {
+        this.calls.push(`onFallback:${event.group}:${event.source}`);
+      },
+    };
+
+    const client = DurabilityTopology.client(config);
+    expect(await client.get('acme')).toMatchObject({
+      version: 9,
+      source: 'fallback',
+    });
+    expect(config.calls).toEqual([
+      'read:acme',
+      'seed:acme',
+      'fallback:acme',
+      'onFallback:acme:fallback',
     ]);
   });
 });

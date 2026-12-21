@@ -26,11 +26,11 @@ export const waitUntil = () => {};
 
 const resolveRelativeTypeScriptUrl = (specifier, parentURL) => {
   if (!parentURL?.startsWith('file://')) {
-    return undefined;
+    return null;
   }
 
   if (!specifier.startsWith('./') && !specifier.startsWith('../')) {
-    return undefined;
+    return null;
   }
 
   let tsSpecifier;
@@ -40,14 +40,12 @@ const resolveRelativeTypeScriptUrl = (specifier, parentURL) => {
   } else if (!/\.[a-z]+$/iu.test(specifier)) {
     tsSpecifier = `${specifier}.ts`;
   } else {
-    return undefined;
+    return null;
   }
 
   const candidatePath = fileURLToPath(new URL(tsSpecifier, parentURL));
 
-  return existsSync(candidatePath)
-    ? pathToFileURL(candidatePath).href
-    : undefined;
+  return existsSync(candidatePath) ? pathToFileURL(candidatePath).href : null;
 };
 
 const transpileTypeScriptFile = (url) => {

@@ -318,9 +318,8 @@ const showToc = headings !== false && (hasToc || headings.length > 0);
     >
       <div data-mobile-sidebar-panel class="flex h-full w-(--nb-sidebar-width) max-w-[85vw] -translate-x-full flex-col border-e border-border bg-card transition-transform duration-250 ease-out group-data-[state=open]:translate-x-0 rtl:translate-x-full rtl:group-data-[state=open]:translate-x-0 motion-reduce:transition-none">
         <div class="sticky top-0 z-[1] flex items-center justify-between border-b border-border bg-card px-4 py-3">
-          <a href={homeHref} class="flex items-center gap-2 text-foreground no-underline transition-opacity hover:opacity-70">
-            <Logo class="h-6 w-6 shrink-0" />
-            <span class="text-sm font-semibold tracking-tight">Durability</span>
+          <a href={homeHref} class="text-foreground no-underline transition-opacity hover:opacity-70">
+            <Logo />
           </a>
           <button data-close-sidebar class="flex items-center justify-center w-8 h-8 rounded-md text-muted-foreground hover:bg-accent hover:text-foreground transition-colors" aria-label="Close sidebar">
             <Icon name="ph:x" class="w-5 h-5" />

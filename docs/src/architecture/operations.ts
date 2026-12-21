@@ -1,6 +1,10 @@
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
+import alarmSource from '../../../packages/durability/src/scheduler/alarm-run.ts?raw';
+import attemptsSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
+import calls from '../../../packages/durability/src/operations/store.ts?raw';
 import example from '../../../examples/image-jobs/worker.ts?raw';
 import durability from '../../../packages/durability/src/operations/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -8,9 +12,15 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
+
+const alarmSourceFile = 'packages/durability/src/scheduler/alarm-run.ts';
+const attemptsSourceFile = 'packages/durability/src/scheduler/attempts.ts';
 const exampleFile = 'examples/image-jobs/worker.ts';
+const callsFile = 'packages/durability/src/operations/store.ts';
 const durabilityFile = 'packages/durability/src/operations/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 
 const imageJobs = sourceExcerpt(
   example,
@@ -39,13 +49,22 @@ const register = sourceExcerpt(
   '    this.#engine.waitUntil(background, onError);\n  }'
 );
 
+const insert = sourceExcerpt(
+  calls,
+  callsFile,
+  'insert',
+  'Insert or verify an operation',
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
+);
+
 const runDue = sourceExcerpt(
-  durability,
-  durabilityFile,
+  calls,
+  callsFile,
   'run-due',
   'Find due operations',
-  '  async #runDue(now: number): Promise<void> {',
-  '    });\n  }'
+  'export function dueCalls(',
+  '  );\n}'
 );
 
 const transaction = sourceExcerpt(
@@ -58,8 +77,8 @@ const transaction = sourceExcerpt(
 );
 
 const reconcile = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  physicalSource,
+  physicalSourceFile,
   'reconcile',
   'Set the object alarm',
   '  private alarmChange(',
@@ -67,30 +86,30 @@ const reconcile = sourceExcerpt(
 );
 
 const alarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'alarm',
   'Keep the alarm alive after a failure',
-  '  async alarm(info?: AlarmInvocationInfo): Promise<void> {',
+  '  async alarm(',
   '    this.scheduleEarlyAlarm(Date.now() + delay);\n  }'
 );
 
 const runAlarm = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  alarmSource,
+  alarmSourceFile,
   'run-alarm',
   'Hand off before the alarm wall-time limit',
-  '  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {',
-  '    await this.scheduleNextAlarm();\n  }'
+  '  private async runAlarm(',
+  '      await this.handleAlarmFailure(error, invocation);\n    }\n  }'
 );
 
 const execute = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  attemptsSource,
+  attemptsSourceFile,
   'execute',
   'Claim, run, and settle one attempt',
-  '  startExecution<Result>(\n    spec: ExecutionSpec<Result>,',
-  '    return execution;\n  }'
+  '  run<Result>(\n    spec: ExecutionSpec<Result>,',
+  '      settleActive();\n    });\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -225,7 +244,7 @@ export const walkthrough = validateWalkthrough({
       description:
         'The helper and its engine live only in this object instance: concurrency permits, the map of running attempts, and the in-memory timer for work due before the alarm. Eviction discards all of it.',
       href: '/primitives/scheduler/',
-      source: 'register',
+      source: 'insert',
     },
     handler: {
       description:
@@ -256,6 +275,7 @@ export const walkthrough = validateWalkthrough({
     imageJobs,
     construct,
     register,
+    insert,
     runDue,
     transaction,
     reconcile,
@@ -325,8 +345,8 @@ export const walkthrough = validateWalkthrough({
             'The insert runs inside a storage transaction and is keyed by channel and ID. A repeated ID on the same channel with the same handler and payload is a no-op; a different payload throws instead of being dropped.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            register,
-            'const { inserted, winner } = await this.#engine.transaction((sql) => {',
+            insert,
+            'INSERT INTO durability_calls',
             'ON CONFLICT(channel, id) DO NOTHING'
           ),
           durable: 'A pending row with attempt 0 commits with the transaction.',
@@ -341,7 +361,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'The alarm is stored with the row it serves.',
@@ -397,7 +417,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             execute,
-            'const timestamp = this.transactionSync((sql) => {',
+            'const timestamp = this.engine.transactionSync((sql) => {',
             'deleteMemos(sql, spec.table, key);'
           ),
           durable: 'The row is completed with its JSON result.',
@@ -496,10 +516,11 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:alarm'],
           source: sourceFocus(
             alarm,
-            'if (!(await this.armFallbackAlarm())) {',
+            'const armed = await this.armFallbackAlarm();',
             'this.retryFailedRun();'
           ),
-          durable: 'A new alarm time is written directly to storage.',
+          durable:
+            'A separate transaction sets the retry alarm so a rollback in another helper cannot undo it.',
           volatile: 'The failed pass, its error, and the retry timer.',
           status: 'recovery',
         },
@@ -511,8 +532,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:recover'],
           source: sourceFocus(
             runAlarm,
-            'if (result === handoff) {',
-            'await this.armForHandoff(Date.now());'
+            'if (outcome === handoff) {',
+            'await this.physical.armForHandoff(Date.now());'
           ),
           durable: 'The next alarm is stored before the pass returns.',
           volatile:

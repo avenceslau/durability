@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
-import type { Json } from '../../serialization';
+import type { Json } from '../../shared/serialization';
 import type { FakeStorage } from '../../test-fakes';
 
 export const start = new Date('2026-01-01T00:00:00Z').getTime();

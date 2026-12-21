@@ -1,3 +1,6 @@
+import eventsSource from '../../../packages/durability/src/schedule/events.ts?raw';
+import outcomesSource from '../../../packages/durability/src/schedule/outcomes.ts?raw';
+import runsSource from '../../../packages/durability/src/schedule/runs.ts?raw';
 import schedule from '../../../packages/durability/src/schedule/index.ts?raw';
 import {
   sourceExcerpt,
@@ -6,6 +9,9 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const eventsSourceFile = 'packages/durability/src/schedule/events.ts';
+const outcomesSourceFile = 'packages/durability/src/schedule/outcomes.ts';
+const runsSourceFile = 'packages/durability/src/schedule/runs.ts';
 const scheduleFile = 'packages/durability/src/schedule/index.ts';
 
 const construct = sourceExcerpt(
@@ -14,7 +20,7 @@ const construct = sourceExcerpt(
   'construct',
   'Attach to the object’s scheduler',
   '    this.#engine = engineFor(config);',
-  '      holding: () => this.#loop !== undefined,\n    });'
+  '      holding: () => this.#loop !== null,\n    });'
 );
 
 const alarmMethod = sourceExcerpt(
@@ -40,13 +46,13 @@ const nextPending = sourceExcerpt(
   scheduleFile,
   'next-pending',
   'Choose the alarm time',
-  '  #nextPendingAt(sql: SqlStorage): number | undefined {',
-  '    return held.length === 0 ? undefined : Math.min(...held);\n  }'
+  '  #nextPendingAt(sql: SqlStorage): number | null {',
+  '    return held.length === 0 ? null : Math.min(...held);\n  }'
 );
 
 const identity = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  eventsSource,
+  eventsSourceFile,
   'identity',
   'Derive the run’s idempotency key',
   '  #idempotencyKey(scheduledTime: number): string {',
@@ -59,30 +65,30 @@ const hold = sourceExcerpt(
   'hold',
   'Keep the alarm invocation open',
   '  #hold(): Promise<void> {',
-  '      await this.#startQueued();\n    }\n  }'
+  '      await this.#runs.startQueued();\n    }\n  }'
 );
 
 const interrupt = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'interrupt',
   'Report runs that lost their instance',
-  '  async #interruptOrphans(): Promise<void> {',
+  '  async interruptOrphans(): Promise<void> {',
   '        error,\n      });\n    }\n  }'
 );
 
 const tick = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'tick',
   'Advance the cursor and insert the run',
-  '  async #tick(): Promise<void> {',
+  '  async tick(): Promise<void> {',
   '      this.#start(due.run);\n    }\n  }'
 );
 
 const start = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'start',
   'Start a run outside the transaction',
   '  #start(run: ScheduledRun): void {',
@@ -90,26 +96,26 @@ const start = sourceExcerpt(
 );
 
 const record = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'record',
   'Persist the outcome',
   '  async #record(',
-  '    this.#deliver(run, outcome, 1);\n  }'
+  '    this.#outcomes.deliver(run, outcome, 1);\n  }'
 );
 
 const deliverDue = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  outcomesSource,
+  outcomesSourceFile,
   'deliver-due',
   'Find outcomes to deliver',
-  '  #deliverDue(): void {',
-  '      this.#deliver(this.#describe(row), outcomeOf(row), row.attempt + 1);\n    }\n  }'
+  '  deliverDue(active:',
+  '      this.deliver(this.#events.describe(row), outcomeOf(row), row.attempt + 1);\n    }\n  }'
 );
 
 const deliverOnce = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  outcomesSource,
+  outcomesSourceFile,
   'deliver-once',
   'Deliver and delete the run',
   '  async #deliverOnce(',
@@ -117,8 +123,8 @@ const deliverOnce = sourceExcerpt(
 );
 
 const failDelivery = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  outcomesSource,
+  outcomesSourceFile,
   'fail-delivery',
   'Retry or dead-letter a delivery',
   '  async #failDelivery(',
@@ -289,7 +295,7 @@ export const walkthrough = validateWalkthrough({
     },
     run: {
       description:
-        'Your work for one tick, started outside any storage transaction with the scheduled time, due time, idempotencyKey, and an AbortSignal for runTimeoutMs. It is attempted once.',
+        'Your work for one tick, started outside any storage transaction with the scheduled time, due time, idempotencyKey, and an AbortSignal for runTimeoutMs. It is attempted at most once.',
       href: '/primitives/schedule/',
       source: 'start',
     },
@@ -331,7 +337,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             'this.#engine = engineFor(config);',
-            ': `:${JSON.stringify(this.#channel)}`;'
+            'const events = new RunEvents('
           ),
           durable: 'Nothing is written yet.',
           volatile:
@@ -347,7 +353,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             "this.#engine.migrateSchema('schedule', durabilityScheduleMigrations);",
-            'holding: () => this.#loop !== undefined,'
+            'holding: () => this.#loop !== null,'
           ),
           durable:
             'durability_schedule and durability_schedule_runs exist in this object’s storage.',
@@ -359,7 +365,7 @@ export const walkthrough = validateWalkthrough({
           id: 'set',
           title: 'Store a newer version of the schedule',
           description:
-            'set() writes the expression, a fixed jitter, and the first tick after now, but only when the version is higher than the stored one. The same version writes nothing, yet its transaction still repairs a lost alarm.',
+            'set() writes the version start time, expression, fixed jitter and first tick after now, but only when the version is higher than the stored one. The same version writes nothing, yet its transaction still repairs a lost alarm.',
           stage: ['caller', 'flow:configure'],
           source: sourceFocus(
             set,
@@ -404,7 +410,7 @@ export const walkthrough = validateWalkthrough({
           id: 'tick',
           title: 'Advance the cursor and insert the run together',
           description:
-            'One transaction moves the stored next tick forward and inserts the run, running if a slot is free and queued otherwise. A replayed alarm finds the cursor already moved; missed ticks collapse into one run.',
+            'One transaction moves the stored next tick forward and inserts the run, running only if a slot is free and no older tick is queued. A replayed alarm finds the cursor already moved; missed ticks collapse into one run.',
           stage: ['focus:runs-table'],
           source: sourceFocus(
             tick,
@@ -420,7 +426,7 @@ export const walkthrough = validateWalkthrough({
           id: 'run',
           title: 'Start the run outside the transaction',
           description:
-            'The run receives its idempotencyKey and a signal that aborts after runTimeoutMs. It is attempted once and never retried. Its slot is held until the handler itself settles, even after a timeout.',
+            'The run receives its idempotencyKey and a signal that aborts after runTimeoutMs. It is attempted at most once and never retried. Its slot is held until the handler itself settles, even after a timeout.',
           stage: ['run', 'target', 'flow:run'],
           source: sourceFocus(
             start,
@@ -488,12 +494,12 @@ export const walkthrough = validateWalkthrough({
           id: 'fallback',
           title: 'The next tick is the eviction fallback',
           description:
-            'While a run is held, it does not move the alarm; the next tick does. With no tick left, the held run’s time sets it instead, which the scheduler moves to no sooner than alarmMinDelayMs.',
+            'While a run is held, the next tick or an earlier pending retry sets the alarm. When only held work remains, the scheduler uses the held run’s time, no sooner than alarmMinDelayMs.',
           stage: ['focus:alarm'],
           source: sourceFocus(
             nextPending,
-            'if (pending.length > 0) {',
-            'return held.length === 0 ? undefined : Math.min(...held);'
+            'if (isHeld(row, this.#runs.active, this.#outcomes.delivering)) {',
+            'return held.length === 0 ? null : Math.min(...held);'
           ),
           durable: 'The alarm, at the next tick at the latest.',
           volatile: 'Nothing survives in memory.',
@@ -533,12 +539,12 @@ export const walkthrough = validateWalkthrough({
           id: 'report',
           title: 'onOutcome reports the interruption',
           description:
-            'The pass delivers every persisted outcome that is due, so onOutcome receives the errored outcome.',
+            'The pass skips outcomes still being recorded and delivers due, committed outcomes, so onOutcome receives the errored outcome.',
           stage: ['flow:outcome'],
           source: sourceFocus(
             deliverDue,
             "WHERE channel = ? AND state IN ('complete', 'errored') AND next_at <= ?",
-            'this.#deliver(this.#describe(row), outcomeOf(row), row.attempt + 1);'
+            'this.deliver(this.#events.describe(row), outcomeOf(row), row.attempt + 1);'
           ),
           durable: 'The row stays until onOutcome returns.',
           volatile: 'The delivery promise.',
@@ -571,7 +577,7 @@ export const walkthrough = validateWalkthrough({
           id: 'retry',
           title: 'A failed delivery is retried later',
           description:
-            'If onOutcome throws or exceeds outcomeTimeoutMs, the delivery attempt and its retry time are stored in a transaction that also reconciles the alarm.',
+            'If onOutcome throws or exceeds outcomeTimeoutMs, the delivery attempt and its retry time are stored together. The retry counts toward the alarm even if the run still holds its slot.',
           stage: ['*', 'focus:on-outcome'],
           source: sourceFocus(
             failDelivery,
@@ -590,7 +596,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:schedule'],
           source: sourceFocus(
             hold,
-            'if (this.#active.size === 0 && this.#delivering.size === 0) {',
+            'this.#runs.active.size === 0 &&',
             'await this.#sleep(this.#nextWakeAt());'
           ),
           durable: 'The row and the alarm.',

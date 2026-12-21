@@ -1,6 +1,6 @@
 import example from '../../../examples/email-queue/worker.ts?raw';
-import target from '../../../packages/durability/src/durable-object-target.ts?raw';
-import fanout from '../../../packages/durability/src/fanout/index.ts?raw';
+import target from '../../../packages/durability/src/shared/durable-object-target.ts?raw';
+import fanout from '../../../packages/durability/src/fanout/store.ts?raw';
 import load from '../../../packages/durability/src/routing/load.ts?raw';
 import routingClient from '../../../packages/durability/src/routing/client.ts?raw';
 import routing from '../../../packages/durability/src/routing/index.ts?raw';
@@ -12,8 +12,8 @@ import {
 } from '../lib/architecture.ts';
 
 const exampleFile = 'examples/email-queue/worker.ts';
-const targetFile = 'packages/durability/src/durable-object-target.ts';
-const fanoutFile = 'packages/durability/src/fanout/index.ts';
+const targetFile = 'packages/durability/src/shared/durable-object-target.ts';
+const fanoutFile = 'packages/durability/src/fanout/store.ts';
 const loadFile = 'packages/durability/src/routing/load.ts';
 const routingClientFile = 'packages/durability/src/routing/client.ts';
 const routingFile = 'packages/durability/src/routing/index.ts';
@@ -122,8 +122,8 @@ const enqueue = sourceExcerpt(
   fanoutFile,
   'enqueue',
   'Accept a batch in the object',
-  "    const finish = this.#routing.begin('inbound');",
-  '    return { success: true, value: entries.map(({ id }) => id), load };'
+  '  register(sql:',
+  '    return claims;\n  }'
 );
 
 const pendingRows = sourceExcerpt(
@@ -131,7 +131,7 @@ const pendingRows = sourceExcerpt(
   fanoutFile,
   'pending-rows',
   'Recount after a new instance',
-  '  #pendingCount(): number {',
+  '  pendingCount(): number {',
   '    return this.#pending;\n  }'
 );
 
@@ -389,7 +389,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['deliveries', 'focus:deliveries'],
           source: sourceFocus(
             enqueue,
-            'registered = await this.#transaction((sql) => {',
+            'const claims: Claim[] = [];',
             'this.#adjustPending(1);'
           ),
           durable:
@@ -420,7 +420,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:observe'],
           source: sourceFocus(
             push,
-            'const response = await this.#config.invoke(address, input);',
+            'const response = await this.#invoke(address, input);',
             'return response;'
           ),
           durable: 'Nothing. Observations are advisory.',
@@ -543,7 +543,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:push'],
           source: sourceFocus(
             push,
-            'const response = await this.#config.invoke(address, input);'
+            'const response = await this.#invoke(address, input);'
           ),
           durable: 'The batch may already be committed in the shard.',
           volatile: 'The caller only sees an error.',

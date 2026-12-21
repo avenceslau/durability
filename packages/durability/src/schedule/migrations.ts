@@ -117,4 +117,13 @@ export const durabilityScheduleMigrations = [
       DROP TABLE durability_schedule_runs_with_channels;
     `,
   },
+  {
+    name: 'durability_0038_schedule_start_after',
+    up: `
+      ALTER TABLE durability_schedule ADD COLUMN start_after INTEGER NOT NULL DEFAULT 0;
+    `,
+    down: `
+      ALTER TABLE durability_schedule DROP COLUMN start_after;
+    `,
+  },
 ] satisfies DurableMigrations;
