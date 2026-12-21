@@ -15,9 +15,9 @@ export type Participant = {
   table: DurableTable;
   runDue(now: number, info: AlarmInvocationInfo | undefined): Promise<void>;
   /** Earliest due time, for tables without `status` and `next_attempt_at` columns. */
-  nextPendingAt?(sql: SqlStorage): number | undefined;
+  nextPendingAt?(sql: SqlStorage): number | null;
   /** Earliest work not already executing; active work still keeps its physical fallback. */
-  nextTimerAt?(sql: SqlStorage): number | undefined;
+  nextTimerAt?(sql: SqlStorage): number | null;
   /**
    * True while the participant runs its own due work from an alarm invocation
    * it keeps open. The in-memory timer then ignores its pending time, which only
@@ -66,20 +66,20 @@ export const assertChannel = (helperName: string, channel: string): string => {
 };
 
 type PendingTimes = {
-  physical?: number | undefined;
-  timer?: number | undefined;
+  physical: number | null;
+  timer: number | null;
 };
 
 const earliestOf = (times: Iterable<PendingTimes>): PendingTimes => {
-  let physical: number | undefined;
-  let timer: number | undefined;
+  let physical: number | null = null;
+  let timer: number | null = null;
 
   for (const next of times) {
-    if (next.physical !== undefined) {
+    if (next.physical !== null) {
       physical = Math.min(physical ?? Infinity, next.physical);
     }
 
-    if (next.timer !== undefined) {
+    if (next.timer !== null) {
       timer = Math.min(timer ?? Infinity, next.timer);
     }
   }
@@ -269,12 +269,12 @@ export class ChannelParticipants {
     if (participant.nextPendingAt) {
       const at = participant.nextPendingAt(this.engine.sql);
 
-      if (at === undefined) {
-        return {};
+      if (at === null) {
+        return { physical: null, timer: null };
       }
 
       return participant.holding?.()
-        ? { physical: at }
+        ? { physical: at, timer: null }
         : {
             physical: at,
             timer: participant.nextTimerAt
@@ -301,12 +301,12 @@ export class ChannelParticipants {
         .toArray()
     );
 
-    const physical = rows[0]?.next_attempt_at;
+    const physical = rows[0]?.next_attempt_at ?? null;
 
     const eligible = rows.find(
       (row) => !active?.has(activeKey(row.channel, row.pk))
     );
 
-    return { physical, timer: eligible?.next_attempt_at };
+    return { physical, timer: eligible?.next_attempt_at ?? null };
   }
 }

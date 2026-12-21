@@ -38,7 +38,7 @@ const setupCustomWorkScheduler = (
         .exec<{ next_at: number | null }>(
           'SELECT MIN(next_at) AS next_at FROM custom_work'
         )
-        .one().next_at ?? undefined,
+        .one().next_at,
   });
 
   return { storage, scheduler, engine };
@@ -79,7 +79,7 @@ function setupFailingAlarmPass(onCustomWork: () => Promise<void>) {
       await Promise.resolve();
       throw new Error('participant failed');
     },
-    nextPendingAt: () => undefined,
+    nextPendingAt: () => null,
   });
 
   return setup;

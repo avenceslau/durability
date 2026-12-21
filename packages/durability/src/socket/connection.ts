@@ -78,15 +78,15 @@ export class Connection {
   #acknowledged = new Set<string>();
 
   #status: SocketStatus = 'disconnected';
-  #socket: SocketClientWebSocket | undefined;
+  #socket: SocketClientWebSocket | null = null;
   #generation = 0;
   #nextId = 0;
-  #lastSeq: number | undefined;
+  #lastSeq: number | null = null;
   #attempt = 0;
   // Every pending call holds a timeout, and nothing limits how many are pending.
   readonly #timer = new SharedTimer();
-  #cancelRetry: (() => void) | undefined;
-  #cancelPing: (() => void) | undefined;
+  #cancelRetry: (() => void) | null = null;
+  #cancelPing: (() => void) | null = null;
   #lastReceivedAt = 0;
 
   constructor(
@@ -178,7 +178,7 @@ export class Connection {
     this.#statusHandlers.clear();
     this.#resyncHandlers.clear();
     this.#socket?.close(normalCloseCode, 'Client closed');
-    this.#socket = undefined;
+    this.#socket = null;
   }
 
   #send(method: string, input: unknown): Promise<unknown> {
@@ -233,7 +233,7 @@ export class Connection {
       names,
     };
 
-    if (this.#lastSeq !== undefined) {
+    if (this.#lastSeq !== null) {
       frame.since = this.#lastSeq;
     }
 
@@ -282,7 +282,7 @@ export class Connection {
 
   /** Opens a socket unless one is open, opening, or already scheduled by backoff. */
   #connect(): void {
-    if (this.#status !== 'disconnected' || this.#cancelRetry !== undefined) {
+    if (this.#status !== 'disconnected' || this.#cancelRetry !== null) {
       return;
     }
 
@@ -408,7 +408,7 @@ export class Connection {
 
   #disconnected(code: number): void {
     this.#stopTimers();
-    this.#socket = undefined;
+    this.#socket = null;
     this.#subscribes.clear();
 
     for (const [id, pending] of this.#pending) {
@@ -431,7 +431,7 @@ export class Connection {
     this.#attempt += 1;
     this.#cancelRetry = this.#timer.schedule(
       () => {
-        this.#cancelRetry = undefined;
+        this.#cancelRetry = null;
         this.#connect();
       },
       jitter(exponential(this.#attempt, initialRetryMs, maxRetryMs))
@@ -472,10 +472,15 @@ export class Connection {
   }
 
   #stopTimers(): void {
-    this.#cancelPing?.();
-    this.#cancelPing = undefined;
-    this.#cancelRetry?.();
-    this.#cancelRetry = undefined;
+    if (this.#cancelPing !== null) {
+      this.#cancelPing();
+      this.#cancelPing = null;
+    }
+
+    if (this.#cancelRetry !== null) {
+      this.#cancelRetry();
+      this.#cancelRetry = null;
+    }
   }
 
   #setStatus(status: SocketStatus): void {

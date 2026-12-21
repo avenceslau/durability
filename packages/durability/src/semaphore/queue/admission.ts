@@ -19,8 +19,8 @@ type AdmissionOptions<Body> = {
 };
 
 export class QueueAdmission<Body> {
-  #notifying: Promise<void> | undefined;
-  #checking: Promise<void> | undefined;
+  #notifying: Promise<void> | null = null;
+  #checking: Promise<void> | null = null;
 
   constructor(
     private readonly engine: Pick<
@@ -33,10 +33,10 @@ export class QueueAdmission<Body> {
     private readonly emit: (event: DurabilitySemaphoreQueueEvent) => void
   ) {}
 
-  nextTimerAt(): number | undefined {
+  nextTimerAt(): number | null {
     return this.store.nextPendingAt({
-      unnotified: this.#notifying === undefined,
-      notified: this.options.finished !== null && this.#checking === undefined,
+      unnotified: this.#notifying === null,
+      notified: this.options.finished !== null && this.#checking === null,
     });
   }
 
@@ -45,7 +45,7 @@ export class QueueAdmission<Body> {
     now: number,
     release: (id: string) => Promise<boolean>
   ): Promise<void> {
-    if (this.#checking) {
+    if (this.#checking !== null) {
       return this.#checking;
     }
 
@@ -56,7 +56,7 @@ export class QueueAdmission<Body> {
     }
 
     this.#checking = this.#checkFinished(now, finished, release).finally(() => {
-      this.#checking = undefined;
+      this.#checking = null;
 
       return this.engine.scheduleNextAlarm();
     });
@@ -115,7 +115,7 @@ export class QueueAdmission<Body> {
 
   /** Hands admitted, unnotified items to `admit()`, one batch at a time. */
   async notify(): Promise<void> {
-    if (this.#notifying) {
+    if (this.#notifying !== null) {
       return this.#notifying;
     }
 
@@ -129,7 +129,7 @@ export class QueueAdmission<Body> {
     }
 
     this.#notifying = this.#notifyBatch(due).finally(() => {
-      this.#notifying = undefined;
+      this.#notifying = null;
 
       return this.engine.scheduleNextAlarm();
     });

@@ -166,7 +166,7 @@ export class LogLeases {
     engine: LeaseStorage,
     reader: LogReader<Body>,
     { consumer, candidate, now }: Redelivery
-  ): Promise<LogLease<Body> | undefined> {
+  ): Promise<LogLease<Body> | null> {
     const sql = engine.sql;
     const bounds = readBounds(sql, this.channel, candidate.first_offset);
     const expected = candidate.last_offset - candidate.first_offset + 1;
@@ -222,7 +222,7 @@ export class LogLeases {
     );
 
     if (!reclaimed) {
-      return undefined;
+      return null;
     }
 
     return this.#redeliver(engine, reader, consumer, reclaimed);
@@ -233,7 +233,7 @@ export class LogLeases {
     reader: LogReader<Body>,
     consumer: string,
     reclaimed: LogLeaseRow
-  ): Promise<LogLease<Body> | undefined> {
+  ): Promise<LogLease<Body> | null> {
     const sql = engine.sql;
     let range: LeaseRead<Body>;
 
@@ -250,7 +250,7 @@ export class LogLeases {
       );
 
       if (!released) {
-        return undefined;
+        return null;
       }
 
       throw error;
@@ -258,7 +258,7 @@ export class LogLeases {
 
     if ('gap' in range) {
       if (!this.#dropTrimmed(engine, reclaimed, range.gap)) {
-        return undefined;
+        return null;
       }
 
       throw new LogTruncatedError(
@@ -272,7 +272,7 @@ export class LogLeases {
     const now = Date.now();
 
     if (reclaimed.expires_at <= now && this.#atCapacity(sql, consumer, now)) {
-      return undefined;
+      return null;
     }
 
     const expiresAt = now + this.#leaseMs;
@@ -303,9 +303,9 @@ export class LogLeases {
     records: LogRecord<Body>[],
     attempt: number | undefined,
     expiresAt: number
-  ): Promise<LogLease<Body> | undefined> {
+  ): Promise<LogLease<Body> | null> {
     if (attempt === undefined) {
-      return undefined;
+      return null;
     }
 
     const lease: LogLease<Body> = {
@@ -342,7 +342,7 @@ export class LogLeases {
       );
     }
 
-    return undefined;
+    return null;
   }
 
   #dropTrimmed(

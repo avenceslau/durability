@@ -179,7 +179,7 @@ const nextPendingAt = sourceExcerpt(
   'next-pending',
   'When the queue next needs the alarm',
   '  nextPendingAt({',
-  '    return isNumber(at) ? at : undefined;\n  }'
+  '    return isNumber(at) ? at : null;\n  }'
 );
 
 export const walkthrough = validateWalkthrough({

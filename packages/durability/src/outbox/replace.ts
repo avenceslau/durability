@@ -107,7 +107,7 @@ export class ReplaceMode<Value> {
   readonly #settings: ReplaceSettings<Value>;
   readonly #emit: Emit;
   readonly #table: DurableTable;
-  #publishRun: Promise<void> | undefined;
+  #publishRun: Promise<void> | null = null;
   #stopped = false;
 
   constructor(engine: Engine, settings: ReplaceSettings<Value>, emit: Emit) {
@@ -271,7 +271,7 @@ export class ReplaceMode<Value> {
   #exclusive(run: () => Promise<void>): Promise<void> {
     const running = run().finally(() => {
       if (this.#publishRun === running) {
-        this.#publishRun = undefined;
+        this.#publishRun = null;
       }
     });
 

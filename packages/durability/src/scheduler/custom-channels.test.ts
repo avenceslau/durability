@@ -37,7 +37,7 @@ it("keeps one held channel from suppressing another channel's timer", async () =
         'SELECT next_at FROM custom_work WHERE channel = ?',
         channel
       )
-      .one().next_at ?? undefined;
+      .one().next_at;
 
   const ready = vi.fn(async () => {
     storage.sql.exec(
@@ -81,7 +81,7 @@ it('retains missing custom-timed channels without executing their work', async (
     channel: 'default',
     helper: 'Custom',
     runDue: async () => undefined,
-    nextPendingAt: () => undefined,
+    nextPendingAt: () => null,
   });
 
   const reported = vi
@@ -115,7 +115,7 @@ it('resumes retained work when a custom-timed channel reattaches', async () => {
     channel: 'default',
     helper: 'Custom',
     runDue: async () => undefined,
-    nextPendingAt: () => undefined,
+    nextPendingAt: () => null,
   });
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
   await scheduler.alarm();
@@ -137,7 +137,7 @@ it('resumes retained work when a custom-timed channel reattaches', async () => {
         .exec<{ next_at: number | null }>(
           "SELECT next_at FROM custom_work WHERE channel = 'library'"
         )
-        .one().next_at ?? undefined,
+        .one().next_at,
   });
   await vi.advanceTimersByTimeAsync(5_000);
   expect(run).toHaveBeenCalledTimes(1);
@@ -159,7 +159,7 @@ it('reports a missing channel whose configuration exists before any runs', async
     channel: 'default',
     helper: 'Custom',
     runDue: async () => undefined,
-    nextPendingAt: () => undefined,
+    nextPendingAt: () => null,
   });
 
   const reported = vi
@@ -225,7 +225,7 @@ it('coalesces concurrent alarm refreshes but reads pending work again if request
     channel: 'default',
     helper: 'Custom',
     runDue: async () => undefined,
-    nextPendingAt: () => undefined,
+    nextPendingAt: () => null,
   });
 
   let observed!: () => void;
@@ -269,7 +269,7 @@ it('coalesces concurrent alarm refreshes but reads pending work again if request
         .exec<{ next_at: number | null }>(
           "SELECT next_at FROM custom_work WHERE channel = 'library'"
         )
-        .one().next_at ?? undefined,
+        .one().next_at,
   });
   await vi.advanceTimersByTimeAsync(0);
   expect(refresh).toHaveBeenCalledTimes(2);
@@ -324,7 +324,7 @@ it('skips channel resume when alarm() starts synchronously after registration', 
         .exec<{ next_at: number | null }>(
           "SELECT next_at FROM custom_work WHERE channel = 'default'"
         )
-        .one().next_at ?? undefined,
+        .one().next_at,
   });
 
   await scheduler.alarm();
@@ -395,7 +395,7 @@ it('skips channel resume if alarm() begins while getAlarm() is in flight', async
         .exec<{ next_at: number | null }>(
           "SELECT next_at FROM custom_work WHERE channel = 'default'"
         )
-        .one().next_at ?? undefined,
+        .one().next_at,
   });
 
   await started;

@@ -38,7 +38,7 @@ const isBefore = (firstEntry: Entry, secondEntry: Entry): boolean =>
 export class SharedTimer {
   readonly #heap: Entry[] = [];
   #scheduledCount = 0;
-  #nativeTimer: ReturnType<typeof setTimeout> | undefined;
+  #nativeTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Callbacks that have neither run nor been cancelled. */
   get pendingCount(): number {
@@ -61,7 +61,7 @@ export class SharedTimer {
 
     // The native timer is also missing if setting it failed in #runDue; the
     // entries left without one get it back here.
-    if (entry.index === 0 || this.#nativeTimer === undefined) {
+    if (entry.index === 0 || this.#nativeTimer === null) {
       try {
         this.#setNativeTimer();
       } catch (error) {
@@ -114,8 +114,10 @@ export class SharedTimer {
   }
 
   #setNativeTimer(): void {
-    clearTimeout(this.#nativeTimer);
-    this.#nativeTimer = undefined;
+    if (this.#nativeTimer !== null) {
+      clearTimeout(this.#nativeTimer);
+      this.#nativeTimer = null;
+    }
 
     const earliest = this.#heap[0];
 

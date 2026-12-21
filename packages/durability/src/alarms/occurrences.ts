@@ -144,12 +144,12 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
     });
   }
 
-  next(name: string): ScheduledOccurrence | undefined {
+  next(name: string): ScheduledOccurrence | null {
     const createdAt = Date.now();
     const scheduledTime = this.#nextRunAt(name, createdAt);
 
-    if (scheduledTime === undefined) {
-      return undefined;
+    if (scheduledTime === null) {
+      return null;
     }
 
     return {
@@ -160,18 +160,18 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
     };
   }
 
-  #nextRunAt(name: string, now: number): number | undefined {
+  #nextRunAt(name: string, now: number): number | null {
     const recurring = this.#recurring.get(name);
 
     if (recurring === undefined) {
-      return undefined;
+      return null;
     }
 
     try {
       const level = this.#activity === null ? undefined : this.#activity();
       const period = periodFor(recurring.periods, level);
 
-      return period === undefined ? undefined : nextRunAt(period, now);
+      return period === undefined ? null : nextRunAt(period, now);
     } catch (error) {
       // Throwing from settlement would retry a handler that already succeeded.
       reportFailure(
@@ -180,7 +180,7 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
         error
       );
 
-      return undefined;
+      return null;
     }
   }
 

@@ -230,7 +230,7 @@ export class RetentionPass {
   #recordNextFlush(
     oldest: readonly LogRecordMetadata[],
     hotOffset: number
-  ): PendingFlushRow | undefined {
+  ): PendingFlushRow | null {
     const batch = takeWithinBytesIncludingFirst(
       this.#expiring(oldest),
       (row) => row.bytes,
@@ -240,7 +240,7 @@ export class RetentionPass {
     const last = batch[batch.length - 1];
 
     if (!last) {
-      return undefined;
+      return null;
     }
 
     const flush = { first_offset: hotOffset, last_offset: last.offset };

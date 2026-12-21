@@ -17,6 +17,7 @@ let missedAdvance = false;
 
 function occurrence(expression: string, after: number) {
   if (expression === 'paused') {
+    // oxlint-disable-next-line repo/no-undefined -- implements public nextOccurrence callback contract returning undefined for no further ticks
     return undefined;
   }
 

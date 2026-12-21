@@ -15,7 +15,7 @@ const failedRunRetryMs = 1_000;
 export class AlarmRuns {
   private readonly runs = { platform: 0, timer: 0 };
   private failedRuns = 0;
-  private earlyAlarm: { timestamp: number; cancel: () => void } | undefined;
+  private earlyAlarm: { timestamp: number; cancel: () => void } | null = null;
 
   constructor(
     private readonly engine: Pick<
@@ -59,9 +59,9 @@ export class AlarmRuns {
           return undefined;
         }
 
-        const nextAt = participant.nextPendingAt?.(this.engine.sql);
+        const nextAt = participant.nextPendingAt?.(this.engine.sql) ?? null;
 
-        if (nextAt === undefined) {
+        if (nextAt === null) {
           return undefined;
         }
 
@@ -94,17 +94,17 @@ export class AlarmRuns {
     this.engine.waitUntil(resumed, onError);
   }
 
-  scheduleEarlyAlarm(timestamp: number | undefined): void {
-    if (this.earlyAlarm?.timestamp === timestamp) {
+  scheduleEarlyAlarm(timestamp: number | null): void {
+    if (this.earlyAlarm !== null && this.earlyAlarm.timestamp === timestamp) {
       return;
     }
 
-    if (this.earlyAlarm) {
+    if (this.earlyAlarm !== null) {
       this.earlyAlarm.cancel();
-      this.earlyAlarm = undefined;
+      this.earlyAlarm = null;
     }
 
-    if (timestamp === undefined || this.stopping()) {
+    if (timestamp === null || this.stopping()) {
       return;
     }
 
@@ -118,11 +118,11 @@ export class AlarmRuns {
     }
 
     const cancel = this.engine.timer.schedule(() => {
-      if (this.earlyAlarm?.cancel !== cancel) {
+      if (this.earlyAlarm === null || this.earlyAlarm.cancel !== cancel) {
         return;
       }
 
-      this.earlyAlarm = undefined;
+      this.earlyAlarm = null;
       trace('scheduler.early_alarm', { scheduledTime: timestamp });
 
       const onError = (cause: unknown) =>

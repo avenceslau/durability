@@ -626,7 +626,7 @@ describe('a redelivered alarm run', () => {
           .exec<{ next_at: number | null }>(
             'SELECT MIN(next_at) AS next_at FROM custom_work'
           )
-          .one().next_at ?? undefined,
+          .one().next_at,
     });
     await engine.transaction((sql) => {
       sql.exec("INSERT INTO custom_work VALUES ('default', 1, ?)", Date.now());

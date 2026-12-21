@@ -50,7 +50,7 @@ export class Instances {
   readonly #unconfirmed = new Set<LoadedInstance>();
   /** Unconfirmed deletions with a sequence number, while it may still stand. */
   readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
-  #deletedStarts: Map<string, string> | undefined;
+  #deletedStarts: Map<string, string> | null = null;
   #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
@@ -112,7 +112,7 @@ export class Instances {
     try {
       return run();
     } finally {
-      this.#deletedStarts = undefined;
+      this.#deletedStarts = null;
     }
   }
 

@@ -153,7 +153,7 @@ describe('DurabilityScheduler.destroy', () => {
 
     engineFor({ scheduler }).register({
       table: { name: 'work', key: 'id' },
-      nextPendingAt: () => undefined,
+      nextPendingAt: () => null,
       runDue,
     });
 

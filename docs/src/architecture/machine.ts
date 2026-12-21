@@ -269,8 +269,8 @@ const nextPending = sourceExcerpt(
   machineFile,
   'next-pending',
   'Choose the alarm time',
-  '  #nextPendingAt(sql: SqlStorage): number | undefined {',
-  '    return earliestTimer(sql, options.channel);\n  }'
+  '  #nextPendingAt(sql: SqlStorage): number | null {',
+  '    return earliestTimer(sql, options.channel) ?? null;\n  }'
 );
 
 const destroyIsDue = sourceExcerpt(
@@ -1091,7 +1091,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             nextPending,
-            'return earliestTimer(sql, options.channel);'
+            'return earliestTimer(sql, options.channel) ?? null;'
           ),
           durable: 'The alarm.',
           volatile: 'Nothing.',

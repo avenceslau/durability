@@ -71,7 +71,7 @@ const close = sourceExcerpt(
   'close',
   'Close the connection for good',
   '  close(): void {',
-  '    this.#socket = undefined;\n  }'
+  '    this.#socket = null;\n  }'
 );
 
 const send = sourceExcerpt(
@@ -811,7 +811,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             state,
             'readonly #pending = new Map<string, PendingCall>();',
-            '#lastSeq: number | undefined;'
+            '#lastSeq: number | null = null;'
           ),
           durable: 'The object’s tables are unaffected.',
           volatile: 'Pending calls, handlers, and the last sequence.',

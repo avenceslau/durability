@@ -105,7 +105,7 @@ type OpenCommit = {
 export class Committer {
   readonly #instances: Instances;
   readonly #options: MachineOptions;
-  #open: OpenCommit | undefined;
+  #open: OpenCommit | null = null;
 
   constructor(instances: Instances, options: MachineOptions) {
     this.#instances = instances;
@@ -142,7 +142,7 @@ export class Committer {
           this.#carryOutEffect(commit, effect);
         }
       } finally {
-        this.#open = undefined;
+        this.#open = null;
       }
 
       if (next !== previous) {
@@ -238,7 +238,7 @@ export class Committer {
   scheduleTimer(source: string, timer: TimerKey, delayMs: number): void {
     const commit = this.#open;
 
-    if (commit === undefined) {
+    if (commit === null) {
       return;
     }
 
@@ -262,7 +262,7 @@ export class Committer {
   cancelTimer(source: string, timer: TimerKey): void {
     const commit = this.#open;
 
-    if (commit === undefined) {
+    if (commit === null) {
       return;
     }
 

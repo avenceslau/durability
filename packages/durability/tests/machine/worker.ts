@@ -31,12 +31,12 @@ export class ReviewObject extends DurableObject {
   private alarmWriteCount = 0;
   private deadlineMs = 60 * 60_000;
   private inviteFailures = 0;
-  private inviteGate: Promise<void> | undefined;
-  private openInviteGate: (() => void) | undefined;
+  private inviteGate: Promise<void> | null = null;
+  private openInviteGate: (() => void) | null = null;
   private readonly inviteKeys: string[] = [];
   private collectRuns = 0;
-  private finishCollect: ((verdict: Verdict) => void) | undefined;
-  private archivedOutcome: string | undefined;
+  private finishCollect: ((verdict: Verdict) => void) | null = null;
+  private archivedOutcome: string | null = null;
   private readonly alarmRetries: boolean[] = [];
   private activeAlarmCount = 0;
 
@@ -199,10 +199,15 @@ export class ReviewObject extends DurableObject {
 
   verdict(verdict: Verdict): boolean {
     const finish = this.finishCollect;
-    this.finishCollect = undefined;
-    finish?.(verdict);
+    this.finishCollect = null;
 
-    return finish !== undefined;
+    if (finish === null) {
+      return false;
+    }
+
+    finish(verdict);
+
+    return true;
   }
 
   async openAndRollBack(input: ReviewInput) {

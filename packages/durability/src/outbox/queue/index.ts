@@ -40,10 +40,10 @@ export class QueueMode<Value, Reply> {
   readonly #engine: Engine;
   readonly #settings: QueueSettings<Value, Reply>;
   readonly #emit: Emit;
-  #lastInsertId: string | undefined;
-  #deliveryRun: Promise<void> | undefined;
-  #unrecordedSettlement: { key: string; notBefore: number } | undefined;
-  #attemptController: AbortController | undefined;
+  #lastInsertId: string | null = null;
+  #deliveryRun: Promise<void> | null = null;
+  #unrecordedSettlement: { key: string; notBefore: number } | null = null;
+  #attemptController: AbortController | null = null;
   #stopped = false;
 
   constructor(
@@ -61,7 +61,8 @@ export class QueueMode<Value, Reply> {
       channel,
       helper: 'An outbox',
       runDue: () => this.#runDue(),
-      nextPendingAt: (sql) => readHeadTime(sql, channel)?.next_attempt_at,
+      nextPendingAt: (sql) =>
+        readHeadTime(sql, channel)?.next_attempt_at ?? null,
       nextTimerAt: (sql) => this.#nextDeliveryAt(sql),
       stop: (abandoned) => this.#stop(abandoned),
     });
@@ -111,17 +112,17 @@ export class QueueMode<Value, Reply> {
     );
   }
 
-  #nextDeliveryAt(sql: SqlStorage): number | undefined {
+  #nextDeliveryAt(sql: SqlStorage): number | null {
     // A run delivers the next due entry itself; a timer for an entry that is
     // already due would only start the alarm again and again meanwhile.
-    if (this.#deliveryRun) {
-      return undefined;
+    if (this.#deliveryRun !== null) {
+      return null;
     }
 
     const head = readHeadTime(sql, this.#settings.channel);
 
     if (head === undefined) {
-      return undefined;
+      return null;
     }
 
     return this.#deliverableAt(head);
@@ -138,7 +139,7 @@ export class QueueMode<Value, Reply> {
 
   #runDue(): Promise<void> {
     this.#deliveryRun ??= this.#deliverDue().finally(() => {
-      this.#deliveryRun = undefined;
+      this.#deliveryRun = null;
 
       // A stage committed while the run was ending set no timer of its own.
       if (!this.#stopped) {
@@ -163,7 +164,7 @@ export class QueueMode<Value, Reply> {
   async #deliverDue(): Promise<void> {
     let head = this.#dueHead();
 
-    while (head !== undefined) {
+    while (head !== null) {
       // eslint-disable-next-line no-await-in-loop
       const release = await this.#engine.acquirePermit();
 
@@ -178,15 +179,15 @@ export class QueueMode<Value, Reply> {
     }
   }
 
-  #dueHead(): EntryRow | undefined {
+  #dueHead(): EntryRow | null {
     if (this.#stopped) {
-      return undefined;
+      return null;
     }
 
     const head = readHead(this.#engine.sql, this.#settings.channel);
 
     if (head === undefined || this.#deliverableAt(head) > Date.now()) {
-      return undefined;
+      return null;
     }
 
     return head;
@@ -198,7 +199,7 @@ export class QueueMode<Value, Reply> {
       return;
     }
 
-    this.#unrecordedSettlement = undefined;
+    this.#unrecordedSettlement = null;
     const controller = new AbortController();
     this.#attemptController = controller;
     const startedAt = Date.now();
@@ -221,7 +222,7 @@ export class QueueMode<Value, Reply> {
     });
 
     const delivery = await this.#callDeliver(entry, controller);
-    this.#attemptController = undefined;
+    this.#attemptController = null;
 
     // The storage is being deleted; the entry goes with it.
     if (this.#stopped) {

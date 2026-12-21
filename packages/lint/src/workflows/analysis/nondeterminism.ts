@@ -39,17 +39,17 @@ const globalNondeterministicMethods: readonly (readonly [string, string])[] = [
 const importedRandomLabel = (
   context: ScopeContext,
   node: AstNode | null | undefined
-): string | undefined => {
+): string | null => {
   const target = unwrapNode(node);
 
   if (target?.type !== 'Identifier') {
-    return undefined;
+    return null;
   }
 
   const definition = resolveVariable(context, target)?.defs[0];
 
   if (definition?.type !== 'ImportBinding') {
-    return undefined;
+    return null;
   }
 
   const source = propertyName(definition.node.parent?.source);
@@ -80,7 +80,7 @@ const importedRandomLabel = (
     return 'nanoid()';
   }
 
-  return undefined;
+  return null;
 };
 
 export const nondeterministicApiLabel = (

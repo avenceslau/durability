@@ -30,15 +30,15 @@ const notCached = (status: number): Response =>
 function resolveTarget<Target extends object>(
   options: ServeCachedOptions<Target>,
   instance: string
-): object | undefined {
+): object | null {
   if ('target' in options) {
-    return instance === nonDurableObjectInstance ? options.target : undefined;
+    return instance === nonDurableObjectInstance ? options.target : null;
   }
 
   try {
     return options.namespace.get(options.namespace.idFromString(instance));
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -88,7 +88,7 @@ export async function serveCached<
 
   const target = resolveTarget(options, call.instance);
 
-  if (target === undefined) {
+  if (target === null) {
     return notCached(400);
   }
 

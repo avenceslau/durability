@@ -117,7 +117,7 @@ const outstandingWritesUntil = (
   ownerChannel: string,
   group: string,
   now: number
-): number | undefined => {
+): number | null => {
   sql.exec(
     `DELETE FROM durability_topology_writes
      WHERE owner_channel = ? AND group_id = ? AND land_by <= ?`,
@@ -138,7 +138,7 @@ const outstandingWritesUntil = (
       .toArray()[0]
   );
 
-  return until ?? undefined;
+  return until;
 };
 
 export class TopologyPublication<Meta> {
@@ -242,7 +242,7 @@ export class TopologyPublication<Meta> {
           );
         });
 
-        if (outstandingUntil !== undefined) {
+        if (outstandingUntil !== null) {
           entry.retry(Math.min(outstandingUntil - Date.now(), maxTimeoutMs));
         }
       })

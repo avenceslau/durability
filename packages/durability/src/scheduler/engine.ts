@@ -49,14 +49,14 @@ export class Engine {
   private readonly claimedChannels = new Map<string, Set<string>>();
   private readonly migrated = new Set<MigrationCapability>();
   private readonly permits = createPermitPool(this.options.alarmConcurrency);
-  private alarmRefresh: Promise<void> | undefined;
+  private alarmRefresh: Promise<void> | null = null;
   private alarmRefreshRequested = false;
   private readonly runs: AlarmRuns;
   private readonly physical: PhysicalAlarms;
   private commitDepth = 0;
   private readonly attempts: Attempts;
   private readonly executions = new Set<ActiveExecution>();
-  private destroying: Promise<void> | undefined;
+  private destroying: Promise<void> | null = null;
   private destroyed = false;
   private readonly listeners = createSettlementListeners(this);
   private readonly channels = new ChannelParticipants(this, this.participants);
@@ -64,7 +64,7 @@ export class Engine {
   constructor(context: DurabilityContext, options: DurabilitySchedulerOptions) {
     this.context = context;
     this.storage = traceStorage(context.storage);
-    const stopping = () => this.destroying !== undefined;
+    const stopping = () => this.destroying !== null;
     this.attempts = new Attempts(this, stopping);
     this.physical = new PhysicalAlarms(
       this.storage,
@@ -239,7 +239,7 @@ export class Engine {
   }
 
   private async deleteEverything(waitMs: number): Promise<void> {
-    this.runs.scheduleEarlyAlarm(undefined);
+    this.runs.scheduleEarlyAlarm(null);
     const abandoned = new AbortController();
 
     const settled = Promise.allSettled([
@@ -308,7 +308,7 @@ export class Engine {
 
     this.commitDepth += 1;
 
-    let committed: { result: T; timer: number | undefined };
+    let committed: { result: T; timer: number | null };
 
     try {
       committed = this.physical.writeWithAlarm(write, this.runs);
@@ -365,7 +365,7 @@ export class Engine {
           });
         } while (this.alarmRefreshRequested);
       } finally {
-        this.alarmRefresh = undefined;
+        this.alarmRefresh = null;
       }
     })();
 
