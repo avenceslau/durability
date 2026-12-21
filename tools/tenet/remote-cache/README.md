@@ -84,6 +84,8 @@ Issue individual service credentials. Separately distribute **one shared random 
 
 Only a canonical repository name, a digest and an encrypted result (AES-256-GCM bound to that digest, 256 KiB maximum including overhead) go to storage. Trusted writers attest results; the CLI authenticates and validates reports before replay. No source files or stderr are uploaded. Publication requires unchanged inputs, a consistent exit 0/1 report and no stderr, including checker fallback diagnostics. Workspace reports must show forward coverage (`callsites` or `conservative`) and no skipped packages. An exit 0 with skipped Workers is returned locally but is neither published nor replayed.
 
+Even with confirmed findings, `coverage.incomplete: true` or a nonempty `coverage.unresolved_callers` array prevents both publication and replay. Complete reports may omit these fields; if present, they must be `false` and `[]`, respectively.
+
 The canonical repository is included in the comparison digest **and** in both R2 and internal edge keys: `<CACHE_NAMESPACE>/v1/<host>/<owner>/<project>/<digest>`. For example, `GET /v1/results/github.com/acme/payments/<digest>` looks up `example-team-epoch-1/v1/github.com/acme/payments/<digest>`. The old digest-only routes return 404 for authorized requests. Old entries are never consulted or migrated; they age out. Update clients and Worker together; mismatched versions fall back to local analysis.
 
 Configure an R2 lifecycle rule **per prefix** (e.g. `example-team-epoch-1/v1/`): delete objects **7 days after upload**. Retain cleanup rules for retired prefixes. Reads enforce expiry at 604800 seconds from R2 upload regardless of deletion lag. Conditional PUT keeps the first result until expiry; duplicates do not extend it.

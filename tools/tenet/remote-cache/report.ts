@@ -1,10 +1,22 @@
 export function status(output: Buffer) {
   const report = JSON.parse(output.toString());
   const summary = report.summary;
+  const coverage = report.coverage;
   const { forwards_compat_impacts: forward = [] } = report;
   const { forwards_compat_impacts_count: count = 0 } = summary;
 
   if (!Array.isArray(forward) || forward.length !== count) {
+    return null;
+  }
+
+  const { incomplete = false, unresolved_callers: unresolved = [] } =
+    coverage ?? {};
+
+  if (
+    incomplete !== false ||
+    !Array.isArray(unresolved) ||
+    unresolved.length > 0
+  ) {
     return null;
   }
 
@@ -24,7 +36,6 @@ export function status(output: Buffer) {
     return report.breaking_changes.length + forward.length > 0 ? 1 : 0;
   }
 
-  const coverage = report.coverage;
   const skipped = coverage?.skipped_packages;
 
   if (

@@ -224,6 +224,36 @@ test('private R2 and exact Tenet comparisons', async (context) => {
   assert.ok(typed && forward && compatible && breaking);
   assert.match(typed.output, /InventoryRpc/);
 
+  await context.test('partial findings cannot be published or replayed', () => {
+    const report = JSON.parse(forward.output);
+    const { forward: mode, skipped_packages } = report.coverage;
+    const coverage = { forward: mode, skipped_packages };
+    const unresolved = [{ file: 'worker.ts', line: 12 }];
+
+    for (const [markers, expected] of [
+      [{}, 1],
+      [{ incomplete: false, unresolved_callers: [] }, 1],
+      [{ incomplete: true }, null],
+      [{ unresolved_callers: unresolved }, null],
+      [{ incomplete: true, unresolved_callers: unresolved }, null],
+      [{ incomplete: true, unresolved_callers: [] }, null],
+      [{ incomplete: false, unresolved_callers: unresolved }, null],
+      [{ incomplete: null }, null],
+      [{ incomplete: 'false' }, null],
+      [{ unresolved_callers: null }, null],
+      [{ unresolved_callers: { length: 0 } }, null],
+    ] as const) {
+      report.coverage = { ...coverage, ...markers };
+      const output = Buffer.from(JSON.stringify(report));
+
+      assert.equal(
+        status(output),
+        expected,
+        `Unexpected cache status for ${JSON.stringify(markers)}`
+      );
+    }
+  });
+
   gateway.results.length = 0;
 
   const denied = await compare(['old', 'new'], {
