@@ -693,7 +693,11 @@ impl<'a> CallerDetector<'a> {
         // hover the callee name token and take its return type; hovering the head
         // token of a chained expression would report the head's type instead
         // (e.g. `stub.getStats().then` hovers `stub`).
-        let recv_type = match &member.object {
+        let (receiver, indexed) = match &member.object {
+            Expression::ComputedMemberExpression(access) => (&access.object, true),
+            receiver => (receiver, false),
+        };
+        let hover = match receiver {
             Expression::CallExpression(call) => {
                 let callee_pos = match &call.callee {
                     Expression::Identifier(id) => Some(id.span.start),
@@ -715,6 +719,11 @@ impl<'a> CallerDetector<'a> {
                 let (line, col) = self.zero_based(offset);
                 client.get_type_at_position(uri, line, col).ok().flatten()
             }
+        };
+        let recv_type = if indexed {
+            hover.as_deref().and_then(array_element_type)
+        } else {
+            hover
         };
         let Some(recv_type) = recv_type else {
             return CallResolution::Unresolved;
@@ -1432,13 +1441,32 @@ impl<'a> Visit<'a> for IdentCollector {
     }
 }
 
+fn array_element_type(hover: &str) -> Option<String> {
+    let ty = crate::type_checker::extract_type_from_hover(hover)?;
+    let array = match crate::type_checker::parse_type_string(ty) {
+        ResolvedType::Readonly(inner) => *inner,
+        other => other,
+    };
+    match array {
+        ResolvedType::Array(element) => Some(element.to_string()),
+        _ => None,
+    }
+}
+
 /// A factory hover describes the whole signature, but only its return type can
 /// identify the receiver. Plain type hovers have no signature separator.
 fn return_type_of_signature(sig: &str) -> &str {
-    match sig.rfind("): ") {
-        Some(idx) => sig[idx + 3..].trim(),
-        None => sig.trim(),
+    for (index, _) in sig.match_indices(')') {
+        let (prefix, rest) = sig.split_at(index + 1);
+        if bracket_depth(prefix) != 0 {
+            continue;
+        }
+        let rest = rest.trim_start();
+        if let Some(result) = rest.strip_prefix(':').or_else(|| rest.strip_prefix("=>")) {
+            return result.trim();
+        }
     }
+    sig.trim()
 }
 
 /// Check if two type strings are compatible for passthrough detection.

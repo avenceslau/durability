@@ -341,6 +341,41 @@ fn nested_receiver_uses_the_property_type() {
 }
 
 #[test]
+fn indexed_and_factory_receivers_use_the_element_or_return_type() {
+    let head = SERVICE.replace("read()", "other()");
+    let gateway = r#"declare const clients: any[];
+clients[0].read();
+declare const client: () => any;
+client().read();"#;
+    let missing = check_wrapper(SERVICE, &head, [gateway, "export {}"], false);
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    let unresolved = report["coverage"]["unresolved_callers"].as_array().unwrap();
+    assert_eq!(unresolved.len(), 2, "{report}");
+    assert_eq!(unresolved[0]["location"], "index.ts:2:12");
+    assert_eq!(unresolved[1]["location"], "index.ts:4:10");
+    assert_eq!(report["summary"]["breaking_changes_count"], 0);
+
+    let local = gateway.replace("any", "{ read(): string }");
+    let output = check_wrapper(SERVICE, &head, [&local, "export {}"], false);
+    assert!(output.status.success(), "{output:?}");
+
+    let typed = format!(
+        "type Service<T> = T & {{ readonly brand: never }};
+         interface ApiRpc {{ read(): string }}
+         interface Env {{ API: Service<ApiRpc> }}
+         {}",
+        gateway.replace("any", "Service<ApiRpc>")
+    );
+    let output = check_wrapper(SERVICE, &head, [&typed, "export {}"], false);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_complete_coverage(&report);
+    let sites = &report["service_binding_impacts"][0]["affected_call_sites"];
+    assert_eq!(sites.as_array().unwrap().len(), 2, "{report}");
+}
+
+#[test]
 fn deployed_call_to_aliased_default_entrypoint_survives_filtering() {
     let service = SERVICE.replace("export default class", "export class");
     let base = format!(
