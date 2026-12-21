@@ -992,7 +992,6 @@ fn validate_workspace_coverage(
     head: &WorkspaceInfo,
     callers: &rustc_hash::FxHashMap<String, CallerDetectionResult>,
     check_forwards: bool,
-    env: Option<&str>,
 ) -> Result<()> {
     let mut has_calls = false;
     for (name, calls) in callers {
@@ -1002,13 +1001,6 @@ fn validate_workspace_coverage(
         let Some(package) = head.get_package(name) else {
             continue;
         };
-        let Some(config) = &package.wrangler_config else {
-            continue;
-        };
-        let mut environments = binding_environments(config, env);
-        if !environments.any(|env| !env.services.is_empty() || env.durable_objects.is_some()) {
-            continue;
-        }
         has_calls = true;
         if !packages.iter().any(|pkg| pkg.package_name == *name) {
             packages.push(PackageResult {
@@ -1067,29 +1059,35 @@ fn select_environment(
             .is_some_and(|config| config.environments.contains_key(env))
     };
 
+    let mut callees = callee_packages(base, filter, Some(env));
+    callees.extend(callee_packages(head, filter, Some(env)));
+
     let mut matched = false;
     for name in names {
         let in_base = has_env(base, &name);
         let in_head = has_env(head, &name);
-        if in_base != in_head {
-            let missing = if in_base { "head" } else { "base" };
-            miette::bail!(
-                "Cannot compare {name}: Wrangler environment '{env}' missing in {missing}"
-            );
-        }
-
-        let requested = filter.is_some_and(|names| names.contains(&name));
-        if in_base {
-            matched |= filter.is_none() || requested;
+        let selected = filter.is_none_or(|names| names.contains(&name));
+        if in_base && in_head {
+            matched |= selected;
             continue;
         }
-        if requested {
-            miette::bail!("Unknown Wrangler environment '{env}' for {name}");
-        }
+
+        let reason = if in_base != in_head {
+            let missing = if in_base { "head" } else { "base" };
+            let reason = format!("Wrangler environment '{env}' missing in {missing}");
+            if selected || callees.contains(&name) {
+                miette::bail!("Cannot compare {name}: {reason}");
+            }
+            reason
+        } else {
+            if filter.is_some() && selected {
+                miette::bail!("Unknown Wrangler environment '{env}' for {name}");
+            }
+            format!("no Wrangler environment '{env}'")
+        };
 
         base.packages.remove(&name);
         head.packages.remove(&name);
-        let reason = format!("no Wrangler environment '{env}'");
         if format == OutputFormat::Human {
             eprintln!("Skipping {name} ({reason})");
         }
@@ -1210,8 +1208,27 @@ fn detect_workspace_callers(
         if !has_typescript_files(&path, ignore_patterns) {
             continue;
         }
+        let Some(config) = &package.wrangler_config else {
+            continue;
+        };
+        let mut bindings = Vec::new();
+        for environment in binding_environments(config, env) {
+            bindings.extend(
+                environment
+                    .services
+                    .iter()
+                    .map(|service| service.binding.clone()),
+            );
+            if let Some(objects) = &environment.durable_objects {
+                bindings.extend(objects.bindings.iter().map(|binding| binding.name.clone()));
+            }
+        }
+        if bindings.is_empty() {
+            continue;
+        }
+
         let calls =
-            detect_callers_in_directory(&path, workspace, env, ignore_patterns, checker, methods)?;
+            detect_callers_in_directory(&path, &bindings, ignore_patterns, checker, methods)?;
         callers.insert(package.name.clone(), calls);
     }
     Ok(callers)
@@ -1424,7 +1441,6 @@ fn run_monorepo_analysis(
         &head_workspace,
         &caller_results,
         check_forwards,
-        env,
     )?;
 
     // Analyze service binding impacts with caller detection results
@@ -1720,7 +1736,6 @@ fn run_monorepo_analysis_traced(
         &head_workspace,
         &caller_results,
         check_forwards,
-        env,
     )?;
 
     // Analyze service binding impacts with caller detection results
@@ -1836,11 +1851,10 @@ fn collect_rpc_method_names(
 ///
 /// Scans TypeScript files in the directory and identifies calls to service bindings
 /// and durable object stubs based on the wrangler configuration.
-#[instrument(level = "debug", skip(workspace, ignore_patterns, checker_client, rpc_method_names), fields(dir = %dir.display()))]
+#[instrument(level = "debug", skip(bindings, ignore_patterns, checker_client, rpc_method_names), fields(dir = %dir.display()))]
 fn detect_callers_in_directory(
     dir: &Path,
-    workspace: &WorkspaceInfo,
-    env: Option<&str>,
+    bindings: &[String],
     ignore_patterns: &[String],
     checker_client: &RefCell<TypeCheckerClient>,
     rpc_method_names: &rustc_hash::FxHashSet<String>,
@@ -1850,36 +1864,6 @@ fn detect_callers_in_directory(
         file_count = files.len(),
         "Discovered TypeScript files for caller detection"
     );
-
-    // Get known binding names from workspace
-    // This helps filter to only relevant bindings
-    let known_bindings: Vec<String> = workspace
-        .packages
-        .values()
-        .filter_map(|pkg| pkg.wrangler_config.as_ref())
-        .flat_map(|config| binding_environments(config, env))
-        .flat_map(|env_config| {
-            // Collect service bindings
-            let service_bindings: Vec<String> = env_config
-                .services
-                .iter()
-                .map(|s| s.binding.clone())
-                .collect();
-            // Collect DO bindings
-            let do_bindings: Vec<String> = env_config
-                .durable_objects
-                .as_ref()
-                .map(|do_config| do_config.bindings.iter().map(|b| b.name.clone()).collect())
-                .unwrap_or_default();
-
-            service_bindings.into_iter().chain(do_bindings)
-        })
-        .collect();
-    let known_bindings_opt = if known_bindings.is_empty() {
-        None
-    } else {
-        Some(known_bindings.as_slice())
-    };
 
     // Read all files up front so we can both build the interface map and query them.
     let parsed: Vec<(PathBuf, tenet::parser::ParsedFile)> = files
@@ -1916,7 +1900,7 @@ fn detect_callers_in_directory(
         .map(|(_, pf)| (pf.relative_path.clone(), pf.source.clone()))
         .chain(declaration_sources)
         .collect();
-    let interface_to_binding = build_interface_binding_map(&interface_pairs, known_bindings_opt);
+    let interface_to_binding = build_interface_binding_map(&interface_pairs, Some(bindings));
 
     let checker_cell = if interface_to_binding.is_empty() || rpc_method_names.is_empty() {
         debug!(
@@ -1950,7 +1934,7 @@ fn detect_callers_in_directory(
         let file_result = detect_callers_full(
             &parsed_file.relative_path,
             &parsed_file.source,
-            known_bindings_opt,
+            Some(bindings),
             checker_cell,
             file_uri,
             &interface_to_binding,
