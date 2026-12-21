@@ -9,7 +9,7 @@ Pull requests affecting Tenet and manual runs build all targets, pack one `tenet
 Run **Release Tenet** on `main` with **publish** unchecked (the default). Once all five smoke tests pass, download and unzip the `tenet-npm` artifact. A maintainer with access to the npm scope should publish that exact tarball once, without rebuilding it:
 
 ```sh
-npm publish ./durability-tenet-1.0.0.tgz --access public
+npm publish ./durability-tenet-0.0.1.tgz --access public
 ```
 
 Configure npm trusted publishing for `avenceslau/durability`, workflow `release-tenet.yaml`, environment `npm`. Restrict the GitHub environment to `main` and configure reviewer approval. Only the publish job requests an OIDC token. No stored npm token is needed.
