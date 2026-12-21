@@ -72,7 +72,7 @@ const deliver = sourceExcerpt(
   'deliver',
   'Call the target outside the transaction',
   '  async #deliver(',
-  '      await this.#retry(state.claim, policy, undefined, failure, startedAt);\n    }\n  }'
+  '        state.storageError ?? failure,\n        startedAt\n      );\n    }\n  }'
 );
 
 const remove = sourceExcerpt(
@@ -423,7 +423,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['consumer', 'api', 'r2', '-consumer->object', 'flow:run'],
           source: sourceFocus(
             deliver,
-            'await this.#deadline(async () => {',
+            'const invoke = async () => {',
             'stored.push(state);'
           ),
           durable:
