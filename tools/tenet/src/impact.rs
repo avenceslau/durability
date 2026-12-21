@@ -212,13 +212,17 @@ pub fn analyze_service_binding_impacts_with_callers(
         let Some(calls) = caller_results.get(&impact.caller_package) else {
             continue;
         };
-        if !impact.affected_call_sites.is_empty() || calls.unresolved_calls.is_empty() {
+        if !impact.affected_call_sites.is_empty()
+            || calls.unresolved_receiver_location_by_method.is_empty()
+        {
             continue;
         }
 
         let change = &impact.breaking_change;
         let unresolved = match change.method_name() {
-            Some(method) => calls.unresolved_calls.get_key_value(method),
+            Some(method) => calls
+                .unresolved_receiver_location_by_method
+                .get_key_value(method),
             None => base_classes
                 .get(&impact.callee_package)
                 .and_then(|classes| {
@@ -226,7 +230,7 @@ pub fn analyze_service_binding_impacts_with_callers(
                         .iter()
                         .find(|class| class.name == change.class_name())?;
                     calls
-                        .unresolved_calls
+                        .unresolved_receiver_location_by_method
                         .iter()
                         .find(|(method, _)| rpc_method(class, classes, method).is_some())
                 }),
@@ -459,186 +463,202 @@ pub fn analyze_forwards_compat_impacts(
         Option<String>,
     )> = std::collections::HashSet::new();
 
-    // For each caller package with detected call sites
-    for (caller_package, caller_detection) in caller_results {
+    let callers = caller_results.iter().filter_map(|(name, calls)| {
+        let config = head_workspace.get_package(name)?.wrangler_config.as_ref()?;
+        Some((name, calls, config))
+    });
+    let environments = callers.flat_map(|(name, calls, config)| {
+        let selected = std::iter::once((env, config.get_env_config(env)));
+        let others = config
+            .environments
+            .iter()
+            .filter(|_| env.is_none())
+            .map(|(name, config)| (Some(name.as_str()), config));
+        selected
+            .chain(others)
+            .map(move |(env, config)| (name, calls, env, config))
+    });
+
+    for (caller_package, caller_detection, env_name, env_config) in environments {
         let _span =
             tracing::debug_span!("forwards_compat_caller", package = %caller_package).entered();
 
-        // Get caller's wrangler config from HEAD workspace
-        let Some(caller_pkg) = head_workspace.packages.get(caller_package) else {
-            continue;
-        };
-        let Some(caller_config) = &caller_pkg.wrangler_config else {
-            continue;
-        };
-
-        // Get environment config(s) to check
-        let env_configs_to_check: Vec<(Option<&str>, &crate::wrangler::EnvironmentConfig)> =
-            match env {
-                Some(env_name) => {
-                    vec![(Some(env_name), caller_config.get_env_config(Some(env_name)))]
-                }
-                None => {
-                    let mut configs: Vec<(Option<&str>, &crate::wrangler::EnvironmentConfig)> =
-                        vec![(None, &caller_config.default_env)];
-                    for (env_name, env_config) in &caller_config.environments {
-                        configs.push((Some(env_name.as_str()), env_config));
-                    }
-                    configs
-                }
-            };
-
-        for (env_name, env_config) in env_configs_to_check {
-            let mut targets = FxHashMap::default();
-            for service in &env_config.services {
+        let mut targets = FxHashMap::default();
+        for service in &env_config.services {
+            targets.insert(
+                service.binding.as_str(),
+                (
+                    Some(service.service.as_str()),
+                    service.entrypoint.as_deref(),
+                ),
+            );
+        }
+        if let Some(objects) = &env_config.durable_objects {
+            for binding in &objects.bindings {
                 targets.insert(
-                    service.binding.as_str(),
+                    binding.name.as_str(),
                     (
-                        Some(service.service.as_str()),
-                        service.entrypoint.as_deref(),
+                        binding.script_name.as_deref(),
+                        Some(binding.class_name.as_str()),
                     ),
                 );
             }
-            if let Some(objects) = &env_config.durable_objects {
-                for binding in &objects.bindings {
-                    targets.insert(
-                        binding.name.as_str(),
-                        (
-                            binding.script_name.as_deref(),
-                            Some(binding.class_name.as_str()),
-                        ),
-                    );
-                }
+        }
+
+        let calls = caller_detection
+            .call_sites
+            .iter()
+            .map(|site| (site.binding_name.as_str(), &site.callee_method, None));
+
+        let unresolved_calls = &caller_detection.unresolved_receiver_location_by_method;
+        let bindings_by_method = if unresolved_calls.is_empty() {
+            FxHashMap::default()
+        } else {
+            index_binding_methods(
+                &targets,
+                caller_package,
+                head_workspace,
+                &proposed_names,
+                head_classes_by_package,
+            )
+        };
+        let candidates = unresolved_calls.iter().flat_map(|(method, location)| {
+            bindings_by_method
+                .get(method.as_str())
+                .into_iter()
+                .flatten()
+                .map(move |&binding| (binding, method, Some(location)))
+        });
+
+        for (binding, method, unknown_receiver) in calls.chain(candidates) {
+            let Some(&(script, target_class)) = targets.get(binding) else {
+                continue;
+            };
+            let target = script.unwrap_or(caller_package);
+            let unresolved = || crate::TenetError::UnresolvedBinding {
+                caller: caller_package.clone(),
+                binding: binding.to_string(),
+                target: target_class
+                    .map_or_else(|| target.to_string(), |name| format!("{target}.{name}")),
+            };
+            let callee_package = match script {
+                None => caller_package.clone(),
+                Some(script) => match deployed_names.get(script) {
+                    Some(package) => (*package).to_owned(),
+                    None if proposed_names
+                        .get(script)
+                        .is_some_and(|package| !base_workspace.packages.contains_key(*package)) =>
+                    {
+                        continue
+                    }
+                    None => return Err(unresolved()),
+                },
+            };
+            if !base_workspace.packages.contains_key(&callee_package) {
+                continue;
+            }
+            let base_classes = base_classes_by_package
+                .get(&callee_package)
+                .ok_or_else(unresolved)?;
+            let target_class_def =
+                binding_class(base_workspace, &callee_package, base_classes, target_class)
+                    .ok_or_else(unresolved)?;
+
+            let key = (
+                caller_package.clone(),
+                callee_package.clone(),
+                binding.to_owned(),
+                method.clone(),
+                env_name.map(String::from),
+            );
+            if unknown_receiver.is_none() && !seen_impacts.insert(key) {
+                continue;
             }
 
-            let calls = caller_detection
-                .call_sites
-                .iter()
-                .map(|site| (site.binding_name.as_str(), &site.callee_method, None));
-
-            let proposed_method = |script: Option<&str>, name: Option<&str>, method: &str| {
-                let package = match script {
-                    Some(script) => *proposed_names.get(script)?,
-                    None => caller_package,
-                };
-                let classes = head_classes_by_package.get(package)?;
-                let class = binding_class(head_workspace, package, classes, name)?;
-                rpc_method(class, classes, method)
+            let deployed = rpc_method(target_class_def, base_classes, method);
+            let proposed = head_classes_by_package
+                .get(&callee_package)
+                .and_then(|classes| {
+                    let class =
+                        binding_class(head_workspace, &callee_package, classes, target_class)?;
+                    rpc_method(class, classes, method)
+                });
+            let Some(breaking_change) =
+                forward_change(target_class_def, method, deployed, proposed)
+            else {
+                continue;
             };
-
-            let candidates =
-                caller_detection
-                    .unresolved_calls
-                    .iter()
-                    .flat_map(|(method, location)| {
-                        targets
-                            .keys()
-                            .map(move |&binding| (binding, method, Some(location)))
-                    });
-
-            for (binding, method, unknown_receiver) in calls.chain(candidates) {
-                let Some(&(script, target_class)) = targets.get(binding) else {
-                    continue;
-                };
-                if unknown_receiver.is_some()
-                    && proposed_method(script, target_class, method).is_none()
-                {
-                    continue;
-                }
-
-                let target = script.unwrap_or(caller_package);
-                let unresolved = || crate::TenetError::UnresolvedBinding {
+            if let Some(location) = unknown_receiver {
+                return Err(crate::TenetError::UnresolvedCaller {
+                    revision: "head",
                     caller: caller_package.clone(),
-                    binding: binding.to_string(),
-                    target: target_class
-                        .map_or_else(|| target.to_string(), |name| format!("{target}.{name}")),
-                };
-                let callee_package = match script {
-                    None => caller_package.clone(),
-                    Some(script) => match deployed_names.get(script) {
-                        Some(package) => (*package).to_owned(),
-                        None if proposed_names.get(script).is_some_and(|package| {
-                            !base_workspace.packages.contains_key(*package)
-                        }) =>
-                        {
-                            continue
-                        }
-                        None => return Err(unresolved()),
-                    },
-                };
-                if !base_workspace.packages.contains_key(&callee_package) {
-                    continue;
-                }
-                let base_classes = base_classes_by_package
-                    .get(&callee_package)
-                    .ok_or_else(unresolved)?;
-                let target_class_def =
-                    binding_class(base_workspace, &callee_package, base_classes, target_class)
-                        .ok_or_else(unresolved)?;
-
-                let key = (
-                    caller_package.clone(),
-                    callee_package.clone(),
-                    binding.to_owned(),
-                    method.clone(),
-                    env_name.map(String::from),
-                );
-                if unknown_receiver.is_none() && !seen_impacts.insert(key) {
-                    continue;
-                }
-
-                let deployed = rpc_method(target_class_def, base_classes, method);
-                let proposed = head_classes_by_package
-                    .get(&callee_package)
-                    .and_then(|classes| {
-                        let class = match target_class {
-                            Some(name) => classes.iter().find(|class| class.name == name),
-                            None => default_entrypoint(head_workspace, &callee_package, classes),
-                        }?;
-                        rpc_method(class, classes, method)
-                    });
-                let Some(breaking_change) =
-                    forward_change(target_class_def, method, deployed, proposed)
-                else {
-                    continue;
-                };
-                if let Some(location) = unknown_receiver {
-                    return Err(crate::TenetError::UnresolvedCaller {
-                        revision: "head",
-                        caller: caller_package.clone(),
-                        method: method.clone(),
-                        location: location.clone(),
-                    });
-                }
-
-                let mut affected_call_sites: Vec<_> = caller_detection
-                    .call_sites
-                    .iter()
-                    .filter(|site| site.binding_name == binding && &site.callee_method == method)
-                    .cloned()
-                    .collect();
-                if let (Some(deployed), ForwardsBreakingChange::SignatureMismatch { changes, .. }) =
-                    (deployed, &breaking_change)
-                {
-                    affected_call_sites
-                        .retain_mut(|site| call_at_risk(site, deployed, proposed, changes));
-                }
-                if affected_call_sites.is_empty() {
-                    continue;
-                }
-                impacts.push(ForwardsCompatImpact {
-                    caller_package: caller_package.clone(),
-                    callee_package,
-                    binding_name: binding.to_string(),
-                    breaking_change,
-                    affected_call_sites,
-                    environment: env_name.map(String::from),
+                    method: method.clone(),
+                    location: location.clone(),
                 });
             }
+
+            let mut affected_call_sites: Vec<_> = caller_detection
+                .call_sites
+                .iter()
+                .filter(|site| site.binding_name == binding && &site.callee_method == method)
+                .cloned()
+                .collect();
+            if let (Some(deployed), ForwardsBreakingChange::SignatureMismatch { changes, .. }) =
+                (deployed, &breaking_change)
+            {
+                affected_call_sites
+                    .retain_mut(|site| call_at_risk(site, deployed, proposed, changes));
+            }
+            if affected_call_sites.is_empty() {
+                continue;
+            }
+            impacts.push(ForwardsCompatImpact {
+                caller_package: caller_package.clone(),
+                callee_package,
+                binding_name: binding.to_string(),
+                breaking_change,
+                affected_call_sites,
+                environment: env_name.map(String::from),
+            });
         }
     }
 
     Ok(impacts)
+}
+
+fn index_binding_methods<'a>(
+    targets: &FxHashMap<&'a str, (Option<&str>, Option<&str>)>,
+    caller_package: &str,
+    workspace: &WorkspaceInfo,
+    packages: &FxHashMap<String, &str>,
+    classes_by_package: &'a FxHashMap<String, Vec<ClassDefinition>>,
+) -> FxHashMap<&'a str, Vec<&'a str>> {
+    let mut bindings_by_method = FxHashMap::default();
+    for (&binding, &(script, name)) in targets {
+        let package = match script {
+            None => caller_package,
+            Some(script) => {
+                let Some(package) = packages.get(script) else {
+                    continue;
+                };
+                *package
+            }
+        };
+        let Some(classes) = classes_by_package.get(package) else {
+            continue;
+        };
+        let Some(class) = binding_class(workspace, package, classes, name) else {
+            continue;
+        };
+
+        for method in rpc_methods(class, classes).into_keys() {
+            bindings_by_method
+                .entry(method)
+                .or_insert_with(Vec::new)
+                .push(binding);
+        }
+    }
+    bindings_by_method
 }
 
 fn awaited_result(method: &MethodSignature) -> Option<&ResolvedType> {
@@ -750,18 +770,23 @@ fn call_at_risk(
         })
 }
 
-fn rpc_method<'a>(
+fn rpc_methods<'a>(
     class: &'a ClassDefinition,
     classes: &'a [ClassDefinition],
-    name: &str,
-) -> Option<&'a crate::types::MethodSignature> {
+) -> FxHashMap<&'a str, &'a crate::types::MethodSignature> {
     let by_name = classes
         .iter()
         .map(|class| (class.name.as_str(), class))
         .collect();
     crate::differ::effective_methods(class, &by_name)
-        .get(name)
-        .copied()
+}
+
+fn rpc_method<'a>(
+    class: &'a ClassDefinition,
+    classes: &'a [ClassDefinition],
+    name: &str,
+) -> Option<&'a crate::types::MethodSignature> {
+    rpc_methods(class, classes).get(name).copied()
 }
 
 fn forward_change(
@@ -918,6 +943,7 @@ mod tests {
                 make_call_site("API", "write", "handler"),
                 make_call_site("OTHER", "read", "handler"),
             ],
+            ..Default::default()
         };
         let removed = BreakingChange::ClassRemoved {
             class_name: "Api".into(),
@@ -1022,12 +1048,16 @@ mod tests {
         assert_eq!(missing, expected);
     }
 
+    fn gateway_calls(call_sites: Vec<RpcCallSite>) -> FxHashMap<String, CallerDetectionResult> {
+        let calls = CallerDetectionResult {
+            call_sites,
+            ..Default::default()
+        };
+        [("api-gateway".to_string(), calls)].into_iter().collect()
+    }
+
     #[test]
     fn test_forwards_compat_new_method() {
-        // BASE: Service with methods [foo, bar]
-        // HEAD caller: Calls [foo, bar, newMethod]
-        // Expected: Detect newMethod as forwards compat issue
-
         let base_workspace = make_workspace(vec![
             ("api-gateway", Some(&[("USER_SERVICE", "user-service")])),
             ("user-service", None),
@@ -1044,17 +1074,10 @@ mod tests {
             vec![make_class("UserWorker", &["foo", "bar"])],
         );
 
-        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
-        caller_results.insert(
-            "api-gateway".to_string(),
-            CallerDetectionResult {
-                call_sites: vec![
-                    make_call_site("USER_SERVICE", "foo", "handleFoo"),
-                    make_call_site("USER_SERVICE", "newMethod", "handleNew"),
-                ],
-                ..Default::default()
-            },
-        );
+        let caller_results = gateway_calls(vec![
+            make_call_site("USER_SERVICE", "foo", "handleFoo"),
+            make_call_site("USER_SERVICE", "newMethod", "handleNew"),
+        ]);
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
@@ -1097,14 +1120,11 @@ mod tests {
         // No base classes for user-service (it's new)
         let base_classes: FxHashMap<String, Vec<ClassDefinition>> = FxHashMap::default();
 
-        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
-        caller_results.insert(
-            "api-gateway".to_string(),
-            CallerDetectionResult {
-                call_sites: vec![make_call_site("USER_SERVICE", "newMethod", "handleNew")],
-                ..Default::default()
-            },
-        );
+        let caller_results = gateway_calls(vec![make_call_site(
+            "USER_SERVICE",
+            "newMethod",
+            "handleNew",
+        )]);
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
@@ -1142,14 +1162,11 @@ mod tests {
             ],
         );
 
-        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
-        caller_results.insert(
-            "api-gateway".to_string(),
-            CallerDetectionResult {
-                call_sites: vec![make_call_site("USER_SERVICE", "newMethod", "handleNew")],
-                ..Default::default()
-            },
-        );
+        let caller_results = gateway_calls(vec![make_call_site(
+            "USER_SERVICE",
+            "newMethod",
+            "handleNew",
+        )]);
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
@@ -1239,14 +1256,8 @@ mod tests {
             ],
         );
 
-        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
-        caller_results.insert(
-            "api-gateway".to_string(),
-            CallerDetectionResult {
-                call_sites: vec![make_call_site("USER_DO", "newMethod", "handleNew")],
-                ..Default::default()
-            },
-        );
+        let caller_results =
+            gateway_calls(vec![make_call_site("USER_DO", "newMethod", "handleNew")]);
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
@@ -1290,14 +1301,8 @@ mod tests {
             vec![make_class("UserWorker", &["foo", "bar"])],
         );
 
-        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
-        caller_results.insert(
-            "api-gateway".to_string(),
-            CallerDetectionResult {
-                call_sites: vec![make_call_site("USER_SERVICE", "foo", "handleFoo")],
-                ..Default::default()
-            },
-        );
+        let caller_results =
+            gateway_calls(vec![make_call_site("USER_SERVICE", "foo", "handleFoo")]);
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,
@@ -1483,17 +1488,10 @@ mod tests {
             ],
         );
 
-        let mut caller_results: FxHashMap<String, CallerDetectionResult> = FxHashMap::default();
-        caller_results.insert(
-            "api-gateway".to_string(),
-            CallerDetectionResult {
-                call_sites: vec![
-                    make_call_site("CHAT_ROOMS", "getData", "handleMessage"),
-                    make_call_site("CHAT_ROOMS", "trulyMissing", "handleMessage"),
-                ],
-                ..Default::default()
-            },
-        );
+        let caller_results = gateway_calls(vec![
+            make_call_site("CHAT_ROOMS", "getData", "handleMessage"),
+            make_call_site("CHAT_ROOMS", "trulyMissing", "handleMessage"),
+        ]);
 
         let impacts = analyze_forwards_compat_impacts(
             &base_workspace,

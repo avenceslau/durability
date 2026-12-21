@@ -68,29 +68,24 @@ struct TrackedStub {
     properties: FxHashMap<String, TrackedStub>,
 }
 
+enum CallResolution {
+    Unresolved,
+    NotRpc,
+    Resolved(Vec<(String, String, StubSource)>),
+}
+
 pub struct CallerDetector<'a> {
-    /// File path being analyzed (relative)
-    file_path: String,
-
+    relative_file_path: String,
     current_function: Option<String>,
-
     function_stack: Vec<String>,
-
     stub_variable_scopes: Vec<FxHashMap<String, TrackedStub>>,
-
     result: CallerDetectionResult,
     pending_result_use: Option<(Span, ResultUse)>,
     concise_arrow_body: Option<Span>,
 
     source_position: SourcePosition,
-
-    /// Known binding names from wrangler config (optional)
-    /// If provided, only calls through these bindings are detected
-    known_bindings: Option<&'a [String]>,
-
-    /// Known proxy/wrapper function names that return stubs
-    known_proxy_functions: FxHashMap<String, ()>,
-
+    wrangler_binding_allowlist: Option<&'a [String]>,
+    stub_returning_function_names: FxHashMap<String, ()>,
     checker_client: Option<&'a RefCell<TypeCheckerClient>>,
 
     /// File URI for type checker queries (only set if checker_client is Some)
@@ -116,9 +111,9 @@ pub struct CallerDetector<'a> {
 }
 
 impl<'a> CallerDetector<'a> {
-    pub fn new(file_path: String, source: &str) -> Self {
+    pub fn new(relative_file_path: String, source: &str) -> Self {
         Self {
-            file_path,
+            relative_file_path,
             current_function: None,
             function_stack: Vec::new(),
             stub_variable_scopes: vec![FxHashMap::default()],
@@ -126,8 +121,8 @@ impl<'a> CallerDetector<'a> {
             pending_result_use: None,
             concise_arrow_body: None,
             source_position: SourcePosition::new(source),
-            known_bindings: None,
-            known_proxy_functions: FxHashMap::default(),
+            wrangler_binding_allowlist: None,
+            stub_returning_function_names: FxHashMap::default(),
             checker_client: None,
             file_uri: None,
             namespace_variable_cache: FxHashMap::default(),
@@ -154,7 +149,7 @@ impl<'a> CallerDetector<'a> {
     /// When set, only calls through these specific bindings are detected.
     /// If not set, all `env.ANYTHING` patterns are considered potential bindings.
     pub fn with_known_bindings(mut self, bindings: &'a [String]) -> Self {
-        self.known_bindings = Some(bindings);
+        self.wrangler_binding_allowlist = Some(bindings);
         self
     }
 
@@ -163,7 +158,8 @@ impl<'a> CallerDetector<'a> {
     /// Calls on results of these functions will be tracked as RPC calls
     /// with `StubSource::Proxy`.
     pub fn add_proxy_function(&mut self, name: &str) {
-        self.known_proxy_functions.insert(name.to_string(), ());
+        self.stub_returning_function_names
+            .insert(name.to_string(), ());
     }
 
     /// Set type checker client for type-based passthrough verification.
@@ -182,7 +178,6 @@ impl<'a> CallerDetector<'a> {
         self
     }
 
-    /// Consume the detector and return the detection result.
     pub fn into_result(self) -> CallerDetectionResult {
         self.result
     }
@@ -196,7 +191,7 @@ impl<'a> CallerDetector<'a> {
 
     /// Check if a binding name is known/valid.
     fn is_known_binding(&self, name: &str) -> bool {
-        match &self.known_bindings {
+        match &self.wrangler_binding_allowlist {
             Some(bindings) => bindings.iter().any(|b| b == name),
             // If no known bindings provided, accept any UPPER_CASE name
             // as a potential binding (common Cloudflare convention)
@@ -625,7 +620,7 @@ impl<'a> CallerDetector<'a> {
         let (line, column) = self.source_position.offset_to_position(span_start);
 
         trace!(
-            file = %self.file_path,
+            file = %self.relative_file_path,
             function = %self.current_function_name(),
             line,
             column,
@@ -659,7 +654,7 @@ impl<'a> CallerDetector<'a> {
                 .map(|(_, usage)| usage.clone())
                 .unwrap_or_default(),
             incompatibility: None,
-            file_path: self.file_path.clone(),
+            file_path: self.relative_file_path.clone(),
             caller_function: self.current_function_name(),
             line,
             column,
@@ -676,30 +671,21 @@ impl<'a> CallerDetector<'a> {
         (line.saturating_sub(1), col.saturating_sub(1))
     }
 
-    /// Resolve a method call to binding(s) using TypeScript type information.
-    ///
-    /// Receiver-first: the call is attributed only when the receiver's resolved
-    /// type is a *top-level* stub wrapper (`DurableObjectNamespace<I>`,
-    /// `DurableObjectStub<I>`, `Service<I>`, `Fetcher<I>`). The RPC interface is
-    /// taken from the wrapper's type argument; if that argument is not a known
-    /// interface (a branded/structural stub type) the method-token hover's
-    /// qualifier is used as a fallback, but only after the receiver has been
-    /// confirmed to be a stub. This keeps attribution independent of how the stub
-    /// was produced (direct, variable, wrapper, factory) while rejecting plain
-    /// objects/locals typed as the interface and `Promise<Stub<I>>` results.
-    ///
-    /// None means attribution failed; an empty list means no recognized stub.
-    fn resolve_call_via_type(
-        &self,
-        member: &StaticMemberExpression,
-    ) -> Option<Vec<(String, String, StubSource)>> {
+    fn resolve_call_via_type(&self, member: &StaticMemberExpression) -> CallResolution {
         if matches!(member.object, Expression::ThisExpression(_)) {
-            return Some(Vec::new());
+            return CallResolution::NotRpc;
         }
 
-        let interface_bindings = self.interface_to_binding?;
-        let uri = self.file_uri.as_ref()?;
-        let mut client = self.checker_client?.try_borrow_mut().ok()?;
+        let (Some(interface_bindings), Some(uri), Some(checker)) = (
+            self.interface_to_binding,
+            &self.file_uri,
+            self.checker_client,
+        ) else {
+            return CallResolution::Unresolved;
+        };
+        let Ok(mut client) = checker.try_borrow_mut() else {
+            return CallResolution::Unresolved;
+        };
         let method_name = member.property.name.to_string();
 
         // Resolve the receiver's type with a single hover. For a call receiver
@@ -729,12 +715,15 @@ impl<'a> CallerDetector<'a> {
                 let (line, col) = self.zero_based(offset);
                 client.get_type_at_position(uri, line, col).ok().flatten()
             }
-        }?;
+        };
+        let Some(recv_type) = recv_type else {
+            return CallResolution::Unresolved;
+        };
         if matches!(
             crate::type_checker::extract_type_from_hover(&recv_type),
             None | Some("any" | "unknown")
         ) {
-            return None;
+            return CallResolution::Unresolved;
         }
 
         // The receiver must itself be a top-level stub wrapper. Anything else
@@ -747,7 +736,7 @@ impl<'a> CallerDetector<'a> {
                 recv_type = %recv_type,
                 "Type-driven resolution: receiver is not a top-level stub wrapper"
             );
-            return Some(Vec::new());
+            return CallResolution::NotRpc;
         }
 
         // `get`/`idFromName`/... are namespace intrinsics, not RPC methods. Only
@@ -757,12 +746,9 @@ impl<'a> CallerDetector<'a> {
             .iter()
             .any(|(kind, _)| *kind == WrapperKind::Namespace);
         if is_namespace && is_internal_do_method(&method_name) {
-            return Some(Vec::new());
+            return CallResolution::NotRpc;
         }
 
-        // Interface = the wrapper's type argument when it is a known interface;
-        // otherwise fall back to the method-token qualifier (now that the receiver
-        // is a confirmed stub). Multiple distinct known interfaces are ambiguous.
         let mut known: Vec<String> = wrappers
             .iter()
             .map(|(_, iface)| iface.clone())
@@ -772,17 +758,24 @@ impl<'a> CallerDetector<'a> {
         known.dedup();
 
         let rpc_interface = match known.as_slice() {
-            [only] => only.clone(),
+            [only] => Some(only.clone()),
             [] => {
                 let (mline, mcol) = self.zero_based(member.property.span().start);
                 let method_hover = client.get_type_at_position(uri, mline, mcol).ok().flatten();
-                parse_method_qualifier(method_hover.as_deref()?, &method_name)?
+                method_hover
+                    .as_deref()
+                    .and_then(|hover| parse_method_qualifier(hover, &method_name))
             }
-            _ => return None,
+            _ => None,
         };
         drop(client);
 
-        let bindings = interface_bindings.get(&rpc_interface)?;
+        let Some((rpc_interface, bindings)) = rpc_interface
+            .as_ref()
+            .and_then(|interface| interface_bindings.get_key_value(interface))
+        else {
+            return CallResolution::Unresolved;
+        };
         let sites = select_bindings(&member.object, bindings)
             .into_iter()
             .map(|binding| {
@@ -801,7 +794,7 @@ impl<'a> CallerDetector<'a> {
                 )
             })
             .collect();
-        Some(sites)
+        CallResolution::Resolved(sites)
     }
 
     fn record_typed_call(&mut self, call: &CallExpression, member: &StaticMemberExpression) {
@@ -813,15 +806,19 @@ impl<'a> CallerDetector<'a> {
             return;
         }
 
-        let Some(sites) = self.resolve_call_via_type(member) else {
-            let (line, column) = self
-                .source_position
-                .offset_to_position(member.property.span.start);
-            self.result.unresolved_calls.insert(
-                method.to_owned(),
-                format!("{}:{line}:{column}", self.file_path),
-            );
-            return;
+        let sites = match self.resolve_call_via_type(member) {
+            CallResolution::NotRpc => return,
+            CallResolution::Resolved(sites) => sites,
+            CallResolution::Unresolved => {
+                let (line, column) = self
+                    .source_position
+                    .offset_to_position(member.property.span.start);
+                self.result.unresolved_receiver_location_by_method.insert(
+                    method.to_owned(),
+                    format!("{}:{line}:{column}", self.relative_file_path),
+                );
+                return;
+            }
         };
         let ambiguous_bindings = if sites.len() > 1 {
             sites.iter().map(|(name, _, _)| name.clone()).collect()
@@ -1018,10 +1015,10 @@ impl<'a> CallerDetector<'a> {
 
 impl<'a> Visit<'a> for CallerDetector<'a> {
     fn visit_program(&mut self, program: &Program<'a>) {
-        debug!(file = %self.file_path, "Starting caller detection");
+        debug!(file = %self.relative_file_path, "Starting caller detection");
         walk::walk_program(self, program);
         debug!(
-            file = %self.file_path,
+            file = %self.relative_file_path,
             call_sites = self.result.call_sites.len(),
             "Caller detection complete"
         );

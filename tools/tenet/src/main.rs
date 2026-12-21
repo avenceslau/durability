@@ -118,7 +118,6 @@ enum SetupEditor {
     Vscode,
 }
 
-/// Arguments for the `check` subcommand
 #[derive(Args, Debug)]
 struct CheckArgs {
     /// Resolve imports using this tsconfig relative to each revision.
@@ -345,11 +344,6 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                         format,
                     )
                 } else {
-                    if callsites_only {
-                        miette::bail!(
-                            "--callsites-only requires workspace caller and binding information"
-                        );
-                    }
                     info!("Running in single directory mode");
                     run_single_directory_analysis(
                         &base,
@@ -359,6 +353,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                         &ignore_patterns,
                         format,
                         env.as_deref(),
+                        callsites_only,
                         check_forwards,
                         no_callsite_analysis,
                     )
@@ -586,9 +581,6 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         timer.trace("run_monorepo_analysis");
         r
     } else {
-        if callsites_only {
-            miette::bail!("--callsites-only requires workspace caller and binding information");
-        }
         info!("Running in single directory mode");
         timer.reset();
         let r = run_single_directory_analysis(
@@ -599,6 +591,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
             &ignore_patterns,
             format,
             env.as_deref(),
+            callsites_only,
             check_forwards,
             no_callsite_analysis,
         );
@@ -776,7 +769,6 @@ fn generate_snapshot_data_from_directory(
 ) -> Result<SnapshotData> {
     debug!(dir = %dir.display(), "Generating snapshot data from directory");
 
-    // Extract classes with registry (same as dump command)
     let (classes, registry) = extract_snapshot_classes(dir, tsconfig, checker, ignore_patterns)?;
 
     // Parse all external imports to find types from node_modules
@@ -789,9 +781,6 @@ fn generate_snapshot_data_from_directory(
         .map_err(|e| TenetError::internal(format!("Failed to collect types: {}", e)))
         .into_diagnostic()?;
 
-    // Generate .d.ts content and re-parse it to ensure consistent type representation.
-    // This is crucial for mixed mode comparison (snapshot vs directory) because the
-    // types must be normalized the same way they would be in a persisted snapshot file.
     let dts_content = generate_dts(&classes, &collected_types, false);
 
     debug!(
@@ -806,7 +795,6 @@ fn generate_snapshot_data_from_directory(
     load_snapshot_full_from_source(&dts_content, &snapshot_path).into_diagnostic()
 }
 
-/// Load full snapshot data from either a .d.ts snapshot file or a source directory.
 fn load_snapshot_data_from_path(
     path: &Path,
     tsconfig: Option<&Path>,
@@ -852,9 +840,14 @@ fn run_single_directory_analysis(
     ignore_patterns: &[String],
     format: OutputFormat,
     env: Option<&str>,
+    callsites_only: bool,
     check_forwards: bool,
     no_callsite_analysis: bool,
 ) -> Result<bool> {
+    if callsites_only {
+        miette::bail!("--callsites-only requires workspace caller and binding information");
+    }
+
     // Check if inputs are snapshot files
     let base_is_snapshot = base.is_file() && is_snapshot_file(base);
     let head_is_snapshot = head.is_file() && is_snapshot_file(head);
@@ -972,7 +965,7 @@ fn run_single_directory_analysis(
         let impacts =
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, package_name);
         info!(count = impacts.len(), "Forwards compat issues detected");
-        impacts
+        Some(impacts)
     } else if let Some(path) = &worker_config {
         let config = WranglerConfig::parse(path)?;
         let name = config.get_name(env).unwrap_or("worker").to_owned();
@@ -1006,16 +999,16 @@ fn run_single_directory_analysis(
             &methods,
             false,
         )?;
-        analyze_forwards_compat_impacts(
+        Some(analyze_forwards_compat_impacts(
             &old,
             &new,
             &[(name.clone(), base_classes.clone())].into_iter().collect(),
             &[(name, head_classes.clone())].into_iter().collect(),
             &calls,
             env,
-        )?
+        )?)
     } else {
-        Vec::new()
+        None
     };
     check_comparison_depth()?;
 
@@ -1024,11 +1017,11 @@ fn run_single_directory_analysis(
 
     // Generate report
     let mut stdout = std::io::stdout();
-    if check_forwards && (no_callsite_analysis || worker_config.is_some()) {
+    if let Some(impacts) = &forwards_compat_impacts {
         report_with_forwards_compat(
             &mut stdout,
             &breaking_changes,
-            &forwards_compat_impacts,
+            impacts,
             classes_checked,
             format,
         )
@@ -1037,7 +1030,8 @@ fn run_single_directory_analysis(
         report(&mut stdout, &breaking_changes, classes_checked, format).into_diagnostic()?;
     }
 
-    Ok(!breaking_changes.is_empty() || !forwards_compat_impacts.is_empty())
+    Ok(!breaking_changes.is_empty()
+        || forwards_compat_impacts.is_some_and(|impacts| !impacts.is_empty()))
 }
 
 fn retain_called_changes(
@@ -1380,7 +1374,6 @@ fn detect_workspace_callers(
     Ok(callers)
 }
 
-/// Run analysis in monorepo mode.
 #[allow(clippy::too_many_arguments)]
 #[instrument(
     level = "debug",
@@ -1561,7 +1554,6 @@ fn run_monorepo_analysis(
         Default::default()
     };
 
-    // Analyze service binding impacts with caller detection results
     let mut service_binding_impacts = analyze_service_binding_impacts_with_callers(
         &base_workspace,
         &package_results,
@@ -1631,7 +1623,6 @@ fn run_monorepo_analysis(
         || result.summary.forwards_compat_impacts_count > 0)
 }
 
-/// Run analysis in monorepo mode with tracing.
 #[allow(clippy::too_many_arguments)]
 fn run_monorepo_analysis_traced(
     base: &Path,
@@ -1826,7 +1817,6 @@ fn run_monorepo_analysis_traced(
         Default::default()
     };
 
-    // Analyze service binding impacts with caller detection results
     timer.reset();
     let mut service_binding_impacts = analyze_service_binding_impacts_with_callers(
         &base_workspace,
@@ -2034,8 +2024,8 @@ fn detect_callers_in_directory(
         combined_result.call_sites.extend(file_result.call_sites);
         if requires_caller_coverage {
             combined_result
-                .unresolved_calls
-                .extend(file_result.unresolved_calls);
+                .unresolved_receiver_location_by_method
+                .extend(file_result.unresolved_receiver_location_by_method);
         }
     }
 
