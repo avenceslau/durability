@@ -11,7 +11,9 @@ import type {
 
 type AdmissionOptions<Body> = {
   admit: DurabilitySemaphoreQueueConfig<Body>['admit'];
-  finished: DurabilitySemaphoreQueueConfig<Body>['finished'];
+  finished: NonNullable<
+    DurabilitySemaphoreQueueConfig<Body>['finished']
+  > | null;
   finishedCheckMs: number;
   maxAdmitBatch: number;
 };
@@ -34,8 +36,7 @@ export class QueueAdmission<Body> {
   nextTimerAt(): number | undefined {
     return this.store.nextPendingAt({
       unnotified: this.#notifying === undefined,
-      notified:
-        this.options.finished !== undefined && this.#checking === undefined,
+      notified: this.options.finished !== null && this.#checking === undefined,
     });
   }
 
@@ -50,7 +51,7 @@ export class QueueAdmission<Body> {
 
     const finished = this.options.finished;
 
-    if (!finished || this.store.listCheckDue(now, 1).length === 0) {
+    if (finished === null || this.store.listCheckDue(now, 1).length === 0) {
       return;
     }
 

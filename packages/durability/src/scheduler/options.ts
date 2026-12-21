@@ -69,7 +69,8 @@ export class SchedulerOptions {
   alarmMinDelayMs = defaultAlarmMinDelayMs;
   alarmHandoffMs = defaultAlarmHandoffMs;
   liveTimers = false;
-  onAlarmRetry: DurabilitySchedulerOptions['onAlarmRetry'];
+  onAlarmRetry: NonNullable<DurabilitySchedulerOptions['onAlarmRetry']> | null =
+    null;
   // Only options someone set can conflict; an omitted one takes any value.
   private explicitOptions: DurabilitySchedulerOptions = {};
 
@@ -120,7 +121,7 @@ export class SchedulerOptions {
     this.alarmMinDelayMs = alarmMinDelayMs;
     this.alarmHandoffMs = alarmHandoffMs;
     this.liveTimers = merged.liveTimers ?? false;
-    this.onAlarmRetry = merged.onAlarmRetry;
+    this.onAlarmRetry = merged.onAlarmRetry ?? null;
     this.explicitOptions = merged;
   }
 }

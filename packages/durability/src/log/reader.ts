@@ -33,7 +33,7 @@ export class LogReader<Body> {
   constructor(
     private readonly engine: Pick<Engine, 'sql'>,
     private readonly channel: string,
-    private readonly cold: LogColdStorage<Body> | undefined,
+    private readonly cold: LogColdStorage<Body> | null,
     private readonly encoder: TextEncoder
   ) {}
 
@@ -41,7 +41,7 @@ export class LogReader<Body> {
     from: number,
     limit: number,
     bounds: LogBounds,
-    maxBytes?: number
+    maxBytes: number | null = null
   ): Promise<LogRecord<Body>[]> {
     if (from < bounds.hotOffset && from < bounds.nextOffset) {
       return this.rehydrate(from, limit, maxBytes);
@@ -50,7 +50,11 @@ export class LogReader<Body> {
     return this.readHot(from, limit, maxBytes);
   }
 
-  readHot(from: number, limit: number, maxBytes?: number): LogRecord<Body>[] {
+  readHot(
+    from: number,
+    limit: number,
+    maxBytes: number | null = null
+  ): LogRecord<Body>[] {
     return readRecords(
       this.engine.sql,
       this.channel,
@@ -67,13 +71,14 @@ export class LogReader<Body> {
   async rehydrate(
     from: number,
     limit: number,
-    maxBytes?: number
+    maxBytes: number | null
   ): Promise<LogRecord<Body>[]> {
     const segment = findSegment(this.engine.sql, this.channel, from);
 
-    const records = segment
-      ? await this.cold?.read(segment.locator)
-      : undefined;
+    const records =
+      segment !== undefined && this.cold !== null
+        ? await this.cold.read(segment.locator)
+        : undefined;
 
     const page = records
       ?.filter((record) => record.offset >= from)
@@ -91,7 +96,7 @@ export class LogReader<Body> {
       throw new LogTruncatedError(from, Math.max(after, bounds.oldestOffset));
     }
 
-    if (maxBytes === undefined) {
+    if (maxBytes === null) {
       return page;
     }
 

@@ -126,7 +126,7 @@ class DurabilitySocketCore<
   readonly #context: DurabilitySocketContext;
   readonly #events: SocketEvents;
   readonly #inbound: Map<string, SocketInboundHandler<never>>;
-  readonly #metadata: SocketMetadataConfig<Metadata>['metadata'] | undefined;
+  readonly #metadata: SocketMetadataConfig<Metadata>['metadata'] | null;
   readonly #channel: string;
   readonly #frameHandlers: Map<string, FrameHandler>;
 
@@ -145,7 +145,7 @@ class DurabilitySocketCore<
     const storage = traceStorage(config.context.storage);
     // Only own keys are callable; nothing on the prototype chain is reachable.
     this.#inbound = new Map(Object.entries(config.inbound));
-    this.#metadata = config.metadata;
+    this.#metadata = config.metadata ?? null;
     const outboundNames = new Set(Object.keys(config.outbound));
     this.#events = new SocketEvents(
       this.#context,
@@ -216,14 +216,16 @@ class DurabilitySocketCore<
       return new Response('Expected a WebSocket upgrade', { status: 426 });
     }
 
-    const metadata = await this.#metadata?.(request);
+    const metadata =
+      this.#metadata === null ? undefined : await this.#metadata(request);
+
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
     this.#context.acceptWebSocket(server);
     server.serializeAttachment({
       metadata,
-      hasMetadata: this.#metadata !== undefined,
+      hasMetadata: this.#metadata !== null,
       names: [],
       channel: this.#channel,
     } satisfies Attachment<Metadata | undefined>);
@@ -287,7 +289,7 @@ class DurabilitySocketCore<
   async #handle(ws: WebSocket, frame: SocketClientFrame): Promise<void> {
     // A connection accepted before this socket captured metadata, such as
     // before a deploy added it, must not reach a handler without it.
-    if (this.#metadata !== undefined && !readAttachment(ws).hasMetadata) {
+    if (this.#metadata !== null && !readAttachment(ws).hasMetadata) {
       trace('socket.close', {
         code: metadataMissingCloseCode,
         reason: 'Socket metadata was not captured',

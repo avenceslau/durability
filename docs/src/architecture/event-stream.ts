@@ -510,7 +510,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             trim,
             'return takeWhile(oldest, (row, index) => {',
-            '(this.#cutoff !== undefined && row.appended_at < this.#cutoff)'
+            '(this.#cutoff !== null && row.appended_at < this.#cutoff)'
           ),
           durable: 'The batch’s range; the rows are not changed.',
           volatile: 'The batch being moved.',
@@ -707,7 +707,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             read,
             'const records = await this.#reader.readFrom(',
-            '      options.maxBytes'
+            '      maxBytes'
           ),
           durable: 'The cursor is unchanged by reading.',
           volatile: 'The page of up to 100 records.',

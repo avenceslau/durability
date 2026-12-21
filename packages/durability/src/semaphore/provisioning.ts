@@ -100,12 +100,14 @@ const scaled = (amount: number | { ratio: number }, limit: number): number => {
 };
 
 export const budgets = (
-  provisioning: SemaphoreProvisioning | undefined,
+  policy: LeasePolicy | null,
   limit: number
 ): PermitBudget => {
-  if (!provisioning) {
+  if (policy === null) {
     return { grants: limit, leases: 0, shared: false };
   }
+
+  const { provisioning } = policy;
 
   if (provisioning.mode === 'over') {
     const extra = scaled(provisioning.extra, limit);

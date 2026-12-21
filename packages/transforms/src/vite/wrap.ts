@@ -341,11 +341,12 @@ export function applyWrappers(
 
     const factory = unusedName(code, `__doTransformsFactory${extensions.size}`);
 
-    const coordinator = extension.className
-      ? `, ${workerExports}[${JSON.stringify(extension.className)}]`
-      : '';
+    const coordinator =
+      extension.className !== null
+        ? `, ${workerExports}[${JSON.stringify(extension.className)}]`
+        : '';
 
-    needsWorkerExports ||= extension.className !== undefined;
+    needsWorkerExports ||= extension.className !== null;
     imports.add(`createBindingStub as ${bindingHelper}`);
     extensionCode.push(
       `import { ${extension.factory} as ${factory} } from ${JSON.stringify(extension.module)};`,

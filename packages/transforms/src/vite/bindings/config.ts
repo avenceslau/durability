@@ -92,6 +92,8 @@ export function configureBindings(
       module: transform.module.startsWith('.')
         ? resolve(root, transform.module)
         : transform.module,
+      className: null,
+      coordinator: null,
     };
 
     configured.set(name, extension);

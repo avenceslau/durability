@@ -226,7 +226,7 @@ export class BatchDelivery<Body> {
       await this.#settlement.retry(
         state.claim,
         policy,
-        undefined,
+        null,
         state.storageError ?? failure,
         startedAt
       );
@@ -367,7 +367,7 @@ export class BatchDelivery<Body> {
             this.#settlement.retry(
               state.claim,
               policy,
-              delayMs,
+              delayMs ?? null,
               { name: 'Retry', message: 'Retried by consumer' },
               startedAt
             )

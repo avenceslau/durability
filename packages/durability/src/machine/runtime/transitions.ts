@@ -69,7 +69,9 @@ export class Transitions {
       return;
     }
 
-    this.#options.inspect?.(event);
+    if (this.#options.inspect !== null) {
+      this.#options.inspect(event);
+    }
   }
 
   deferActorEvent(delivery: ActorEvent): void {

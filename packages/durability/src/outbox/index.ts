@@ -81,7 +81,9 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
     const settings = parseConfig(config);
     this.#settings = settings;
     this.#engine = engineFor(config);
-    this.#emit = traceLifecycle(this.#engine.emitter(config.onLifecycleEvent));
+    this.#emit = traceLifecycle(
+      this.#engine.emitter(config.onLifecycleEvent ?? null)
+    );
     this.#engine.migrateSchema('outbox', durabilityOutboxMigrations);
     // The modes keep their entries in a table each, and a channel has one mode.
     this.#engine.claimChannel('outbox', settings.channel, 'An outbox');

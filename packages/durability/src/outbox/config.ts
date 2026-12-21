@@ -115,8 +115,12 @@ export type ReplaceSettings<Value> = SharedSettings &
 export type QueueSettings<Value, Reply> = SharedSettings & {
   mode: 'queue';
   deliver: QueueModeOptions<Value, Reply>['deliver'];
-  onDelivered: QueueModeOptions<Value, Reply>['onDelivered'];
-  onDeadLettered: QueueModeOptions<Value, Reply>['onDeadLettered'];
+  onDelivered: NonNullable<
+    QueueModeOptions<Value, Reply>['onDelivered']
+  > | null;
+  onDeadLettered: NonNullable<
+    QueueModeOptions<Value, Reply>['onDeadLettered']
+  > | null;
   maxAttempts: number;
 };
 
@@ -257,8 +261,8 @@ const queueSettings = <Value, Reply>(
     ...shared,
     mode: 'queue',
     deliver: config.deliver,
-    onDelivered: config.onDelivered,
-    onDeadLettered: config.onDeadLettered,
+    onDelivered: config.onDelivered ?? null,
+    onDeadLettered: config.onDeadLettered ?? null,
     maxAttempts,
   };
 };

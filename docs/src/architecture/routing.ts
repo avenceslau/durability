@@ -420,7 +420,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:observe'],
           source: sourceFocus(
             push,
-            'const response = await this.#config.invoke(address, input);',
+            'const response = await this.#invoke(address, input);',
             'return response;'
           ),
           durable: 'Nothing. Observations are advisory.',
@@ -543,7 +543,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:push'],
           source: sourceFocus(
             push,
-            'const response = await this.#config.invoke(address, input);'
+            'const response = await this.#invoke(address, input);'
           ),
           durable: 'The batch may already be committed in the shard.',
           volatile: 'The caller only sees an error.',

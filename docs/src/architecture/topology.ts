@@ -746,7 +746,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:client'],
           source: sourceFocus(
             clientFallback,
-            'this.#config.staleIfErrorMs !== undefined &&',
+            'this.#staleIfErrorMs !== null &&',
             'throw new TopologyUnavailableError(group, reason, { cause });'
           ),
           durable: 'Nothing; the coordinator is not involved.',

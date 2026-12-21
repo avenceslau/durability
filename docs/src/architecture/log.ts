@@ -417,7 +417,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             read,
             'const records = await this.#reader.readFrom(',
-            '      options.maxBytes'
+            '      maxBytes'
           ),
           durable: 'Rows are read, not changed.',
           volatile: 'The decoded records in this page.',
@@ -469,7 +469,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             'this.#routing = config.routing ?? new RoutingLoad();',
-            'const leases = config.leases;'
+            'this.#leases ='
           ),
           durable: 'Records, offsets, and cursors as committed.',
           volatile: 'A fresh helper with the same configuration.',
@@ -597,7 +597,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             trim,
             'return takeWhile(oldest, (row, index) => {',
-            '(this.#cutoff !== undefined && row.appended_at < this.#cutoff)'
+            '(this.#cutoff !== null && row.appended_at < this.#cutoff)'
           ),
           durable: 'Rows are read, not changed.',
           volatile: 'The run of records about to leave.',
@@ -675,7 +675,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             rehydrate,
             'const segment = findSegment(this.engine.sql, this.channel, from);',
-            '? await this.cold?.read(segment.locator)'
+            '? await this.cold.read(segment.locator)'
           ),
           durable: 'Nothing is written by a cold read.',
           volatile: 'The segment fetched from R2.',

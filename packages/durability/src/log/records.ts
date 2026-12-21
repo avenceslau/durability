@@ -203,10 +203,10 @@ export const readRecords = (
   channel: string,
   from: number,
   limit: number,
-  maxBytes?: number
+  maxBytes: number | null = null
 ): LogRecordRow[] => {
   const count =
-    maxBytes === undefined
+    maxBytes === null
       ? limit
       : countWithinByteBudget(sql, channel, from, limit, maxBytes);
 

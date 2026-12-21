@@ -14,6 +14,9 @@ export type RetryOptions = {
   }) => number | Promise<number>;
 };
 
+const defaultRetryBaseDelayMs = 100;
+const defaultRetryMaxDelayMs = 30_000;
+
 /**
  * Repeats a failed RPC sequentially according to a caller-side retry policy.
  *
@@ -30,12 +33,12 @@ export type RetryOptions = {
  * ```
  */
 export const retry = defineTransform<object, EmptyTransformContext>().caller(
-  (options: RetryOptions | number) =>
-    async ({ next }) => {
-      const { retries, delay } = isNumber(options)
-        ? { retries: options }
-        : options;
+  (options: RetryOptions | number) => {
+    const { retries, delay = null } = isNumber(options)
+      ? { retries: options }
+      : options;
 
+    return async ({ next }) => {
       if (!Number.isInteger(retries) || retries < 0) {
         throw new RangeError('retries must be a non-negative integer');
       }
@@ -51,9 +54,14 @@ export const retry = defineTransform<object, EmptyTransformContext>().caller(
 
           const retryAttempt = attempt + 1;
 
-          const pendingDelay = delay
-            ? delay({ error, attempt: retryAttempt })
-            : Math.random() * Math.min(100 * 2 ** (retryAttempt - 1), 30_000);
+          const pendingDelay =
+            delay !== null
+              ? delay({ error, attempt: retryAttempt })
+              : Math.random() *
+                Math.min(
+                  defaultRetryBaseDelayMs * 2 ** (retryAttempt - 1),
+                  defaultRetryMaxDelayMs
+                );
 
           // eslint-disable-next-line no-await-in-loop -- Retry delays may depend on the current failure.
           const delayMs = await pendingDelay;
@@ -70,5 +78,6 @@ export const retry = defineTransform<object, EmptyTransformContext>().caller(
           }
         }
       }
-    }
+    };
+  }
 );

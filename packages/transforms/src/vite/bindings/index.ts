@@ -33,7 +33,7 @@ export async function bindingPlugins(
 
       const reserved = new Set(
         [...generated.transforms.values()].flatMap(({ className }) =>
-          className ? [className] : []
+          className !== null ? [className] : []
         )
       );
 
@@ -112,7 +112,7 @@ export async function bindingPlugins(
       ];
 
       for (const extension of transforms.values()) {
-        if (!extension.coordinator || !extension.className) {
+        if (extension.coordinator === null || extension.className === null) {
           continue;
         }
 

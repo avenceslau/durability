@@ -292,8 +292,12 @@ export class QueueMode<Value, Reply> {
     };
 
     if (delivery.status === 'delivered') {
+      const onDelivered = this.#settings.onDelivered;
+
       const deleted = this.#deleteSettled(row, 'onDelivered', () =>
-        this.#settings.onDelivered?.(entry, delivery.reply)
+        onDelivered === null
+          ? undefined
+          : onDelivered.call(this.#settings, entry, delivery.reply)
       );
 
       if (deleted) {
@@ -309,8 +313,12 @@ export class QueueMode<Value, Reply> {
       isNonRetryable(delivery.error) ||
       entry.attempt >= this.#settings.maxAttempts
     ) {
+      const onDeadLettered = this.#settings.onDeadLettered;
+
       const deleted = this.#deleteSettled(row, 'onDeadLettered', () =>
-        this.#settings.onDeadLettered?.(entry, error)
+        onDeadLettered === null
+          ? undefined
+          : onDeadLettered.call(this.#settings, entry, error)
       );
 
       if (!deleted) {
@@ -319,7 +327,7 @@ export class QueueMode<Value, Reply> {
 
       this.#emit({ ...settled, outcome: 'failed', error });
 
-      if (this.#settings.onDeadLettered === undefined) {
+      if (onDeadLettered === null) {
         reportFailure(
           'durability.outbox.dead_lettered',
           { channel: this.#settings.channel, key: row.entry_key },

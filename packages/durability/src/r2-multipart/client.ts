@@ -104,17 +104,32 @@ export async function uploadFile(
     throw new RangeError('Multipart uploads require a non-empty Blob');
   }
 
+  const requestedConcurrency = options.concurrency ?? null;
+
   if (
-    options.concurrency !== undefined &&
-    (!Number.isSafeInteger(options.concurrency) || options.concurrency < 1)
+    requestedConcurrency !== null &&
+    (!Number.isSafeInteger(requestedConcurrency) || requestedConcurrency < 1)
   ) {
     throw new RangeError('Concurrency must be a positive safe integer');
   }
 
+  const inputSignal = options.signal ?? null;
+
+  const onProgress =
+    options.onProgress === undefined
+      ? () => undefined
+      : options.onProgress.bind(options);
+
   const controller = new AbortController();
-  const cancel = () => controller.abort(options.signal?.reason);
-  options.signal?.throwIfAborted();
-  options.signal?.addEventListener('abort', cancel, { once: true });
+
+  const cancel = () =>
+    controller.abort(inputSignal === null ? undefined : inputSignal.reason);
+
+  if (inputSignal !== null) {
+    inputSignal.throwIfAborted();
+    inputSignal.addEventListener('abort', cancel, { once: true });
+  }
+
   const { signal } = controller;
 
   try {
@@ -128,7 +143,7 @@ export async function uploadFile(
     }
 
     const concurrentParts = Math.min(
-      options.concurrency ?? plan.maxConcurrentParts,
+      requestedConcurrency ?? plan.maxConcurrentParts,
       plan.maxConcurrentParts
     );
 
@@ -148,7 +163,7 @@ export async function uploadFile(
         throw new Error('Unknown multipart upload status');
     }
 
-    options.onProgress?.({ uploadedBytes, totalBytes: file.size });
+    onProgress({ uploadedBytes, totalBytes: file.size });
 
     if (plan.status === 'uploading') {
       let nextPart = 0;
@@ -174,7 +189,7 @@ export async function uploadFile(
             }
 
             uploadedBytes += part.end - part.start;
-            options.onProgress?.({ uploadedBytes, totalBytes: file.size });
+            onProgress({ uploadedBytes, totalBytes: file.size });
           }
         } catch (error) {
           controller.abort(error);
@@ -208,6 +223,8 @@ export async function uploadFile(
 
     return completed;
   } finally {
-    options.signal?.removeEventListener('abort', cancel);
+    if (inputSignal !== null) {
+      inputSignal.removeEventListener('abort', cancel);
+    }
   }
 }

@@ -214,7 +214,7 @@ export class AlarmRuns {
   ): void {
     const hook = this.options.onAlarmRetry;
 
-    if (!hook) {
+    if (hook === null) {
       return;
     }
 

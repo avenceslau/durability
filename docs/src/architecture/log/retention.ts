@@ -9,7 +9,7 @@ export const trim = sourceExcerpt(
   'trim',
   'Select the oldest records for removal',
   '  #expiring(',
-  '        (this.#cutoff !== undefined && row.appended_at < this.#cutoff)\n      );\n    });\n  }'
+  '        (this.#cutoff !== null && row.appended_at < this.#cutoff)\n      );\n    });\n  }'
 );
 
 export const flush = sourceExcerpt(

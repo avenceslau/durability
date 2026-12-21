@@ -31,11 +31,18 @@ export type SemaphoreClientConfig = {
  * key's `nextRequestAt` so callers can pace requests the way the holder asked.
  */
 export class SemaphoreClient {
-  readonly #config: SemaphoreClientConfig;
+  readonly #invoke: SemaphoreClientConfig['invoke'];
+  readonly #locationHint: NonNullable<
+    SemaphoreClientConfig['locationHint']
+  > | null;
   readonly #nextRequestAt = new Map<string, number>();
 
   constructor(config: SemaphoreClientConfig) {
-    this.#config = config;
+    this.#invoke = config.invoke.bind(config);
+    this.#locationHint =
+      config.locationHint === undefined
+        ? null
+        : config.locationHint.bind(config);
   }
 
   /** Earliest time the holder of `key` accepts another request, if known. */
@@ -44,7 +51,7 @@ export class SemaphoreClient {
   }
 
   async request(key: string, message: PermitRequest): Promise<PermitGrant> {
-    const response = await this.#config.invoke(this.#address(key), message);
+    const response = await this.#invoke(this.#address(key), message);
     const parsed = v.safeParse(permitGrantSchema, response);
 
     if (!parsed.success) {
@@ -68,7 +75,7 @@ export class SemaphoreClient {
   }
 
   async sync(key: string, message: PermitSync): Promise<PermitSyncResult> {
-    const response = await this.#config.invoke(this.#address(key), message);
+    const response = await this.#invoke(this.#address(key), message);
     const parsed = v.safeParse(permitSyncResultSchema, response);
 
     if (!parsed.success) {
@@ -87,7 +94,8 @@ export class SemaphoreClient {
       );
     }
 
-    const locationHint = this.#config.locationHint?.(key);
+    const locationHint =
+      this.#locationHint === null ? undefined : this.#locationHint(key);
 
     return locationHint === undefined ? { key } : { key, locationHint };
   }

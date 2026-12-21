@@ -1,7 +1,7 @@
 import * as v from 'valibot';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DurabilityScheduler } from '../index';
-import { SemaphoreClient } from './client';
+import { SemaphoreClient, type SemaphoreClientConfig } from './client';
 import {
   permitGrantSchema,
   permitSyncResultSchema,
@@ -15,7 +15,7 @@ import {
 } from './server';
 import type { DurabilitySemaphoreEvent } from './round';
 import type { SemaphoreProvisioning } from './provisioning';
-import { FakeStorage } from '../test-fakes';
+import { contextFor, FakeStorage } from '../test-fakes';
 
 /** What an RPC peer can send without following the protocol. */
 type PeerMessage = { type: string };
@@ -50,8 +50,8 @@ const leasing = (
   leases,
 });
 
-const leased = (grant: PermitGrant) =>
-  (grant.leases ?? []).map(({ group, permits, expiresAt }) => ({
+const leased = (response: Pick<PermitGrant, 'leases'>) =>
+  (response.leases ?? []).map(({ group, permits, expiresAt }) => ({
     group,
     permits,
     retired: expiresAt <= Date.now(),
@@ -1280,6 +1280,87 @@ describe('semaphore', () => {
       expect(given(c!)).toEqual([]);
       expect(leased(c!)).toEqual([]);
     });
+
+    it('retires and settles outstanding leases after leasing is disabled', async () => {
+      const storage = new FakeStorage();
+
+      const withLeases = new DurabilitySemaphoreServer({
+        context: contextFor(storage),
+        limit: 4,
+        grantTimeoutMs: 60_000,
+        leases: {
+          provisioning: { mode: 'strict' },
+          permitsPerLease: 3,
+        },
+      });
+
+      const pendingFirst = withLeases.handle(
+        leasing('a', [{ group: 'g', count: 1, oldestAt: 1 }])
+      );
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      const first = v.parse(permitGrantSchema, await pendingFirst);
+      expect(leased(first)).toEqual([
+        { group: 'g', permits: 3, retired: false },
+      ]);
+
+      const issuedLease = first.leases?.[0];
+
+      if (issuedLease === undefined) {
+        throw new Error('Expected an issued lease');
+      }
+
+      const leaseId = issuedLease.leaseId;
+
+      const withoutLeases = new DurabilitySemaphoreServer({
+        context: contextFor(storage),
+        limit: 4,
+        grantTimeoutMs: 60_000,
+      });
+
+      expect(await withoutLeases.usage()).toMatchObject({
+        limit: 4,
+        granted: 1,
+        leased: 3,
+        available: 0,
+      });
+
+      const synced = v.parse(
+        permitSyncResultSchema,
+        await withoutLeases.handle({
+          type: 'sync',
+          v: 1,
+          clientId: 'a',
+          grants: [],
+          leases: [{ leaseId, drawn: 2, released: 1 }],
+        })
+      );
+
+      expect(leased(synced)).toEqual([
+        { group: 'g', permits: 3, retired: true },
+      ]);
+
+      const pendingSettled = withoutLeases.handle(
+        leasing(
+          'a',
+          [{ group: 'g', count: 2, oldestAt: 2 }],
+          [{ leaseId, drawn: 2, released: 2, retired: true }]
+        )
+      );
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      const settled = v.parse(permitGrantSchema, await pendingSettled);
+      expect(given(settled)).toEqual([{ group: 'g', permits: 2 }]);
+      expect(leased(settled)).toEqual([
+        { group: 'g', permits: 2, retired: true },
+      ]);
+      expect(await withoutLeases.usage()).toMatchObject({
+        limit: 4,
+        granted: 3,
+        leased: 0,
+        available: 1,
+      });
+    });
   });
 
   it('drives the holder through SemaphoreClient', async () => {
@@ -1318,6 +1399,45 @@ describe('semaphore', () => {
     await expect(
       broken.sync('', { type: 'sync', v: 1, clientId: 'c', grants: [] })
     ).rejects.toThrow(/non-empty/);
+  });
+
+  it('preserves the config object as receiver for SemaphoreClient callbacks', async () => {
+    const { semaphore } = fixture();
+    const seen: string[] = [];
+
+    const config: SemaphoreClientConfig & {
+      region: DurableObjectLocationHint;
+      seen: string[];
+    } = {
+      region: 'weur',
+      seen,
+      locationHint() {
+        return this.region;
+      },
+      invoke(address, message) {
+        this.seen.push(`${address.key}:${address.locationHint}`);
+
+        return semaphore.handle(message);
+      },
+    };
+
+    const client = new SemaphoreClient(config);
+
+    const reply = client.request(
+      'acct',
+      request('c', [{ group: 'g', count: 1, oldestAt: 1 }])
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await reply;
+    await client.sync('acct', {
+      type: 'sync',
+      v: 1,
+      clientId: 'c',
+      grants: [],
+    });
+
+    expect(config.seen).toEqual(['acct:weur', 'acct:weur']);
   });
 });
 

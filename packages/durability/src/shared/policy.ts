@@ -68,7 +68,7 @@ export const methodOptionsSchema = v.object({
 
 export const alarmMethodOptionsSchema = v.object({
   ...methodOptionsSchema.entries,
-  retryTimeouts: v.optional(v.boolean()),
+  retryTimeouts: v.optional(v.boolean(), false),
 });
 
 export type MethodPolicy = v.InferOutput<typeof methodOptionsSchema>;
@@ -103,7 +103,7 @@ const assertMethodOptions = (prefix: string, method: MethodPolicy): void => {
  */
 export type PolicyResolver<Method> = (
   name: string
-) => AttemptPolicy & { method: Method | undefined };
+) => AttemptPolicy & { method: Method | null };
 
 export const createPolicyResolver = <Input, Method extends MethodPolicy>(
   options: ExecutionPolicyOptions,
@@ -130,7 +130,7 @@ export const createPolicyResolver = <Input, Method extends MethodPolicy>(
   );
 
   return (name) => {
-    const method = parsed.get(name);
+    const method = parsed.get(name) ?? null;
 
     return {
       method,

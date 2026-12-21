@@ -179,7 +179,7 @@ export class Engine {
     Event extends { entityKind: string; type: string; id?: string } =
       DurabilityLifecycleEvent,
   >(
-    hook: ((event: Event) => void | Promise<void>) | undefined
+    hook: ((event: Event) => void | Promise<void>) | null
   ): (event: Event) => void {
     return createEmitter<Event>(hook, (promise) =>
       this.context.waitUntil?.(promise)

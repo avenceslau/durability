@@ -198,7 +198,7 @@ const createExecution = sourceExcerpt(
   'create-execution',
   'What the helper does for XState',
   'export const createExecution = (',
-  '    host.inspect === undefined ? {} : { inspect: host.inspect }\n  );'
+  '    host.inspect === null ? {} : { inspect: host.inspect }\n  );'
 );
 
 const checkCommits = sourceExcerpt(
@@ -1024,7 +1024,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             settle,
             'const error = serializeError(delivery.error);',
-            'this.#settings.onDeadLettered?.(entry, error)'
+            'onDeadLettered.call(this.#settings, entry, error)'
           ),
           durable: 'No entry, and the snapshot in failed.',
           volatile: 'The error, passed to onDeadLettered.',

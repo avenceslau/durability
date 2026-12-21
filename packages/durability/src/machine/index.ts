@@ -110,7 +110,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const emit = lifecycleEmitter(
       traceLifecycle(
-        engine.emitter<DurabilityMachineEvent>(config.onLifecycleEvent)
+        engine.emitter<DurabilityMachineEvent>(config.onLifecycleEvent ?? null)
       )
     );
 
@@ -123,9 +123,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
         committer.scheduleTimer(source, timer, delayMs),
       cancelTimer: (source, timer) => committer.cancelTimer(source, timer),
       inspect:
-        options.inspect === undefined
-          ? undefined
-          : (event) => transitions.inspect(event),
+        options.inspect === null ? null : (event) => transitions.inspect(event),
       afterCommitsChecked: () => this.#actors.resolveIfNoActorsAreRunning(),
     });
 
@@ -361,7 +359,9 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       }
 
       case 'inspect': {
-        this.#modules.options.inspect?.(task.event);
+        if (this.#modules.options.inspect !== null) {
+          this.#modules.options.inspect(task.event);
+        }
 
         return;
       }
@@ -450,7 +450,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
   #destroyIsDue(phase: 'schedule' | 'alarm' = 'schedule'): boolean {
     const { engine, instances, options } = this.#modules;
 
-    if (options.destroyOnDone === undefined) {
+    if (options.destroyOnDone === null) {
       return false;
     }
 

@@ -32,7 +32,11 @@ import {
   utf8Bytes,
   type LogAppendRow,
 } from './records.js';
-import { assertRetention, RetentionPass } from './retention.js';
+import {
+  resolveRetention,
+  RetentionPass,
+  type ResolvedLogRetention,
+} from './retention.js';
 import {
   discardOldestBelowInTransaction,
   forgetSegmentsBefore,
@@ -46,7 +50,6 @@ import type {
   LogLeaseReadOptions,
   LogPage,
   LogReadOptions,
-  LogRetention,
 } from './types.js';
 
 export type { LogLeaseRow } from './leases/store.js';
@@ -72,10 +75,10 @@ export class DurabilityLog<Body = unknown> {
   readonly #engine: Engine;
   readonly #channel: string;
   readonly #routing: RoutingLoad;
-  readonly #retention: LogRetention | undefined;
-  readonly #cold: LogColdStorage<Body> | undefined;
+  readonly #retention: ResolvedLogRetention | null;
+  readonly #cold: LogColdStorage<Body> | null;
   readonly #reader: LogReader<Body>;
-  readonly #leases: LogLeases | undefined;
+  readonly #leases: LogLeases | null;
   readonly #maxBatchSize: number;
   readonly #encoder = new TextEncoder();
 
@@ -88,17 +91,14 @@ export class DurabilityLog<Body = unknown> {
     this.#maxBatchSize = config.maxBatchSize ?? 100;
     assertPositiveInteger('maxBatchSize', this.#maxBatchSize);
 
-    assertRetention(config);
-
     this.#routing = config.routing ?? new RoutingLoad();
-    this.#retention = config.retention;
-    this.#cold = config.cold;
+    this.#retention = resolveRetention(config);
+    this.#cold = config.cold ?? null;
 
-    const leases = config.leases;
-
-    if (leases) {
-      this.#leases = new LogLeases(this.#channel, this.#maxBatchSize, leases);
-    }
+    this.#leases =
+      config.leases === undefined
+        ? null
+        : new LogLeases(this.#channel, this.#maxBatchSize, config.leases);
 
     this.#engine = engineFor(config);
     this.#reader = new LogReader(
@@ -110,7 +110,7 @@ export class DurabilityLog<Body = unknown> {
 
     this.#engine.migrateSchema('log', durabilityLogMigrations);
 
-    if (this.#leases) {
+    if (this.#leases !== null) {
       this.#engine.migrateSchema('logLeases', durabilityLogLeaseMigrations);
     }
 
@@ -204,7 +204,8 @@ export class DurabilityLog<Body = unknown> {
   async read(options: LogReadOptions): Promise<LogPage<Body>> {
     const limit = options.limit ?? this.#maxBatchSize;
     assertPositiveInteger('limit', limit);
-    assertByteBudget(options.maxBytes);
+    const maxBytes = options.maxBytes ?? null;
+    assertByteBudget(maxBytes);
 
     if (!Number.isInteger(options.from) || options.from < 0) {
       throw new LogAppendError('Read offset must be a non-negative integer');
@@ -222,7 +223,7 @@ export class DurabilityLog<Body = unknown> {
       options.from,
       capped,
       bounds,
-      options.maxBytes
+      maxBytes
     );
 
     const nextOffset =
@@ -281,7 +282,7 @@ export class DurabilityLog<Body = unknown> {
    * everything readable learns through `LogTruncatedError`.
    */
   async trim(): Promise<number> {
-    if (!this.#retention) {
+    if (this.#retention === null) {
       return 0;
     }
 
@@ -292,7 +293,7 @@ export class DurabilityLog<Body = unknown> {
       this.#retention
     );
 
-    if (!this.#cold) {
+    if (this.#cold === null) {
       return pass.deleteExpired();
     }
 
@@ -344,8 +345,8 @@ export class DurabilityLog<Body = unknown> {
   ): Promise<LogLease<Body> | undefined> {
     const leases = this.#requireLeases();
     const size = Math.min(limit ?? this.#maxBatchSize, this.#maxBatchSize);
-    const { maxBytes } = options;
     assertPositiveInteger('limit', size);
+    const maxBytes = options.maxBytes ?? null;
     assertByteBudget(maxBytes);
 
     assertConsumer(consumer);
@@ -422,7 +423,7 @@ export class DurabilityLog<Body = unknown> {
   }
 
   #requireLeases(): LogLeases {
-    if (!this.#leases) {
+    if (this.#leases === null) {
       throw new TypeError('Leases require the leases option');
     }
 
@@ -458,8 +459,8 @@ const assertConsumer = (consumer: string): void => {
   }
 };
 
-const assertByteBudget = (maxBytes: number | undefined): void => {
-  if (maxBytes !== undefined) {
+const assertByteBudget = (maxBytes: number | null): void => {
+  if (maxBytes !== null) {
     assertPositiveInteger('maxBytes', maxBytes);
   }
 };
