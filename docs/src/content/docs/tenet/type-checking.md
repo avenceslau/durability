@@ -1,0 +1,38 @@
+---
+title: Type checking and configuration
+description: Configure TypeScript resolution, checker timeouts and file exclusions for Tenet.
+---
+
+Tenet parses TypeScript with Oxc and uses [tsrs](https://github.com/oxc-project/tsrs) for types that need evaluation, such as `z.infer`, mapped types and `Omit<T, K>`. It also uses type information to identify RPC receivers. This doesn't replace running your project's own type checker.
+
+## What gets compared?
+
+Tenet scans `.ts` and `.tsx` source files, skipping `node_modules` and declaration files as implementations. It looks for named classes extending `DurableObject` or `WorkerEntrypoint`, including resolvable subclasses, and compares public methods, including inherited methods it can resolve. It skips anonymous classes, constructors, accessors and private or protected methods. Making a public method private therefore removes it from the contract.
+
+Keep imports, dependency types and generated declarations available in **both** versions. Explicit parameter and return types make the contract easier to review. If aliases aren't resolving, pass `--tsconfig` to `check`, a directory comparison or `snapshot`. For workspace comparisons, a relative path is resolved from each revision's root.
+
+```sh
+npx tenet check origin/main --tsconfig tsconfig.json --tsrs-timeout 10
+```
+
+## Project defaults
+
+Put `tenet.json` in the current directory for `check`, in the source directory for `snapshot`, or in the head directory for `--base` and `--head`. If head is a file, Tenet reads the current directory instead. Comments and trailing commas are accepted.
+
+```json
+{
+  "exclude": ["**/*.test.ts", "**/fixtures/**"],
+  "format": "human",
+  "tsrsTimeout": 10
+}
+```
+
+CLI values take precedence. On `check` and `snapshot`, repeat `--ignore` for multiple globs; the supplied list **replaces** `exclude`. Don't exclude declarations needed for caller detection. See [workspace flags](/tenet/workspaces/) for package selection and rollout settings.
+
+## Checker setup
+
+The npm build runs tsrs in-process. No separate TypeScript server is needed. If the CLI can't initialize the checker for source analysis, it reports an error instead of silently switching to syntax-only checks.
+
+- Requests time out after **5 seconds** by default. Increase `--tsrs-timeout` or `tsrsTimeout` for slow projects. Restart the [editor language server](/tenet/editors/) after changing project settings.
+- For process isolation, pass `--tsrs-path /path/to/tsrs` to a comparison or snapshot command. This launches an external checker over stdio, separate from `tenet lsp`. Builds without `bundled-tsrs` need tsrs on `PATH` or an explicit CLI path. Tenet doesn't search the checkout for a checker by default.
+- Migrating from tsgo? Remove `--checker`, `--use-tsgo` and `--tsgo-path`. Replace `--tsgo-timeout` with `--tsrs-timeout`. In `tenet.json`, remove `checker` and rename `tsgoTimeout` to `tsrsTimeout`.

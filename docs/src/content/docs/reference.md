@@ -57,11 +57,12 @@ For complete systems combining these APIs, read the [composition guides](/compos
 
 ## Companion packages
 
-Each package has a guide covering when to use it and a working setup, and a reference page generated from its README:
+Use these guides for setup and the linked references for details:
 
 - Storage: [Storage & migrations guide](/storage/) · [Storage types reference](/reference/storage/).
 - RPC transforms: [guide](/transforms/) · [API reference](/reference/transforms/) — caller/callee APIs, built-ins, caching, and Vite setup.
 - Lint rules: [Oxlint setup guide](/lint/) · [rule reference](/reference/lint/).
+- RPC compatibility: [Tenet setup guide](/tenet/) · [comparisons and CI](/tenet/comparisons/).
 - TanStack DB: [integration guide](/integrations/tanstack-db/) · [API reference](/reference/tanstack-db/).
 
-Edit primitive guides in `docs/src/content/docs/primitives/`, integration guides in `docs/src/content/docs/integrations/`, the transforms, storage, and lint guides in `docs/src/content/docs/{transforms,storage,lint}.md`, and implementation walkthroughs in `docs/src/content/docs/internals/`. Edit a companion package's README to update its generated reference page; its edit link points to that source.
+Edit primitive guides in `docs/src/content/docs/primitives/`, integration guides in `docs/src/content/docs/integrations/`, the transforms, storage, and lint guides in `docs/src/content/docs/{transforms,storage,lint}.md`, and implementation walkthroughs in `docs/src/content/docs/internals/`. Edit a companion package's README to update its generated reference page. For Tenet, edit `docs/src/content/docs/tenet/` directly; its overview supplies the npm README.
