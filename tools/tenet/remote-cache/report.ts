@@ -38,6 +38,7 @@ export function status(output: Buffer) {
 
   if (
     'breaking_changes' in report ||
+    !('forwards_compat_impacts_count' in summary) ||
     !Array.isArray(report.packages) ||
     !report.packages.length ||
     report.packages.length !== summary.packages_analyzed ||

@@ -41,7 +41,8 @@ function checkReferences(name: string, bytes: Buffer) {
     return;
   }
 
-  const source = bytes.toString();
+  // A terminal ".." in a path such as tsconfig's baseUrl also traverses a parent.
+  const source = bytes.toString().replace(/["'`/]\.\.(?=["'`])/g, '$&/');
 
   if (
     /["'`]\/|\.\.\\|\\[ux/]|\.git\//.test(source) ||

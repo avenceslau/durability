@@ -381,6 +381,12 @@ test('private R2 and exact Tenet comparisons', async (context) => {
       const output = Buffer.from(JSON.stringify({ ...report, coverage }));
       assert.equal(status(output), null);
     }
+
+    report.coverage.skipped_packages = {};
+    assert.equal(status(Buffer.from(JSON.stringify(report))), 0);
+
+    delete report.summary.forwards_compat_impacts_count;
+    assert.equal(status(Buffer.from(JSON.stringify(report))), null);
   });
 });
 
@@ -448,7 +454,20 @@ test('identity includes actual source, config, dependencies and tool bytes', (co
   const modified = key();
   assert.ok(modified && modified !== installed);
 
-  writeFileSync(join(base, 'tsconfig.json'), '{"extends":"../ambient.json"}');
+  const tsconfig = join(base, 'tsconfig.json');
+  const paths = { '@shared/*': ['shared/*'] };
+
+  for (const baseUrl of ['.', '..']) {
+    const config = {
+      compilerOptions: { baseUrl, paths },
+    };
+
+    writeFileSync(tsconfig, JSON.stringify(config));
+    commit(base);
+    assert.equal(key() !== null, baseUrl === '.', baseUrl);
+  }
+
+  writeFileSync(tsconfig, '{"extends":"../ambient.json"}');
   commit(base);
   assert.equal(key(), null);
 });
