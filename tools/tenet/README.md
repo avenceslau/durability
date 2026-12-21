@@ -36,6 +36,8 @@ tenet --base ./baseline.d.ts --head ./worker
 
 Comparison exit codes: **0** means no breaking changes detected, **1** means an incompatibility was found, and **2** means the check could not complete.
 
+With [workspace call-site filtering](./docs/monorepos.md#incomplete-call-site-coverage), exit **2** can still include confirmed findings. Check the exit code even if the report parses successfully.
+
 ## Scope
 
 - Checks include removed or hidden methods, required parameters, narrower inputs, wider outputs, and removed overloads.

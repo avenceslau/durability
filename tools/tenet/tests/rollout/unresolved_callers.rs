@@ -1,4 +1,7 @@
 use super::*;
+use serde_json::{json, Value};
+
+const RETRY_DECLARATION: &str = "export declare function withRetry<T>(factory: () => T): T;";
 
 const GATEWAY: &str = r#"
     import { withRetry } from "./retry";
@@ -26,11 +29,7 @@ fn check_wrapper(
     let bindings = format!("{API_BINDING}\n[[services]]\nbinding='UNUSED'\nservice='external'");
     worker(dir, "gateway", &bindings, old_gateway);
     if has_declarations {
-        fs::write(
-            dir.join("workers/gateway/retry.d.ts"),
-            "export declare function withRetry<T>(factory: () => T): T;",
-        )
-        .unwrap();
+        fs::write(dir.join("workers/gateway/retry.d.ts"), RETRY_DECLARATION).unwrap();
     }
     commit_fixture(dir);
     worker(dir, "api", "", head);
@@ -46,9 +45,16 @@ fn check_wrapper(
         .unwrap()
 }
 
+fn assert_complete_coverage(report: &Value) {
+    assert!(report["coverage"].is_object());
+    assert!(report["coverage"].get("incomplete").is_none());
+    assert!(report["coverage"].get("unresolved_callers").is_none());
+}
+
 fn assert_impact(output: Output, section: &str, change: &str, method: &str) {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_complete_coverage(&report);
     let impact = &report[section][0];
     assert_eq!(impact["breaking_change"]["type"], change);
     assert_eq!(impact["breaking_change"]["class_name"], "Api");
@@ -64,6 +70,156 @@ fn assert_unresolved(output: Output, revision: &str, method: &str) {
         error.contains(&format!("{revision} gateway/index.ts:")),
         "{error}"
     );
+}
+
+#[test]
+fn missing_factory_declarations_preserve_other_deployed_callers() {
+    let catalog = r#"
+        import { WorkerEntrypoint } from "cloudflare:workers";
+        export default class Catalog extends WorkerEntrypoint {
+            read(): string { return "ok"; }
+            reserve(): string { return "ok"; }
+        }
+    "#;
+    let gateway = GATEWAY.replace("read()", "reserve()");
+    for restored in [false, true] {
+        let root = workspace();
+        let dir = root.path();
+        worker(dir, "api", "", catalog);
+        worker(dir, "reader", API_BINDING, CALLER);
+        worker(dir, "gateway", API_BINDING, &gateway);
+        if restored {
+            fs::write(dir.join("workers/gateway/retry.d.ts"), RETRY_DECLARATION).unwrap();
+        }
+        commit_fixture(dir);
+        worker(
+            dir,
+            "api",
+            "",
+            &catalog
+                .replace("read()", "list()")
+                .replace("reserve()", "book()"),
+        );
+
+        let output = check(dir)
+            .args([
+                "--no-install",
+                "--no-cache",
+                "--callsites-only",
+                "--packages=api",
+                "--format=json",
+            ])
+            .output()
+            .unwrap();
+        let expected = if restored { 1 } else { 2 };
+        assert_eq!(output.status.code(), Some(expected), "{output:?}");
+        assert_checkout_released(dir);
+
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let impacts = report["service_binding_impacts"].as_array().unwrap();
+        let reader = impacts
+            .iter()
+            .find(|impact| impact["caller_package"] == "reader")
+            .unwrap();
+        assert_eq!(reader["breaking_change"]["type"], "MethodRemoved");
+        assert_eq!(reader["breaking_change"]["class_name"], "Catalog");
+        let site = &reader["affected_call_sites"][0];
+        assert_eq!(site["callee_method"], "read");
+        assert_eq!(site["file_path"], "index.ts");
+        assert_eq!(site["line"], 4);
+        assert_eq!(site["column"], 25);
+
+        if restored {
+            assert_complete_coverage(&report);
+            assert_eq!(report["summary"]["breaking_changes_count"], 2);
+            assert_eq!(impacts.len(), 2);
+            let gateway = impacts
+                .iter()
+                .find(|impact| impact["caller_package"] == "gateway")
+                .unwrap();
+            assert_eq!(
+                gateway["affected_call_sites"][0]["callee_method"],
+                "reserve"
+            );
+            continue;
+        }
+
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(report["summary"]["breaking_changes_count"], 1);
+        assert_eq!(
+            report["packages"][0]["breaking_changes"][0]["method_name"],
+            "read"
+        );
+        let coverage = &report["coverage"];
+        assert_eq!(coverage["incomplete"], true);
+        assert_eq!(
+            coverage["unresolved_callers"],
+            json!([{
+                "revision": "base",
+                "caller": "gateway",
+                "method": "reserve",
+                "location": "index.ts:11:33"
+            }])
+        );
+    }
+}
+
+#[test]
+fn mixed_receivers_keep_each_location_once_per_revision() {
+    let base = workspace();
+    let head = workspace();
+    let bindings = format!("{API_BINDING}\n[[services]]\nbinding='OTHER'\nservice='api'");
+    let caller = r#"declare const holder: { client: any };
+holder.client.read();
+holder.client.read();
+export function handle(env: any) { return env.API.read(); }"#;
+    let changed = SERVICE.replace("string { return \"ok\";", "number { return 1;");
+    for (root, api) in [(&base, SERVICE), (&head, changed.as_str())] {
+        worker(root.path(), "api", "", api);
+        worker(root.path(), "gateway", &bindings, caller);
+        fs::write(
+            root.path().join("workers/gateway/other.ts"),
+            "declare const other: { client: any };\nother.client.read();",
+        )
+        .unwrap();
+    }
+    fs::write(head.path().join("tenet.json"), r#"{"callsitesOnly":true}"#).unwrap();
+
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["coverage"]["incomplete"], true);
+    let mut expected = Vec::new();
+    for revision in ["base", "head"] {
+        for location in ["index.ts:2:15", "index.ts:3:15", "other.ts:2:14"] {
+            expected.push(json!({
+                "revision": revision,
+                "caller": "gateway",
+                "method": "read",
+                "location": location
+            }));
+        }
+    }
+    assert_eq!(report["coverage"]["unresolved_callers"], json!(expected));
+    for section in ["service_binding_impacts", "forwards_compat_impacts"] {
+        let impacts = report[section].as_array().unwrap();
+        assert_eq!(impacts.len(), 1);
+        assert_eq!(impacts[0]["binding_name"], "API");
+        let sites = impacts[0]["affected_call_sites"].as_array().unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0]["line"], 4);
+    }
+
+    let human = compare(base.path(), head.path(), &[]);
+    assert_eq!(human.status.code(), Some(2), "{human:?}");
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("Incomplete call site coverage"), "{text}");
+    assert!(text.contains("Api.read() return type changed"), "{text}");
+    assert!(text.contains("Forwards Compatibility Issues"), "{text}");
+    assert!(text.contains("index.ts:4:"), "{text}");
+    assert!(text.contains("base gateway/index.ts:2:15"), "{text}");
+    assert!(text.contains("head gateway/other.ts:2:14"), "{text}");
+    assert!(!text.contains("No breaking changes"), "{text}");
 }
 
 #[test]
@@ -92,6 +248,17 @@ fn proposed_factory_call_needs_coverage_for_undeployed_method() {
     assert_impact(typed, "forwards_compat_impacts", "MethodNotInBase", "extra");
 
     let missing = check_wrapper(SERVICE, &head, [GATEWAY, &gateway], false);
+    let report: Value = serde_json::from_slice(&missing.stdout).unwrap();
+    assert_eq!(report["coverage"]["incomplete"], true);
+    assert_eq!(
+        report["coverage"]["unresolved_callers"][0]["revision"],
+        "head"
+    );
+    assert_eq!(
+        report["coverage"]["unresolved_callers"][0]["method"],
+        "extra"
+    );
+    assert_eq!(report["summary"]["forwards_compat_impacts_count"], 0);
     assert_unresolved(missing, "head", "extra");
 }
 
@@ -125,6 +292,10 @@ fn missing_binding_declarations_do_not_hide_factory_calls() {
     .unwrap();
 
     let output = compare(base.path(), head.path(), &[]);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("base gateway/index.ts:"), "{text}");
+    assert!(!text.contains("No breaking changes"), "{text}");
+    assert!(!text.contains("0 breaking changes"), "{text}");
     assert_unresolved(output, "base", "read");
 }
 
@@ -141,6 +312,10 @@ fn rejecting_callsites_only_releases_the_temporary_checkout() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("requires workspace"));
+    assert_checkout_released(dir);
+}
+
+fn assert_checkout_released(dir: &Path) {
     let repo = git2::Repository::open(dir).unwrap();
     assert!(repo.worktrees().unwrap().is_empty());
     assert_eq!(
@@ -161,6 +336,8 @@ fn nested_receiver_uses_the_property_type() {
     let local = gateway.replace("any", "{ read(): string }");
     let output = check_wrapper(SERVICE, &head, [&local, "export {}"], false);
     assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_complete_coverage(&report);
 }
 
 #[test]

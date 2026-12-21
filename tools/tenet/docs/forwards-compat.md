@@ -225,7 +225,7 @@ You can also configure this in `tenet.json`:
 | 1    | Breaking changes detected (backwards OR forwards) |
 | 2    | Error during analysis                             |
 
-Forwards compatibility issues cause exit code 1, same as backwards compatibility issues.
+Complete checks exit 1 for either forwards or backwards compatibility issues. [Incomplete call site coverage](./monorepos.md#incomplete-call-site-coverage) takes precedence: Tenet reports confirmed issues and exits 2.
 
 ## Output Format
 
