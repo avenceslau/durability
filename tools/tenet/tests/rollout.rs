@@ -398,8 +398,8 @@ fn workspace_patterns_select_package_directories() {
             format!("packages: [{pattern}]"),
         )
         .unwrap();
-        let info = tenet::WorkspaceInfo::detect(dir).unwrap().unwrap();
-        let mut names: Vec<_> = info.packages.into_keys().collect();
+        let workspace = tenet::WorkspaceInfo::detect(dir).unwrap().unwrap();
+        let mut names: Vec<_> = workspace.packages.into_keys().collect();
         names.sort();
         assert_eq!(names, expected, "{pattern}");
     }
