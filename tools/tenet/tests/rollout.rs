@@ -5,6 +5,9 @@ use std::process::{Command, Output};
 #[path = "rollout/workspace_selection.rs"]
 mod workspace_selection;
 
+#[path = "rollout/workspace_environments.rs"]
+mod workspace_environments;
+
 fn worker(root: &Path, name: &str, bindings: &str, source: &str) {
     let dir = root.join("workers").join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -196,5 +199,228 @@ fn json_distinguishes_skipped_workers_and_disabled_checks() {
             "no TypeScript files"
         );
         assert_eq!(report["coverage"]["forward"], mode);
+    }
+}
+
+const API_BINDING: &str = "[[services]]\nbinding = 'API'\nservice = 'api'";
+
+#[test]
+fn new_gateway_calls_deployed_service() {
+    let base = workspace();
+    worker(base.path(), "api", "", SERVICE);
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    commit_fixture(dir);
+    worker(
+        dir,
+        "api",
+        "",
+        &SERVICE.replace("read()", "extra(): string { return 'new'; } read()"),
+    );
+    for (method, code) in [("read", 0), ("extra", 1)] {
+        worker(
+            dir,
+            "gateway",
+            API_BINDING,
+            &CALLER.replace("API.read", &format!("API.{method}")),
+        );
+        let filtered = compare(base.path(), dir, &["--packages", "gateway"]);
+        assert_eq!(filtered.status.code(), Some(code), "{filtered:?}");
+        let direct = compare(base.path(), dir, &[]);
+        assert_eq!(direct.status.code(), Some(code), "{direct:?}");
+        let output = check(dir)
+            .args(["--no-install", "--no-cache", "--trace"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+#[test]
+fn worker_paths_are_resolved_by_package_name() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        worker(dir, "stable", "", SERVICE);
+        worker(dir, "api", "", SERVICE);
+    }
+    let moved = head.path().join("workers/moved");
+    fs::rename(head.path().join("workers/api"), &moved).unwrap();
+    let run = || compare(base.path(), head.path(), &[]);
+    assert!(run().status.success());
+    fs::write(moved.join("index.ts"), SERVICE.replace("read()", "other()")).unwrap();
+    assert_eq!(run().status.code(), Some(1));
+    fs::remove_dir_all(moved).unwrap();
+    let missing = run();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("api"));
+}
+
+#[test]
+fn explicit_service_entrypoint_selects_its_own_methods() {
+    let root = workspace();
+    let dir = root.path();
+    let source =
+        format!("{SERVICE}\nexport class Admin extends WorkerEntrypoint {{ audit() {{}} }}");
+    worker(dir, "api", "", &source);
+    for (entrypoint, method, code) in [
+        ("Admin", "audit", 0),
+        ("Admin", "read", 1),
+        ("Missing", "read", 2),
+    ] {
+        let binding = format!("{API_BINDING}\nentrypoint = '{entrypoint}'");
+        worker(
+            dir,
+            "gateway",
+            &binding,
+            &CALLER.replace("API.read", &format!("API.{method}")),
+        );
+        let output = compare(dir, dir, &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+#[test]
+fn default_service_does_not_use_a_sibling_class() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "gateway", API_BINDING, CALLER);
+    let sibling = "export class Sibling extends WorkerEntrypoint { read() {} }";
+    for (name, code) in [("read", 0), ("other", 1)] {
+        let api = SERVICE.replace("read()", &format!("{name}()"));
+        worker(dir, "api", "", &format!("{api}\n{sibling}"));
+        let output = compare(dir, dir, &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+#[test]
+fn local_object_calls_use_the_same_worker() {
+    let base = workspace();
+    let head = workspace();
+    let binding = "[[durable_objects.bindings]]\nname = 'COUNTERS'\nclass_name = 'Counter'";
+    let source = r#"
+        import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+        export class Counter extends DurableObject { read() { return 0; } }
+        export class Gateway extends WorkerEntrypoint {
+            count() { return this.env.COUNTERS.getByName("one").read(); }
+        }
+    "#;
+    worker(base.path(), "api", binding, source);
+    worker(head.path(), "api", binding, source);
+    assert!(compare(base.path(), head.path(), &[]).status.success());
+    let changed = source
+        .replace("read() {", "next() { return 1; } read() {")
+        .replace(".read()", ".next()");
+    worker(head.path(), "api", binding, &changed);
+    let output = compare(base.path(), head.path(), &[]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+}
+
+#[test]
+fn explicit_environment_must_exist() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "[env.production]", SERVICE);
+    let run = |env| compare(dir, dir, &["--env", env]);
+    assert!(run("production").status.success());
+    let typo = run("prodution");
+    assert_eq!(typo.status.code(), Some(2), "{typo:?}");
+    assert!(String::from_utf8_lossy(&typo.stderr).contains("prodution"));
+}
+
+#[test]
+fn all_environments_include_production_only_bindings() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "[env.prod]", SERVICE);
+    let config = "[[services]]\nbinding='OTHER'\nservice='api'\n[[env.prod.services]]\nbinding='API'\nservice='api-prod'";
+    worker(
+        dir,
+        "gateway",
+        config,
+        &CALLER.replace("API.read", "API.extra"),
+    );
+    for args in [vec!["--env", "prod"], vec![]] {
+        let output = compare(dir, dir, &args);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+    }
+}
+
+#[test]
+fn duplicate_script_names_are_not_resolved_by_iteration_order() {
+    let root = workspace();
+    let dir = root.path();
+    for name in ["one", "two"] {
+        worker(dir, name, "[env.prod]\nname='same'\n[env.dev]", SERVICE);
+    }
+    assert!(compare(dir, dir, &["--env", "dev"]).status.success());
+    let output = compare(dir, dir, &["--env", "prod"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("same"));
+}
+
+#[test]
+fn package_name_is_not_a_deployed_script() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "gateway", API_BINDING, CALLER);
+    let run = || compare(dir, dir, &[]);
+    assert!(run().status.success());
+    fs::write(
+        dir.join("workers/api/wrangler.toml"),
+        "name='real'\nmain='index.ts'",
+    )
+    .unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn workspace_patterns_select_package_directories() {
+    let root = workspace();
+    let dir = root.path();
+    for name in ["api", "ignored", "group/nested"] {
+        worker(dir, name, "", SERVICE);
+    }
+    for (pattern, expected) in [
+        ("'workers/*'", vec!["api", "ignored"]),
+        ("'workers/api'", vec!["api"]),
+        (
+            "'workers/**', '!workers/ignored'",
+            vec!["api", "group/nested"],
+        ),
+    ] {
+        fs::write(
+            dir.join("pnpm-workspace.yaml"),
+            format!("packages: [{pattern}]"),
+        )
+        .unwrap();
+        let workspace = tenet::WorkspaceInfo::detect(dir).unwrap().unwrap();
+        let mut names: Vec<_> = workspace.packages.into_keys().collect();
+        names.sort();
+        assert_eq!(names, expected, "{pattern}");
+    }
+}
+
+#[test]
+fn filtered_caller_keeps_callee_context() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    for (name, code) in [("read", 0), ("extra", 1)] {
+        worker(
+            dir,
+            "gateway",
+            API_BINDING,
+            &CALLER.replace("API.read", &format!("API.{name}")),
+        );
+        let output = compare(dir, dir, &["--packages", "gateway", "--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["packages"].as_array().unwrap().len(), 1);
+        assert_eq!(report["packages"][0]["package_name"], "gateway");
     }
 }

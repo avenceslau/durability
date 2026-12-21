@@ -56,7 +56,7 @@ fn replacement_worker_at_the_same_path_does_not_count() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert!(
-        stderr.contains("Packages not analyzed: inventory"),
+        stderr.contains("Cannot compare inventory: TypeScript worker not present in both versions"),
         "{stderr}"
     );
 }

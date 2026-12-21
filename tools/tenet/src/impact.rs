@@ -7,7 +7,7 @@
 //! - Generating service binding impact reports
 
 use rustc_hash::{FxHashMap, FxHashSet};
-use tracing::{debug, trace};
+use tracing::debug;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, ClassDefinition, ForwardsBreakingChange,
@@ -32,7 +32,7 @@ pub fn analyze_service_binding_impacts(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
     env: Option<&str>,
-) -> Vec<ServiceBindingImpact> {
+) -> crate::Result<Vec<ServiceBindingImpact>> {
     analyze_service_binding_impacts_with_callers(
         workspace,
         package_results,
@@ -48,7 +48,7 @@ pub fn analyze_service_binding_impacts(
 ///
 /// Checks both:
 /// - Service bindings (`[[services]]` in wrangler.toml)
-/// - Durable object bindings with external `script_name` (`[durable_objects]` bindings)
+/// - Local or external durable object bindings (`[durable_objects]` bindings)
 ///
 /// # Arguments
 /// * `workspace` - Workspace information with package metadata
@@ -63,7 +63,7 @@ pub fn analyze_service_binding_impacts_with_callers(
     package_results: &[PackageResult],
     caller_results: &FxHashMap<String, CallerDetectionResult>,
     env: Option<&str>,
-) -> Vec<ServiceBindingImpact> {
+) -> crate::Result<Vec<ServiceBindingImpact>> {
     let mut impacts = Vec::new();
 
     // Build a map of worker name -> package result
@@ -73,32 +73,7 @@ pub fn analyze_service_binding_impacts_with_callers(
         worker_results.insert(&result.package_name, result);
     }
 
-    // A binding may refer to the environment-specific worker name rather than
-    // the package name. Both must lead to the same set of RPC classes.
-    let mut worker_name_to_package: FxHashMap<String, &str> = FxHashMap::default();
-    for pkg in workspace.packages.values() {
-        if let Some(config) = &pkg.wrangler_config {
-            // Register base/default name
-            if !config.default_env.effective_name.is_empty() {
-                worker_name_to_package.insert(config.default_env.effective_name.clone(), &pkg.name);
-            }
-
-            // Register all environment-specific names
-            for env_config in config.environments.values() {
-                if !env_config.effective_name.is_empty() {
-                    worker_name_to_package.insert(env_config.effective_name.clone(), &pkg.name);
-                }
-            }
-        }
-    }
-
-    debug!(
-        worker_name_count = worker_name_to_package.len(),
-        "Built worker name to package map"
-    );
-    for (worker_name, pkg_name) in &worker_name_to_package {
-        trace!(worker_name, pkg_name, "Worker name mapping");
-    }
+    let worker_name_to_package = worker_names(workspace, env)?;
 
     // For each worker package, check its service bindings and DO bindings
     for caller_pkg in workspace.packages.values() {
@@ -139,12 +114,10 @@ pub fn analyze_service_binding_impacts_with_callers(
             // Check service bindings
             for service_binding in &env_config.services {
                 // Find the target worker package
-                let callee_pkg_name = resolve_service_target(
-                    &service_binding.service,
-                    &worker_name_to_package,
-                    workspace,
-                );
-
+                let callee_pkg_name = worker_name_to_package
+                    .get(&service_binding.service)
+                    .copied()
+                    .map(str::to_owned);
                 let Some(callee_name) = callee_pkg_name else {
                     continue;
                 };
@@ -185,39 +158,21 @@ pub fn analyze_service_binding_impacts_with_callers(
                 }
             }
 
-            // Check durable object bindings with external script_name
             if let Some(do_config) = &env_config.durable_objects {
                 for do_binding in &do_config.bindings {
-                    // Only process DO bindings that reference external workers
-                    let Some(script_name) = &do_binding.script_name else {
-                        continue;
+                    let callee_name = match &do_binding.script_name {
+                        None => caller_pkg.name.clone(),
+                        Some(script) => {
+                            let Some(package) = worker_name_to_package
+                                .get(script)
+                                .copied()
+                                .map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            package
+                        }
                     };
-
-                    trace!(
-                        caller = %caller_pkg.name,
-                        binding = %do_binding.name,
-                        class_name = %do_binding.class_name,
-                        script_name = %script_name,
-                        "Processing external DO binding"
-                    );
-
-                    // Find the target worker package
-                    let callee_pkg_name =
-                        resolve_service_target(script_name, &worker_name_to_package, workspace);
-
-                    let Some(callee_name) = callee_pkg_name else {
-                        trace!(
-                            script_name = %script_name,
-                            "Could not resolve script_name to package"
-                        );
-                        continue;
-                    };
-
-                    trace!(
-                        script_name = %script_name,
-                        resolved_package = %callee_name,
-                        "Resolved script_name to package"
-                    );
 
                     // Check if the callee has any breaking changes
                     let Some(callee_result) = worker_results.get(callee_name.as_str()) else {
@@ -263,7 +218,40 @@ pub fn analyze_service_binding_impacts_with_callers(
         }
     }
 
-    impacts
+    Ok(impacts)
+}
+
+fn worker_names<'a>(
+    workspace: &'a WorkspaceInfo,
+    env: Option<&str>,
+) -> crate::Result<FxHashMap<String, &'a str>> {
+    let mut names = FxHashMap::default();
+    let mut workers = workspace.worker_packages();
+    workers.sort_by_key(|pkg| &pkg.name);
+    for package in workers {
+        let Some(config) = &package.wrangler_config else {
+            continue;
+        };
+        let environments = std::iter::once(config.get_env_config(env))
+            .chain(config.environments.values().filter(|_| env.is_none()));
+        for environment in environments {
+            let name = &environment.effective_name;
+            if name.is_empty() {
+                continue;
+            }
+            let Some(other) = names.insert(name.clone(), package.name.as_str()) else {
+                continue;
+            };
+            if other != package.name {
+                return Err(crate::TenetError::DuplicateWorker {
+                    name: name.clone(),
+                    first: other.to_string(),
+                    second: package.name.clone(),
+                });
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// Find call sites in a caller that match a specific binding and method.
@@ -288,32 +276,6 @@ fn find_affected_call_sites(
         .filter(|site| site.binding_name == binding_name && site.callee_method == method)
         .cloned()
         .collect()
-}
-
-/// Resolve a service target name to a package name.
-///
-/// Service bindings reference workers by their effective name (from wrangler config).
-/// This function maps that back to the package name.
-fn resolve_service_target(
-    service_name: &str,
-    worker_name_to_package: &FxHashMap<String, &str>,
-    workspace: &WorkspaceInfo,
-) -> Option<String> {
-    // First, try direct lookup by worker name (already env-aware from caller)
-    if let Some(&pkg_name) = worker_name_to_package.get(service_name) {
-        return Some(pkg_name.to_string());
-    }
-
-    // Try matching package name directly
-    if workspace.packages.contains_key(service_name) {
-        return Some(service_name.to_string());
-    }
-
-    // Note: We don't need to check wrangler config names here because
-    // the worker_name_to_package map already includes env-aware effective names
-    // from the caller (analyze_service_binding_impacts)
-
-    None
 }
 
 /// Information about where a type was originally defined.
@@ -420,6 +382,50 @@ fn collect_effective_method_names(
 
 /// Analyze forwards compatibility impacts.
 ///
+fn default_entrypoint<'a>(
+    workspace: &WorkspaceInfo,
+    package: &str,
+    classes: &'a [ClassDefinition],
+) -> Option<&'a ClassDefinition> {
+    use crate::types::ClassKind;
+    use oxc::ast::ast::{ExportDefaultDeclarationKind, Statement};
+
+    let mut workers = classes
+        .iter()
+        .filter(|class| class.extends == ClassKind::WorkerEntrypoint);
+    let first = workers.next()?;
+    if workers.next().is_none() {
+        return Some(first);
+    }
+    let package = workspace.get_package(package)?;
+    let dir = workspace.package_path(package).canonicalize().ok()?;
+    let path = dir
+        .join(&package.wrangler_config.as_ref()?.main)
+        .canonicalize()
+        .ok()?;
+    let relative = path.strip_prefix(&dir).ok()?;
+    let source = std::fs::read_to_string(&path).ok()?;
+    let allocator = oxc::allocator::Allocator::default();
+    let parsed = crate::parser::parse_typescript(&source, &path, &allocator).ok()?;
+    let name = parsed.program.body.iter().find_map(|statement| {
+        let Statement::ExportDefaultDeclaration(export) = statement else {
+            return None;
+        };
+        match &export.declaration {
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                Some(class.id.as_ref()?.name.as_str())
+            }
+            ExportDefaultDeclarationKind::Identifier(id) => Some(id.name.as_str()),
+            _ => None,
+        }
+    })?;
+    classes.iter().find(|class| {
+        class.extends == ClassKind::WorkerEntrypoint
+            && class.name == name
+            && std::path::Path::new(&class.file_path).ends_with(relative)
+    })
+}
+
 /// Detects when new callers (HEAD version) call methods that don't exist in the
 /// base implementation. This catches issues during gradual rollouts where new
 /// caller code may run against old service implementations.
@@ -442,28 +448,7 @@ pub fn analyze_forwards_compat_impacts(
 ) -> crate::Result<Vec<ForwardsCompatImpact>> {
     let mut impacts = Vec::new();
 
-    // Build worker name -> package name mapping for both base and head
-    // This allows resolving service/DO bindings that reference workers by name
-    let mut worker_name_to_package: FxHashMap<String, &str> = FxHashMap::default();
-    for pkg in head_workspace.packages.values() {
-        if let Some(config) = &pkg.wrangler_config {
-            // Register base/default name
-            if !config.default_env.effective_name.is_empty() {
-                worker_name_to_package.insert(config.default_env.effective_name.clone(), &pkg.name);
-            }
-            // Register all environment-specific names
-            for env_config in config.environments.values() {
-                if !env_config.effective_name.is_empty() {
-                    worker_name_to_package.insert(env_config.effective_name.clone(), &pkg.name);
-                }
-            }
-        }
-    }
-
-    debug!(
-        worker_name_count = worker_name_to_package.len(),
-        "Built worker name to package map for forwards compat"
-    );
+    let worker_name_to_package = worker_names(head_workspace, env)?;
 
     // Precompute a name -> ClassDefinition lookup per package so inherited
     // methods can be resolved via collect_effective_method_names.
@@ -519,16 +504,23 @@ pub fn analyze_forwards_compat_impacts(
         for (env_name, env_config) in env_configs_to_check {
             let mut targets = FxHashMap::default();
             for service in &env_config.services {
-                targets.insert(service.binding.as_str(), (service.service.as_str(), None));
+                targets.insert(
+                    service.binding.as_str(),
+                    (
+                        Some(service.service.as_str()),
+                        service.entrypoint.as_deref(),
+                    ),
+                );
             }
             if let Some(objects) = &env_config.durable_objects {
                 for binding in &objects.bindings {
-                    if let Some(script) = binding.script_name.as_deref() {
-                        targets.insert(
-                            binding.name.as_str(),
-                            (script, Some(binding.class_name.as_str())),
-                        );
-                    }
+                    targets.insert(
+                        binding.name.as_str(),
+                        (
+                            binding.script_name.as_deref(),
+                            Some(binding.class_name.as_str()),
+                        ),
+                    );
                 }
             }
 
@@ -537,25 +529,30 @@ pub fn analyze_forwards_compat_impacts(
                 let Some(&(script, target_class)) = targets.get(binding) else {
                     continue;
                 };
+                let target = script.unwrap_or(caller_package);
                 let unresolved = || crate::TenetError::UnresolvedBinding {
                     caller: caller_package.clone(),
                     binding: binding.to_string(),
                     target: target_class
-                        .map_or_else(|| script.to_string(), |name| format!("{script}.{name}")),
+                        .map_or_else(|| target.to_string(), |name| format!("{target}.{name}")),
                 };
-                let callee_package =
-                    resolve_service_target(script, &worker_name_to_package, head_workspace)
-                        .ok_or_else(unresolved)?;
+                let callee_package = match script {
+                    None => caller_package.clone(),
+                    Some(script) => worker_name_to_package
+                        .get(script)
+                        .copied()
+                        .map(str::to_owned)
+                        .ok_or_else(unresolved)?,
+                };
                 if !base_workspace.packages.contains_key(&callee_package) {
                     continue;
                 }
                 let base_classes = base_classes_by_package
                     .get(&callee_package)
                     .ok_or_else(unresolved)?;
-                let target_class_def = match (target_class, base_classes.as_slice()) {
-                    (Some(name), classes) => classes.iter().find(|class| class.name == name),
-                    (None, [only]) => Some(only),
-                    _ => None,
+                let target_class_def = match target_class {
+                    Some(name) => base_classes.iter().find(|class| class.name == name),
+                    None => default_entrypoint(base_workspace, &callee_package, base_classes),
                 }
                 .ok_or_else(unresolved)?;
 
