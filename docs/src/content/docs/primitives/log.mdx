@@ -134,7 +134,7 @@ Implementing a retained stream directly on Durable Object SQLite runs into four 
 
 A record's body may exceed what one SQLite value holds (a Durable Object refuses a string of 2 MB or more). Payloads over 1 MiB of UTF-8 are split into 1 MiB parts and reassembled when read, keeping one offset while byte budgets count the full payload. What bounds a record is the RPC message that carries it to the object and the memory that holds it.
 
-`commit` only ever advances, so a late or duplicated commit cannot rewind a cursor. Cursors are independent: `log.cursors()` returns every consumer's position, and `log.load()` reports the furthest-behind cursor as backlog so routing can weigh partitions by consumer lag.
+`commit` takes a non-negative safe integer and only ever advances, so a late or duplicated commit cannot rewind a cursor. Channel names, consumer names, and deduplication keys must be well-formed Unicode strings: SQLite text cannot reliably distinguish unpaired surrogates. Cursors are independent: `log.cursors()` returns every consumer's position, and `log.load()` reports the furthest-behind cursor as backlog so routing can weigh partitions by consumer lag.
 
 `read` returns at most `limit` records. Pass `maxBytes` as well to bound a page by payload bytes, counted as `retention.maxBytes` counts them, so a consumer never loads more than it can hold: the page stops before the record that would exceed the budget, always holds at least one record, and `nextOffset` is where it stopped. For records in the object the budget is decided from stored sizes before any payload is loaded. A read that reaches the cold tier loads a whole segment — at most 64 MiB of payload or one larger record — and then applies the budget.
 
@@ -159,11 +159,13 @@ type LogColdStorage<Body> = {
 
 `read` makes a flush **rehydratable**. A consumer reading a flushed offset gets its records back transparently; `bounds()` reports `oldestOffset` (oldest readable, including flushed segments) alongside `hotOffset` (lowest offset still in the object). Cold reads cost a round trip and open input gates, so they serve only consumers that fell behind — never the hot path.
 
-External storage expires on its own schedule, so mirror a lifecycle rule with `forgetColdBefore(offset)` to drop stale index entries. Nothing calls it automatically. Returning `undefined` from `read` is also honoured: a segment the index outlived surfaces as truncation rather than a silent gap.
+External storage expires on its own schedule, so mirror a lifecycle rule with `forgetColdBefore(offset)` to drop stale index entries. Nothing calls it automatically. Returning `undefined` from `read` is also honoured: a segment the index outlived surfaces as truncation rather than a silent gap. A missing or incomplete cold page does not settle a lease or consume a processing attempt. Restore the segment or forget the expired index entry before retrying.
 
 Retention still **ignores cursors**: reading below the oldest readable offset throws `LogTruncatedError` carrying `requestedOffset` and `oldestOffset`. Leased consumers learn the same way: when a range awaiting redelivery (nacked or expired) was trimmed, `lease()` throws `LogTruncatedError` once, drops the trimmed offsets from the range, and the next call carries on from what is still retained. A leased consumer's cursor moves past offsets trimmed before anyone leased them. Compare `bounds()` against a cursor to detect the risk before it happens.
 
-A caller that knows no consumer will read below an offset again can free those records at once with `discardBefore(offset, limit?)`, which deletes the oldest records the object still holds below `offset`, at most `limit` per call, and returns how many. They are not handed to cold storage. The log does not check cursors here either, and the deduplication keys of deleted records become free again.
+A caller that knows no consumer will read below an offset again can free those records at once with `discardBefore(offset, limit?)`, which deletes the oldest records the object still holds below `offset`, at most `limit` per call, and returns how many. They are not handed to cold storage. The log does not check cursors here either, and the deduplication keys of deleted records become free again. Discarding while a flush is pending cancels publication of that segment. An external write already started may leave an unindexed object; its cleanup belongs to your cold store.
+
+A discard leaves previously indexed cold segments readable. If that leaves a gap, a read inside it throws `LogTruncatedError` with `oldestOffset` set to the next retained offset, not necessarily the start of the hot window. A leased range spanning the gap reports truncation, then redelivers the retained portions separately.
 
 ## Leases for parallel consumers
 
@@ -183,7 +185,7 @@ if (lease) {
 
 `lease` claims a range of offsets durably **before** returning the records, so a second caller gets the next range or `undefined` rather than the same offsets — including across overlapping calls that read from cold storage. `undefined` means nothing is available right now (the consumer is at `maxParallelism`, the log has no unleased records, or other calls took the selected ranges), so treat it as a signal to back off.
 
-`lease(consumer, limit, { maxBytes })` bounds a new range by payload bytes and ends the range at the last record returned, so `ack` and `nack` cover exactly those records. A redelivered range keeps the offsets it was first leased with.
+`lease(consumer, limit, { maxBytes })` bounds a new range by payload bytes and ends the range at the last record returned, so `ack` and `nack` cover exactly those records. A redelivered range keeps the offsets it was first leased with except for offsets removed by retention or discard. The processing interval starts when the records are ready. If another poller reclaimed the range during a cold read, the superseded call returns `undefined`.
 
 A range is held until it is acked, nacked, or its lease expires after `leaseMs`. Redelivery always issues a **fresh `batchId`**, which fences the previous holder: its `ack` throws `LogLeaseError` rather than committing a range someone else now owns. Double settlement throws for the same reason, and so does an `ack` or `nack` naming a consumer other than the one holding the batch, leaving the range untouched.
 
