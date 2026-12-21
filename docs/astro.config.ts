@@ -5,6 +5,7 @@ import nimbus, {
 } from '@cloudflare/nimbus-docs';
 import { tableScroll } from '@cloudflare/nimbus-docs/markdown';
 import react from '@astrojs/react';
+import { docsOrigin } from './src/site';
 
 const stablePrimitives = [
   'operations',
@@ -28,13 +29,14 @@ const experimentalPrimitives = [
 ];
 
 const nimbusConfig = defineNimbusConfig({
-  site: 'https://durability.shirei.dev',
+  site: docsOrigin,
   title: 'Durability',
   description: 'Composable durable capabilities for Cloudflare Workers.',
   locale: 'en',
   github: 'https://github.com/avenceslau/durability',
   editPattern: 'https://github.com/avenceslau/durability/edit/main/docs/{path}',
-  socialImageAlt: 'Durability documentation preview',
+  socialImageAlt:
+    'Durability documentation with a mechanical drawing on a cyanotype grid',
   sidebar: {
     items: [
       {
