@@ -18,6 +18,7 @@ const metadata = execFileSync(
 const { version } = JSON.parse(metadata).packages[0];
 
 const output = 'target/npm';
+const executableMode = 0o755;
 rmSync(output, { recursive: true, force: true });
 for (const target of [
   'darwin-arm64',
@@ -36,11 +37,15 @@ for (const target of [
 
   mkdirSync(directory, { recursive: true });
   copyFileSync(source, binary);
-  chmodSync(binary, 0o755);
+  chmodSync(binary, executableMode);
 }
 
-const launcher = stripTypeScriptTypes(readFileSync('npm/launcher.ts', 'utf8'));
-writeFileSync(`${output}/tenet.js`, launcher, { mode: 0o755 });
+const launcher = readFileSync('npm/launcher.ts', 'utf8');
+writeFileSync(
+  `${output}/tenet.js`,
+  stripTypeScriptTypes(launcher),
+  { mode: executableMode }
+);
 copyFileSync('README.md', `${output}/README.md`);
 copyFileSync('../../LICENSE', `${output}/LICENSE`);
 

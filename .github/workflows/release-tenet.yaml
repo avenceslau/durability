@@ -50,9 +50,15 @@ jobs:
         shell: bash
         run: |
           case "$RUNNER_OS" in
-            Linux) readelf -d tenet | grep NEEDED ;;
-            macOS) otool -L tenet ;;
-            Windows) llvm-readobj --needed-libs tenet.exe ;;
+            Linux)
+              readelf -d tenet | grep NEEDED
+              ;;
+            macOS)
+              otool -L tenet
+              ;;
+            Windows)
+              llvm-readobj --needed-libs tenet.exe
+              ;;
           esac | tee dependencies.txt
           if grep -Eiq 'git2|ssl|libcrypto|ssh|libz[.-]|zlib' dependencies.txt; then
             echo 'Unexpected dynamic dependency on libgit2, OpenSSL, SSH or zlib' >&2

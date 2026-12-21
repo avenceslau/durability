@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 
+const launchErrorExitCode = 2;
 const target = `${process.platform}-${process.arch}`;
 if (process.platform === 'linux') {
   // SAFETY: Node reports always include a header, but only glibc builds report its version.
@@ -10,13 +11,14 @@ if (process.platform === 'linux') {
   };
   if (!header.glibcVersionRuntime) {
     console.error('tenet: Linux requires glibc. Alpine/musl is not supported.');
-    process.exit(2);
+    process.exit(launchErrorExitCode);
   }
 }
 
 const executable = process.platform === 'win32' ? 'tenet.exe' : 'tenet';
 const binary = join(import.meta.dirname, 'bin', target, executable);
-const { error, status, signal } = spawnSync(binary, process.argv.slice(2), {
+const [, , ...args] = process.argv;
+const { error, status, signal } = spawnSync(binary, args, {
   stdio: 'inherit',
 });
 
@@ -26,10 +28,10 @@ if (error) {
     'Supported: macOS and glibc Linux (arm64/x64), Windows (x64). ' +
       'On a supported system, check permissions or reinstall @durability/tenet.'
   );
-  process.exit(2);
+  process.exit(launchErrorExitCode);
 }
 
 if (signal) {
   process.kill(process.pid, signal);
 }
-process.exitCode = status ?? 2;
+process.exitCode = status ?? launchErrorExitCode;
