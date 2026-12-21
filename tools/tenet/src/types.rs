@@ -1009,8 +1009,11 @@ pub struct RpcCallSite {
     pub line: u32,
     /// Column number of the call (1-based)
     pub column: u32,
-    /// Binding name used (e.g., "BACKEND", "USER_DO")
+    /// Binding checked for this call (e.g., "BACKEND", "USER_DO")
     pub binding_name: String,
+    /// All candidate bindings, including binding_name, when the receiver is ambiguous.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_bindings: Vec<String>,
     /// Method being called on the stub
     pub callee_method: String,
     /// How the stub was obtained

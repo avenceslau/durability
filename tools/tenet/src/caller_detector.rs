@@ -613,6 +613,7 @@ impl<'a> CallerDetector<'a> {
         &mut self,
         span_start: u32,
         binding_name: String,
+        ambiguous_bindings: Vec<String>,
         callee_method: String,
         stub_source: StubSource,
     ) {
@@ -642,6 +643,7 @@ impl<'a> CallerDetector<'a> {
             line,
             column,
             binding_name,
+            ambiguous_bindings,
             callee_method,
             stub_source,
         });
@@ -1103,27 +1105,38 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
                 };
 
                 if !should_skip {
-                    self.record_call_site(call.span.start, binding_name, method_name, stub_source);
+                    self.record_call_site(
+                        call.span.start,
+                        binding_name,
+                        Vec::new(),
+                        method_name,
+                        stub_source,
+                    );
                 }
             }
-        }
 
-        // Type-driven fallback: for member calls the heuristic could not attribute,
-        // use TypeScript type information to identify the callee RPC interface.
-        // This catches stubs produced via wrappers/factories the AST can't follow.
-        if self.recorded.len() == recorded_before && self.interface_to_binding.is_some() {
-            if let Expression::StaticMemberExpression(member) = &call.callee {
-                // Performance gate: only pay for a type checker hover when the method name
-                // could plausibly be an RPC method. Ordinary calls (`.map`,
-                // `.then`, `console.log`, ...) never match a head RPC method name.
-                let method_name = member.property.name.as_str();
-                let gated_in = self
+            // Only pay for a type checker hover on potential RPC calls the heuristic missed.
+            if self.recorded.len() == recorded_before
+                && self.interface_to_binding.is_some()
+                && self
                     .rpc_method_names
-                    .is_none_or(|names| names.contains(method_name));
-                if gated_in {
-                    for (binding, method, source) in self.resolve_call_via_type(member) {
-                        self.record_call_site(call.span.start, binding, method, source);
-                    }
+                    .is_none_or(|names| names.contains(member.property.name.as_str()))
+            {
+                let resolved = self.resolve_call_via_type(member);
+                let ambiguous_bindings = if resolved.len() > 1 {
+                    resolved.iter().map(|(name, _, _)| name.clone()).collect()
+                } else {
+                    Vec::new()
+                };
+
+                for (binding, method, source) in resolved {
+                    self.record_call_site(
+                        call.span.start,
+                        binding,
+                        ambiguous_bindings.clone(),
+                        method,
+                        source,
+                    );
                 }
             }
         }

@@ -780,6 +780,7 @@ mod tests {
             line: 10,
             column: 5,
             binding_name: binding.to_string(),
+            ambiguous_bindings: Vec::new(),
             callee_method: method.to_string(),
             stub_source: StubSource::DirectEnvAccess,
         }
