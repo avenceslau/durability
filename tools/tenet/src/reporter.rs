@@ -44,7 +44,7 @@ pub fn report<W: Write>(
 /// Report breaking changes and forwards compat impacts to the given writer.
 ///
 /// This is an extended version of `report` that also includes forwards
-/// compatibility issues (new methods in HEAD that don't exist in BASE).
+/// compatibility issues.
 pub fn report_with_forwards_compat<W: Write>(
     writer: &mut W,
     changes: &[BreakingChange],
@@ -100,7 +100,10 @@ fn report_human_with_forwards_compat<W: Write>(
         }
         writeln!(writer, "Forwards Compatibility Issues")?;
         writeln!(writer)?;
-        writeln!(writer, "These methods exist in HEAD but not in BASE.")?;
+        writeln!(
+            writer,
+            "The base version may not support these methods or signatures."
+        )?;
         writeln!(
             writer,
             "During gradual rollout, new callers may fail when hitting old service instances."
@@ -119,16 +122,27 @@ fn report_human_with_forwards_compat<W: Write>(
         let mut class_keys: Vec<_> = by_class.keys().collect();
         class_keys.sort();
 
+        let mut calls = CallSites::default();
         for class_name in class_keys {
             let impacts = &by_class[class_name];
             writeln!(writer, "{}:", class_name)?;
 
             for impact in impacts {
-                format_forwards_compat_impact_simple(writer, impact)?;
+                if impact.affected_call_sites.is_empty() {
+                    format_forwards_compat_impact_simple(writer, impact)?;
+                } else {
+                    let exact = calls.group(
+                        &impact.caller_package,
+                        impact.environment.as_deref(),
+                        &impact.affected_call_sites,
+                    );
+                    format_forwards_compat_impact(writer, impact, &exact)?;
+                }
             }
 
             writeln!(writer)?;
         }
+        calls.format_ambiguous(writer)?;
     }
 
     // Summary
@@ -157,6 +171,19 @@ fn format_forwards_compat_impact_simple<W: Write>(
 ) -> std::io::Result<()> {
     let change = &impact.breaking_change;
     match change {
+        ForwardsBreakingChange::SignatureMismatch {
+            class_name,
+            method_name,
+            changes,
+        } => {
+            writeln!(
+                writer,
+                "  ! Deployed {class_name}.{method_name}() may not satisfy the new contract"
+            )?;
+            for change in changes {
+                format_change(writer, change)?;
+            }
+        }
         ForwardsBreakingChange::MethodNotInBase {
             method_name,
             class_name,
@@ -640,7 +667,7 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
         writeln!(writer)?;
         writeln!(
             writer,
-            "These methods are called by new code but don't exist in the base version."
+            "The base version may not support these calls from new code."
         )?;
         writeln!(
             writer,
@@ -888,7 +915,11 @@ fn format_call_site<W: Write>(writer: &mut W, site: &RpcCallSite) -> std::io::Re
         writer,
         "      -> {} in {}(){}",
         location, site.caller_function, context
-    )
+    )?;
+    if let Some(reason) = &site.incompatibility {
+        writeln!(writer, "         {reason}")?;
+    }
+    Ok(())
 }
 
 fn format_forwards_compat_impact<W: Write>(
@@ -898,6 +929,19 @@ fn format_forwards_compat_impact<W: Write>(
 ) -> std::io::Result<()> {
     let change = &impact.breaking_change;
     match change {
+        ForwardsBreakingChange::SignatureMismatch {
+            class_name,
+            method_name,
+            changes,
+        } => {
+            writeln!(
+                writer,
+                "  ! Deployed {class_name}.{method_name}() may not satisfy the new contract"
+            )?;
+            for change in changes {
+                format_change(writer, change)?;
+            }
+        }
         ForwardsBreakingChange::MethodNotInBase {
             method_name,
             class_name,

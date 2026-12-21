@@ -2,11 +2,11 @@
 //! behind variables, wrappers or factories. Track those paths back to bindings.
 
 use crate::type_checker::TypeCheckerClient;
-use crate::types::{CallerDetectionResult, RpcCallSite, StubSource};
+use crate::types::{CallerDetectionResult, ResolvedType, ResultUse, RpcCallSite, StubSource};
 use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
 use oxc::ast_visit::Visit;
-use oxc::span::GetSpan;
+use oxc::span::{GetSpan, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use tracing::{debug, trace};
@@ -68,26 +68,20 @@ struct TrackedStub {
     properties: FxHashMap<String, TrackedStub>,
 }
 
-/// Visitor for detecting RPC call sites in TypeScript code.
 pub struct CallerDetector<'a> {
     /// File path being analyzed (relative)
     file_path: String,
 
-    /// Current function context for caller_function field
     current_function: Option<String>,
 
-    /// Stack of function names for nested functions
     function_stack: Vec<String>,
 
-    /// Stack of variable scopes for tracking stub references
-    /// Each scope is a HashMap mapping variable name -> tracked stub info
-    /// Variables are scoped per function to prevent cross-function leakage
     stub_variable_scopes: Vec<FxHashMap<String, TrackedStub>>,
 
-    /// Collected call sites
     call_sites: Vec<RpcCallSite>,
+    pending_result_use: Option<(Span, ResultUse)>,
+    concise_arrow_body: Option<Span>,
 
-    /// Source position helper for line/column
     source_position: SourcePosition,
 
     /// Known binding names from wrangler config (optional)
@@ -97,9 +91,6 @@ pub struct CallerDetector<'a> {
     /// Known proxy/wrapper function names that return stubs
     known_proxy_functions: FxHashMap<String, ()>,
 
-    /// Optional type checker client for type verification.
-    /// When provided, passthrough wrappers are verified by checking that
-    /// the function's return type matches its argument type.
     checker_client: Option<&'a RefCell<TypeCheckerClient>>,
 
     /// File URI for type checker queries (only set if checker_client is Some)
@@ -125,15 +116,15 @@ pub struct CallerDetector<'a> {
 }
 
 impl<'a> CallerDetector<'a> {
-    /// Create a new CallerDetector for analyzing a file.
     pub fn new(file_path: String, source: &str) -> Self {
         Self {
             file_path,
             current_function: None,
             function_stack: Vec::new(),
-            // Initialize with one global scope
             stub_variable_scopes: vec![FxHashMap::default()],
             call_sites: Vec::new(),
+            pending_result_use: None,
+            concise_arrow_body: None,
             source_position: SourcePosition::new(source),
             known_bindings: None,
             known_proxy_functions: FxHashMap::default(),
@@ -608,14 +599,23 @@ impl<'a> CallerDetector<'a> {
         }
     }
 
+    fn track_discarded_result(&mut self, expression: &Expression) {
+        let span = match expression.without_parentheses() {
+            Expression::CallExpression(call) => Some(call.span),
+            other => awaited_call_span(other),
+        };
+        self.pending_result_use = span.map(|span| (span, ResultUse::Discarded));
+    }
+
     fn record_call_site(
         &mut self,
-        span_start: u32,
+        call: &CallExpression,
         binding_name: String,
         ambiguous_bindings: Vec<String>,
         callee_method: String,
         stub_source: StubSource,
     ) {
+        let span_start = call.span.start;
         // Dedup so the type-driven and heuristic paths don't record the same call twice.
         if !self
             .recorded
@@ -636,7 +636,31 @@ impl<'a> CallerDetector<'a> {
             "Detected RPC call site"
         );
 
+        let literal_arguments = call
+            .arguments
+            .iter()
+            .map(|argument| match argument {
+                Argument::StringLiteral(value) => {
+                    Some(ResolvedType::StringLiteral(value.value.to_string()))
+                }
+                Argument::NumericLiteral(value) => {
+                    Some(ResolvedType::NumberLiteral(value.value.to_string()))
+                }
+                Argument::BooleanLiteral(value) => Some(ResolvedType::BooleanLiteral(value.value)),
+                Argument::NullLiteral(_) => Some(ResolvedType::Null),
+                _ => None,
+            })
+            .collect();
+
         self.call_sites.push(RpcCallSite {
+            literal_arguments,
+            result_use: self
+                .pending_result_use
+                .as_ref()
+                .filter(|(span, _)| *span == call.span)
+                .map(|(_, usage)| usage.clone())
+                .unwrap_or_default(),
+            incompatibility: None,
             file_path: self.file_path.clone(),
             caller_function: self.current_function_name(),
             line,
@@ -1001,7 +1025,12 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
         // Arrow functions inherit their parent's function name
         // but we note them as anonymous for tracking
         self.enter_function(None);
+        let previous = self.concise_arrow_body;
+        if arrow.expression {
+            self.concise_arrow_body = arrow.body.statements.first().map(GetSpan::span);
+        }
         walk::walk_arrow_function_expression(self, arrow);
+        self.concise_arrow_body = previous;
         self.exit_function();
     }
 
@@ -1059,8 +1088,36 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
             }
         }
 
-        // Continue walking (important for nested expressions)
+        if let (BindingPattern::ObjectPattern(pattern), Some(span)) =
+            (&decl.id, decl.init.as_ref().and_then(awaited_call_span))
+        {
+            self.pending_result_use =
+                destructured_fields(pattern).map(|fields| (span, ResultUse::Fields(fields)));
+        }
         walk::walk_variable_declarator(self, decl);
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if let Some(span) = awaited_call_span(&member.object).filter(|_| !member.optional) {
+            let fields = vec![member.property.name.to_string()];
+            self.pending_result_use = Some((span, ResultUse::Fields(fields)));
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        // Oxc also represents concise arrow returns as expression statements.
+        if self.concise_arrow_body != Some(statement.span) {
+            self.track_discarded_result(&statement.expression);
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == UnaryOperator::Void {
+            self.track_discarded_result(&unary.argument);
+        }
+        walk::walk_unary_expression(self, unary);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -1104,13 +1161,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
                 };
 
                 if !should_skip {
-                    self.record_call_site(
-                        call.span.start,
-                        binding_name,
-                        Vec::new(),
-                        method_name,
-                        stub_source,
-                    );
+                    self.record_call_site(call, binding_name, Vec::new(), method_name, stub_source);
                 }
             }
 
@@ -1130,7 +1181,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
 
                 for (binding, method, source) in resolved {
                     self.record_call_site(
-                        call.span.start,
+                        call,
                         binding,
                         ambiguous_bindings.clone(),
                         method,
@@ -1140,7 +1191,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
             }
         }
 
-        // Continue walking to find nested calls
+        self.pending_result_use = None;
         walk::walk_call_expression(self, call);
     }
 
@@ -1154,6 +1205,33 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
 
         walk::walk_assignment_expression(self, assign);
     }
+}
+
+fn awaited_call_span(expression: &Expression) -> Option<Span> {
+    let Expression::AwaitExpression(awaited) = expression.without_parentheses() else {
+        return None;
+    };
+    match awaited.argument.without_parentheses() {
+        Expression::CallExpression(call) => Some(call.span),
+        _ => None,
+    }
+}
+
+fn destructured_fields(pattern: &ObjectPattern) -> Option<Vec<String>> {
+    if pattern.rest.is_some() || pattern.properties.is_empty() {
+        return None;
+    }
+    pattern
+        .properties
+        .iter()
+        .map(|property| {
+            if property.computed || !matches!(property.value, BindingPattern::BindingIdentifier(_))
+            {
+                return None;
+            }
+            property.key.static_name().map(|name| name.into_owned())
+        })
+        .collect()
 }
 
 /// True when a stub source represents a DurableObjectNamespace rather than a stub.
@@ -1620,6 +1698,14 @@ mod tests {
 
     fn detect_with_bindings(source: &str, bindings: &[String]) -> CallerDetectionResult {
         detect_callers("test.ts", source, Some(bindings))
+    }
+
+    #[test]
+    fn test_rpc_call_site_coordinates_are_one_based() {
+        let calls = detect("env.BACKEND.lookup();");
+        let site = &calls.call_sites[0];
+        assert_eq!(site.line, 1);
+        assert_eq!(site.column, 1);
     }
 
     #[test]

@@ -84,7 +84,7 @@ struct Cli {
     packages: Option<Vec<String>>,
 
     /// Skip call site analysis for forwards compatibility checking.
-    /// When enabled, reports all new methods in HEAD that don't exist in BASE,
+    /// Reports new methods and incompatible signatures in HEAD,
     /// without needing to detect actual RPC call sites.
     #[arg(long, global = false)]
     no_callsite_analysis: bool,
@@ -151,7 +151,7 @@ struct CheckArgs {
     no_check_forwards: Option<bool>,
 
     /// Skip call site analysis for forwards compatibility checking.
-    /// When enabled, reports all new methods in HEAD that don't exist in BASE,
+    /// Reports new methods and incompatible signatures in HEAD,
     /// without needing to detect actual RPC call sites.
     #[arg(long)]
     no_callsite_analysis: bool,
@@ -356,6 +356,8 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                         &checker,
                         &ignore_patterns,
                         format,
+                        env.as_deref(),
+                        check_forwards,
                         no_callsite_analysis,
                     )
                 }
@@ -591,6 +593,8 @@ fn run_check(args: CheckArgs) -> Result<bool> {
             &checker,
             &ignore_patterns,
             format,
+            env.as_deref(),
+            check_forwards,
             no_callsite_analysis,
         );
         timer.trace("run_single_directory_analysis");
@@ -834,6 +838,8 @@ fn run_single_directory_analysis(
     checker: &Checker,
     ignore_patterns: &[String],
     format: OutputFormat,
+    env: Option<&str>,
+    check_forwards: bool,
     no_callsite_analysis: bool,
 ) -> Result<bool> {
     // Check if inputs are snapshot files
@@ -940,9 +946,11 @@ fn run_single_directory_analysis(
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
 
-    check_comparison_depth()?;
-
-    // Analyze forwards compatibility if requested
+    let worker_config = if check_forwards && !base_is_snapshot && !head_is_snapshot {
+        find_wrangler_config(head)
+    } else {
+        None
+    };
     let forwards_compat_impacts = if no_callsite_analysis {
         let package_name = head
             .file_stem()
@@ -952,16 +960,57 @@ fn run_single_directory_analysis(
             analyze_forwards_compat_without_callsites(&base_classes, &head_classes, package_name);
         info!(count = impacts.len(), "Forwards compat issues detected");
         impacts
+    } else if let Some(path) = &worker_config {
+        let config = WranglerConfig::parse(path)?;
+        let name = config.get_name(env).unwrap_or("worker").to_owned();
+        let base_config = find_wrangler_config(base)
+            .map(|path| WranglerConfig::parse(&path))
+            .transpose()?;
+        let old = WorkspaceInfo::single_worker(base, &name, base_config);
+        let new = WorkspaceInfo::single_worker(head, &name, Some(config));
+        if let Some(environment) = env {
+            for workspace in [&old, &new] {
+                if !workspace
+                    .get_package(&name)
+                    .and_then(|worker| worker.wrangler_config.as_ref())
+                    .is_some_and(|config| config.environments.contains_key(environment))
+                {
+                    miette::bail!("Unknown Wrangler environment '{environment}' for {name}");
+                }
+            }
+        }
+        let methods = head_classes
+            .iter()
+            .flat_map(|class| &class.methods)
+            .map(|method| method.name.clone())
+            .collect();
+        let calls = detect_workspace_callers(
+            &new,
+            None,
+            env,
+            ignore_patterns,
+            &caller_checker(checker, head)?,
+            &methods,
+        )?;
+        analyze_forwards_compat_impacts(
+            &old,
+            &new,
+            &[(name.clone(), base_classes.clone())].into_iter().collect(),
+            &[(name, head_classes.clone())].into_iter().collect(),
+            &calls,
+            env,
+        )?
     } else {
         Vec::new()
     };
+    check_comparison_depth()?;
 
     // Count total classes
     let classes_checked = tenet::differ::class_count(&base_classes, &head_classes);
 
     // Generate report
     let mut stdout = std::io::stdout();
-    if no_callsite_analysis {
+    if no_callsite_analysis || worker_config.is_some() {
         report_with_forwards_compat(
             &mut stdout,
             &breaking_changes,
@@ -1097,8 +1146,9 @@ fn select_environment(
             .is_some_and(|config| config.environments.contains_key(env))
     };
 
-    let mut callees = callee_packages(base, filter, Some(env));
-    callees.extend(callee_packages(head, filter, Some(env)));
+    let mut callees = callee_packages(base, base, filter, Some(env));
+    callees.extend(callee_packages(head, head, filter, Some(env)));
+    callees.extend(callee_packages(head, base, filter, Some(env)));
 
     let mut matched = false;
     for name in names {
@@ -1153,6 +1203,7 @@ fn binding_environments<'a>(
 
 fn callee_packages(
     workspace: &WorkspaceInfo,
+    base: &WorkspaceInfo,
     filter: Option<&[String]>,
     env: Option<&str>,
 ) -> HashSet<String> {
@@ -1175,8 +1226,7 @@ fn callee_packages(
             );
         }
     }
-    workspace
-        .worker_packages()
+    base.worker_packages()
         .into_iter()
         .filter_map(|pkg| {
             let config = pkg.wrangler_config.as_ref()?;
@@ -1197,7 +1247,7 @@ fn paired_workers<'a>(
     format: OutputFormat,
 ) -> Result<Vec<(&'a WorkspacePackage, &'a WorkspacePackage)>> {
     let mut pairs = Vec::new();
-    let callees = callee_packages(head, filter, env);
+    let callees = callee_packages(head, base, filter, env);
     for old in base.worker_packages() {
         if filter.is_some_and(|names| !names.contains(&old.name)) && !callees.contains(&old.name) {
             continue;
@@ -1382,10 +1432,7 @@ fn run_monorepo_analysis(
         )?;
         debug!(count = base_classes.len(), "Found classes in base");
 
-        // Store base classes for forwards compat analysis
-        if !base_classes.is_empty() {
-            base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
-        }
+        base_classes_by_package.insert(worker_pkg.name.clone(), base_classes.clone());
 
         // Extract classes from head with workspace package mappings
         debug!("Extracting classes from head");
@@ -1495,7 +1542,6 @@ fn run_monorepo_analysis(
     // Analyze forwards compatibility impacts if enabled
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
-            // Report all new methods using already-extracted classes (no caller detection needed)
             let mut all_impacts = Vec::new();
             for pkg_result in &package_results {
                 if let Some(base_classes) = base_classes_by_package.get(&pkg_result.package_name) {
@@ -1517,6 +1563,7 @@ fn run_monorepo_analysis(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
+                &head_classes_by_package,
                 &caller_results,
                 env,
             )?
@@ -1762,7 +1809,6 @@ fn run_monorepo_analysis_traced(
     timer.reset();
     let forwards_compat_impacts = if check_forwards {
         let impacts = if no_callsite_analysis {
-            // Report all new methods using already-extracted classes (no caller detection needed)
             let mut all_impacts = Vec::new();
             for pkg_result in &package_results {
                 if let Some(base_classes) = base_classes_by_package.get(&pkg_result.package_name) {
@@ -1784,6 +1830,7 @@ fn run_monorepo_analysis_traced(
                 &base_workspace,
                 &head_workspace,
                 &base_classes_by_package,
+                &head_classes_by_package,
                 &caller_results,
                 env,
             )?

@@ -989,14 +989,27 @@ pub struct MonorepoSummary {
 // Caller Detection Types
 // =============================================================================
 
+#[derive(Debug, Clone, Default)]
+pub(crate) enum ResultUse {
+    #[default]
+    Unknown,
+    Discarded,
+    Fields(Vec<String>),
+}
+
+/// Call locations use one-based line and column numbers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
+    #[serde(skip)]
+    pub(crate) literal_arguments: Option<Vec<ResolvedType>>,
+    #[serde(skip)]
+    pub(crate) result_use: ResultUse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incompatibility: Option<String>,
     /// File where the call occurs (relative path)
     pub file_path: String,
     pub caller_function: String,
-    /// Line number of the call (1-based)
     pub line: u32,
-    /// Column number of the call (1-based)
     pub column: u32,
     pub binding_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1060,27 +1073,29 @@ pub struct CallerDetectionResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ForwardsBreakingChange {
-    /// Caller invokes a method that doesn't exist in the base implementation.
-    MethodNotInBase {
-        /// The method name being called that doesn't exist in base
+    SignatureMismatch {
         method_name: String,
-        /// Class name in the callee where method should exist
+        class_name: String,
+        changes: Vec<BreakingChange>,
+    },
+    MethodNotInBase {
+        method_name: String,
         class_name: String,
     },
 }
 
 impl ForwardsBreakingChange {
-    /// Get the method name associated with this forwards breaking change.
     pub fn method_name(&self) -> &str {
         match self {
-            ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name,
+            ForwardsBreakingChange::SignatureMismatch { method_name, .. }
+            | ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name,
         }
     }
 
-    /// Get the class name associated with this forwards breaking change.
     pub fn class_name(&self) -> &str {
         match self {
-            ForwardsBreakingChange::MethodNotInBase { class_name, .. } => class_name,
+            ForwardsBreakingChange::SignatureMismatch { class_name, .. }
+            | ForwardsBreakingChange::MethodNotInBase { class_name, .. } => class_name,
         }
     }
 }

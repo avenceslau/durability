@@ -51,7 +51,7 @@ impl Drop for CompareDepthGuard {
 
 /// Unwrap Named types to get the underlying resolved type for comparison.
 /// This allows structural comparison of types while preserving names for error messages.
-fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
+pub(crate) fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
     unwrap_named_depth(ty, 0)
 }
 
@@ -182,7 +182,7 @@ fn named_matches_type_reference(a: &ResolvedType, b: &ResolvedType) -> bool {
     }
 }
 
-fn matched_classes<'a>(
+pub(crate) fn matched_classes<'a>(
     base: &'a [ClassDefinition],
     head: &'a [ClassDefinition],
 ) -> impl Iterator<Item = (&'a ClassDefinition, Option<&'a ClassDefinition>)> {
@@ -336,7 +336,7 @@ fn compare_class_methods(
 }
 
 /// Compare two method signatures for breaking changes.
-fn compare_method_signatures(
+pub(crate) fn compare_method_signatures(
     class_name: &str,
     file_path: &str,
     base: &MethodSignature,

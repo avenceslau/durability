@@ -8,6 +8,9 @@ mod workspace_selection;
 #[path = "rollout/workspace_environments.rs"]
 mod workspace_environments;
 
+#[path = "rollout/awaited_results.rs"]
+mod awaited_results;
+
 fn worker(root: &Path, name: &str, bindings: &str, source: &str) {
     let dir = root.join("workers").join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -465,7 +468,17 @@ fn local_object_calls_use_the_same_worker() {
     let changed = source
         .replace("read() {", "next() { return 1; } read() {")
         .replace(".read()", ".next()");
+    let standalone = || {
+        compare(
+            &base.path().join("workers/api"),
+            &head.path().join("workers/api"),
+            &[],
+        )
+    };
+    assert!(standalone().status.success());
     worker(head.path(), "api", binding, &changed);
+    let direct = standalone();
+    assert_eq!(direct.status.code(), Some(1), "{direct:?}");
     let output = compare(base.path(), head.path(), &[]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
@@ -712,4 +725,148 @@ fn backward_impact_only_names_the_bound_entrypoint() {
     let impacts = report["service_binding_impacts"].as_array().unwrap();
     assert_eq!(impacts.len(), 1);
     assert_eq!(impacts[0]["binding_name"], "ADMIN");
+}
+
+#[test]
+fn existing_method_must_accept_the_new_contract() {
+    let base = workspace();
+    let head = workspace();
+    let old = SERVICE.replace("read()", "read(id: string)");
+    let new = old.replace("id: string", "id: string | number");
+    worker(base.path(), "api", "", &old);
+    worker(head.path(), "api", "", &new);
+    let gateway = CALLER
+        .replace("read()", "read(id: string | number)")
+        .replace("API.read(id: string | number)", "API.read(id)");
+    worker(head.path(), "gateway", API_BINDING, &gateway);
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let issue = &report["forwards_compat_impacts"][0]["breaking_change"];
+    assert_eq!(issue["type"], "SignatureMismatch");
+    worker(
+        head.path(),
+        "gateway",
+        API_BINDING,
+        &gateway.replace("this.env.API.read(id)", "0"),
+    );
+    assert!(compare(base.path(), head.path(), &[]).status.success());
+}
+
+#[test]
+fn literal_arguments_distinguish_safe_calls_to_a_widened_method() {
+    let base = workspace();
+    let head = workspace();
+    worker(
+        base.path(),
+        "api",
+        "",
+        &SERVICE.replace("read()", "read(id: string)"),
+    );
+    worker(
+        head.path(),
+        "api",
+        "",
+        &SERVICE.replace("read()", "read(id: string | number)"),
+    );
+    for (argument, code) in [("'ok'", 0), ("42", 1)] {
+        let source = CALLER.replace("API.read()", &format!("API.read({argument})"));
+        worker(head.path(), "gateway", API_BINDING, &source);
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        if code == 1 {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let site = &report["forwards_compat_impacts"][0]["affected_call_sites"][0];
+            assert_eq!(
+                site["incompatibility"],
+                "argument 1 is not accepted by the deployed method"
+            );
+        }
+    }
+}
+
+#[test]
+fn awaited_property_reads_check_the_deployed_result() {
+    let base = workspace();
+    let head = workspace();
+    let old = SERVICE
+        .replace("read(): string", "read(): { name: string }")
+        .replace("return \"ok\";", "throw 0;");
+    worker(base.path(), "api", "", &old);
+    worker(
+        head.path(),
+        "api",
+        "",
+        &old.replace("name: string", "name: string; email: string"),
+    );
+    for (field, code) in [("name", 0), ("email", 1)] {
+        let gateway = CALLER.replace(
+            "read() { return this.env.API.read();",
+            &format!("async read() {{ return (await this.env.API.read()).{field};"),
+        );
+        worker(head.path(), "gateway", API_BINDING, &gateway);
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        if code == 1 {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let site = &report["forwards_compat_impacts"][0]["affected_call_sites"][0];
+            assert_eq!(
+                site["incompatibility"],
+                "deployed result does not guarantee 'email'"
+            );
+        }
+    }
+}
+
+#[test]
+fn conservative_mode_checks_existing_signatures() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    let old = SERVICE.replace("read()", "read(id: string)");
+    fs::write(base.path().join("index.ts"), &old).unwrap();
+    let run = || compare(base.path(), head.path(), &["--no-callsite-analysis"]);
+    fs::write(head.path().join("index.ts"), &old).unwrap();
+    assert!(run().status.success());
+    fs::write(
+        head.path().join("index.ts"),
+        old.replace("id: string", "id: string | number"),
+    )
+    .unwrap();
+    let output = run();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("new contract"));
+}
+
+#[test]
+fn renamed_script_is_not_assumed_deployed() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        worker(dir, "api", "", SERVICE);
+    }
+    fs::write(
+        head.path().join("workers/api/wrangler.toml"),
+        "name='new-api'\nmain='index.ts'",
+    )
+    .unwrap();
+    for (script, code) in [("api", 0), ("new-api", 2)] {
+        let binding = API_BINDING.replace("'api'", &format!("'{script}'"));
+        worker(head.path(), "gateway", &binding, CALLER);
+        let output = compare(base.path(), head.path(), &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
+
+#[test]
+fn sibling_bindings_do_not_count_toward_caller_coverage() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "sibling", API_BINDING, SERVICE);
+    let source = "export function read(env: any) { return env.API.read(); }";
+    for (name, code) in [("API", 0), ("OTHER", 2)] {
+        worker(dir, "gateway", &API_BINDING.replace("API", name), source);
+        let output = compare(dir, dir, &["--packages", "gateway"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
 }
