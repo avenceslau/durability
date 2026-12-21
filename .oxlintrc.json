@@ -30,6 +30,10 @@
     {
       "name": "durability",
       "specifier": "./packages/lint/src/index.ts"
+    },
+    {
+      "name": "repo",
+      "specifier": "./tools/oxlint/repo/index.ts"
     }
   ],
   "rules": {
@@ -69,6 +73,7 @@
     "durability/no-delete-all-in-transaction": "error",
     "durability/no-deferred-storage-writes": "error",
     "durability/no-wait-until-in-durable-object": "error",
-    "durability/transaction-sync-callback": "error"
+    "durability/transaction-sync-callback": "error",
+    "repo/no-undefined-resolved-config": "error"
   }
 }

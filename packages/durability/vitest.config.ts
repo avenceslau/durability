@@ -5,6 +5,10 @@ export default defineConfig({
   define:
     process.env['DURABILITY_DEV'] === '1' ? { __DURABILITY_DEV__: 'true' } : {},
   test: {
-    include: ['src/**/*.test.ts', 'specs/*.test.ts'],
+    include: [
+      'src/**/*.test.ts',
+      'specs/*.test.ts',
+      '../../tools/oxlint/repo/**/*.test.ts',
+    ],
   },
 });

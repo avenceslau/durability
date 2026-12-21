@@ -57,10 +57,6 @@ For explicit local investigation, run `pnpm spec retries` or pass several area n
 
 Run `pnpm --filter durability-docs dev` to edit the docs site. Guides live in `docs/src/content/docs/`. Each primitive has its own authored file under `primitives/`, and end-to-end designs with architecture/failure diagrams live under `compositions/`. Keep the primitive docs aligned with implementation changes. Only companion package references are generated from package READMEs. See [docs/README.md](./docs/README.md) for Worker preview, validation, and deployment commands.
 
-## Conventions
-
-Keep public option properties optional (`foo?: T`). Once a helper resolves user configuration at construction or entry, represent intentionally absent or disabled internal fields, callbacks, and helper arguments as explicit `T | null` instead of propagating `undefined` or reintroducing it through optional chaining at internal boundaries. Keep `undefined` where it carries a distinct meaning such as uninitialized runtime state, unknown cached values, missing `Map` entries, function return values, platform APIs, persisted formats, protocol payloads, or tri-state options.
-
 ## Pull requests
 
 Keep changes scoped to one concern and include tests for behavior changes. Add a changeset when a published package changes:
