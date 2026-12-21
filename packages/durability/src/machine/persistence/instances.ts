@@ -1,4 +1,4 @@
-import type { EventObject, InspectionEvent, TimerKey } from 'xstate';
+import type { InspectionEvent, TimerKey } from 'xstate';
 import {
   DurabilityDestroyedError,
   MachineSnapshotError,
@@ -6,6 +6,7 @@ import {
 } from '../../errors.js';
 import type { Engine } from '../../scheduler/index.js';
 import type {
+  ActorEvent,
   AfterCommitTask,
   LoadedInstance,
   MachineExecution,
@@ -36,7 +37,7 @@ const stopsActors = (task: AfterCommitTask): boolean =>
 
 type InstanceHooks = {
   performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
-  deliverActorEvent: (instance: LoadedInstance, event: EventObject) => void;
+  deliverActorEvent: (delivery: ActorEvent) => void;
   scheduleTimer: (
     sourceActorAddress: string,
     timer: TimerKey,
@@ -63,6 +64,7 @@ export class Instances {
   readonly #unconfirmed = new Set<LoadedInstance>();
   /** Unconfirmed deletions with a sequence number, while it may still stand. */
   readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
+  #deletedStartsDuringTimerPass: Map<string, string> | undefined;
   #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
@@ -106,21 +108,54 @@ export class Instances {
     return this.#loaded.values();
   }
 
+  deletedStartDuringTimerPass(key: string): string | undefined {
+    return this.#deletedStartsDuringTimerPass?.get(key);
+  }
+
+  // Keeps only the first start id deleted for each key in the active timer pass
+  // so subsequent deletions or restarts cannot mask the start that was listed.
+  recordDeletedStart(key: string, startId: string): void {
+    if (
+      this.#deletedStartsDuringTimerPass !== undefined &&
+      !this.#deletedStartsDuringTimerPass.has(key)
+    ) {
+      this.#deletedStartsDuringTimerPass.set(key, startId);
+    }
+  }
+
+  withDeletedStartTracking<Result>(run: () => Result): Result {
+    this.#deletedStartsDuringTimerPass = new Map();
+
+    try {
+      return run();
+    } finally {
+      this.#deletedStartsDuringTimerPass = undefined;
+    }
+  }
+
   newExecution(
     instance: LoadedInstance,
     transitionIndex: number
   ): MachineExecution {
     const hooks = this.#hooks;
 
-    return createExecution(this.#options.machine, {
+    const execution: MachineExecution = createExecution(this.#options.machine, {
       initialTransitionIndex: transitionIndex,
-      deliverActorEvent: (event) => {
-        hooks.deliverActorEvent(instance, event);
+      deliverActorEvent: (source, event) => {
+        hooks.deliverActorEvent({
+          kind: 'actorEvent',
+          target: instance,
+          execution,
+          source,
+          event,
+        });
       },
       scheduleTimer: hooks.scheduleTimer,
       cancelTimer: hooks.cancelTimer,
       inspect: hooks.inspect,
     });
+
+    return execution;
   }
 
   keysWithLiveWork(): ReadonlySet<string> {

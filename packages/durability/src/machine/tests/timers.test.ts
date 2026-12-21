@@ -731,6 +731,454 @@ describe('a delayed send to the machine itself', () => {
 });
 
 describe('two timers due on the same wake', () => {
+  const expiringLease = () =>
+    createMachine({
+      id: 'lease',
+      initial: 'held',
+      states: {
+        held: { after: { 1_000: { target: 'expired' } } },
+        expired: { type: 'final' },
+      },
+    });
+
+  const rollBackSync = (storage: FakeStorage, write: () => void): void => {
+    const abort = new Error('abort');
+
+    try {
+      storage.transactionSync(() => {
+        write();
+        throw abort;
+      });
+    } catch (error) {
+      if (error !== abort) {
+        throw error;
+      }
+    }
+  };
+
+  const restartInstance = (
+    machine: { instance(key: string): { delete(): boolean; start(): unknown } },
+    key: string
+  ): void => {
+    const target = machine.instance(key);
+    target.delete();
+    target.start();
+  };
+
+  const startKeys = (
+    machine: { instance(key: string): { start(): unknown } },
+    keys: readonly string[]
+  ): void => {
+    for (const key of keys) {
+      machine.instance(key).start();
+    }
+  };
+
+  const wakeAt = async (
+    machine: { alarm(): Promise<void> },
+    atMs: number
+  ): Promise<void> => {
+    vi.setSystemTime(atMs);
+    await machine.alarm();
+  };
+
+  const captureConsoleErrors = () =>
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+  it('does not fire a listed deadline on a new instance under the same key', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const lease = expiringLease();
+
+    const neighbor = new DurabilityMachine({
+      context,
+      machine: lease,
+      channel: 'other',
+    });
+
+    const fired: Array<{ key: string | undefined; accepted: boolean }> = [];
+
+    const machine = new DurabilityMachine({
+      context,
+      machine: lease,
+      onLifecycleEvent(event) {
+        if (event.type !== 'timer_fired') {
+          return;
+        }
+
+        fired.push({ key: event.key, accepted: event.accepted });
+
+        if (event.key === 'first') {
+          restartInstance(machine, 'second');
+        }
+      },
+    });
+
+    neighbor.instance('second').start();
+    startKeys(machine, ['first', 'second']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(neighbor.instance('second').snapshot?.status).toBe('done');
+    expect(machine.instance('first').snapshot?.status).toBe('done');
+    expect(machine.instance('second').snapshot?.value).toBe('held');
+    expect(fired).toEqual([{ key: 'first', accepted: true }]);
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { machine: 'second', due_at: start + 2_000 },
+    ]);
+
+    await wakeAt(machine, start + 2_000);
+    expect(machine.instance('second').snapshot?.value).toBe('expired');
+    expect(fired).toEqual([
+      { key: 'first', accepted: true },
+      { key: 'second', accepted: true },
+    ]);
+  });
+
+  it('skips a listed deadline when an earlier firing deletes the instance without restarting it', async () => {
+    const storage = new FakeStorage();
+    const reported = captureConsoleErrors();
+    const fired: Array<string | undefined> = [];
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: expiringLease(),
+      onLifecycleEvent(event) {
+        if (event.type !== 'timer_fired') {
+          return;
+        }
+
+        fired.push(event.key);
+
+        if (event.key === 'first') {
+          machine.instance('second').delete();
+        }
+      },
+    });
+
+    startKeys(machine, ['first', 'second']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(machine.instance('first').snapshot?.status).toBe('done');
+    expect(machine.instance('second').snapshot).toBeUndefined();
+    expect(fired).toEqual(['first']);
+    expect(rows(storage, 'durability_machine_timers')).toEqual([]);
+    expect(reported).not.toHaveBeenCalled();
+  });
+
+  it('does not spin or skip other due timers when a replacement schedules an immediate deadline', async () => {
+    const storage = new FakeStorage();
+
+    const immediate = createMachine({
+      id: 'immediate',
+      initial: 'armed',
+      states: {
+        armed: { after: { 0: { target: 'done' } } },
+        done: { type: 'final' },
+      },
+    });
+
+    let restarts = 0;
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: immediate,
+      onLifecycleEvent(event) {
+        if (
+          event.type === 'timer_fired' &&
+          event.key === 'first' &&
+          restarts < 3
+        ) {
+          restarts += 1;
+          restartInstance(machine, 'first');
+        }
+      },
+    });
+
+    startKeys(machine, ['first', 'last']);
+    await machine.alarm();
+
+    expect(restarts).toBe(1);
+    expect(machine.instance('last').snapshot?.value).toBe('done');
+    expect(machine.instance('first').snapshot?.value).toBe('armed');
+
+    await machine.alarm();
+    expect(restarts).toBe(2);
+    expect(machine.instance('first').snapshot?.value).toBe('armed');
+  });
+
+  it('handles repeated deletion and self-deletion across a batch', async () => {
+    const storage = new FakeStorage();
+    const fired: Array<string | undefined> = [];
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: expiringLease(),
+      onLifecycleEvent(event) {
+        if (event.type !== 'timer_fired') {
+          return;
+        }
+
+        fired.push(event.key);
+
+        if (event.key === 'first') {
+          restartInstance(machine, 'second');
+          restartInstance(machine, 'second');
+        }
+
+        if (event.key !== undefined && event.key !== 'second') {
+          machine.instance(event.key).delete();
+        }
+      },
+    });
+
+    startKeys(machine, ['first', 'second', 'third', 'fourth']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(fired).toEqual(['first', 'fourth', 'third']);
+    expect(machine.instance('first').snapshot).toBeUndefined();
+    expect(machine.instance('third').snapshot).toBeUndefined();
+    expect(machine.instance('fourth').snapshot).toBeUndefined();
+    expect(machine.instance('second').snapshot?.value).toBe('held');
+
+    await wakeAt(machine, start + 2_000);
+    expect(machine.instance('second').snapshot?.value).toBe('expired');
+  });
+
+  it('fires the listed deadline when an earlier deletion rolls back', async () => {
+    const storage = new FakeStorage();
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: expiringLease(),
+      onLifecycleEvent(event) {
+        if (event.type !== 'timer_fired' || event.key !== 'first') {
+          return;
+        }
+
+        rollBackSync(storage, () => {
+          machine.instance('second').delete();
+        });
+
+        rollBackSync(storage, () => {
+          restartInstance(machine, 'third');
+        });
+      },
+    });
+
+    startKeys(machine, ['first', 'second', 'third']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(machine.instance('first').snapshot?.value).toBe('expired');
+    expect(machine.instance('second').snapshot?.value).toBe('expired');
+    expect(machine.instance('third').snapshot?.value).toBe('expired');
+    expect(rows(storage, 'durability_machine_timers')).toEqual([]);
+  });
+
+  it('postpones a failing timer without postponing a replacement deadline', async () => {
+    const storage = new FakeStorage();
+    const reported = captureConsoleErrors();
+    let shouldFailExpiry = false;
+
+    const flaky = createMachine({
+      id: 'flaky',
+      initial: 'held',
+      states: {
+        held: {
+          after: {
+            1_000: (_, enqueue) => {
+              enqueue(() => {
+                if (shouldFailExpiry) {
+                  throw new Error('expiry failed');
+                }
+              });
+
+              return { target: 'expired' };
+            },
+          },
+        },
+        expired: { type: 'final' },
+      },
+    });
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: flaky,
+      onLifecycleEvent(event) {
+        if (event.type === 'timer_fired' && event.key === 'first') {
+          shouldFailExpiry = true;
+          restartInstance(machine, 'second');
+        }
+      },
+    });
+
+    startKeys(machine, ['first', 'second', 'third']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(machine.instance('first').snapshot?.value).toBe('expired');
+    expect(machine.instance('second').snapshot?.value).toBe('held');
+    expect(machine.instance('third').snapshot?.value).toBe('held');
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { machine: 'second', due_at: start + 2_000 },
+      { machine: 'third', due_at: start + 16_000 },
+    ]);
+
+    shouldFailExpiry = false;
+    await wakeAt(machine, start + 2_000);
+    expect(machine.instance('second').snapshot?.value).toBe('expired');
+    expect(machine.instance('third').snapshot?.value).toBe('held');
+
+    await wakeAt(machine, start + 16_000);
+    expect(machine.instance('third').snapshot?.value).toBe('expired');
+  });
+
+  it('drains a backlog of more than 100 due timers across wakes with deletions', async () => {
+    const storage = new FakeStorage();
+    let firedCount = 0;
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: expiringLease(),
+      onLifecycleEvent(event) {
+        if (event.type !== 'timer_fired') {
+          return;
+        }
+
+        firedCount += 1;
+
+        if (event.key === 'k-000') {
+          restartInstance(machine, 'k-001');
+        }
+      },
+    });
+
+    const backlogKeys = Array.from(
+      { length: 120 },
+      (_, index) => `k-${String(index).padStart(3, '0')}`
+    );
+
+    startKeys(machine, backlogKeys);
+    await wakeAt(machine, start + 1_000);
+
+    expect(firedCount).toBe(99);
+    expect(machine.instance('k-001').snapshot?.value).toBe('held');
+    expect(machine.instance('k-119').snapshot?.value).toBe('held');
+
+    await machine.alarm();
+    expect(firedCount).toBe(119);
+    expect(machine.instance('k-119').snapshot?.value).toBe('expired');
+    expect(machine.instance('k-001').snapshot?.value).toBe('held');
+
+    await wakeAt(machine, start + 2_000);
+    expect(firedCount).toBe(120);
+    expect(machine.instance('k-001').snapshot?.value).toBe('expired');
+    expect(rows(storage, 'durability_machine_timers')).toEqual([]);
+  });
+
+  it('rejects a listed deadline when rolled_back during sync replaces the instance', async () => {
+    const storage = new FakeStorage();
+
+    const touchedLease = createMachine({
+      id: 'lease',
+      schemas: {
+        context: types<{ touches: number }>(),
+        events: { TOUCH: types<{}>() },
+      },
+      context: { touches: 0 },
+      initial: 'held',
+      states: {
+        held: {
+          after: { 1_000: { target: 'expired' } },
+          on: {
+            TOUCH: ({ context }) => ({
+              context: { touches: context.touches + 1 },
+            }),
+          },
+        },
+        expired: { type: 'final' },
+      },
+    });
+
+    const fired: Array<string | undefined> = [];
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: touchedLease,
+      onLifecycleEvent(event) {
+        if (event.type === 'timer_fired') {
+          fired.push(event.key);
+
+          if (event.key === 'first') {
+            rollBackSync(storage, () => {
+              machine.instance('second').send({ type: 'TOUCH' });
+            });
+          }
+        }
+
+        if (event.type === 'rolled_back' && event.key === 'second') {
+          restartInstance(machine, 'second');
+        }
+      },
+    });
+
+    startKeys(machine, ['first', 'second']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(machine.instance('first').snapshot?.value).toBe('expired');
+    expect(machine.instance('second').snapshot?.value).toBe('held');
+    expect(fired).toEqual(['first']);
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { machine: 'second', due_at: start + 2_000 },
+    ]);
+
+    await wakeAt(machine, start + 2_000);
+    expect(machine.instance('second').snapshot?.value).toBe('expired');
+  });
+
+  it('does not postpone a replacement timer if checking the stale row throws', async () => {
+    const storage = new FakeStorage();
+    const reported = captureConsoleErrors();
+    let shouldFailNextRevisionRead = false;
+    const originalExec = storage.sql.exec.bind(storage.sql);
+
+    vi.spyOn(storage.sql, 'exec').mockImplementation((query, ...bindings) => {
+      if (
+        shouldFailNextRevisionRead &&
+        query.includes('SELECT revision FROM durability_machines') &&
+        bindings[1] === 'second'
+      ) {
+        shouldFailNextRevisionRead = false;
+        throw new Error('transient read failure');
+      }
+
+      return originalExec(query, ...bindings);
+    });
+
+    const machine = new DurabilityMachine({
+      context: contextFor(storage),
+      machine: expiringLease(),
+      onLifecycleEvent(event) {
+        if (event.type === 'timer_fired' && event.key === 'first') {
+          restartInstance(machine, 'second');
+          shouldFailNextRevisionRead = true;
+        }
+      },
+    });
+
+    startKeys(machine, ['first', 'second']);
+    await wakeAt(machine, start + 1_000);
+
+    expect(machine.instance('first').snapshot?.value).toBe('expired');
+    expect(machine.instance('second').snapshot?.value).toBe('held');
+    expect(reported).toHaveBeenCalledTimes(1);
+    expect(rows(storage, 'durability_machine_timers')).toMatchObject([
+      { machine: 'second', due_at: start + 2_000 },
+    ]);
+
+    await wakeAt(machine, start + 2_000);
+    expect(machine.instance('second').snapshot?.value).toBe('expired');
+  });
+
   it('keeps a timer that the one fired before it scheduled again', async () => {
     const storage = new FakeStorage();
 

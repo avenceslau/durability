@@ -199,7 +199,11 @@ export class ActorRunner {
     emit(instance.key, { type: 'actor_interrupted', actorId: effect.id });
 
     try {
-      transitions.apply(instance, interruptedEvent(effect.id), 'helper');
+      transitions.apply({
+        kind: 'interrupted',
+        target: instance,
+        event: interruptedEvent(effect.id),
+      });
     } catch (error) {
       reportFailure(
         'durability.machine.actor_restart_failed',

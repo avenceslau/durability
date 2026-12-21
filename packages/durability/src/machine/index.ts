@@ -18,6 +18,7 @@ import type { DurableTable } from '../storage.js';
 import { ActorRunner } from './runtime/actors.js';
 import { Committer } from './runtime/commit.js';
 import type {
+  ActorEvent,
   AfterCommitTask,
   LoadedInstance,
   MachineModules,
@@ -116,8 +117,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const instances = new Instances(engine, options, {
       performTask: (instance, task) => this.#performTask(instance, task),
-      deliverActorEvent: (instance, event) =>
-        this.#deliverActorEvent(instance, event),
+      deliverActorEvent: (delivery) => this.#deliverActorEvent(delivery),
       scheduleTimer: (source, timer, delayMs) =>
         committer.scheduleTimer(source, timer, delayMs),
       cancelTimer: (source, timer) => committer.cancelTimer(source, timer),
@@ -290,26 +290,27 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
 
     const instance = this.#modules.instances.load(key);
 
-    const accepted = this.#modules.transitions.apply(
-      instance,
-      parsed,
-      'application'
-    );
+    const accepted = this.#modules.transitions.apply({
+      kind: 'application',
+      target: instance,
+      event: parsed,
+    });
 
     return { accepted, snapshot: this.#started(instance) };
   }
 
-  #deliverActorEvent(instance: LoadedInstance, event: EventObject): void {
+  #deliverActorEvent(delivery: ActorEvent): void {
+    const { target: instance, event } = delivery;
     const { engine, transitions, instances, options } = this.#modules;
 
     if (transitions.transitioning) {
-      transitions.deferActorEvent(instance, event);
+      transitions.deferActorEvent(delivery);
 
       return;
     }
 
     try {
-      transitions.apply(instance, event, 'helper');
+      transitions.apply(delivery);
     } catch (error) {
       reportFailure(
         'durability.machine.actor_event_failed',
@@ -347,9 +348,7 @@ export class DurabilityMachine<TMachine extends AnyStateMachine> {
       }
 
       case 'actorEvent': {
-        if (task.target.execution === task.execution) {
-          this.#deliverActorEvent(task.target, task.event);
-        }
+        this.#deliverActorEvent(task);
 
         return;
       }
