@@ -10,24 +10,32 @@ npm install --save-dev oxlint @durability/lint
 
 ## Configure
 
-Add the JavaScript plugin and enable the rules in `.oxlintrc.json`:
+Create `oxlint.config.ts` at the project root:
 
-```json
-{
-  "jsPlugins": [{ "name": "durability", "specifier": "@durability/lint" }],
-  "rules": {
-    "durability/abort-after-sync": "error",
-    "durability/alarm-runner-only": "error",
-    "durability/durability-migrations-only": "error",
-    "durability/no-alarm-changes-in-alarm-handler": "error",
-    "durability/no-alarm-changes-in-constructor": "error",
-    "durability/no-delete-all-in-transaction": "error",
-    "durability/no-deferred-storage-writes": "error",
-    "durability/no-wait-until-in-durable-object": "error",
-    "durability/transaction-sync-callback": "error",
-    "durability/transform-next-once": "error"
-  }
-}
+```ts
+import { durability } from '@durability/lint';
+
+export default durability();
+```
+
+`durability()` registers the plugin once and enables the core rules as errors. Both [optional categories](#categories) are off by default.
+
+- `durability({ workflows: true, opinionatedCf: true })` adds both optional groups to the core rules.
+- `durability({ all: true })` enables every group. Explicit group settings take precedence, so `durability({ all: true, opinionatedCf: false })` skips the architecture checks.
+- `durability({ core: false, workflows: true })` enables only the Workflows rules.
+
+The helper returns a regular Oxlint config. Extend it to change individual rules without changing the preset:
+
+```ts
+import { durability } from '@durability/lint';
+import { defineConfig } from 'oxlint';
+
+export default defineConfig({
+  extends: [durability({ all: true })],
+  rules: {
+    'durability/service-worker-layout': 'off',
+  },
+});
 ```
 
 ## Categories
@@ -57,41 +65,7 @@ The `workflows` category groups opt-in rules based on the [Cloudflare Rules of W
 
 When both `opinionated-cf` and `workflows` are enabled together, overlapping rules deduplicate automatically so each issue is reported once (for example, dangling step promises are reported by `await-workflow-steps` while other unawaited workflow promises are reported by `workflow-await-promises`, non-deterministic step names are reported by `deterministic-step-name`, and `event` mutations inside `step.do()` are reported by `no-workflow-event-mutation`).
 
-Enable one or both categories in `.oxlintrc.json` by extending the shipped presets:
-
-```json
-{
-  "extends": [
-    "./node_modules/@durability/lint/workflows.json",
-    "./node_modules/@durability/lint/opinionated-cf.json"
-  ],
-  "rules": {
-    "durability/service-worker-layout": [
-      "error",
-      { "roots": ["apps"], "mode": "multi-service" }
-    ]
-  }
-}
-```
-
-Or enable them in `oxlint.config.ts`:
-
-```ts
-import { defineConfig } from 'oxlint';
-import { categories } from '@durability/lint';
-
-export default defineConfig({
-  extends: [categories.workflows, categories['opinionated-cf']],
-  rules: {
-    'durability/service-worker-layout': [
-      'error',
-      { roots: ['apps'], mode: 'multi-service' },
-    ],
-  },
-});
-```
-
-You can also enable any rule from either category individually in `"rules"`.
+The presets are also available as `categories.workflows` and `categories['opinionated-cf']` from `@durability/lint`, or as `@durability/lint/workflows.json` and `@durability/lint/opinionated-cf.json` for JSON configs. You can enable any rule individually in `rules`.
 
 ## Called functions
 
