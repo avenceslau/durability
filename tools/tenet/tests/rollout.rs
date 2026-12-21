@@ -204,6 +204,158 @@ fn json_distinguishes_skipped_workers_and_disabled_checks() {
 
 const API_BINDING: &str = "[[services]]\nbinding = 'API'\nservice = 'api'";
 
+mod binding_ambiguity {
+    use super::*;
+
+    const BINDINGS: &str = r#"
+        [[services]]
+        binding = 'SECONDARY'
+        service = 'api'
+        [[services]]
+        binding = 'PRIMARY'
+        service = 'api'
+    "#;
+    const GATEWAY: &str = r#"
+        interface CatalogRpc { read(): string; }
+        type Service<T> = T & { readonly brand: never };
+        interface Env { PRIMARY: Service<CatalogRpc>; SECONDARY: Service<CatalogRpc>; }
+        declare function catalog(): Service<CatalogRpc>;
+        export function handler(env: Env) {
+            env.SECONDARY.read();
+            catalog().read();
+        }
+    "#;
+
+    #[test]
+    fn multiple_changes_to_one_method_count_each_call_once() {
+        let base = workspace();
+        let head = workspace();
+        worker(base.path(), "gateway", BINDINGS, GATEWAY);
+        worker(head.path(), "gateway", BINDINGS, GATEWAY);
+        worker(base.path(), "api", "", SERVICE);
+        let changed = SERVICE
+            .replace("read(): string", "read(key: string): number")
+            .replace("return \"ok\";", "return 1;");
+        worker(head.path(), "api", "", &changed);
+
+        let output = compare(base.path(), head.path(), &[]);
+        let human = String::from_utf8(output.stdout).unwrap();
+        assert!(human.contains("4 service binding impacts"), "{human}");
+        assert!(
+            human.contains("2 call sites affected (1 ambiguous)"),
+            "{human}"
+        );
+    }
+
+    #[test]
+    fn backward_impact_resolves_local_default_alias_or_reports_uncertainty() {
+        let base = workspace();
+        let head = workspace();
+        worker(base.path(), "gateway", API_BINDING, CALLER);
+        worker(
+            head.path(),
+            "gateway",
+            "",
+            &CALLER.replace("this.env.API.read()", "0"),
+        );
+        let classes = format!(
+            "{}\nexport class Admin extends WorkerEntrypoint {{ audit() {{}} }}",
+            SERVICE.replace("export default class", "class")
+        );
+        let aliased = format!("{classes}\nexport {{ Api as default }};");
+        worker(
+            head.path(),
+            "api",
+            "",
+            &aliased.replace("read()", "other()"),
+        );
+        worker(base.path(), "api", "", &aliased);
+
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let impacts = report["service_binding_impacts"].as_array().unwrap();
+        assert_eq!(impacts.len(), 1, "{report}");
+        assert_eq!(impacts[0]["affected_call_sites"][0]["binding_name"], "API");
+
+        worker(base.path(), "api", "", &classes);
+        let unresolved = compare(base.path(), head.path(), &[]);
+        assert_eq!(unresolved.status.code(), Some(2), "{unresolved:?}");
+        assert!(String::from_utf8_lossy(&unresolved.stderr).contains("gateway.API"));
+    }
+
+    #[test]
+    fn ambiguous_call_sites_include_all_candidate_bindings() {
+        let deployed = workspace();
+        let updated = workspace();
+        worker(deployed.path(), "api", "", SERVICE);
+        worker(
+            updated.path(),
+            "api",
+            "",
+            &SERVICE.replace("read()", "other()"),
+        );
+        for dir in [deployed.path(), updated.path()] {
+            worker(dir, "gateway", BINDINGS, GATEWAY);
+        }
+
+        for (base, head, key) in [
+            (&deployed, &updated, "service_binding_impacts"),
+            (&updated, &deployed, "forwards_compat_impacts"),
+        ] {
+            let output = compare(base.path(), head.path(), &["--format=json"]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let impacts = report[key].as_array().unwrap();
+            assert_eq!(impacts.len(), 2, "{report}");
+            let sites = |binding: &str| {
+                let impact = impacts
+                    .iter()
+                    .find(|impact| impact["binding_name"] == binding)
+                    .unwrap();
+                impact["affected_call_sites"].as_array().unwrap()
+            };
+            let primary = sites("PRIMARY");
+            let secondary = sites("SECONDARY");
+            assert_eq!(primary.len(), 1, "{report}");
+            assert_eq!(secondary.len(), 2, "{report}");
+
+            let direct = secondary.iter().find(|site| site["line"] == 7).unwrap();
+            assert_eq!(direct["binding_name"], "SECONDARY");
+            assert!(direct.get("ambiguous_bindings").is_none());
+            let exact = serde_json::from_value::<tenet::RpcCallSite>(direct.clone()).unwrap();
+            assert!(exact.ambiguous_bindings.is_empty());
+
+            for (binding, calls) in [("PRIMARY", primary), ("SECONDARY", secondary)] {
+                let factory = calls.iter().find(|site| site["line"] == 8).unwrap();
+                assert_eq!(factory["binding_name"], binding);
+                assert_eq!(
+                    factory["ambiguous_bindings"],
+                    serde_json::json!(["PRIMARY", "SECONDARY"])
+                );
+            }
+
+            let output = compare(base.path(), head.path(), &[]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let human = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(human.matches("index.ts:7:").count(), 1, "{human}");
+            assert_eq!(human.matches("index.ts:8:").count(), 1, "{human}");
+            assert!(
+                human.contains("ambiguous binding: PRIMARY, SECONDARY"),
+                "{human}"
+            );
+            if key == "service_binding_impacts" {
+                assert!(
+                    human.contains("2 call sites affected (1 ambiguous)"),
+                    "{human}"
+                );
+            } else {
+                assert_eq!(human.matches("possibly called").count(), 1, "{human}");
+            }
+        }
+    }
+}
+
 #[test]
 fn new_gateway_calls_deployed_service() {
     let base = workspace();
@@ -423,4 +575,141 @@ fn filtered_caller_keeps_callee_context() {
         assert_eq!(report["packages"].as_array().unwrap().len(), 1);
         assert_eq!(report["packages"][0]["package_name"], "gateway");
     }
+}
+
+#[test]
+fn removed_rpc_class_is_a_break() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    fs::write(base.path().join("index.ts"), SERVICE).unwrap();
+    fs::write(head.path().join("index.ts"), "export {};").unwrap();
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["breaking_changes"][0]["type"], "ClassRemoved");
+    assert_eq!(report["breaking_changes"][0]["class_name"], "Api");
+    assert!(compare(head.path(), base.path(), &[]).status.success());
+}
+
+#[test]
+fn migrated_caller_does_not_hide_deployed_call_sites() {
+    let base = workspace();
+    let head = workspace();
+    worker(base.path(), "api", "", SERVICE);
+    worker(
+        head.path(),
+        "api",
+        "",
+        &SERVICE.replace("read()", "other()"),
+    );
+    worker(
+        head.path(),
+        "gateway",
+        "",
+        &CALLER.replace("this.env.API.read()", "0"),
+    );
+    for (body, count) in [
+        (CALLER.replace("this.env.API.read()", "0"), 0),
+        (CALLER.to_string(), 1),
+    ] {
+        worker(base.path(), "gateway", API_BINDING, &body);
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let impact = &report["service_binding_impacts"][0];
+        assert_eq!(impact["caller_package"], "gateway");
+        if count == 0 {
+            assert!(impact.get("affected_call_sites").is_none(), "{impact}");
+        } else {
+            let sites = impact["affected_call_sites"].as_array().unwrap();
+            assert_eq!(sites.len(), 1, "{impact}");
+        }
+    }
+}
+
+fn compare_sources(base: &str, head: &str) -> Output {
+    let old = tempfile::tempdir().unwrap();
+    let new = tempfile::tempdir().unwrap();
+    fs::write(old.path().join("index.ts"), base).unwrap();
+    fs::write(new.path().join("index.ts"), head).unwrap();
+    compare(old.path(), new.path(), &["--format=json"])
+}
+
+#[test]
+fn required_output_cannot_become_optional() {
+    let required = SERVICE
+        .replace("read(): string", "read(): { id: string }")
+        .replace("return \"ok\";", "throw 0;");
+    let optional = required.replace("id:", "id?:");
+    assert_eq!(compare_sources(&required, &optional).status.code(), Some(1));
+    assert!(compare_sources(&optional, &required).status.success());
+}
+
+#[test]
+fn optional_inputs_still_accept_old_values() {
+    let wide = SERVICE.replace("read()", "read(input: { id?: string | number })");
+    let narrow = wide.replace(" | number", "");
+    assert_eq!(compare_sources(&wide, &narrow).status.code(), Some(1));
+    assert!(compare_sources(&narrow, &wide).status.success());
+}
+
+#[test]
+fn changing_superclass_checks_the_inherited_contract() {
+    let source = r#"
+        import { DurableObject } from "cloudflare:workers";
+        class Reader extends DurableObject { read(): string { return "ok"; } }
+        class Empty extends DurableObject {}
+        export class App extends Reader {}
+    "#;
+    let lost = source.replace("App extends Reader", "App extends Empty");
+    let output = compare_sources(source, &lost);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let duplicate = source.replace(
+        "extends Reader {}",
+        "extends Reader { read(): string { return 'ok'; } }",
+    );
+    assert!(compare_sources(&duplicate, source).status.success());
+}
+
+#[test]
+fn same_named_classes_in_distinct_modules_are_both_checked() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    for file in ["a.ts", "b.ts"] {
+        fs::write(base.path().join(file), SERVICE).unwrap();
+        fs::write(head.path().join(file), SERVICE).unwrap();
+    }
+    let run = || compare(base.path(), head.path(), &["--format=json"]);
+    assert!(run().status.success());
+    for file in ["a.ts", "b.ts"] {
+        fs::write(head.path().join(file), SERVICE.replace("read()", "extra()")).unwrap();
+    }
+    let report: serde_json::Value = serde_json::from_slice(&run().stdout).unwrap();
+    assert_eq!(report["breaking_changes"].as_array().unwrap().len(), 2);
+    assert_eq!(report["summary"]["classes_checked"], 2);
+}
+
+#[test]
+fn backward_impact_only_names_the_bound_entrypoint() {
+    let base = workspace();
+    let head = workspace();
+    for dir in [base.path(), head.path()] {
+        let bindings = format!(
+            "{API_BINDING}\n[[services]]\nbinding='ADMIN'\nservice='api'\nentrypoint='Admin'"
+        );
+        worker(dir, "gateway", &bindings, CALLER);
+        let method = if dir == base.path() { "audit() {}" } else { "" };
+        worker(
+            dir,
+            "api",
+            "",
+            &format!("{SERVICE}\nexport class Admin extends WorkerEntrypoint {{ {method} }}"),
+        );
+    }
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let impacts = report["service_binding_impacts"].as_array().unwrap();
+    assert_eq!(impacts.len(), 1);
+    assert_eq!(impacts[0]["binding_name"], "ADMIN");
 }

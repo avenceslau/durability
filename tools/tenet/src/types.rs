@@ -467,10 +467,15 @@ impl fmt::Display for ClassKind {
     }
 }
 
-/// Breaking change variants.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BreakingChange {
+    ClassRemoved {
+        class_name: String,
+        file_path: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        package_name: Option<String>,
+    },
     MethodRemoved {
         class_name: String,
         method_name: String,
@@ -643,7 +648,8 @@ pub enum BreakingChange {
 impl BreakingChange {
     pub fn class_name(&self) -> &str {
         match self {
-            BreakingChange::MethodRemoved { class_name, .. }
+            BreakingChange::ClassRemoved { class_name, .. }
+            | BreakingChange::MethodRemoved { class_name, .. }
             | BreakingChange::OverloadRemoved { class_name, .. }
             | BreakingChange::ParameterAdded { class_name, .. }
             | BreakingChange::ParameterRemoved { class_name, .. }
@@ -663,7 +669,8 @@ impl BreakingChange {
 
     pub fn file_path(&self) -> &str {
         match self {
-            BreakingChange::MethodRemoved { file_path, .. }
+            BreakingChange::ClassRemoved { file_path, .. }
+            | BreakingChange::MethodRemoved { file_path, .. }
             | BreakingChange::OverloadRemoved { file_path, .. }
             | BreakingChange::ParameterAdded { file_path, .. }
             | BreakingChange::ParameterRemoved { file_path, .. }
@@ -682,7 +689,8 @@ impl BreakingChange {
 
     pub fn package_name(&self) -> Option<&str> {
         match self {
-            BreakingChange::MethodRemoved { package_name, .. }
+            BreakingChange::ClassRemoved { package_name, .. }
+            | BreakingChange::MethodRemoved { package_name, .. }
             | BreakingChange::OverloadRemoved { package_name, .. }
             | BreakingChange::ParameterAdded { package_name, .. }
             | BreakingChange::ParameterRemoved { package_name, .. }
@@ -701,10 +709,10 @@ impl BreakingChange {
         }
     }
 
-    /// Set the package name for this breaking change.
     pub fn with_package_name(mut self, pkg_name: Option<String>) -> Self {
         match &mut self {
-            BreakingChange::MethodRemoved { package_name, .. }
+            BreakingChange::ClassRemoved { package_name, .. }
+            | BreakingChange::MethodRemoved { package_name, .. }
             | BreakingChange::OverloadRemoved { package_name, .. }
             | BreakingChange::ParameterAdded { package_name, .. }
             | BreakingChange::ParameterRemoved { package_name, .. }
@@ -724,8 +732,6 @@ impl BreakingChange {
         self
     }
 
-    /// Get the method name associated with this breaking change.
-    /// Returns None for type definition changes that aren't method-specific.
     pub fn method_name(&self) -> Option<&str> {
         match self {
             BreakingChange::MethodRemoved { method_name, .. }
@@ -737,8 +743,8 @@ impl BreakingChange {
             | BreakingChange::TypeParameterConstraintChanged { method_name, .. }
             | BreakingChange::MethodBecamePrivate { method_name, .. }
             | BreakingChange::ParameterBecameRequired { method_name, .. } => Some(method_name),
-            // Type definition changes don't have a method name
-            BreakingChange::TypeDefinitionPropertyAdded { .. }
+            BreakingChange::ClassRemoved { .. }
+            | BreakingChange::TypeDefinitionPropertyAdded { .. }
             | BreakingChange::TypeDefinitionPropertyRemoved { .. }
             | BreakingChange::TypeDefinitionPropertyTypeChanged { .. }
             | BreakingChange::EnumMemberRemoved { .. }
@@ -746,9 +752,9 @@ impl BreakingChange {
         }
     }
 
-    /// Get the source location of this breaking change.
     pub fn location(&self) -> Option<SourceSpan> {
         match self {
+            BreakingChange::ClassRemoved { .. } => None,
             BreakingChange::MethodRemoved { location, .. }
             | BreakingChange::OverloadRemoved { location, .. }
             | BreakingChange::ParameterAdded { location, .. }
@@ -983,26 +989,19 @@ pub struct MonorepoSummary {
 // Caller Detection Types
 // =============================================================================
 
-/// A detected RPC call site in the codebase.
-///
-/// Represents a location where code calls a method on a service binding or
-/// durable object stub. Used to correlate breaking changes with their
-/// affected call sites.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
     /// File where the call occurs (relative path)
     pub file_path: String,
-    /// Function/method name containing the call
     pub caller_function: String,
     /// Line number of the call (1-based)
     pub line: u32,
     /// Column number of the call (1-based)
     pub column: u32,
-    /// Binding name used (e.g., "BACKEND", "USER_DO")
     pub binding_name: String,
-    /// Method being called on the stub
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous_bindings: Vec<String>,
     pub callee_method: String,
-    /// How the stub was obtained
     pub stub_source: StubSource,
 }
 

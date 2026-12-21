@@ -182,6 +182,42 @@ fn named_matches_type_reference(a: &ResolvedType, b: &ResolvedType) -> bool {
     }
 }
 
+fn matched_classes<'a>(
+    base: &'a [ClassDefinition],
+    head: &'a [ClassDefinition],
+) -> impl Iterator<Item = (&'a ClassDefinition, Option<&'a ClassDefinition>)> {
+    let mut counts = FxHashMap::default();
+    for class in base {
+        *counts.entry(&class.name).or_insert(0) += 1;
+    }
+    let mut candidates = FxHashMap::default();
+    for class in head {
+        candidates
+            .entry(&class.name)
+            .or_insert_with(Vec::new)
+            .push(class);
+    }
+    base.iter().map(move |old| {
+        let new = candidates
+            .get(&old.name)
+            .and_then(|classes| match classes.as_slice() {
+                [only] if counts[&old.name] == 1 => Some(*only),
+                _ => classes
+                    .iter()
+                    .copied()
+                    .find(|class| class.file_path == old.file_path),
+            });
+        (old, new)
+    })
+}
+
+pub fn class_count(base: &[ClassDefinition], head: &[ClassDefinition]) -> usize {
+    let matched = matched_classes(base, head)
+        .filter(|(_, new)| new.is_some())
+        .count();
+    base.len() + head.len() - matched
+}
+
 /// Compare two sets of class definitions and detect breaking changes.
 #[instrument(level = "info", skip(base_classes, head_classes), fields(base_count = base_classes.len(), head_count = head_classes.len()))]
 pub fn compare_classes(
@@ -197,36 +233,57 @@ pub fn compare_classes(
         head_classes.iter().map(|c| (c.name.as_str(), c)).collect();
 
     // Check each class in base
-    for (name, base_class) in &base_map {
-        if let Some(head_class) = head_map.get(name) {
+    for (base_class, matched) in matched_classes(base_classes, head_classes) {
+        let name = &base_class.name;
+        if let Some(head_class) = matched {
             // Class exists in both - compare methods
             debug!(class = %name, "Comparing class");
-            let class_changes = compare_class_methods(base_class, head_class);
+            let class_changes = compare_class_methods(base_class, head_class, &base_map, &head_map);
             if !class_changes.is_empty() {
                 debug!(class = %name, change_count = class_changes.len(), "Found breaking changes in class");
             }
             changes.extend(class_changes);
         } else {
-            trace!(class = %name, "Class only in base (not checking removal)");
+            changes.push(BreakingChange::ClassRemoved {
+                class_name: base_class.name.clone(),
+                file_path: base_class.file_path.clone(),
+                package_name: None,
+            });
         }
-        // Note: Class removal could be a breaking change, but the design doc
-        // focuses on method-level changes, so we skip class-level removal
     }
 
     info!(total_changes = changes.len(), "Class comparison complete");
     changes
 }
 
-/// Compare methods between two versions of a class.
-#[instrument(level = "debug", skip(base, head), fields(class = %base.name))]
-fn compare_class_methods(base: &ClassDefinition, head: &ClassDefinition) -> Vec<BreakingChange> {
-    let mut changes = Vec::new();
+pub(crate) fn effective_methods<'a>(
+    class: &'a ClassDefinition,
+    classes: &FxHashMap<&str, &'a ClassDefinition>,
+) -> FxHashMap<&'a str, &'a MethodSignature> {
+    let mut methods = FxHashMap::default();
+    let mut seen = rustc_hash::FxHashSet::default();
+    let mut current = Some(class);
+    while let Some(owner) = current {
+        if !seen.insert(&owner.name) {
+            break;
+        }
+        for method in &owner.methods {
+            methods.entry(method.name.as_str()).or_insert(method);
+        }
+        current = classes.get(owner.extends_name.as_str()).copied();
+    }
+    methods
+}
 
-    // Build method maps
-    let base_methods: FxHashMap<&str, &MethodSignature> =
-        base.methods.iter().map(|m| (m.name.as_str(), m)).collect();
-    let head_methods: FxHashMap<&str, &MethodSignature> =
-        head.methods.iter().map(|m| (m.name.as_str(), m)).collect();
+fn compare_class_methods(
+    base: &ClassDefinition,
+    head: &ClassDefinition,
+    base_classes: &FxHashMap<&str, &ClassDefinition>,
+    head_classes: &FxHashMap<&str, &ClassDefinition>,
+) -> Vec<BreakingChange> {
+    let mut changes = Vec::new();
+    let base_methods = effective_methods(base, base_classes);
+    let head_methods = effective_methods(head, head_classes);
 
     trace!(
         base_method_count = base_methods.len(),
@@ -236,6 +293,16 @@ fn compare_class_methods(base: &ClassDefinition, head: &ClassDefinition) -> Vec<
 
     // Check each method in base
     for (name, base_method) in &base_methods {
+        // An unchanged inheritance edge is checked once at its declaring class.
+        if base.extends_name == head.extends_name
+            && !base
+                .methods
+                .iter()
+                .chain(&head.methods)
+                .any(|method| method.name == *name)
+        {
+            continue;
+        }
         match head_methods.get(name) {
             Some(head_method) => {
                 // Method exists in both - compare signatures
@@ -1028,9 +1095,11 @@ fn check_object_covariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<
                 {
                     return Some(format!("Property `{}`: {}", old_prop.name, reason));
                 }
-                // Check if property became optional (OK) or required (breaking if was optional)
-                if old_prop.optional && !new_prop.optional {
-                    // This is actually fine for return types - property is always there
+                if !old_prop.optional && new_prop.optional {
+                    return Some(format!(
+                        "Required property `{}` became optional",
+                        old_prop.name
+                    ));
                 }
             }
         }
@@ -1258,27 +1327,20 @@ fn check_object_contravariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Opt
     // For contravariance: new object can have fewer required properties
     // but cannot add new required properties
     for new_prop in &new_obj.properties {
-        if !new_prop.optional {
-            // New has a required property
-            match old_obj.properties.iter().find(|p| p.name == new_prop.name) {
-                None => {
-                    return Some(format!(
-                        "New required property '{}' added to parameter",
-                        new_prop.name
-                    ));
-                }
-                Some(old_prop) => {
-                    if old_prop.optional {
-                        return Some(format!("Property '{}' became required", new_prop.name));
-                    }
-                    // Check property type (contravariant - for input objects)
-                    if let Some(reason) =
-                        check_contravariant_compatibility(&old_prop.type_, &new_prop.type_)
-                    {
-                        return Some(format!("Property '{}': {}", new_prop.name, reason));
-                    }
-                }
+        let Some(old_prop) = old_obj.properties.iter().find(|p| p.name == new_prop.name) else {
+            if new_prop.optional {
+                continue;
             }
+            return Some(format!(
+                "New required property '{}' added to parameter",
+                new_prop.name
+            ));
+        };
+        if old_prop.optional && !new_prop.optional {
+            return Some(format!("Property '{}' became required", new_prop.name));
+        }
+        if let Some(reason) = check_contravariant_compatibility(&old_prop.type_, &new_prop.type_) {
+            return Some(format!("Property '{}': {}", new_prop.name, reason));
         }
     }
     None

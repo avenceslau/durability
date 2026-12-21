@@ -16,18 +16,6 @@ use crate::types::{
 use crate::workspace::WorkspaceInfo;
 use crate::wrangler::ServiceBinding;
 
-/// Analyze service binding impacts based on breaking changes in callee packages.
-///
-/// For each service binding in the workspace, check if the target worker has
-/// any breaking changes that would affect callers.
-///
-/// # Arguments
-/// * `workspace` - Workspace information with package metadata
-/// * `package_results` - Breaking change results for each package
-/// * `env` - Optional environment name (e.g., "staging", "production")
-///
-/// # Returns
-/// List of service binding impacts (without call site correlation)
 pub fn analyze_service_binding_impacts(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
@@ -37,31 +25,16 @@ pub fn analyze_service_binding_impacts(
         workspace,
         package_results,
         &FxHashMap::default(),
+        &FxHashMap::default(),
         env,
     )
 }
 
-/// Analyze service binding impacts with caller detection results.
-///
-/// This enhanced version correlates breaking changes with detected call sites
-/// in the caller packages, providing precise impact information.
-///
-/// Checks both:
-/// - Service bindings (`[[services]]` in wrangler.toml)
-/// - Local or external durable object bindings (`[durable_objects]` bindings)
-///
-/// # Arguments
-/// * `workspace` - Workspace information with package metadata
-/// * `package_results` - Breaking change results for each package
-/// * `caller_results` - Call site detection results for each caller package
-/// * `env` - Optional environment name (e.g., "staging", "production")
-///
-/// # Returns
-/// List of service binding impacts with affected call sites populated
 pub fn analyze_service_binding_impacts_with_callers(
     workspace: &WorkspaceInfo,
     package_results: &[PackageResult],
     caller_results: &FxHashMap<String, CallerDetectionResult>,
+    base_classes: &FxHashMap<String, Vec<ClassDefinition>>,
     env: Option<&str>,
 ) -> crate::Result<Vec<ServiceBindingImpact>> {
     let mut impacts = Vec::new();
@@ -111,7 +84,6 @@ pub fn analyze_service_binding_impacts_with_callers(
             std::collections::HashSet::new();
 
         for (env_name, env_config) in env_configs_to_check {
-            // Check service bindings
             for service_binding in &env_config.services {
                 // Find the target worker package
                 let callee_pkg_name = worker_name_to_package
@@ -127,8 +99,29 @@ pub fn analyze_service_binding_impacts_with_callers(
                     continue;
                 };
 
-                // Each breaking change in the callee potentially impacts the caller
+                let classes = base_classes.get(&callee_name);
+                let target = service_binding.entrypoint.as_deref().or_else(|| {
+                    default_entrypoint(workspace, &callee_name, classes?)
+                        .map(|class| class.name.as_str())
+                });
                 for change in &callee_result.breaking_changes {
+                    if target.is_some_and(|name| name != change.class_name()) {
+                        continue;
+                    }
+                    if let (None, Some(classes)) = (target, classes) {
+                        let is_worker = classes.iter().any(|class| {
+                            class.extends == crate::types::ClassKind::WorkerEntrypoint
+                                && class.name == change.class_name()
+                        });
+                        if !is_worker {
+                            continue;
+                        }
+                        return Err(crate::TenetError::UnresolvedBinding {
+                            caller: caller_pkg.name.clone(),
+                            binding: service_binding.binding.clone(),
+                            target: callee_name,
+                        });
+                    }
                     let impact_key = (
                         service_binding.binding.clone(),
                         callee_name.clone(),
@@ -144,7 +137,7 @@ pub fn analyze_service_binding_impacts_with_callers(
                     let affected_call_sites = find_affected_call_sites(
                         caller_detection,
                         &service_binding.binding,
-                        change.method_name(),
+                        change,
                     );
 
                     impacts.push(ServiceBindingImpact {
@@ -198,11 +191,8 @@ pub fn analyze_service_binding_impacts_with_callers(
                         seen_impacts.insert(impact_key);
 
                         // Find matching call sites in the caller
-                        let affected_call_sites = find_affected_call_sites(
-                            caller_detection,
-                            &do_binding.name,
-                            change.method_name(),
-                        );
+                        let affected_call_sites =
+                            find_affected_call_sites(caller_detection, &do_binding.name, change);
 
                         impacts.push(ServiceBindingImpact {
                             caller_package: caller_pkg.name.clone(),
@@ -254,26 +244,24 @@ fn worker_names<'a>(
     Ok(names)
 }
 
-/// Find call sites in a caller that match a specific binding and method.
-/// Returns an empty list if method_name is None (type definition changes don't have call sites).
 fn find_affected_call_sites(
     caller_detection: Option<&CallerDetectionResult>,
     binding_name: &str,
-    method_name: Option<&str>,
+    change: &BreakingChange,
 ) -> Vec<RpcCallSite> {
     let Some(detection) = caller_detection else {
         return Vec::new();
     };
 
-    // Type definition changes don't have a method name, so no call sites match
-    let Some(method) = method_name else {
-        return Vec::new();
-    };
-
+    let class_removed = matches!(change, BreakingChange::ClassRemoved { .. });
+    let method = change.method_name();
     detection
         .call_sites
         .iter()
-        .filter(|site| site.binding_name == binding_name && site.callee_method == method)
+        .filter(|site| {
+            site.binding_name == binding_name
+                && (class_removed || method == Some(site.callee_method.as_str()))
+        })
         .cloned()
         .collect()
 }
@@ -350,38 +338,16 @@ pub fn get_package_services(
         .unwrap_or_default()
 }
 
-/// The visitor records declared methods only, so empty subclasses need their parents
-/// for forwards checks. This does not cover other packages or backwards comparisons.
 fn collect_effective_method_names(
     class: &ClassDefinition,
     by_name: &FxHashMap<&str, &ClassDefinition>,
 ) -> FxHashSet<String> {
-    let mut names = FxHashSet::default();
-    let mut visited: FxHashSet<String> = FxHashSet::default();
-    let mut current = Some(class);
-
-    while let Some(cls) = current {
-        // Guard against inheritance cycles.
-        if !visited.insert(cls.name.clone()) {
-            break;
-        }
-
-        for method in &cls.methods {
-            names.insert(method.name.clone());
-        }
-
-        // Follow the direct parent, if it is another extracted class in this package.
-        // `extends_name` falls back to the framework base name (e.g. "DurableObject")
-        // when there is no named user superclass; those are absent from `by_name`,
-        // which naturally terminates the walk.
-        current = by_name.get(cls.extends_name.as_str()).copied();
-    }
-
-    names
+    crate::differ::effective_methods(class, by_name)
+        .into_keys()
+        .map(String::from)
+        .collect()
 }
 
-/// Analyze forwards compatibility impacts.
-///
 fn default_entrypoint<'a>(
     workspace: &WorkspaceInfo,
     package: &str,
@@ -408,6 +374,15 @@ fn default_entrypoint<'a>(
     let allocator = oxc::allocator::Allocator::default();
     let parsed = crate::parser::parse_typescript(&source, &path, &allocator).ok()?;
     let name = parsed.program.body.iter().find_map(|statement| {
+        if let Statement::ExportNamedDeclaration(export) = statement {
+            if export.source.is_some() || export.export_kind.is_type() {
+                return None;
+            }
+            return export.specifiers.iter().find_map(|specifier| {
+                (!specifier.export_kind.is_type() && specifier.exported.name() == "default")
+                    .then(|| specifier.local.name().as_str())
+            });
+        }
         let Statement::ExportDefaultDeclaration(export) = statement else {
             return None;
         };
@@ -551,7 +526,11 @@ pub fn analyze_forwards_compat_impacts(
                     .get(&callee_package)
                     .ok_or_else(unresolved)?;
                 let target_class_def = match target_class {
-                    Some(name) => base_classes.iter().find(|class| class.name == name),
+                    Some(name) => {
+                        let mut matches = base_classes.iter().filter(|class| class.name == name);
+                        let first = matches.next();
+                        first.filter(|_| matches.next().is_none())
+                    }
                     None => default_entrypoint(base_workspace, &callee_package, base_classes),
                 }
                 .ok_or_else(unresolved)?;
@@ -780,7 +759,6 @@ mod tests {
         }
     }
 
-    // Helper to create a call site
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
             file_path: "src/index.ts".to_string(),
@@ -788,9 +766,49 @@ mod tests {
             line: 10,
             column: 5,
             binding_name: binding.to_string(),
+            ambiguous_bindings: Vec::new(),
             callee_method: method.to_string(),
             stub_source: StubSource::DirectEnvAccess,
         }
+    }
+
+    #[test]
+    fn class_removal_affects_all_methods_on_target_binding() {
+        let calls = CallerDetectionResult {
+            call_sites: vec![
+                make_call_site("API", "read", "handler"),
+                make_call_site("API", "write", "handler"),
+                make_call_site("OTHER", "read", "handler"),
+            ],
+        };
+        let removed = BreakingChange::ClassRemoved {
+            class_name: "Api".into(),
+            file_path: "index.ts".into(),
+            package_name: None,
+        };
+        let property = BreakingChange::TypeDefinitionPropertyRemoved {
+            type_name: "Item".into(),
+            property_name: "id".into(),
+            file_path: "index.ts".into(),
+            package_name: None,
+            location: None,
+        };
+        let member = BreakingChange::EnumMemberRemoved {
+            enum_name: "State".into(),
+            member_name: "Active".into(),
+            file_path: "index.ts".into(),
+            package_name: None,
+            location: None,
+        };
+
+        let sites = |change: &BreakingChange| find_affected_call_sites(Some(&calls), "API", change);
+        let affected = sites(&removed);
+        assert_eq!(affected.len(), 2);
+        assert!(affected.iter().all(|site| site.binding_name == "API"));
+        assert_eq!(affected[0].callee_method, "read");
+        assert_eq!(affected[1].callee_method, "write");
+        assert!(sites(&property).is_empty());
+        assert!(sites(&member).is_empty());
     }
 
     // Helper to create a workspace with packages
