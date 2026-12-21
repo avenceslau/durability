@@ -256,11 +256,11 @@ api-gateway -> user-service (via USER_SERVICE binding):
 
 For each entry in `forwards_compat_impacts`, read `breaking_change.type` first:
 
-| Evidence | Render as |
-| --- | --- |
-| `MethodNotInBase` | **Missing method.** BASE does not expose `class_name.method_name`. No site reason is needed. |
-| `SignatureMismatch` and a site has `incompatibility` | **Confirmed mismatch at this site.** The method exists. Show the site's reason next to its file, line and column. |
-| `SignatureMismatch` without a site reason | **Potential incompatibility.** Show `breaking_change.changes` for review, not a confirmed caller failure. This also applies when `affected_call_sites` is absent. |
+| Evidence                                             | Render as                                                                                                                                                         |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MethodNotInBase`                                    | **Missing method.** BASE does not expose `class_name.method_name`. No site reason is needed.                                                                      |
+| `SignatureMismatch` and a site has `incompatibility` | **Confirmed mismatch at this site.** The method exists. Show the site's reason next to its file, line and column.                                                 |
+| `SignatureMismatch` without a site reason            | **Potential incompatibility.** Show `breaking_change.changes` for review, not a confirmed caller failure. This also applies when `affected_call_sites` is absent. |
 
 Check `affected_call_sites[].incompatibility` separately for each site: one impact can
 contain both confirmed and potential sites. For forwards checks, `changes` compares
@@ -340,10 +340,10 @@ Currently, we only track public methods in class definitions. Private methods (`
 
 While "New Method Called" is the primary and most impactful check, future versions could detect:
 
-| Check                        | Description                                         | Complexity |
-| ---------------------------- | --------------------------------------------------- | ---------- |
-| New Enum Value Passed        | Caller passes value old impl doesn't handle         | Medium     |
-| Narrower Type Expected       | Caller expects stricter type than old impl returns  | High       |
+| Check                  | Description                                        | Complexity |
+| ---------------------- | -------------------------------------------------- | ---------- |
+| New Enum Value Passed  | Caller passes value old impl doesn't handle        | Medium     |
+| Narrower Type Expected | Caller expects stricter type than old impl returns | High       |
 
 These are lower priority because:
 
