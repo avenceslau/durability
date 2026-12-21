@@ -1,0 +1,51 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import { station, targets } from './station';
+import timeline from '../timeline.css?raw';
+import styles from './fanout.css?raw';
+import fanout from './fanout.ts?raw';
+---
+<style is:inline set:html={timeline + styles}></style>
+<section class="detail-diagram-wrap" id="fanout" data-timeline aria-label="Pneumatic dispatch station">
+  <div class="plate">
+    <div class="timeline-header">
+      <div role="status">
+        <span id="phase">01 / ACCEPT</span>
+        <h2>One message enters the station.</h2>
+        <p id="note">Order #42 needs to reach a consumer, an archive and a webhook.</p>
+      </div>
+      <div class="autoplay-bar"></div>
+    </div>
+    <svg id="station" viewBox="0 0 1230 590" role="group" aria-label="Three pneumatic lines carry message 42. Each receiver can be jammed independently." set:html={station}></svg>
+    <div class="timeline">
+      <span id="elapsed">0.0s</span>
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Animation time" />
+      <span id="end"></span>
+    </div>
+    <div class="controls">
+      <div class="buttons">
+        <button id="play" data-autoplay-toggle aria-pressed="false">▶ Play</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.25">¼×</option>
+          <option value="0.5">½×</option>
+          <option value="1" selected>1×</option>
+          <option value="1.5">1½×</option>
+        </select>
+        <button id="reset" aria-label="Reset diagram to its idle state">↺ Reset</button>
+        <div role="group" aria-label="Scenarios"><button id="retry">Watch retry →</button></div>
+      </div>
+      <div class="buttons" role="group" aria-label="Fail once">
+        <b>Fail once</b>
+        <button data-failure="none">None</button>
+        {targets.map(({ id, title }) => <button data-failure={id}>{title}</button>)}
+      </div>
+    </div>
+  </div>
+  <p class="fanout-hint">Select a receiver to replay with that line jammed.　<kbd>,</kbd> / <kbd>.</kbd> Step one frame</p>
+  <noscript>
+    <style is:inline>#fanout :is(.controls,.timeline,svg,.fanout-hint) { display:none }</style>
+    <p>Enqueue records one message and three delivery obligations together. If the consumer and archive acknowledge but the webhook fails, only the webhook retries. The last acknowledgement clears the manifest.</p>
+    <a href="/blueprints/scheduler/">Shared scheduler</a>
+  </noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(fanout)}></script>

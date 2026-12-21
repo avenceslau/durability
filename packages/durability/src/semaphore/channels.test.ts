@@ -129,9 +129,7 @@ const withoutChannel = <
 }: Message): Omit<Message, 'clientChannel'> => rest;
 
 describe('semaphore pools on one object', () => {
-  it('keeps outstanding leases charged and settles both kinds of report after leasing is disabled', async () => {
-    const storage = new FakeStorage();
-
+  const issueDrawnLease = async (storage: FakeStorage) => {
     const enabled = holderFor(
       {
         limit: 3,
@@ -146,9 +144,35 @@ describe('semaphore pools on one object', () => {
 
     await sync(enabled, {
       clientId: 'a',
-      grants: [{ grantId, claimed: 1, released: 1 }],
-      leases: [{ leaseId, drawn: 1, released: 0 }],
+      grants: [
+        {
+          grantId,
+          claimed: 1,
+          released: 1,
+        },
+      ],
+      leases: [
+        {
+          leaseId,
+          drawn: 1,
+          released: 0,
+        },
+      ],
     });
+
+    return leaseId;
+  };
+
+  const countLeaseScans = (exec: {
+    mock: { calls: ReadonlyArray<readonly [string, ...unknown[]]> };
+  }) =>
+    exec.mock.calls.filter(([query]) =>
+      query.includes('FROM durability_semaphore_leases')
+    ).length;
+
+  it('keeps outstanding leases charged and settles both kinds of report after leasing is disabled', async () => {
+    const storage = new FakeStorage();
+    const leaseId = await issueDrawnLease(storage);
 
     const disabled = holderFor({ limit: 3, groupLimit: () => 2 }, storage);
 
@@ -204,6 +228,151 @@ describe('semaphore pools on one object', () => {
       leased: 0,
       available: 1,
     });
+  });
+
+  it('skips lease scans once a non-leasing holder confirms storage is empty and rechecks on cold start', async () => {
+    const storage = new FakeStorage();
+    const holder = holderFor({ limit: 2 }, storage);
+    const exec = vi.spyOn(storage.sql, 'exec');
+
+    await round(holder, leasing('a', 1));
+    expect(countLeaseScans(exec)).toBe(1);
+
+    exec.mockClear();
+    await round(holder, leasing('b', 1));
+    await holder.usage();
+    expect(countLeaseScans(exec)).toBe(0);
+
+    const rebooted = holderFor({ limit: 2 }, storage);
+    exec.mockClear();
+    await round(rebooted, leasing('c', 1));
+    expect(countLeaseScans(exec)).toBe(1);
+
+    exec.mockClear();
+    await round(rebooted, leasing('d', 1));
+    expect(countLeaseScans(exec)).toBe(0);
+  });
+
+  it('rechecks stored leases after a rolled-back settlement round on a non-leasing holder', async () => {
+    const storage = new FakeStorage();
+    const leaseId = await issueDrawnLease(storage);
+
+    const disabled = holderFor({ limit: 3 }, storage);
+    const originalExec = storage.sql.exec.bind(storage.sql);
+    let shouldFailGrantInsert = true;
+
+    const retire: PermitRequest = {
+      ...leasing('a', 0),
+      leases: [
+        {
+          leaseId,
+          drawn: 1,
+          released: 1,
+          retired: true,
+        },
+      ],
+    };
+
+    let leasesBeforeRollback: unknown[] | undefined;
+
+    const execSpy = vi
+      .spyOn(storage.sql, 'exec')
+      .mockImplementation((query, ...bindings) => {
+        if (
+          shouldFailGrantInsert &&
+          query.includes('INSERT INTO durability_semaphore_grants')
+        ) {
+          shouldFailGrantInsert = false;
+          leasesBeforeRollback = originalExec(
+            'SELECT lease_id FROM durability_semaphore_leases'
+          ).toArray();
+          throw new Error('simulated commit rollback');
+        }
+
+        return originalExec(query, ...bindings);
+      });
+
+    await expect(
+      Promise.all([
+        disabled.handle(retire),
+        disabled.handle(leasing('b', 1)),
+        vi.advanceTimersByTimeAsync(2_000),
+      ])
+    ).rejects.toThrow('simulated commit rollback');
+
+    expect(leasesBeforeRollback).toEqual([]);
+    expect(
+      originalExec('SELECT lease_id FROM durability_semaphore_leases').toArray()
+    ).toEqual([{ lease_id: leaseId }]);
+
+    expect(await disabled.usage()).toMatchObject({
+      granted: 0,
+      leased: 2,
+      available: 1,
+    });
+
+    const [blocked] = await round(disabled, leasing('b', 2));
+    expect(blocked?.grants.map(({ permits }) => permits)).toEqual([1]);
+
+    await round(disabled, retire);
+
+    expect(await disabled.usage()).toMatchObject({
+      granted: 1,
+      leased: 0,
+      available: 2,
+    });
+
+    execSpy.mockClear();
+    await round(disabled, leasing('c', 1));
+    expect(countLeaseScans(execSpy)).toBe(0);
+  });
+
+  it('does not cache empty leases from usage() observed before a settlement transaction rolls back', async () => {
+    const storage = new FakeStorage();
+    const leaseId = await issueDrawnLease(storage);
+    const disabled = holderFor({ limit: 3 }, storage);
+
+    let rejectCommit!: (error: Error) => void;
+
+    storage.transactionCommitBarrier = new Promise<void>((_resolve, reject) => {
+      rejectCommit = reject;
+    });
+
+    const pendingSync = disabled.handle({
+      type: 'sync',
+      v: 1,
+      clientId: 'a',
+      grants: [],
+      leases: [
+        {
+          leaseId,
+          drawn: 1,
+          released: 1,
+          retired: true,
+        },
+      ],
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(await disabled.usage()).toMatchObject({
+      granted: 0,
+      leased: 0,
+      available: 3,
+    });
+
+    delete storage.transactionCommitBarrier;
+    rejectCommit(new Error('commit aborted'));
+    await expect(pendingSync).rejects.toThrow('commit aborted');
+
+    expect(await disabled.usage()).toMatchObject({
+      granted: 0,
+      leased: 2,
+      available: 1,
+    });
+
+    const [blocked] = await round(disabled, leasing('b', 2));
+    expect(blocked?.grants.map(({ permits }) => permits)).toEqual([1]);
   });
 
   it('keeps limits, grants, and leases of each pool apart', async () => {

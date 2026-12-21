@@ -3,8 +3,6 @@ title: DurabilityAlarms
 description: Persist named reminders and replace their pending occurrences.
 ---
 
-Import `DurabilityAlarms` from `durability`. Looking for SQLite tables, alarm reconciliation, and the interactive code walkthrough? See [DurabilityAlarms internals](/internals/alarms/).
-
 ## When should you use it?
 
 Use `DurabilityAlarms` when a Durable Object needs deferred or periodic reminders keyed by a handler name — such as renewing a subscription in 30 days, expiring a trial, or running an activity-based cleanup sweep — where rescheduling the same name should replace its pending occurrence.
@@ -164,3 +162,5 @@ Each channel holds one instance per object: constructing a second on a channel a
 ## Related
 
 See [recurring billing](/compositions/recurring-billing/) for composition with operations.
+
+The interactive walkthrough in [DurabilityAlarms internals](/internals/alarms/) shows how named reminders are stored in SQLite and share one physical alarm.

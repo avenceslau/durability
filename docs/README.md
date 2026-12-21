@@ -1,6 +1,6 @@
 # Durability docs Worker
 
-The documentation site uses [Nimbus](https://nimbus-docs.com/) on Astro and deploys to **Cloudflare Workers Static Assets**, not Pages. It includes navigation, light/dark themes, mobile layouts, and a build-time Pagefind search index. A small Worker redirects `shirei.dev` to the canonical `durability.shirei.dev` host and serves the site's `ASSETS` binding. No SSR adapter or database is required.
+The documentation site uses [Nimbus](https://nimbus-docs.com/) on Astro and deploys to **Cloudflare Workers Static Assets**, not Pages. It includes navigation, light/dark themes, mobile layouts, and a build-time Pagefind search index. A small Worker redirects `shirei.dev` to the canonical `durability.build` host and serves the site's `ASSETS` binding. No SSR adapter or database is required.
 
 ## Develop
 
@@ -21,6 +21,17 @@ pnpm --filter durability-docs preview
 ```
 
 `preview` runs Wrangler against `dist/` using the same static-asset configuration as deployment. Rebuild after content changes when using this preview.
+
+## Social previews
+
+The [card renderer](./src/pages/og/_card.ts) uses local fonts and transparent crops of the interactive blueprints. A normal build needs no browser. To refresh the artwork after changing a drawing, build the docs first, install Playwright Chromium as below, then run:
+
+```sh
+pnpm --filter durability-docs exec node scripts/blueprint-crops.ts
+pnpm --filter durability-docs build
+```
+
+Review the generated cards in `docs/dist/og/` and include the updated crops from `docs/src/pages/og/_art/` with the drawing.
 
 ## Validate
 
@@ -47,9 +58,10 @@ GitHub Actions deploys the site. Nothing needs to be run by hand.
 - **Production.** The release workflow calls [`docs-deploy.yaml`](../.github/workflows/docs-deploy.yaml) after it publishes packages, so the site follows each release. For a docs-only fix, run the **Docs deploy** workflow by hand from `main`.
 - **Previews.** A pull request from a branch of this repository that changes the site or the source it reads gets a preview at `pr-<number>-durability-docs.<subdomain>.workers.dev`, with the URL posted as a comment. The preview is deleted when the pull request closes.
 
-Both serve the `durability-docs` Worker from [`wrangler.jsonc`](./wrangler.jsonc), which has two Custom Domains in the Cloudflare account that owns the `shirei.dev` zone:
+Both serve the `durability-docs` Worker from [`wrangler.jsonc`](./wrangler.jsonc), which has three Custom Domains:
 
-- `https://durability.shirei.dev` serves the documentation.
+- `https://durability.build` is the canonical site for links, search and social previews.
+- `https://durability.shirei.dev` still serves the documentation.
 - `https://shirei.dev` permanently redirects with HTTP `308`, preserving the path and query string.
 
 `workers.dev` is disabled. The Worker must run before asset matching so the apex domain redirects even for paths that match existing assets.
@@ -61,7 +73,7 @@ A Cloudflare token that can deploy a Worker can also attach any KV namespace, R2
 - [`docs.yaml`](../.github/workflows/docs.yaml) builds a pull request with no secrets and uploads the static output.
 - [`docs-preview.yaml`](../.github/workflows/docs-preview.yaml) holds the token and always runs as it is on `main`. It takes the Worker script and `wrangler.jsonc` from `main` and only the static files from the pull request, then deletes the preview and fails if it has any binding other than `ASSETS`.
 - [`docs-deploy.yaml`](../.github/workflows/docs-deploy.yaml) uploads a version, checks its bindings the same way, and only then sends it traffic.
-- `scripts/worker.test.mjs` lists every key `wrangler.jsonc` may contain, so adding a binding, variable, or environment means changing that test in review.
+- `scripts/worker.test.ts` lists every key `wrangler.jsonc` may contain, so adding a binding, variable, or environment means changing that test in review.
 
 Keep it that way: do not add bindings to this Worker, and do not make these workflows run code from a pull request with the token present.
 
@@ -78,7 +90,7 @@ pnpm --filter durability-docs deploy
 
 This builds and runs `wrangler deploy`. It is the only path that changes the Custom Domains, which needs the Workers Routes permission on the zone.
 
-The `shirei.dev` zone must be active in the deploying Cloudflare account, with permission to manage Custom Domains. Remove or resolve any conflicting existing DNS records or Worker routes before deployment. Wrangler manages the Custom Domain DNS and certificates; no account ID or zone ID is committed. Astro's `site` URL is set to `https://durability.shirei.dev` for canonical links and the sitemap. Keep it aligned with the Worker's redirect target and Wrangler domains if the hostname changes.
+The `durability.build` and `shirei.dev` zones must be active in the deploying Cloudflare account, with permission to manage Custom Domains. Remove or resolve any conflicting existing DNS records or Worker routes before deployment. Wrangler manages the Custom Domain DNS and certificates; no account ID or zone ID is committed. Astro's `site` URL is set to `https://durability.build` for canonical links and the sitemap. Keep it aligned with the Worker's redirect target and Wrangler domains if the hostname changes.
 
 ## Edit content
 

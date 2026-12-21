@@ -1,0 +1,59 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import timeline from '../timeline.css?raw';
+import styles from './instrument.css?raw';
+import player from './player.ts?raw';
+import { definitions } from './parts';
+
+interface Props {
+  id: string;
+  viewBox?: string;
+  role?: 'img' | 'group';
+  heading: string;
+  description: string;
+  drawing: string;
+  playback: string;
+}
+
+const { id, heading, description, drawing, playback, viewBox = '0 0 1240 516', role = 'img' } = Astro.props;
+---
+<style is:inline set:html={timeline + styles}></style>
+<section class="detail-diagram-wrap instrument" id={id} data-timeline aria-label={heading}>
+  <div class="plate">
+    <div class="timeline-header">
+      <div role="status">
+        <span id="phase"></span>
+        <h2>{heading}</h2>
+        <p id="note">{description}</p>
+      </div>
+      <div class="autoplay-bar"></div>
+    </div>
+    <svg id="room" viewBox={viewBox} role={role} aria-label={description}>
+      <Fragment set:html={definitions + drawing} />
+    </svg>
+    <div class="timeline">
+      <span id="elapsed">0.0s</span>
+      <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Animation time" />
+      <span id="duration"></span>
+    </div>
+    <div class="controls">
+      <div class="buttons" role="group" aria-label="Scenarios">
+        <button id="play" data-autoplay-toggle aria-pressed="false">▶ Play</button>
+        <button id="reset" aria-label="Reset diagram to its idle state">↺ Reset</button>
+        <select id="speed" aria-label="Playback speed">
+          <option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option>
+        </select>
+      </div>
+      <span id="summary"></span>
+      <slot />
+    </div>
+  </div>
+  <noscript>
+    <style is:inline>
+      .controls, .timeline, #room[role="group"] { display: none !important; }
+      .instrument noscript { display: block; margin-top: 1rem; font: 1rem/1.5 var(--font-sans); color: var(--body-text); }
+    </style>
+    <slot name="fallback" />
+  </noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(`${player}\n${playback}`)}></script>
