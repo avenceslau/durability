@@ -64,6 +64,7 @@ export class Instances {
   readonly #unconfirmed = new Set<LoadedInstance>();
   /** Unconfirmed deletions with a sequence number, while it may still stand. */
   readonly #unconfirmedDeletions = new Set<UnconfirmedCommit>();
+  #deletedStartsDuringTimerPass: Map<string, string> | undefined;
   #lastDeletionSequence = 0;
   #checkQueued = false;
   #stopped = false;
@@ -105,6 +106,31 @@ export class Instances {
 
   loaded(): Iterable<LoadedInstance> {
     return this.#loaded.values();
+  }
+
+  deletedStartDuringTimerPass(key: string): string | undefined {
+    return this.#deletedStartsDuringTimerPass?.get(key);
+  }
+
+  // Keeps only the first start id deleted for each key in the active timer pass
+  // so subsequent deletions or restarts cannot mask the start that was listed.
+  recordDeletedStart(key: string, startId: string): void {
+    if (
+      this.#deletedStartsDuringTimerPass !== undefined &&
+      !this.#deletedStartsDuringTimerPass.has(key)
+    ) {
+      this.#deletedStartsDuringTimerPass.set(key, startId);
+    }
+  }
+
+  withDeletedStartTracking<Result>(run: () => Result): Result {
+    this.#deletedStartsDuringTimerPass = new Map();
+
+    try {
+      return run();
+    } finally {
+      this.#deletedStartsDuringTimerPass = undefined;
+    }
   }
 
   newExecution(

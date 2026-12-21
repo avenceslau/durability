@@ -737,15 +737,12 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
             this.#returnIdleLeases(key);
           }
 
-          this.#refreshKey(key, grant.nextRequestAt);
-
-          if (
+          const shouldAdvancePage =
             demand.size > maxDemandEntries ||
             grants.length > maxGrantReports ||
-            leases.length > maxGrantReports
-          ) {
-            txStore.advanceRequestPage(key);
-          }
+            leases.length > maxGrantReports;
+
+          this.#refreshKey(key, grant.nextRequestAt, shouldAdvancePage);
 
           for (const { group } of message.demand) {
             this.#blocked.delete(pairKey(key, group));
@@ -1073,7 +1070,11 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
    * Recomputes the key's queued count and remembers the holder's pacing even
    * while nothing is queued, so requeued items wait for `nextRequestAt`.
    */
-  #refreshKey(key: string, nextRequestAt?: number): void {
+  #refreshKey(
+    key: string,
+    nextRequestAt?: number,
+    shouldAdvancePage = false
+  ): void {
     const store = this.#store;
     const queued = store.listItems(key, 'queued', demandScanLimit);
     const current = store.getKey(key);
@@ -1082,11 +1083,15 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
       return;
     }
 
-    store.upsertKey({
-      key,
-      queued: queued.length,
-      next_request_at: nextRequestAt ?? current?.next_request_at ?? Date.now(),
-    });
+    store.upsertKey(
+      {
+        key,
+        queued: queued.length,
+        next_request_at:
+          nextRequestAt ?? current?.next_request_at ?? Date.now(),
+      },
+      shouldAdvancePage
+    );
   }
 
   #stageReport(grant: QueueGrantRow): void {

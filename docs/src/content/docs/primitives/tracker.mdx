@@ -3,7 +3,7 @@ title: DurabilityTracker
 description: Inspect and wait on work across Durability helpers or custom sources.
 ---
 
-Import `DurabilityTracker` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for generation fencing, in-memory watch mechanics, and the interactive code walkthrough? See [DurabilityTracker internals](/internals/tracker/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -172,3 +172,5 @@ New members of `TrackedSource` are always optional, so a custom source keeps com
 ## Related
 
 See [live job dashboards](/compositions/job-dashboard/) for both transports and their failure boundaries.
+
+The interactive walkthrough in [DurabilityTracker internals](/internals/tracker/) shows how the tracker watches for completion and checks a handle’s generation.

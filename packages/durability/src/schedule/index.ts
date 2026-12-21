@@ -703,6 +703,7 @@ export class DurabilitySchedule {
   async #pass(): Promise<void> {
     await this.#interruptOrphans();
     this.#deliverDue();
+    await this.#startQueued();
 
     try {
       await this.#tick();

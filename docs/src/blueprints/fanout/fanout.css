@@ -1,0 +1,191 @@
+#fanout {
+  --hair: var(--ink-soft);
+  #station {
+    margin: 6px auto;
+    stroke: var(--ink);
+    fill: var(--paper);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  svg text {
+    stroke: none;
+    fill: var(--deep);
+    font: 700 15px var(--mono);
+    text-anchor: middle;
+  }
+  svg .cap {
+    font-size: 14px;
+    letter-spacing: 1px;
+  }
+  svg .sub {
+    font: 600 13px var(--mono);
+    letter-spacing: 0.05em;
+    fill: var(--muted);
+  }
+  svg .left {
+    text-anchor: start;
+  }
+  svg .right {
+    text-anchor: end;
+  }
+  .line,
+  .thin,
+  .fine,
+  .hair,
+  .leader,
+  .heavy {
+    fill: none;
+  }
+  .thin,
+  .leader {
+    stroke-width: 1;
+  }
+  .fine,
+  .hair {
+    stroke-width: 1;
+    stroke-opacity: 0.55;
+  }
+  .heavy {
+    stroke-width: 2;
+  }
+  .hatch {
+    fill: url(#section);
+  }
+  .wash {
+    fill: var(--wash);
+  }
+  .steel {
+    fill: var(--steel);
+  }
+  .solid {
+    fill: var(--ink);
+  }
+  .hot {
+    fill: var(--warm);
+    stroke: var(--warn);
+  }
+  .glint {
+    stroke: var(--paper);
+    stroke-width: 2;
+    fill: none;
+  }
+  .pipe {
+    stroke-width: 35;
+    fill: none;
+  }
+  .bore {
+    stroke-width: 32;
+    fill: none;
+    stroke: var(--paper);
+  }
+  .lining {
+    stroke-width: 26;
+    fill: none;
+    stroke: var(--wash);
+  }
+  .axis {
+    fill: none;
+    stroke-width: 0.7;
+    stroke-dasharray: 6 6;
+    opacity: 0.5;
+  }
+  .return {
+    fill: none;
+    stroke-width: 2;
+    stroke-dasharray: 4 4;
+    opacity: 0.52;
+  }
+  .linework {
+    fill: none;
+    stroke-width: 1.55;
+  }
+  .label {
+    font-size: 12px;
+    letter-spacing: 0.085em;
+  }
+  svg .inverse {
+    fill: var(--paper);
+  }
+  .n {
+    font-size: 18px;
+  }
+  .receiver {
+    cursor: pointer;
+    outline: none;
+  }
+  .receiver:hover .case,
+  .receiver:focus-visible .case {
+    stroke-width: 2.7;
+  }
+  .receiver:focus-visible .case {
+    stroke-dasharray: 5 3;
+  }
+  [data-flag='jam'] .case,
+  [data-flag='jam'] .handle,
+  [data-flag='jam'] .lamp {
+    fill: var(--warm);
+    stroke: var(--warn);
+  }
+  [data-flag='jam'] .state,
+  [data-flag='jam'] .caption {
+    fill: var(--warn);
+  }
+  [data-flag='done'] .case,
+  [data-flag='done'] .lamp,
+  [data-flag='done'] .handle {
+    fill: var(--ok-tint);
+    stroke: var(--ok);
+  }
+  [data-flag='done'] .state,
+  [data-flag='done'] .caption {
+    fill: var(--ok);
+  }
+  [data-flag='working'] .case {
+    fill: var(--wash);
+  }
+  [data-flag='working'] .lamp {
+    fill: var(--ink);
+  }
+  .receiver .state {
+    font-size: 13px;
+  }
+  .receiver .caption {
+    font-size: 12px;
+  }
+
+  .buttons button[aria-pressed='true']:not([data-failure='none'], #play) {
+    background: var(--warm);
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+  #feedLink:focus-visible rect {
+    stroke: var(--ink);
+    stroke-dasharray: 4 3;
+  }
+  #feedLink:hover text {
+    fill: var(--ink);
+    text-decoration: underline;
+  }
+  .fanout-hint {
+    margin: 12px 0;
+    color: var(--meta);
+    font-size: 12px;
+  }
+  @media (max-width: 900px) {
+    .buttons {
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 4px;
+    }
+    .plate:not(.is-expanded) .timeline-header {
+      min-height: 8em;
+    }
+    .is-expanded .buttons {
+      gap: 3px;
+    }
+    .is-expanded .buttons :is(button, select) {
+      padding-inline: 5px;
+    }
+  }
+}

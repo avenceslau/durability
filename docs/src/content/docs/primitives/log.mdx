@@ -3,8 +3,6 @@ title: DurabilityLog
 description: Append-only retained log with consumer cursors, optional cold storage, and leases.
 ---
 
-Import `DurabilityLog` from `durability`. Looking for SQLite tables, cold-flush crash safety, and the interactive code walkthrough? See [DurabilityLog internals](/internals/log/).
-
 ## When should you use it?
 
 Use `DurabilityLog` when you need an append-only event stream inside a partition Durable Object where multiple consumers read at their own pace, rewind to earlier offsets, or catch up after downtime without deleting records when one reader finishes.
@@ -217,3 +215,5 @@ Two channels both flush segments starting at offset 0, so shared cold storage mu
 ## Related
 
 See the [event-stream composition](/compositions/event-stream/) for a complete partitioned stream.
+
+The interactive walkthrough in [DurabilityLog internals](/internals/log/) shows how the log stores records in SQLite and recovers an interrupted flush to cold storage.

@@ -1,0 +1,261 @@
+#scheduler {
+  #room {
+    margin: 6px auto;
+    stroke: var(--ink);
+    fill: var(--paper);
+    stroke-width: 1.25;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  svg text {
+    stroke: none;
+    fill: var(--deep);
+    font: 700 15px var(--mono);
+    text-anchor: middle;
+  }
+  svg .cap {
+    font: 700 14px var(--mono);
+    letter-spacing: 1px;
+  }
+  svg .sub {
+    font: 600 13px var(--mono);
+    letter-spacing: 0.05em;
+    fill: var(--muted);
+  }
+  svg .readout {
+    font: 700 22px var(--mono);
+  }
+  svg .left {
+    text-anchor: start;
+  }
+  svg .right {
+    text-anchor: end;
+  }
+  .line,
+  .thin,
+  .fine,
+  .hair,
+  .leader,
+  .heavy,
+  .hd-fine,
+  .hd-line,
+  .hd-heavy,
+  .hd-bus {
+    fill: none;
+  }
+  .thin,
+  .hd-line {
+    stroke-width: 1;
+  }
+  .fine,
+  .hair,
+  .hd-fine {
+    stroke-width: 1;
+    stroke-opacity: 0.55;
+  }
+  .leader {
+    stroke-width: 1;
+  }
+  .heavy,
+  .hd-heavy {
+    stroke-width: 2;
+  }
+  .hatch {
+    fill: url(#steam-hatch);
+  }
+  .wash,
+  .hd-part,
+  .hd-housing {
+    fill: var(--wash);
+  }
+  .steel,
+  .hd-part-hi,
+  .hd-part-deep {
+    fill: var(--steel);
+  }
+  .solid,
+  .darkInk,
+  .ward {
+    fill: var(--ink);
+  }
+  .hot {
+    fill: var(--warm);
+    stroke: var(--warn);
+  }
+  .water {
+    fill: var(--steel);
+    stroke: none;
+  }
+  .glint,
+  .beam {
+    stroke: var(--paper);
+    stroke-width: 2;
+    fill: none;
+  }
+  .pipeLine {
+    fill: none;
+    stroke-width: 19;
+  }
+  .pipeBore {
+    fill: none;
+    stroke: var(--paper);
+    stroke-width: 16;
+  }
+  .pipeInner {
+    fill: none;
+    stroke: var(--wash);
+    stroke-width: 12;
+  }
+  .pipeCenter {
+    fill: none;
+    stroke-dasharray: 6 5;
+    opacity: 0.5;
+  }
+  .oil {
+    fill: none;
+    stroke-width: 12;
+    stroke-linecap: butt;
+  }
+  .tracer {
+    display: none;
+  }
+  .liquid {
+    fill: var(--ink);
+    fill-opacity: 0.6;
+    stroke: none;
+  }
+  .stored {
+    fill: var(--ok-tint);
+    stroke: var(--ok);
+  }
+  .hd-bus {
+    stroke-dasharray: 4 4;
+  }
+  .hd-hatch {
+    fill: url(#cobalt-hatch-fine);
+  }
+  .hd-cavity {
+    fill: var(--paper);
+  }
+  .sight text {
+    fill: var(--paper);
+    font-size: 17px;
+  }
+  .machine {
+    stroke-width: 1.85;
+  }
+  .machine .unit,
+  .machine .value,
+  .machine .stamp {
+    font-size: 22px;
+  }
+  .machine .engrave {
+    font-size: 13px;
+  }
+  .machine .sub,
+  .machine .small {
+    font-size: 14px;
+  }
+  .machine .pin {
+    stroke-width: 2;
+  }
+  .machine .ticket text {
+    font-size: 13px;
+  }
+  .machine .wake {
+    font-size: 28px;
+  }
+  .machine .hour {
+    font-size: 12px;
+  }
+  .machine [data-handler] {
+    font-size: 15px;
+  }
+  .machine [data-key],
+  .machine [data-copy] {
+    font-size: 13px;
+  }
+  .machine [data-release] [data-lock] {
+    font-size: 14px;
+  }
+  .machine .key {
+    opacity: 0;
+  }
+  .machine .spring {
+    fill: none;
+    stroke-width: 2;
+  }
+  .machine [data-now] {
+    font-size: 16px;
+  }
+  .machine [data-result] {
+    font-size: 15px;
+  }
+  .machine .hd-part-hi {
+    fill: var(--wash);
+  }
+  .machine .tag text {
+    fill: var(--deep);
+  }
+  .machine .ring {
+    fill: none;
+    stroke: var(--ok);
+    stroke-width: 3;
+  }
+  .station .status {
+    font: 700 14px var(--mono);
+    letter-spacing: 0.04em;
+  }
+  .station .name {
+    font: 700 18px var(--mono);
+  }
+  .station[data-phase='waiting'] .status {
+    fill: var(--warn);
+  }
+  .station[data-phase='done'] .status {
+    fill: var(--ok);
+  }
+  .station[data-phase='running'] .status {
+    fill: var(--ink);
+  }
+  .station[data-phase='waiting'] .valveDisc {
+    stroke: var(--warn);
+    fill: var(--warm);
+  }
+  .station[data-phase='running'] .valveDisc {
+    fill: var(--steel);
+  }
+  .machine {
+    cursor: zoom-in;
+  }
+  a:hover .machine {
+    opacity: 1 !important;
+  }
+  .machine .callouts,
+  .machine .leader,
+  .machine text.left,
+  .machine .tracer,
+  .machine [id$='-notice'],
+  .machine [id$='-copy'],
+  .machine [id$='-quoteState'],
+  .machine [id$='-bookingState'],
+  .machine [id$='Glint'],
+  .machine [id$='Halo'],
+  .machine [id$='-sweep'] {
+    display: none;
+  }
+  .machine * {
+    transition: none !important;
+  }
+  .machine .hour {
+    fill: var(--deep);
+  }
+  .machine a,
+  a[data-blueprint] {
+    cursor: zoom-in;
+  }
+  a[data-blueprint]:focus-visible rect[fill='transparent'] {
+    stroke: var(--ink);
+    stroke-dasharray: 4 4;
+  }
+}
