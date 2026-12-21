@@ -534,9 +534,10 @@ pub fn analyze_forwards_compat_impacts(
                 let proposed = head_classes_by_package
                     .get(&callee_package)
                     .and_then(|classes| {
-                        let class = classes
-                            .iter()
-                            .find(|class| class.name == target_class_def.name)?;
+                        let class = match target_class {
+                            Some(name) => classes.iter().find(|class| class.name == name),
+                            None => default_entrypoint(head_workspace, &callee_package, classes),
+                        }?;
                         rpc_method(class, classes, method)
                     });
                 let Some(breaking_change) =
@@ -618,12 +619,14 @@ fn result_at_risk(
             Some(ResolvedType::Object(object)) => object,
             _ => return true,
         };
-        let compatible = old.properties.iter().any(|prop| {
-            prop.name == *field
-                && (!prop.optional || expected.optional)
-                && crate::differ::check_covariant_compatibility(&expected.type_, &prop.type_)
-                    .is_none()
-        });
+        let compatible = match old.properties.iter().find(|prop| prop.name == *field) {
+            None => expected.optional,
+            Some(prop) => {
+                (!prop.optional || expected.optional)
+                    && crate::differ::check_covariant_compatibility(&expected.type_, &prop.type_)
+                        .is_none()
+            }
+        };
         if !compatible {
             site.incompatibility = Some(format!("deployed result does not guarantee '{field}'"));
             return true;
