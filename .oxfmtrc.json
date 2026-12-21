@@ -15,6 +15,7 @@
     "docs/src/kit/**",
     "docs/src/blueprints/upstream/**",
     "docs/public/blueprints/vendor/**",
-    "tools/oxlint/anti-slop/**"
+    "tools/oxlint/anti-slop/**",
+    "tools/tenet/tests/fixtures/**"
   ]
 }

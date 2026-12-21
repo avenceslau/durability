@@ -1,0 +1,18 @@
+id = "tenet"
+name = "Tenet"
+version = "0.0.1"
+schema_version = 1
+authors = ["Tenet contributors"]
+description = "TypeScript API backwards compatibility checker for Cloudflare Workers"
+
+[lib]
+kind = "Rust"
+version = "0.7.0"
+
+[language_servers.tenet]
+name = "Tenet"
+languages = ["TypeScript", "TSX"]
+
+[language_servers.tenet.language_ids]
+"TypeScript" = "typescript"
+"TSX" = "typescriptreact"

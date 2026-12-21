@@ -1,0 +1,4 @@
+{
+  // Exclude test files from analysis
+  "exclude": ["**/*.test.ts"]
+}

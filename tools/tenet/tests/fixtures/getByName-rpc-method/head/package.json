@@ -1,0 +1,5 @@
+{
+  "name": "getbyname-rpc-method-test",
+  "private": true,
+  "workspaces": ["packages/*"]
+}

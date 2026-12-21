@@ -1,0 +1,53 @@
+{
+  "name": "tenet",
+  "displayName": "Tenet",
+  "description": "TypeScript API backwards compatibility checker for Cloudflare Workers",
+  "version": "0.0.1",
+  "publisher": "cloudflare",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Linters"
+  ],
+  "activationEvents": [
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "configuration": {
+      "title": "Tenet",
+      "properties": {
+        "tenet.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable/disable the Tenet language server"
+        },
+        "tenet.baseRef": {
+          "type": "string",
+          "default": "origin/main",
+          "description": "Git reference to compare against"
+        },
+        "tenet.path": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the tenet binary (leave empty to auto-detect)"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node --minify",
+    "package": "npx @vscode/vsce package --no-dependencies -o tenet.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.75.0",
+    "@vscode/vsce": "^3.0.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.0.0"
+  }
+}

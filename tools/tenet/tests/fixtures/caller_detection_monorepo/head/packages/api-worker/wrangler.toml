@@ -1,0 +1,6 @@
+name = "api-worker"
+main = "src/index.ts"
+
+[[services]]
+binding = "BACKEND"
+service = "backend-worker"

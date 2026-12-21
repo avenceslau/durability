@@ -1,0 +1,8 @@
+name = "backend-worker"
+main = "src/index.ts"
+
+[env.staging]
+name = "backend-worker-staging"
+
+[env.production]
+name = "backend-worker-prod"

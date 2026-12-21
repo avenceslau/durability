@@ -24,6 +24,10 @@ To build and deploy it, see [docs/README.md](./docs/README.md).
 
 Each package has its own API documentation. Complete example Workers for every primitive live in [`examples/`](./examples); they are type-checked as part of the validation suite.
 
+## Tools
+
+[Tenet](./tools/tenet) checks TypeScript RPC signatures across two versions of a Worker. Use it before a rolling deployment to catch changes that can break callers still running the previous version.
+
 ## Development
 
 This repository uses pnpm. Libraries require Node.js 22 or newer; building the docs site requires Node.js 22.23.4 or newer.

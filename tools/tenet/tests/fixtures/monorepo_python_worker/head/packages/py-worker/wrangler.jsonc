@@ -1,0 +1,6 @@
+{
+  // Python Worker: has a wrangler config but no TypeScript sources.
+  "name": "py-worker",
+  "main": "src/index.py",
+  "compatibility_flags": ["python_workers"]
+}

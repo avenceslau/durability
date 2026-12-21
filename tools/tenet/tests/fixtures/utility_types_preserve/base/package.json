@@ -1,0 +1,7 @@
+{
+  "name": "utility-types-preserve-test",
+  "version": "1.0.0",
+  "dependencies": {
+    "mock-types": "1.0.0"
+  }
+}

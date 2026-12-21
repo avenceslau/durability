@@ -1,0 +1,14 @@
+/target
+
+# These miniature dependencies exercise package resolution and must remain
+# available in a fresh checkout without installing the fixture projects.
+!tests/fixtures/**/node_modules/
+
+# TypeScript plugin
+ts-plugin/node_modules
+ts-plugin/dist
+
+# Editor extensions - build artifacts
+editors/vscode/node_modules
+editors/vscode/pnpm-lock.yaml
+editors/zed/target

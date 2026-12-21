@@ -1,0 +1,11 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!editors/
+!editors/zed/
+!editors/zed/extension.toml
+!editors/zed/extension.wasm
+!editors/vscode/
+!editors/vscode/tenet.vsix

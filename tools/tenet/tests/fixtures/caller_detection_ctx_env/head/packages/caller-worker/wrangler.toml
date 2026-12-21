@@ -1,0 +1,7 @@
+name = "caller-worker"
+main = "src/index.ts"
+
+[durable_objects]
+bindings = [
+  { name = "INVENTORY", class_name = "Inventory", script_name = "inventory-do" }
+]
