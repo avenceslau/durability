@@ -3,11 +3,9 @@ title: DurabilitySocket
 description: Typed browser RPC and replayable events from a Durable Object.
 ---
 
-Import `DurabilitySocket` from `durability/socket`. Pair it with [`DurabilitySocketClient`](/primitives/client/) in browser code. Looking for event-table retention, hibernatable WebSocket attachments, and the interactive code walkthrough? See [DurabilitySocket internals](/internals/socket/).
-
 ## When should you use it?
 
-Use `DurabilitySocket` when browsers need both typed RPC calls into a Durable Object and live, replayable server-pushed events over one hibernatable WebSocket — such as a collaborative document, realtime todo list, or live job dashboard.
+Use `DurabilitySocket` when browsers need both typed RPC calls into a Durable Object and live, replayable server-pushed events over one hibernatable WebSocket — such as a collaborative document, realtime todo list, or live job dashboard. Pair it with [`DurabilitySocketClient`](/primitives/client/) in the browser.
 
 Choose `DurabilitySocket` when:
 
@@ -184,3 +182,5 @@ The wire protocol and the browser client do not know about channels: point a cli
 ## Related
 
 See [live job dashboards](/compositions/job-dashboard/) for a full composition with a durable read model.
+
+The interactive walkthrough in [DurabilitySocket internals](/internals/socket/) shows how the server retains events and restores WebSocket state after hibernation.

@@ -3,43 +3,34 @@ title: Getting started
 description: Run a SQLite-backed Durable Object, accept a job, and look up its result.
 ---
 
-This guide runs a complete Worker with no external services. It accepts a word-count job and exposes a separate result endpoint. The handler is deliberately free of external side effects so it is safe to retry.
+Build a Worker that accepts a word-count job and lets you fetch the result later. You need Node.js 22.19 or newer and pnpm. You only need a Cloudflare account if you deploy.
 
-## Prerequisites
+## Create a Worker project
 
-- Node.js 22 or newer and pnpm.
-- A Cloudflare account only when deploying; local development needs no credentials.
-- A **SQLite-backed** Durable Object. Legacy key-value-backed objects are not supported.
-
-## Run the example
-
-From a clone of the repository:
+Start in an empty directory with the published `durability` package:
 
 ```sh
-git clone https://github.com/avenceslau/durability.git
-cd durability
-pnpm install
-pnpm dlx wrangler dev --config examples/getting-started/wrangler.jsonc
-```
-
-The source is in [`examples/getting-started/worker.ts`](https://github.com/avenceslau/durability/blob/main/examples/getting-started/worker.ts); it is typechecked with the other examples. Wrangler serves the Worker locally, normally at `http://localhost:8787`.
-
-For an existing Worker project, install the library instead:
-
-```sh
+mkdir durability-demo
+cd durability-demo
+pnpm init
 pnpm add durability hono
-pnpm add -D wrangler typescript
 ```
 
-## Define your Durable Object
+Already have a Worker? Install `durability` and merge the class, routes and binding below into your project. The example uses `hono` for routing. If you already have a router, you can use it instead.
 
-Import `DurableObject` from the Workers runtime and attach a `Durability` instance. Each handler becomes a typed registration method:
+## Create `worker.ts`
+
+Save this complete file next to `package.json`. The `Jobs` Durable Object owns the operation. The Hono app routes `POST /jobs/:id` to `submit()` and `GET /jobs/:id` to `result()`.
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
 import { Durability, type DurableCall } from 'durability';
+import { Hono } from 'hono';
 
-type Env = { JOBS: DurableObjectNamespace<Jobs> };
+type Env = {
+  JOBS: DurableObjectNamespace<Jobs>;
+};
+
 type CountWords = { text: string };
 
 export class Jobs extends DurableObject<Env> {
@@ -64,15 +55,71 @@ export class Jobs extends DurableObject<Env> {
     return this.jobs.alarm(info);
   }
 }
+
+const isCountWords = (body: unknown): body is CountWords =>
+  typeof body === 'object' &&
+  body !== null &&
+  'text' in body &&
+  typeof body.text === 'string';
+
+const app = new Hono<{ Bindings: Env }>();
+
+app.post('/jobs/:id', async (c) => {
+  let body: unknown;
+
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.text('Expected JSON', 400);
+  }
+
+  if (!isCountWords(body)) {
+    return c.text('Expected { "text": string }', 400);
+  }
+
+  const id = c.req.param('id');
+  // One object keeps the demo simple; choose object names for your workload.
+  const jobs = c.env.JOBS.getByName('demo');
+
+  try {
+    await jobs.submit(id, body.text);
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      (error.name === 'DuplicateDurableCallError' ||
+        error.name === 'DuplicateDurablePayloadError')
+    ) {
+      return c.json({ error: error.message }, 409);
+    }
+
+    throw error;
+  }
+
+  return c.json({ id }, 202);
+});
+
+app.get('/jobs/:id', async (c) => {
+  const id = c.req.param('id');
+  // One object keeps the demo simple; choose object names for your workload.
+  const jobs = c.env.JOBS.getByName('demo');
+
+  return c.json(await jobs.result(id));
+});
+
+app.all('/jobs/:id', (c) =>
+  c.text('Method not allowed', 405, { Allow: 'GET, POST' })
+);
+
+app.notFound((c) => c.text('Use POST or GET /jobs/:id', 404));
+
+export default app;
 ```
 
-Do not wait for the handler result in `submit`: registration resolves with `void` once the work is persisted. New work may start eagerly, but pending work survives eviction through the object's physical alarm.
+`await jobs.submit(...)` waits for Durability to persist the job, not for the word count to finish. The handler may start immediately. If the object is evicted, its physical alarm lets pending work resume through `alarm()`.
 
-The complete example also exports a Hono app that routes `POST /jobs/:id` to `submit()` and `GET /jobs/:id` to `result()`. Copy the [complete source](https://github.com/avenceslau/durability/blob/main/examples/getting-started/worker.ts), including that default export, when creating a standalone Worker.
+## Create `wrangler.jsonc`
 
-## Configure SQLite and the binding
-
-The example's `wrangler.jsonc` declares both the binding and the class migration:
+Save this file next to `worker.ts`. It binds `env.JOBS` to the exported `Jobs` class and creates a SQLite-backed Durable Object.
 
 ```jsonc
 {
@@ -86,9 +133,18 @@ The example's `wrangler.jsonc` declares both the binding and the class migration
 }
 ```
 
-`main` is relative to the config file. Keep `new_sqlite_classes`, not `new_classes`. In an existing project, add a **new migration tag** rather than changing an already-deployed migration. Durability creates and migrates its own SQL tables when the helper is constructed.
+Use `new_sqlite_classes`, not `new_classes`. Durability creates its own tables when the helper is constructed. In an existing project, add a new migration tag rather than editing a deployed migration.
 
-In a standalone project, run `pnpm exec wrangler types` to generate runtime types and include the generated file in your TypeScript configuration. The repository examples already use `@cloudflare/workers-types`.
+## Run locally
+
+From the directory containing both files, generate the Workers types and start the local server:
+
+```sh
+pnpm dlx wrangler@4 types
+pnpm dlx wrangler@4 dev
+```
+
+Leave Wrangler running. The commands below use the default address, `http://localhost:8787`. If Wrangler prints a different port, use that instead.
 
 ## Submit and read a job
 
@@ -115,8 +171,8 @@ Repeat the same POST with the same ID and text: it is a no-op, including after c
 ## Deploy the example
 
 ```sh
-pnpm dlx wrangler login
-pnpm dlx wrangler deploy --config examples/getting-started/wrangler.jsonc
+pnpm dlx wrangler@4 login
+pnpm dlx wrangler@4 deploy
 ```
 
 This is an unauthenticated demo with one object named `demo`. Before exposing real work, add authentication, authorization, request limits, and a naming strategy appropriate to your workload. For external effects, forward the stable operation `id` to an idempotent receiver.

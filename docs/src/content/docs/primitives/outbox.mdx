@@ -3,7 +3,7 @@ title: DurabilityOutbox
 description: Deliver what a Durable Object stages atomically with its state, as the newest value of each key or as every entry in order.
 ---
 
-Import `DurabilityOutbox` from `durability/experimental`. Experimental APIs may change in a minor release; pin an exact version of `durability`. Looking for SQLite tables, version sequencing, and the interactive code walkthrough? See [DurabilityOutbox internals](/internals/outbox/).
+Experimental APIs may change in a minor release; pin an exact version of `durability`.
 
 ## When should you use it?
 
@@ -36,7 +36,6 @@ Choose another primitive when:
 | Rows written by a stage  | 2                                             | 1                                                                                                |
 
 Use replace mode when consumers need the current state and not every change: an index, a cache, a read model, a status. Use queue mode when every message matters and so does their order: commands, notifications, events for another service, the messages of a [state machine](/primitives/machine/#composing-the-machine-and-the-outbox). To deliver to several consumers, use `DurabilityFanout`.
-
 
 ## Example
 
@@ -238,3 +237,7 @@ saveTopology(topology: Topology) {
 ## Removing the schema
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the schema of both modes.
+
+## Related
+
+The [Outbox walkthrough](/internals/outbox/) shows how replace mode tracks pending versions in SQLite and handles late acknowledgements. The [state machine walkthrough](/internals/machine/) shows how queue mode delivers messages in order.

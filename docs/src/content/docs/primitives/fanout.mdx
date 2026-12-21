@@ -3,8 +3,6 @@ title: DurabilityFanout
 description: Durable acceptance and independently retried message-target deliveries.
 ---
 
-Import `DurabilityFanout` from `durability`. Looking for SQLite tables, settlement RPC flows, and the interactive code walkthrough? See [DurabilityFanout internals](/internals/fanout/).
-
 ## When should you use it?
 
 Use `DurabilityFanout` when every accepted message must be delivered to one or more static targets — such as a consumer Worker and an archive bucket — and each target must succeed, retry, or dead-letter on its own schedule without affecting its siblings.
@@ -208,3 +206,5 @@ A fresh registration resets attempts; using the DLQ entry ID as `deduplicationKe
 ## Related
 
 See the [email delivery composition](/compositions/email-delivery/) for a full sharded system with routing and R2.
+
+The interactive walkthrough in [DurabilityFanout internals](/internals/fanout/) shows how Fanout stores deliveries in SQLite and handles settlement RPCs.
