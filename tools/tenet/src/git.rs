@@ -520,6 +520,9 @@ pub fn prepare_worktree_temp(
 
     let parent = std::env::temp_dir();
     std::fs::create_dir_all(&parent).map_err(|error| TenetError::read_dir(&parent, error))?;
+    let parent = parent
+        .canonicalize()
+        .map_err(|error| TenetError::read_dir(&parent, error))?;
     let temp_root = tempfile::Builder::new()
         .prefix("tenet-tmp-")
         .tempdir_in(&parent)
