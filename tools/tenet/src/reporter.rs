@@ -6,6 +6,7 @@ use crate::types::{
     ServiceBindingImpact, StubSource,
 };
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 use std::io::Write;
 
 /// Output format enum.
@@ -588,6 +589,7 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
     }
 
     // Report service binding impacts
+    let mut service_calls = CallSites::default();
     if !result.service_binding_impacts.is_empty() {
         writeln!(writer, "=== Service Binding Impacts ===")?;
         writeln!(writer)?;
@@ -626,14 +628,17 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
             )?;
 
             for impact in impacts {
-                format_service_binding_impact(writer, impact)?;
+                let exact = service_calls.group(caller, *env, &impact.affected_call_sites);
+                format_service_binding_impact(writer, impact, &exact)?;
             }
             writeln!(writer)?;
         }
+        service_calls.format_ambiguous(writer)?;
     }
 
     // Report forwards compatibility issues
     if !result.forwards_compat_impacts.is_empty() {
+        let mut forwards_calls = CallSites::default();
         writeln!(writer, "=== Forwards Compatibility Issues ===")?;
         writeln!(writer)?;
         writeln!(
@@ -679,10 +684,12 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
             )?;
 
             for impact in impacts {
-                format_forwards_compat_impact(writer, impact)?;
+                let exact = forwards_calls.group(caller, *env, &impact.affected_call_sites);
+                format_forwards_compat_impact(writer, impact, &exact)?;
             }
             writeln!(writer)?;
         }
+        forwards_calls.format_ambiguous(writer)?;
     }
 
     // Summary
@@ -704,12 +711,8 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
         result.summary.breaking_changes_count
     )?;
     if result.summary.service_binding_impacts_count > 0 {
-        // Count total affected call sites
-        let total_call_sites: usize = result
-            .service_binding_impacts
-            .iter()
-            .map(|i| i.affected_call_sites.len())
-            .sum();
+        let ambiguous = service_calls.ambiguous.len();
+        let total_call_sites = service_calls.exact_count + ambiguous;
 
         writeln!(
             writer,
@@ -717,7 +720,12 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
             result.summary.service_binding_impacts_count
         )?;
 
-        if total_call_sites > 0 {
+        if ambiguous > 0 {
+            writeln!(
+                writer,
+                "{total_call_sites} call sites affected ({ambiguous} ambiguous)"
+            )?;
+        } else if total_call_sites > 0 {
             writeln!(writer, "{} call sites affected", total_call_sites)?;
         }
     }
@@ -732,10 +740,67 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
     Ok(())
 }
 
+type CallLocation<'a> = (&'a str, Option<&'a str>, &'a str, u32, u32, &'a str);
+
+#[derive(Default)]
+struct CallSites<'a> {
+    exact_count: usize,
+    ambiguous: BTreeMap<CallLocation<'a>, &'a RpcCallSite>,
+}
+
+impl<'a> CallSites<'a> {
+    fn group(
+        &mut self,
+        caller: &'a str,
+        environment: Option<&'a str>,
+        sites: &'a [RpcCallSite],
+    ) -> Vec<&'a RpcCallSite> {
+        let mut exact = Vec::new();
+        for site in sites {
+            if site.ambiguous_bindings.is_empty() {
+                exact.push(site);
+                continue;
+            }
+
+            let location = (
+                caller,
+                environment,
+                site.file_path.as_str(),
+                site.line,
+                site.column,
+                site.callee_method.as_str(),
+            );
+            self.ambiguous.insert(location, site);
+        }
+        self.exact_count += exact.len();
+        exact
+    }
+
+    fn format_ambiguous(&self, writer: &mut impl Write) -> std::io::Result<()> {
+        for ((caller, environment, ..), site) in &self.ambiguous {
+            let suffix = environment
+                .map(|env| format!(" [{env}]"))
+                .unwrap_or_default();
+            writeln!(
+                writer,
+                "  {}{} calls {}() (ambiguous binding: {})",
+                caller,
+                suffix,
+                site.callee_method,
+                site.ambiguous_bindings.join(", ")
+            )?;
+            format_call_site(writer, site)?;
+            writeln!(writer)?;
+        }
+        Ok(())
+    }
+}
+
 /// Format a service binding impact for human output.
 fn format_service_binding_impact<W: Write>(
     writer: &mut W,
     impact: &ServiceBindingImpact,
+    exact: &[&RpcCallSite],
 ) -> std::io::Result<()> {
     let change = &impact.breaking_change;
     match change {
@@ -796,15 +861,14 @@ fn format_service_binding_impact<W: Write>(
         }
     }
 
-    // Show affected call sites if any
-    if !impact.affected_call_sites.is_empty() {
+    if !exact.is_empty() {
         writeln!(writer)?;
         writeln!(
             writer,
             "    Affected call sites in {}:",
             impact.caller_package
         )?;
-        for site in &impact.affected_call_sites {
+        for site in exact {
             format_call_site(writer, site)?;
         }
     }
@@ -836,6 +900,7 @@ fn format_call_site<W: Write>(writer: &mut W, site: &RpcCallSite) -> std::io::Re
 fn format_forwards_compat_impact<W: Write>(
     writer: &mut W,
     impact: &ForwardsCompatImpact,
+    exact: &[&RpcCallSite],
 ) -> std::io::Result<()> {
     let change = &impact.breaking_change;
     match change {
@@ -843,9 +908,14 @@ fn format_forwards_compat_impact<W: Write>(
             method_name,
             class_name,
         } => {
+            let qualifier = if exact.is_empty() && !impact.affected_call_sites.is_empty() {
+                "possibly "
+            } else {
+                ""
+            };
             writeln!(
                 writer,
-                "  ! Method '{}.{}()' called but doesn't exist in base implementation",
+                "  ! Method '{}.{}()' {qualifier}called but doesn't exist in base implementation",
                 class_name, method_name
             )?;
             writeln!(
@@ -856,11 +926,10 @@ fn format_forwards_compat_impact<W: Write>(
         }
     }
 
-    // Show affected call sites if any
-    if !impact.affected_call_sites.is_empty() {
+    if !exact.is_empty() {
         writeln!(writer)?;
         writeln!(writer, "    Call sites:")?;
-        for site in &impact.affected_call_sites {
+        for site in exact {
             format_call_site(writer, site)?;
         }
     }

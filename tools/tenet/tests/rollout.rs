@@ -204,6 +204,99 @@ fn json_distinguishes_skipped_workers_and_disabled_checks() {
 
 const API_BINDING: &str = "[[services]]\nbinding = 'API'\nservice = 'api'";
 
+mod binding_ambiguity {
+    use super::*;
+
+    const BINDINGS: &str = r#"
+        [[services]]
+        binding = 'SECONDARY'
+        service = 'api'
+        [[services]]
+        binding = 'PRIMARY'
+        service = 'api'
+    "#;
+    const GATEWAY: &str = r#"
+        interface CatalogRpc { read(): string; }
+        type Service<T> = T & { readonly brand: never };
+        interface Env { PRIMARY: Service<CatalogRpc>; SECONDARY: Service<CatalogRpc>; }
+        declare function catalog(): Service<CatalogRpc>;
+        export function handler(env: Env) {
+            env.SECONDARY.read();
+            catalog().read();
+        }
+    "#;
+
+    #[test]
+    fn direct_call_is_exact_and_factory_keeps_both_candidates() {
+        let deployed = workspace();
+        let updated = workspace();
+        worker(deployed.path(), "api", "", SERVICE);
+        worker(
+            updated.path(),
+            "api",
+            "",
+            &SERVICE.replace("read()", "other()"),
+        );
+        for dir in [deployed.path(), updated.path()] {
+            worker(dir, "gateway", BINDINGS, GATEWAY);
+        }
+
+        for (base, head, key) in [
+            (&deployed, &updated, "service_binding_impacts"),
+            (&updated, &deployed, "forwards_compat_impacts"),
+        ] {
+            let output = compare(base.path(), head.path(), &["--format=json"]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let impacts = report[key].as_array().unwrap();
+            assert_eq!(impacts.len(), 2, "{report}");
+            let sites = |binding: &str| {
+                let impact = impacts
+                    .iter()
+                    .find(|impact| impact["binding_name"] == binding)
+                    .unwrap();
+                impact["affected_call_sites"].as_array().unwrap()
+            };
+            let primary = sites("PRIMARY");
+            let secondary = sites("SECONDARY");
+            assert_eq!(primary.len(), 1, "{report}");
+            assert_eq!(secondary.len(), 2, "{report}");
+
+            let direct = secondary.iter().find(|site| site["line"] == 7).unwrap();
+            assert_eq!(direct["binding_name"], "SECONDARY");
+            assert!(direct.get("ambiguous_bindings").is_none());
+            serde_json::from_value::<tenet::RpcCallSite>(direct.clone()).unwrap();
+
+            for (binding, calls) in [("PRIMARY", primary), ("SECONDARY", secondary)] {
+                let factory = calls.iter().find(|site| site["line"] == 8).unwrap();
+                assert_eq!(factory["binding_name"], binding);
+                assert_eq!(
+                    factory["ambiguous_bindings"],
+                    serde_json::json!(["PRIMARY", "SECONDARY"])
+                );
+            }
+
+            let output = compare(base.path(), head.path(), &[]);
+            assert_eq!(output.status.code(), Some(1), "{output:?}");
+            let human = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(human.matches("index.ts:7:").count(), 1, "{human}");
+            assert_eq!(human.matches("index.ts:8:").count(), 1, "{human}");
+            assert!(
+                human.contains("ambiguous binding: PRIMARY, SECONDARY"),
+                "{human}"
+            );
+            if key == "service_binding_impacts" {
+                assert!(
+                    human.contains("2 call sites affected (1 ambiguous)"),
+                    "{human}"
+                );
+            } else {
+                assert_eq!(human.matches("possibly called").count(), 1, "{human}");
+            }
+        }
+    }
+}
+
 #[test]
 fn new_gateway_calls_deployed_service() {
     let base = workspace();
