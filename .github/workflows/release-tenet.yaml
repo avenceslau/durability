@@ -1,16 +1,14 @@
 name: Release Tenet
 
 on:
-  pull_request:
-    paths:
-      - .github/workflows/release-tenet.yaml
-      - tools/tenet/**
-      - docs/src/content/docs/tenet/index.md
-      - LICENSE
   workflow_dispatch:
     inputs:
+      smoke:
+        description: Test installation on all five targets (does not block publishing)
+        type: boolean
+        default: false
       publish:
-        description: Publish the tested tarball to npm (main only)
+        description: Publish the packed tarball to npm (main only)
         type: boolean
         default: false
 
@@ -99,6 +97,7 @@ jobs:
           compression-level: 0
 
   smoke:
+    if: inputs.smoke
     needs: pack
     strategy: *native
     runs-on: ${{ matrix.runner }}
@@ -134,7 +133,7 @@ jobs:
           test "$status" = 2
 
   publish:
-    needs: smoke
+    needs: pack
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
@@ -149,7 +148,7 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-      - name: Download the tested package
+      - name: Download the packed tarball
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

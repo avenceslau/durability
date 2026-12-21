@@ -70,7 +70,7 @@ cargo run --locked --manifest-path tools/tenet/Cargo.toml -- \
 
 The example exits 1 because the new version removes `MyDurableObject.handleMessage`. The [overview](./docs/src/content/docs/tenet/index.md) also supplies the npm README. Use plain Markdown and root-relative site links there.
 
-The [Release Tenet workflow](./.github/workflows/release-tenet.yaml) builds five native binaries with bundled tsrs, vendored libgit2 and static zlib. It packs one tarball and tests it offline on every target. To reproduce packaging with Node.js 24 and Cargo, extract the native artifacts into `tools/tenet/target/native/<platform>-<arch>/` and run these commands from `tools/tenet`:
+[Tenet pull requests](./.github/workflows/tenet.yaml) build and test the CLI on Linux x64. Only the manual [Release Tenet workflow](./.github/workflows/release-tenet.yaml) builds all five native binaries with bundled tsrs, vendored libgit2 and static zlib. It packs them into one tarball. To reproduce packaging with Node.js 24 and Cargo, extract the native artifacts into `tools/tenet/target/native/<platform>-<arch>/` and run these commands from `tools/tenet`:
 
 ```sh
 node npm/stage.ts
@@ -80,8 +80,10 @@ npm pack ./target/npm --pack-destination target
 Tenet uses Cargo's version instead of Changesets. To publish:
 
 1. Bump `version` in `tools/tenet/Cargo.toml`, run `cargo check` there and commit the manifest and updated `Cargo.lock`.
-2. After merge, run **Release Tenet** on `main`. Leave **publish** unchecked to validate only. Check it to publish the tested tarball with provenance after all smoke tests pass.
-3. If the `npm` environment requires approval, review the smoke tests and package size before approving.
+2. After merge, run **Release Tenet** on `main`. Both inputs default to off for a build-only run.
+3. Select **publish** to publish the packed tarball with provenance. Approve the `npm` environment if prompted.
+
+Select **smoke** to test offline installation on all five targets. Smoke tests and publishing run independently after packaging. To review smoke results first, run with **smoke** alone before starting a separate publish run.
 
 Restrict the GitHub environment to `main`. The [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) must match `avenceslau/durability`, `release-tenet.yaml` and environment `npm`. Only the publish job needs OIDC. No stored npm token is required.
 
