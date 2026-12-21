@@ -332,9 +332,10 @@ export class Engine {
   private readonly permitWaiters: Array<(release: () => void) => void> = [];
   private alarmRefresh: Promise<void> | undefined;
   private alarmRefreshRequested = false;
-  private activeAlarms = 0;
+  private readonly alarmRuns = { platform: 0, timer: 0 };
   private failedRuns = 0;
   private knownAlarm: number | null | undefined;
+  private alarmWrites = 0;
   private checkingAlarm = false;
   private alarmCheckRequested = false;
   private commitDepth = 0;
@@ -355,6 +356,10 @@ export class Engine {
     this.context = context;
     this.storage = traceStorage(context.storage);
     this.configure(options);
+  }
+
+  private get activeAlarms(): number {
+    return this.alarmRuns.platform + this.alarmRuns.timer;
   }
 
   get sql(): SqlStorage {
@@ -771,17 +776,6 @@ export class Engine {
     return committedValue;
   }
 
-  /**
-   * Runs synchronous writes and arms the physical alarm for them in one
-   * synchronous transaction, without reading the alarm. On a SQLite-backed
-   * object the writes and the alarm change commit with everything else the
-   * object wrote in the same turn, and inside the caller's transaction they
-   * join it. A `write` that throws rolls back alone, alarm change included.
-   *
-   * The alarm is armed from the time this engine last read or wrote, so a call
-   * that leaves it where it is costs no alarm write. It is never deleted while
-   * an alarm handler runs.
-   */
   commit<T>(write: (sql: SqlStorage) => T): T {
     this.assertNotDestroyed();
 
@@ -845,6 +839,7 @@ export class Engine {
     change: number | 'delete',
     via: PhysicalAlarm = this.storage
   ): Promise<void> {
+    this.alarmWrites += 1;
     this.knownAlarm = change === 'delete' ? null : change;
 
     try {
@@ -900,22 +895,34 @@ export class Engine {
     const check = Promise.resolve()
       .then(async () => {
         this.alarmCheckRequested = false;
+        const writes = this.alarmWrites;
         const alarm = await this.storage.getAlarm();
 
-        if (this.destroying || this.alarmCheckRequested) {
+        if (
+          this.destroying ||
+          this.alarmCheckRequested ||
+          writes !== this.alarmWrites
+        ) {
           return;
         }
 
-        // A rollback can change the earliest timer without changing the
-        // physical alarm: several deadlines can share its minimum delay.
-        if (alarm === this.knownAlarm || this.activeAlarms > 0) {
-          this.refreshEarlyAlarm();
+        const pending = this.earliestPending();
 
-          return;
+        if (this.activeAlarms === 0) {
+          // Two caller rollbacks can leave storage and the cache agreeing on
+          // null even though a commit between them left a pending row.
+          this.knownAlarm = alarm;
+
+          if (
+            this.alarmChange(alarm, pending.physical, Date.now()) !== undefined
+          ) {
+            await this.scheduleNextAlarm();
+
+            return;
+          }
         }
 
-        this.knownAlarm = alarm;
-        await this.scheduleNextAlarm();
+        this.scheduleEarlyAlarm(pending.timer);
       })
       .catch(onError)
       .finally(() => {
@@ -1059,9 +1066,26 @@ export class Engine {
   private async reconcilePhysicalAlarm(
     physicalAlarm: PhysicalAlarm
   ): Promise<void> {
+    // Synchronous writes during this read are savepoints. The enclosing
+    // transaction sets the alarm from the rows that survive them.
+    let current: number | null;
+    this.commitDepth += 1;
+
+    try {
+      current = await physicalAlarm.getAlarm();
+    } finally {
+      this.commitDepth -= 1;
+    }
+
+    this.knownAlarm = current;
     const next = this.earliestPending().physical;
-    this.knownAlarm = await physicalAlarm.getAlarm();
-    const change = this.alarmChange(this.knownAlarm, next, Date.now());
+    const change = this.alarmChange(current, next, Date.now());
+
+    // Only a platform delivery can lose redelivery. A timer pass can
+    // delete the alarm in the transaction that removes the last row.
+    if (change === 'delete' && this.alarmRuns.platform > 0) {
+      return;
+    }
 
     if (change !== undefined) {
       await this.writeAlarm(change, physicalAlarm);
@@ -1106,7 +1130,7 @@ export class Engine {
           cause
         );
 
-      const execution = this.alarm().catch(onError);
+      const execution = this.alarm(undefined, 'timer').catch(onError);
       this.waitUntil(execution, onError);
     }, delay);
 
@@ -1294,7 +1318,10 @@ export class Engine {
     );
   }
 
-  async alarm(info?: AlarmInvocationInfo): Promise<void> {
+  async alarm(
+    info?: AlarmInvocationInfo,
+    source: 'platform' | 'timer' = 'platform'
+  ): Promise<void> {
     if (this.destroying) {
       return;
     }
@@ -1303,7 +1330,7 @@ export class Engine {
     // the same alarm time, counting runs that die without throwing, such as
     // one that exceeds a memory or CPU limit. A new alarm time has a budget of
     // its own, so a redelivered run arms one before doing anything else.
-    if (info?.isRetry && !(await this.armFallbackAlarm())) {
+    if (info?.isRetry && !(await this.armFallbackAlarm()) && !this.destroying) {
       reportFailure(
         'durability.alarm.renew_failed',
         { retryCount: info.retryCount },
@@ -1315,29 +1342,32 @@ export class Engine {
       return;
     }
 
-    try {
-      await this.runAlarm(info);
-      this.failedRuns = 0;
-    } catch (error) {
-      if (this.destroying) {
-        return;
-      }
+    await this.runAlarm(info, source);
+  }
 
-      // Throwing lets the platform retry, but it gives up after a few failures
-      // and drops the alarm, stranding pending work. Keeping our own alarm
-      // armed turns the failure into a retry we control instead.
-      if (!(await this.armFallbackAlarm())) {
-        throw error;
-      }
+  private async handleAlarmFailure(
+    error: unknown,
+    info: AlarmInvocationInfo | undefined
+  ): Promise<void> {
+    const armed = await this.armFallbackAlarm();
 
-      reportFailure(
-        'durability.alarm.failed',
-        { retryInMs: this.alarmMinDelayMs },
-        error
-      );
-      this.notifyAlarmRetry(serializeError(error), info);
-      this.retryFailedRun();
+    if (this.destroying) {
+      return;
     }
+
+    // The platform gives up after a few retries. Only rely on it when
+    // the scheduler cannot set a new alarm of its own.
+    if (!armed) {
+      throw error;
+    }
+
+    reportFailure(
+      'durability.alarm.failed',
+      { retryInMs: this.alarmMinDelayMs },
+      error
+    );
+    this.notifyAlarmRetry(serializeError(error), info);
+    this.retryFailedRun();
   }
 
   /**
@@ -1405,12 +1435,15 @@ export class Engine {
    * Runs every participant's due work, hands off to a fresh alarm if the
    * invocation approaches its wall-time limit, and re-arms the physical alarm.
    */
-  private async runAlarm(info?: AlarmInvocationInfo): Promise<void> {
+  private async runAlarm(
+    info: AlarmInvocationInfo | undefined,
+    source: 'platform' | 'timer'
+  ): Promise<void> {
     const startedAt = Date.now();
     const handoff = Symbol('alarm handoff');
     let cancelTimeout: (() => void) | undefined;
     let result: void | typeof handoff;
-    this.activeAlarms += 1;
+    this.alarmRuns[source] += 1;
 
     try {
       const execution = Promise.all(
@@ -1432,22 +1465,31 @@ export class Engine {
           );
         }),
       ]);
+    } catch (error) {
+      // Keep redelivery protected until the retry transaction settles.
+      await this.handleAlarmFailure(error, info);
+
+      return;
     } finally {
       cancelTimeout?.();
-      this.activeAlarms -= 1;
+      this.alarmRuns[source] -= 1;
     }
 
     if (this.destroying) {
       return;
     }
 
-    if (result === handoff) {
-      await this.armForHandoff(Date.now());
+    try {
+      if (result === handoff) {
+        await this.armForHandoff(Date.now());
+      } else {
+        await this.scheduleNextAlarm();
+      }
 
-      return;
+      this.failedRuns = 0;
+    } catch (error) {
+      await this.handleAlarmFailure(error, info);
     }
-
-    await this.scheduleNextAlarm();
   }
 
   private async armFallbackAlarm(): Promise<boolean> {
@@ -1456,9 +1498,18 @@ export class Engine {
     }
 
     try {
-      await this.writeAlarm(Date.now() + this.alarmMinDelayMs);
+      // Another participant may still be rolling back its transaction.
+      const committed = this.storage.transaction(async (physicalAlarm) => {
+        if (this.destroying) {
+          return false;
+        }
 
-      return true;
+        await this.writeAlarm(Date.now() + this.alarmMinDelayMs, physicalAlarm);
+
+        return true;
+      });
+
+      return await this.trackTransaction(committed);
     } catch {
       return false;
     }

@@ -23,12 +23,16 @@ The scheduler owns the parts of the Durable Object that its helpers would otherw
 
 **Durable state:** the scheduler creates no job table of its own. Attached helpers provide their tables and due-work callbacks; the engine consults them to reconcile the object's one physical alarm. Helpers of one kind share a table, partitioned by `channel`: the first instance registers the table, each instance attaches its own channel, and a second instance on a channel already attached throws.
 
-Engine transactions reconcile that alarm alongside their storage changes. The next physical alarm is bounded by the earliest due work and `now + alarmMinDelayMs`. Near-due work can also start from an in-memory timer; experimental `liveTimers` extends timer scheduling further into the future.
+An engine transaction reads the physical alarm once. Synchronous writes during that read join the transaction as savepoints. They cannot commit independently, so the transaction scans the surviving rows after the read and sets the alarm for them together.
+
+For pending work, the scheduler keeps a stored alarm between the earliest deadline and `max(deadline, now + alarmMinDelayMs)`. Otherwise it sets a new alarm at that upper bound, using the time of reconciliation, not the time of a nested write. For example, with a 15-second minimum delay, if work due at 5 seconds is added at 0 and the read finishes at 1 second, a stored alarm at 15 seconds stays there. With no alarm, the transaction sets one at 16 seconds.
+
+Outside that read, synchronous commits use the cached alarm to avoid redundant writes. A caller’s surrounding transaction can still roll back the rows and alarm after the commit returns. The background check compares the stored alarm with the deadlines that survived, even when the cache matches storage. Near-due work can also start from an in-memory timer; experimental `liveTimers` extends timer scheduling further into the future.
 
 **In memory:** timers, active execution locks, promises, and the FIFO concurrency pool. Eager operations and ordinary scheduled work share the default ten permits. Some capabilities, such as recurring schedule runs, explicitly maintain a separate execution limit; a shared scheduler is not a universal limit on all application work. The shared `setTimeout()` min-heap multiplexes all pending in-memory timeouts behind a single native timer so they do not exhaust the runtime's 10,000-timer limit.
 
-**Recovery:** a physical alarm reconstructs progress from durable participant state after eviction. Long alarm invocations hand off before the wall-time limit. If a pass itself fails, the scheduler arms a fallback at `alarmMinDelayMs` and retries the pass from memory sooner; only failure to arm that fallback propagates to platform retries.
+**Recovery:** a physical alarm reconstructs progress from durable participant state after eviction. Long alarm invocations hand off before the wall-time limit. If a pass itself fails, the scheduler sets a fallback in a separate transaction at `alarmMinDelayMs` and retries the pass from memory sooner; only failure to arm that fallback propagates to platform retries.
 
 Because every helper on the object joins the same engine, no helper can move or delete the physical alarm another one set. Not every helper needs alarm work: the retained log uses the engine for storage operations but does not automatically schedule retention.
 
-Implementation: [`scheduler/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/index.ts) (`engineFor`, `Engine.attach`, `registerChannel`, `Engine.transaction`, `reconcile`, `runAlarm`, `startExecution`).
+Implementation: [`scheduler/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/index.ts) (`engineFor`, `Engine.attach`, `registerChannel`, `Engine.transaction`, `reconcilePhysicalAlarm`, `checkKnownAlarm`, `runAlarm`, `startExecution`).
