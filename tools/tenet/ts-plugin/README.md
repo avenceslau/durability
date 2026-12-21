@@ -14,6 +14,8 @@ pnpm --dir ts-plugin build
 
 From the TypeScript project, run `pnpm add -D link:/path/to/tenet/ts-plugin`.
 
+**Windows x64:** The plugin starts Tenet without a shell, so it cannot use npm's `tenet.cmd` shim. Run `npm root --global` and set [`tenetPath`](#configuration) in `tsconfig.json` to `<that directory>/@durability/tenet/bin/win32-x64/tenet.exe`. Use forward slashes in the JSON path.
+
 ## Usage
 
 Add the plugin to your `tsconfig.json`:
