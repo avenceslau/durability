@@ -3,29 +3,153 @@ import {
   getPageSection,
 } from '@cloudflare/nimbus-docs/runtime';
 import type { APIRoute, GetStaticPaths } from 'astro';
-import { renderPageCard } from './_card';
+import { blueprints } from '../../blueprints/catalog';
+import { type Card, homeCard, renderCard } from './_card';
 
-// Prerender every card as a static asset so `output: "server"` doesn't turn
-// image generation into an on-demand route.
 export const prerender = true;
-
-// One card per page, written at the page's `ogImageUrl`: each key is the
-// path under /og/, `.png` included.
-export const getStaticPaths = (async () =>
-  Object.entries(await getOgImagePages()).map(([slug, page]) => ({
-    params: { slug },
-    props: { page },
-  }))) satisfies GetStaticPaths;
 
 type Page = Awaited<ReturnType<typeof getOgImagePages>>[string];
 
-export const GET: APIRoute<{ page: Page }> = async ({ props: { page } }) =>
-  new Response(
-    await renderPageCard({
-      section: await getPageSection(page),
-      title: page.title,
-    }),
-    {
-      headers: { 'Content-Type': 'image/png' },
-    }
+type Blueprint = (typeof blueprints)[number];
+
+const relatedArt = new Map([
+  ['getting-started', 'operations'],
+  ['job-dashboard', 'operations'],
+  ['memoization', 'operations'],
+  ['email-delivery', 'fanout'],
+  ['production', 'scheduler'],
+  ['load-envelope', 'scheduler'],
+  ['tanstack-db', 'socket'],
+  ['event-stream', 'log'],
+  ['storage', 'log'],
+  ['retention', 'log'],
+  ['recurring-billing', 'schedule'],
+  ['account-concurrency', 'semaphore-queue'],
+  ['guarantees', 'outbox'],
+  ['retries', 'fanout'],
+  ['transforms', 'routing'],
+  ['vite', 'routing'],
+  ['migrations', 'log'],
+  ['lint', 'broken-clock'],
+]);
+
+const captions = new Map([
+  ['getting-started', 'Run a durable job and fetch its result with a Worker.'],
+  [
+    'compositions/event-stream',
+    'Keep one log. Let each reader choose where to resume.',
+  ],
+  [
+    'integrations/vite',
+    'Wire RPC transforms into Worker bindings at build time.',
+  ],
+  ['transforms', 'Add retries, timeouts and tracing to typed RPC calls.'],
+  ['storage', 'Evolve SQLite tables with reversible migrations.'],
+  ['lint', 'Catch alarm, storage and migration mistakes before deployment.'],
+  ['primitives/machine', 'Run an XState machine inside a Durable Object.'],
+  [
+    'internals/machine',
+    'See how each event saves the snapshot and timers together.',
+  ],
+  ['reference/identity', 'Tell one job apart from its retries.'],
+  [
+    'reference/guarantees',
+    'Know what survives a crash and which effects can repeat.',
+  ],
+  ['reference/lifecycle', 'Observe each stage of a durable operation.'],
+  [
+    'reference/load-envelope',
+    'Plan capacity for work on a single Durable Object.',
+  ],
+  [
+    'reference/memoization',
+    'Reuse saved results across attempts of the same job.',
+  ],
+  [
+    'reference/retention',
+    'Decide when to remove settled work and its history.',
+  ],
+  [
+    'reference/retries',
+    'Control backoff, attempt limits and terminal failures.',
+  ],
+  [
+    'reference/tracing',
+    'Follow a durable call through local development logs.',
+  ],
+]);
+
+function figureCard(entry: Blueprint, section: string): Card {
+  const number = String(entry.figure).padStart(2, '0');
+
+  return {
+    title: section === 'Internals' ? `${entry.name} internals` : entry.name,
+    description: entry.summary,
+    illustration: entry.slug,
+    section: `Fig. ${number}  /  ${section}`,
+  };
+}
+
+async function pageCard(page: Page): Promise<Card> {
+  if (page.url === '/') {
+    return homeCard;
+  }
+
+  const path = page.url.slice(1, -1);
+  const [group, slug] = path.split('/');
+  const section = await getPageSection(page);
+  const entry = blueprints.find((item) => item.slug === slug);
+
+  if (entry && group === 'internals') {
+    return figureCard(entry, 'Internals');
+  }
+
+  if (entry && group === 'primitives') {
+    const experimental = section === 'Experimental primitives';
+
+    return figureCard(
+      entry,
+      experimental ? 'Experimental primitive' : 'Primitive'
+    );
+  }
+
+  let label = section ?? 'Documentation';
+
+  if (group === 'reference') {
+    label = 'API reference';
+  } else if (group === 'compositions') {
+    label = 'Composition guide';
+  } else if (group === 'getting-started') {
+    label = 'Quickstart';
+  }
+
+  return {
+    title: page.title,
+    section: label === page.title ? 'Documentation' : label,
+    description: captions.get(path) ?? page.description,
+    illustration: relatedArt.get(slug ?? group) ?? 'alarms',
+  };
+}
+
+export const getStaticPaths = (async () => {
+  const pages = await getOgImagePages();
+
+  const guides = await Promise.all(
+    Object.entries(pages).map(async ([slug, page]) => ({
+      params: { slug },
+      props: await pageCard(page),
+    }))
   );
+
+  const drawings = blueprints.map((entry) => ({
+    params: { slug: `blueprints/${entry.slug}.png` },
+    props: figureCard(entry, 'Interactive blueprint'),
+  }));
+
+  return [...guides, ...drawings];
+}) satisfies GetStaticPaths;
+
+export const GET: APIRoute<Card> = async ({ props }) =>
+  new Response(await renderCard(props), {
+    headers: { 'Content-Type': 'image/png' },
+  });

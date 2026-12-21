@@ -1,0 +1,55 @@
+---
+import { stripTypeScriptTypes } from 'node:module';
+import Clock from './Clock.astro';
+import alarms from './alarms.ts?raw';
+---
+<section class="detail-diagram-wrap" aria-label="DurabilityAlarms" data-autoplay-seq="move-renew,run-next,together,replace-running,evict">
+  <div class="plate">
+    <span class="margin-tl">FIG_011</span>
+    <span class="margin-tr">DURABILITY_ALARMS</span>
+    <div class="plate-head">
+      <div class="plate-head-top">
+        <div class="phase-strip">
+          <span class="phase-pill active">1 Set pin</span>
+          <span class="phase-pill">2 Trip bell</span>
+          <span class="phase-pill">3 Release pin</span>
+        </div>
+        <div class="autoplay-bar">
+          <span class="autoplay-step" data-autoplay-step></span>
+          <button class="btn ghost autoplay-btn" data-autoplay-toggle>Autoplay</button>
+        </div>
+      </div>
+      <span class="live-note" role="status">One pin per name, one bell for the whole object. The wheel turns counterclockwise. Move renew or run the clock to the next pin.</span>
+    </div>
+    <Clock />
+    <div class="plate-controls">
+      <div class="ctrl-group">
+        <button class="btn" id="move-renew">Move renew</button>
+        <button class="btn" id="run-next">Run next</button>
+        <button class="btn" id="together">Two pins, one wake</button>
+        <button class="btn" id="replace-running">Replace while running</button>
+        <button class="btn warn" id="evict">Evict and retry</button>
+      </div>
+      <span class="live-note"><strong>Solid pin:</strong> pending · <strong>Hollow pin:</strong> idle · Actions run in order. Only Reset returns to day one.</span>
+    </div>
+  </div>
+  <noscript>
+    <p>Moving renew to 18:00 replaces its 09:00 pin. The same physical alarm now wakes for sweep at noon. Once sweep succeeds, its pin retracts and expire is next.</p>
+    <p>If renew and expire are both due at 09:00, a single wake can start both handlers when two permits are free. Each success removes only its own reminder.</p>
+    <p>If renew was running, its old generation cannot release the replacement. After eviction, an unfinished occurrence can run again with the same idempotency key.</p>
+  </noscript>
+</section>
+<script is:inline set:html={stripTypeScriptTypes(alarms)}></script>
+<style>
+  .btn:disabled { opacity: .55; cursor: default; }
+  @media (max-width: 900px) {
+    .plate.has-svg-grid:not(.is-expanded) > :global(.expand-hint) {
+      position: static;
+      transform: none;
+      order: 1;
+      align-self: center;
+      margin-top: 12px;
+    }
+    .plate:not(.is-expanded) .live-note[role="status"] { min-height: 7.5em; }
+  }
+</style>
