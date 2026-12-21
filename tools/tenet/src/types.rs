@@ -1061,6 +1061,9 @@ pub enum StubSource {
 pub struct CallerDetectionResult {
     /// All detected RPC call sites
     pub call_sites: Vec<RpcCallSite>,
+    /// One location per candidate RPC method whose receiver could not be attributed.
+    #[serde(skip)]
+    pub unresolved_calls: std::collections::BTreeMap<String, String>,
 }
 
 // =============================================================================

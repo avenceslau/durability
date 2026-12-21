@@ -11,6 +11,9 @@ mod workspace_environments;
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
 
+#[path = "rollout/unresolved_callers.rs"]
+mod unresolved_callers;
+
 fn worker(root: &Path, name: &str, bindings: &str, source: &str) {
     let dir = root.join("workers").join(name);
     fs::create_dir_all(&dir).unwrap();

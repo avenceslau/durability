@@ -78,7 +78,7 @@ pub struct CallerDetector<'a> {
 
     stub_variable_scopes: Vec<FxHashMap<String, TrackedStub>>,
 
-    call_sites: Vec<RpcCallSite>,
+    result: CallerDetectionResult,
     pending_result_use: Option<(Span, ResultUse)>,
     concise_arrow_body: Option<Span>,
 
@@ -122,7 +122,7 @@ impl<'a> CallerDetector<'a> {
             current_function: None,
             function_stack: Vec::new(),
             stub_variable_scopes: vec![FxHashMap::default()],
-            call_sites: Vec::new(),
+            result: CallerDetectionResult::default(),
             pending_result_use: None,
             concise_arrow_body: None,
             source_position: SourcePosition::new(source),
@@ -184,9 +184,7 @@ impl<'a> CallerDetector<'a> {
 
     /// Consume the detector and return the detection result.
     pub fn into_result(self) -> CallerDetectionResult {
-        CallerDetectionResult {
-            call_sites: self.call_sites,
-        }
+        self.result
     }
 
     /// Get the current function name, or "<module>" if at top level.
@@ -652,7 +650,7 @@ impl<'a> CallerDetector<'a> {
             })
             .collect();
 
-        self.call_sites.push(RpcCallSite {
+        self.result.call_sites.push(RpcCallSite {
             literal_arguments,
             result_use: self
                 .pending_result_use
@@ -690,30 +688,19 @@ impl<'a> CallerDetector<'a> {
     /// was produced (direct, variable, wrapper, factory) while rejecting plain
     /// objects/locals typed as the interface and `Promise<Stub<I>>` results.
     ///
-    /// Returns one entry per candidate binding (see `select_bindings`).
+    /// None means attribution failed; an empty list means no recognized stub.
     fn resolve_call_via_type(
         &self,
         member: &StaticMemberExpression,
-    ) -> Vec<(String, String, StubSource)> {
-        let Some(map) = self.interface_to_binding else {
-            return Vec::new();
-        };
-        let (checker, uri) = match (self.checker_client, &self.file_uri) {
-            (Some(client), Some(uri)) => (client, uri),
-            _ => return Vec::new(),
-        };
-
-        let method_name = member.property.name.to_string();
-
-        // A class calling its own method via `this.method()` is never a
-        // cross-binding RPC call; skip before touching the type checker.
+    ) -> Option<Vec<(String, String, StubSource)>> {
         if matches!(member.object, Expression::ThisExpression(_)) {
-            return Vec::new();
+            return Some(Vec::new());
         }
 
-        let Ok(mut client) = checker.try_borrow_mut() else {
-            return Vec::new();
-        };
+        let interface_bindings = self.interface_to_binding?;
+        let uri = self.file_uri.as_ref()?;
+        let mut client = self.checker_client?.try_borrow_mut().ok()?;
+        let method_name = member.property.name.to_string();
 
         // Resolve the receiver's type with a single hover. For a call receiver
         // (`getStub(...).method()`) the *result* type is what must be a stub, so
@@ -738,10 +725,13 @@ impl<'a> CallerDetector<'a> {
                 let (line, col) = self.zero_based(other.span().start);
                 client.get_type_at_position(uri, line, col).ok().flatten()
             }
-        };
-        let Some(recv_type) = recv_type else {
-            return Vec::new();
-        };
+        }?;
+        if matches!(
+            crate::type_checker::extract_type_from_hover(&recv_type),
+            None | Some("any" | "unknown")
+        ) {
+            return None;
+        }
 
         // The receiver must itself be a top-level stub wrapper. Anything else
         // (a plain object/local typed as the interface, `Promise<Stub<I>>`,
@@ -753,7 +743,7 @@ impl<'a> CallerDetector<'a> {
                 recv_type = %recv_type,
                 "Type-driven resolution: receiver is not a top-level stub wrapper"
             );
-            return Vec::new();
+            return Some(Vec::new());
         }
 
         // `get`/`idFromName`/... are namespace intrinsics, not RPC methods. Only
@@ -763,7 +753,7 @@ impl<'a> CallerDetector<'a> {
             .iter()
             .any(|(kind, _)| *kind == WrapperKind::Namespace);
         if is_namespace && is_internal_do_method(&method_name) {
-            return Vec::new();
+            return Some(Vec::new());
         }
 
         // Interface = the wrapper's type argument when it is a known interface;
@@ -772,7 +762,7 @@ impl<'a> CallerDetector<'a> {
         let mut known: Vec<String> = wrappers
             .iter()
             .map(|(_, iface)| iface.clone())
-            .filter(|iface| map.contains_key(iface))
+            .filter(|iface| interface_bindings.contains_key(iface))
             .collect();
         known.sort();
         known.dedup();
@@ -782,25 +772,14 @@ impl<'a> CallerDetector<'a> {
             [] => {
                 let (mline, mcol) = self.zero_based(member.property.span().start);
                 let method_hover = client.get_type_at_position(uri, mline, mcol).ok().flatten();
-                match method_hover
-                    .as_deref()
-                    .and_then(|h| parse_method_qualifier(h, &method_name))
-                    .filter(|iface| map.contains_key(iface))
-                {
-                    Some(iface) => iface,
-                    None => return Vec::new(),
-                }
+                parse_method_qualifier(method_hover.as_deref()?, &method_name)?
             }
-            _ => return Vec::new(),
+            _ => return None,
         };
         drop(client);
 
-        let Some(bindings) = map.get(&rpc_interface) else {
-            return Vec::new();
-        };
-        let selected = select_bindings(&member.object, bindings);
-
-        selected
+        let bindings = interface_bindings.get(&rpc_interface)?;
+        let sites = select_bindings(&member.object, bindings)
             .into_iter()
             .map(|binding| {
                 trace!(
@@ -817,7 +796,37 @@ impl<'a> CallerDetector<'a> {
                     },
                 )
             })
-            .collect()
+            .collect();
+        Some(sites)
+    }
+
+    fn record_typed_call(&mut self, call: &CallExpression, member: &StaticMemberExpression) {
+        let method = member.property.name.as_str();
+        if self
+            .rpc_method_names
+            .is_some_and(|names| !names.contains(method))
+        {
+            return;
+        }
+
+        let Some(sites) = self.resolve_call_via_type(member) else {
+            let (line, column) = self
+                .source_position
+                .offset_to_position(member.property.span.start);
+            self.result.unresolved_calls.insert(
+                method.to_owned(),
+                format!("{}:{line}:{column}", self.file_path),
+            );
+            return;
+        };
+        let ambiguous_bindings = if sites.len() > 1 {
+            sites.iter().map(|(name, _, _)| name.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        for (binding, method, source) in sites {
+            self.record_call_site(call, binding, ambiguous_bindings.clone(), method, source);
+        }
     }
 
     /// Enter a function scope.
@@ -1009,7 +1018,7 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
         walk::walk_program(self, program);
         debug!(
             file = %self.file_path,
-            call_sites = self.call_sites.len(),
+            call_sites = self.result.call_sites.len(),
             "Caller detection complete"
         );
     }
@@ -1165,29 +1174,8 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
                 }
             }
 
-            // Only pay for a type checker hover on potential RPC calls the heuristic missed.
-            if self.recorded.len() == recorded_before
-                && self.interface_to_binding.is_some()
-                && self
-                    .rpc_method_names
-                    .is_none_or(|names| names.contains(member.property.name.as_str()))
-            {
-                let resolved = self.resolve_call_via_type(member);
-                let ambiguous_bindings = if resolved.len() > 1 {
-                    resolved.iter().map(|(name, _, _)| name.clone()).collect()
-                } else {
-                    Vec::new()
-                };
-
-                for (binding, method, source) in resolved {
-                    self.record_call_site(
-                        call,
-                        binding,
-                        ambiguous_bindings.clone(),
-                        method,
-                        source,
-                    );
-                }
+            if self.recorded.len() == recorded_before && self.interface_to_binding.is_some() {
+                self.record_typed_call(call, member);
             }
         }
 
