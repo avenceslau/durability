@@ -227,6 +227,7 @@ test('Tenet overview links to each guide built under /tenet/', async () => {
   assert.match(overview, /^---\r?\ntitle: Tenet\r?\n/u);
   assert.match(overview, /npx tenet check origin\/main/u);
   assert.ok(routes.includes('tenet'));
+  assert.ok(!routes.includes('tenet/development'));
 
   for (const guide of [
     'comparisons',
@@ -234,7 +235,6 @@ test('Tenet overview links to each guide built under /tenet/', async () => {
     'caller-detection',
     'type-checking',
     'editors',
-    'development',
   ]) {
     const route = `tenet/${guide}`;
     assert.ok(

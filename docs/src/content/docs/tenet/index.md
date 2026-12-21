@@ -75,4 +75,3 @@ Tenet doesn't run Workers, validate storage migrations or prove that unchanged s
 - [Caller detection and rollout findings](/tenet/caller-detection/)
 - [Type checking and configuration](/tenet/type-checking/)
 - [Editor setup and TypeScript plugin](/tenet/editors/)
-- [Development and releases](/tenet/development/)

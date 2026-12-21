@@ -112,7 +112,6 @@ const nimbusConfig = defineNimbusConfig({
               'tenet/caller-detection',
               'tenet/type-checking',
               'tenet/editors',
-              'tenet/development',
             ],
           },
         ],
