@@ -8,6 +8,8 @@ import {
   serializeError,
   type SerializedError,
 } from '../errors.js';
+import { nextTick } from './cursor.js';
+import { isHeld } from './holds.js';
 import { durabilityScheduleMigrations } from './migrations.js';
 import {
   migrateCapability,
@@ -46,6 +48,7 @@ const scheduleRowSchema = v.object({
   version: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   expression: v.nullable(v.string()),
   next_at: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
+  start_after: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
   jitter_ms: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
@@ -71,10 +74,11 @@ const dueRowSchema = v.object({
   due_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
-const timedRowSchema = v.object({
-  scheduled_time: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
+const timedRowSchema = v.pick(runRowSchema, [
+  'attempt',
+  'scheduled_time',
+  'next_at',
+]);
 
 const serializedErrorSchema = v.object({
   name: v.string(),
@@ -198,6 +202,7 @@ export type DurabilityScheduleConfig = SchedulerAttachment & {
   channel?: string;
   /**
    * Returns the first tick strictly after `after`, or `undefined` for none.
+   * Both the tick and its jittered firing time must be safe integers.
    * Must be synchronous; durability ships no cron parser. When its answers
    * change, call {@link DurabilitySchedule.reschedule}.
    */
@@ -237,6 +242,7 @@ const readSchedule = (
              version,
              expression,
              next_at,
+             start_after,
              jitter_ms
            FROM durability_schedule
            WHERE channel = ? AND id = 1`,
@@ -257,18 +263,21 @@ const writeSchedule = (
        version,
        expression,
        next_at,
+       start_after,
        jitter_ms
      )
-     VALUES (?, 1, ?, ?, ?, ?)
+     VALUES (?, 1, ?, ?, ?, ?, ?)
      ON CONFLICT (channel, id) DO UPDATE SET
        version = excluded.version,
        expression = excluded.expression,
        next_at = excluded.next_at,
+       start_after = excluded.start_after,
        jitter_ms = excluded.jitter_ms`,
     channel,
     schedule.version,
     schedule.expression,
     schedule.next_at,
+    schedule.start_after,
     schedule.jitter_ms
   );
 };
@@ -297,7 +306,6 @@ const assertNonNegative = (name: string, value: number): void => {
   }
 };
 
-// Bounds the firing time so adding the offset to a nominal time stays safe.
 const assertJitter = (name: string, value: number): void => {
   assertNonNegative(name, value);
 
@@ -333,7 +341,7 @@ const assertDelay = (name: string, value: number): void => {
 /**
  * Experimental. One recurring schedule per channel of a Durable Object whose
  * ticks start individually tracked, overlapping runs and report each run's
- * outcome once, keeping a run's row only until its outcome is delivered.
+ * outcome at least once, retaining the row until acknowledgement or exhaustion.
  *
  * A tick inserts its run in the transaction that advances the stored next
  * tick, so a tick fires at most once without retaining finished runs. Missed
@@ -353,9 +361,9 @@ export class DurabilitySchedule {
   readonly #keyPrefix: string;
   readonly #keySuffix: string;
   readonly #emit: (event: DurabilityScheduleEvent) => void;
-  /** Runs holding a slot: marked running and not yet settled in this instance. */
-  readonly #active = new Set<number>();
-  readonly #delivering = new Set<number>();
+  /** A settled run holds its slot until the handler also returns. */
+  readonly #active = new Map<number, 'running' | 'settled'>();
+  readonly #delivering = new Map<number, number>();
   /** The loop that keeps an alarm invocation open while work is in flight. */
   #loop: Promise<void> | undefined;
   #woken = false;
@@ -471,11 +479,13 @@ export class DurabilitySchedule {
         return false;
       }
 
-      const nextAt = this.#nextAfter(expression, Date.now());
+      const now = Date.now();
+      const nextAt = nextTick(this.#nextOccurrence, expression, now, jitterMs);
       writeSchedule(sql, this.#channel, {
         version,
         expression,
         next_at: nextAt ?? null,
+        start_after: now,
         jitter_ms: jitterMs,
       });
 
@@ -493,7 +503,8 @@ export class DurabilitySchedule {
    * stored next tick changed. Resolves `false` when it didn't, when no schedule
    * is live, or when the stored tick is already due: the alarm fires it, and
    * the advance after it asks `nextOccurrence` again. The search starts from
-   * `now - jitterMs`, so a tick whose firing time is still ahead is kept and
+   * `now - jitterMs`, but never before this version was set. Within that
+   * version, a tick whose firing time is still ahead is kept and
    * one whose firing time passed is skipped, not run. The version, the stored
    * jitter, cancellations, and runs are unchanged.
    */
@@ -513,7 +524,13 @@ export class DurabilitySchedule {
       }
 
       const nextAt =
-        this.#nextAfter(schedule.expression, now - schedule.jitter_ms) ?? null;
+        nextTick(
+          this.#nextOccurrence,
+          schedule.expression,
+          now,
+          schedule.jitter_ms,
+          schedule.start_after
+        ) ?? null;
 
       if (nextAt === schedule.next_at) {
         return false;
@@ -537,7 +554,7 @@ export class DurabilitySchedule {
 
   /**
    * Stops future ticks and resolves `true` when a schedule was live. Runs
-   * already due or running still finish and report. With `version`, the
+   * already queued or running still finish and report. With `version`, the
    * cancellation is ignored when the stored version is higher, and is
    * otherwise recorded so a later `set` of that version or lower is ignored.
    */
@@ -566,6 +583,7 @@ export class DurabilitySchedule {
         version: version ?? stored?.version ?? 0,
         expression: null,
         next_at: null,
+        start_after: 0,
         jitter_ms: 0,
       });
 
@@ -574,7 +592,8 @@ export class DurabilitySchedule {
   }
 
   /**
-   * A run or delivery this instance holds needs the physical alarm only as its
+   * A persisted retry needs its own wake even before the failed delivery
+   * releases its slot. Otherwise a held run needs the alarm only as its
    * eviction fallback, which the next tick already provides. Counting it only
    * when nothing else is pending keeps a run to one alarm write, instead of
    * arming a fallback when it starts and re-arming the next tick when it ends.
@@ -584,7 +603,7 @@ export class DurabilitySchedule {
       v.array(timedRowSchema),
       sql
         .exec(
-          `SELECT scheduled_time, next_at FROM durability_schedule_runs
+          `SELECT scheduled_time, next_at, attempt FROM durability_schedule_runs
              WHERE channel = ?`,
           this.#channel
         )
@@ -595,10 +614,7 @@ export class DurabilitySchedule {
     const pending: number[] = [];
 
     for (const row of rows) {
-      if (
-        this.#active.has(row.scheduled_time) ||
-        this.#delivering.has(row.scheduled_time)
-      ) {
+      if (isHeld(row, this.#active, this.#delivering)) {
         held.push(row.next_at);
       } else {
         pending.push(row.next_at);
@@ -616,22 +632,6 @@ export class DurabilitySchedule {
     }
 
     return held.length === 0 ? undefined : Math.min(...held);
-  }
-
-  #nextAfter(expression: string, after: number): number | undefined {
-    const next = this.#nextOccurrence(expression, after);
-
-    if (next === undefined) {
-      return undefined;
-    }
-
-    if (!Number.isSafeInteger(next) || next <= after) {
-      throw new RangeError(
-        `nextOccurrence must return undefined or a safe integer after ${after}, got ${String(next)}`
-      );
-    }
-
-    return next;
   }
 
   #idempotencyKey(scheduledTime: number): string {
@@ -703,6 +703,7 @@ export class DurabilitySchedule {
   async #pass(): Promise<void> {
     await this.#interruptOrphans();
     this.#deliverDue();
+    await this.#startQueued();
 
     try {
       await this.#tick();
@@ -740,7 +741,6 @@ export class DurabilitySchedule {
     }
   }
 
-  /** The next time the loop has timed work: a tick or an outcome retry. */
   #nextWakeAt(): number | undefined {
     const sql = this.#engine.sql;
 
@@ -755,7 +755,7 @@ export class DurabilitySchedule {
           )
           .toArray()
       )
-      .filter((row) => !this.#delivering.has(row.scheduled_time))
+      .filter((row) => !isHeld(row, this.#active, this.#delivering))
       .map((row) => row.next_at);
 
     const tick = firesAt(readSchedule(sql, this.#channel));
@@ -840,9 +840,12 @@ export class DurabilitySchedule {
 
       // Searching from nominal times keeps the offset from drifting; ticks
       // whose firing time already passed collapse into this run.
-      const nextAt = this.#nextAfter(
+      const nextAt = nextTick(
+        this.#nextOccurrence,
         schedule.expression,
-        Math.max(scheduledTime, now - schedule.jitter_ms)
+        now,
+        schedule.jitter_ms,
+        scheduledTime
       );
 
       sql.exec(
@@ -850,7 +853,7 @@ export class DurabilitySchedule {
         nextAt ?? null,
         this.#channel
       );
-      const queued = free <= 0;
+      const queued = free <= 0 || this.#hasQueued(sql);
 
       const [row] = v.parse(
         v.array(dueRowSchema),
@@ -895,21 +898,24 @@ export class DurabilitySchedule {
     }
   }
 
+  #hasQueued(sql: SqlStorage): boolean {
+    return (
+      sql
+        .exec(
+          `SELECT 1 FROM durability_schedule_runs
+           WHERE channel = ? AND state = 'queued'
+           LIMIT 1`,
+          this.#channel
+        )
+        .toArray().length > 0
+    );
+  }
+
   async #startQueued(): Promise<void> {
-    if (this.#active.size >= this.#maxConcurrentRuns) {
-      return;
-    }
-
-    const queued = this.#engine.sql
-      .exec(
-        `SELECT 1 FROM durability_schedule_runs
-         WHERE channel = ? AND state = 'queued'
-         LIMIT 1`,
-        this.#channel
-      )
-      .toArray();
-
-    if (queued.length === 0) {
+    if (
+      this.#active.size >= this.#maxConcurrentRuns ||
+      !this.#hasQueued(this.#engine.sql)
+    ) {
       return;
     }
 
@@ -974,7 +980,7 @@ export class DurabilitySchedule {
         reserved = reserve;
 
         for (const time of reserve) {
-          this.#active.add(time);
+          this.#active.set(time, 'running');
         }
 
         return result;
@@ -1068,6 +1074,7 @@ export class DurabilitySchedule {
       return;
     }
 
+    this.#active.set(run.scheduledTime, 'settled');
     const entity = this.#entity(run.scheduledTime);
 
     const settled: Extract<DurabilityScheduleEvent, { type: 'settled' }> = {
@@ -1078,7 +1085,7 @@ export class DurabilitySchedule {
     };
 
     if (error !== undefined) {
-      settled.error = error;
+      settled.error = { ...error };
     }
 
     this.#emit(settled);
@@ -1099,6 +1106,10 @@ export class DurabilitySchedule {
     );
 
     for (const row of due) {
+      if (isHeld(row, this.#active, this.#delivering)) {
+        continue;
+      }
+
       this.#deliver(this.#describe(row), outcomeOf(row), row.attempt + 1);
     }
   }
@@ -1114,7 +1125,7 @@ export class DurabilitySchedule {
       return;
     }
 
-    this.#delivering.add(scheduledTime);
+    this.#delivering.set(scheduledTime, attempt);
     void this.#deliverOnce(run, outcome, attempt)
       .catch((error) =>
         reportFailure(
