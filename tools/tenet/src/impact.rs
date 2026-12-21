@@ -6,7 +6,7 @@
 //! - Correlating breaking changes with call sites in callers
 //! - Generating service binding impact reports
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, CallerRevision, ClassDefinition, ForwardsBreakingChange,
@@ -501,14 +501,6 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
     let deployed_names = worker_names(base_workspace, env)?;
     let proposed_names = worker_names(head_workspace, env)?;
 
-    let mut seen_impacts: std::collections::HashSet<(
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-    )> = std::collections::HashSet::new();
-
     let callers = caller_results.iter().filter_map(|(name, calls)| {
         let config = head_workspace.get_package(name)?.wrangler_config.as_ref()?;
         Some((name, calls, config))
@@ -554,7 +546,7 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
         let calls = caller_detection
             .call_sites
             .iter()
-            .map(|site| (site.binding_name.as_str(), &site.callee_method, None));
+            .map(|site| (site.binding_name.as_str(), &site.callee_method));
 
         let unresolved_calls = &caller_detection.unresolved_receiver_locations_by_method;
         let bindings_by_method = if unresolved_calls.is_empty() {
@@ -568,15 +560,19 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
                 head_classes_by_package,
             )
         };
-        let candidates = unresolved_calls.iter().flat_map(|(method, locations)| {
+        let candidates = unresolved_calls.keys().flat_map(|method| {
             bindings_by_method
                 .get(method.as_str())
                 .into_iter()
                 .flatten()
-                .map(move |&binding| (binding, method, Some(locations)))
+                .map(move |&binding| (binding, method))
         });
 
-        for (binding, method, unknown_receiver) in calls.chain(candidates) {
+        let mut seen = FxHashSet::default();
+        for (binding, method) in calls.chain(candidates) {
+            if !seen.insert((binding, method)) {
+                continue;
+            }
             let Some(&(script, target_class)) = targets.get(binding) else {
                 continue;
             };
@@ -587,56 +583,51 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
                 target: target_class
                     .map_or_else(|| target.to_string(), |name| format!("{target}.{name}")),
             };
-            let callee_package = match script {
-                None => caller_package.clone(),
-                Some(script) => match deployed_names.get(script) {
-                    Some(package) => (*package).to_owned(),
-                    None if proposed_names
-                        .get(script)
-                        .is_some_and(|package| !base_workspace.packages.contains_key(*package)) =>
-                    {
-                        continue
-                    }
-                    None => return Err(unresolved()),
-                },
+            let deployed_package = script.map_or(Some(caller_package.as_str()), |name| {
+                deployed_names.get(name).copied()
+            });
+            let Some(callee_package) = deployed_package else {
+                if proposed_names
+                    .get(target)
+                    .is_some_and(|package| !base_workspace.packages.contains_key(*package))
+                {
+                    continue;
+                }
+                return Err(unresolved());
             };
-            if !base_workspace.packages.contains_key(&callee_package) {
+            if !base_workspace.packages.contains_key(callee_package) {
                 continue;
             }
             let base_classes = base_classes_by_package
-                .get(&callee_package)
+                .get(callee_package)
                 .ok_or_else(unresolved)?;
             let target_class_def =
-                binding_class(base_workspace, &callee_package, base_classes, target_class)
+                binding_class(base_workspace, callee_package, base_classes, target_class)
                     .ok_or_else(unresolved)?;
 
-            let key = (
-                caller_package.clone(),
-                callee_package.clone(),
-                binding.to_owned(),
-                method.clone(),
-                env_name.map(String::from),
-            );
-            if unknown_receiver.is_none() && !seen_impacts.insert(key) {
-                continue;
-            }
-
-            let deployed = rpc_method(target_class_def, base_classes, method);
+            let deployed = rpc_methods(target_class_def, base_classes)
+                .get(method.as_str())
+                .copied();
             let proposed = head_classes_by_package
-                .get(&callee_package)
+                .get(callee_package)
                 .and_then(|classes| {
                     let class =
-                        binding_class(head_workspace, &callee_package, classes, target_class)?;
-                    rpc_method(class, classes, method)
+                        binding_class(head_workspace, callee_package, classes, target_class)?;
+                    rpc_methods(class, classes).get(method.as_str()).copied()
                 });
             let Some(breaking_change) =
                 forward_change(target_class_def, method, deployed, proposed)
             else {
                 continue;
             };
-            if let Some(locations) = unknown_receiver {
+            let is_candidate_binding = bindings_by_method
+                .get(method.as_str())
+                .is_some_and(|bindings| bindings.contains(binding));
+            if let Some(locations) = unresolved_calls
+                .get(method)
+                .filter(|_| is_candidate_binding)
+            {
                 coverage.record_unresolved(CallerRevision::Head, caller_package, method, locations);
-                continue;
             }
 
             let mut affected_call_sites: Vec<_> = caller_detection
@@ -656,7 +647,7 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
             }
             impacts.push(ForwardsCompatImpact {
                 caller_package: caller_package.clone(),
-                callee_package,
+                callee_package: callee_package.to_owned(),
                 binding_name: binding.to_string(),
                 breaking_change,
                 affected_call_sites,
@@ -674,7 +665,7 @@ fn index_binding_methods<'a>(
     workspace: &WorkspaceInfo,
     packages: &FxHashMap<String, &str>,
     classes_by_package: &'a FxHashMap<String, Vec<ClassDefinition>>,
-) -> FxHashMap<&'a str, Vec<&'a str>> {
+) -> FxHashMap<&'a str, FxHashSet<&'a str>> {
     let mut bindings_by_method = FxHashMap::default();
     for (&binding, &(script, name)) in targets {
         let package = match script {
@@ -696,8 +687,8 @@ fn index_binding_methods<'a>(
         for method in rpc_methods(class, classes).into_keys() {
             bindings_by_method
                 .entry(method)
-                .or_insert_with(Vec::new)
-                .push(binding);
+                .or_insert_with(FxHashSet::default)
+                .insert(binding);
         }
     }
     bindings_by_method
@@ -823,14 +814,6 @@ fn rpc_methods<'a>(
     crate::differ::effective_methods(class, &by_name)
 }
 
-fn rpc_method<'a>(
-    class: &'a ClassDefinition,
-    classes: &'a [ClassDefinition],
-    name: &str,
-) -> Option<&'a crate::types::MethodSignature> {
-    rpc_methods(class, classes).get(name).copied()
-}
-
 fn forward_change(
     class: &ClassDefinition,
     name: &str,
@@ -869,7 +852,11 @@ pub fn analyze_forwards_compat_without_callsites(
 
     for (head, base) in crate::differ::matched_classes(head_classes, base_classes) {
         for method in &head.methods {
-            let deployed = base.and_then(|class| rpc_method(class, base_classes, &method.name));
+            let deployed = base.and_then(|class| {
+                rpc_methods(class, base_classes)
+                    .get(method.name.as_str())
+                    .copied()
+            });
             let Some(breaking_change) =
                 forward_change(base.unwrap_or(head), &method.name, deployed, Some(method))
             else {
