@@ -2,7 +2,7 @@
 
 ## Overview
 
-Tenet's forwards compatibility detection identifies when **new caller code** calls methods that don't exist in the **base (old) implementation**. This catches issues during gradual rollouts where new callers may fail when hitting old service instances that haven't been updated yet.
+Tenet checks **new caller code (HEAD)** against the **deployed implementation (BASE)**. During a gradual rollout, a deployed service may lack a method entirely or expose a signature that does not meet the new caller's needs.
 
 ### Backwards vs Forwards Compatibility
 
@@ -27,16 +27,14 @@ Timeline:
 
 Between t1 and t4, new callers may fail when routed to old service instances. Forwards compatibility detection warns about this risk **before deployment**.
 
-## Detection: "New Method Called"
-
-The primary forwards compatibility issue Tenet detects is when new caller code invokes a method that doesn't exist in the base implementation.
+## Detection
 
 ### How It Works
 
 1. **Caller Detection (HEAD)**: Analyze new caller code to find all RPC call sites
 2. **Class Extraction (BASE)**: Extract method signatures from base implementation
-3. **Comparison**: For each call site, check if the method exists in base
-4. **Report**: Flag methods called in HEAD that don't exist in BASE
+3. **Comparison**: Check whether BASE provides the method and accepts the HEAD contract
+4. **Report**: Distinguish missing methods from signature changes, using arguments and result reads to narrow the affected sites
 
 ### Data Flow
 
@@ -90,6 +88,11 @@ The primary forwards compatibility issue Tenet detects is when new caller code i
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ForwardsBreakingChange {
+    SignatureMismatch {
+        method_name: String,
+        class_name: String,
+        changes: Vec<BreakingChange>,
+    },
     /// Caller invokes a method that doesn't exist in the base implementation.
     MethodNotInBase {
         /// The method name being called that doesn't exist in base
@@ -158,6 +161,8 @@ for each caller_package in caller_results:
                 breaking_change: MethodNotInBase { method, class_name }
                 affected_call_sites: [call_site, ...]
             }
+        else if the deployed signature differs from the HEAD contract:
+            report SignatureMismatch for sites not shown to be compatible
 ```
 
 ### CLI Usage
@@ -174,10 +179,10 @@ tenet --base ./v1 --head ./v2 --no-check-forwards
 
 #### Skip Call Site Analysis
 
-By default, forwards compatibility detection requires analyzing call sites to determine which new methods are actually being called. Use `--no-callsite-analysis` to skip this step and report **all** new methods in HEAD that don't exist in BASE:
+By default, forwards compatibility detection requires analyzing call sites to determine which new methods are actually being called. Use `--no-callsite-analysis` to skip this step and report new methods and incompatible signatures without call-site evidence:
 
 ```bash
-# Report all new methods regardless of whether they're being called
+# Compare method contracts regardless of whether they're called
 tenet --base ./v1 --head ./v2 --no-callsite-analysis
 ```
 
@@ -192,7 +197,7 @@ The output format changes slightly - new methods are grouped by class rather tha
 ```
 Forwards Compatibility Issues
 
-These methods exist in HEAD but not in BASE.
+The base version may not support these methods or signatures.
 During gradual rollout, new callers may fail when hitting old service instances.
 
 CatalogService:
@@ -229,7 +234,7 @@ Forwards compatibility issues cause exit code 1, same as backwards compatibility
 ```
 === Forwards Compatibility Issues ===
 
-These methods are called by new code but don't exist in the base version.
+The base version may not support these calls from new code.
 During gradual rollout, new callers may fail when hitting old service instances.
 
 api-gateway -> user-service (via USER_SERVICE binding):
@@ -249,10 +254,29 @@ api-gateway -> user-service (via USER_SERVICE binding):
 
 ### JSON
 
+For each entry in `forwards_compat_impacts`, read `breaking_change.type` first:
+
+| Evidence | Render as |
+| --- | --- |
+| `MethodNotInBase` | **Missing method.** BASE does not expose `class_name.method_name`. No site reason is needed. |
+| `SignatureMismatch` and a site has `incompatibility` | **Confirmed mismatch at this site.** The method exists. Show the site's reason next to its file, line and column. |
+| `SignatureMismatch` without a site reason | **Potential incompatibility.** Show `breaking_change.changes` for review, not a confirmed caller failure. This also applies when `affected_call_sites` is absent. |
+
+Check `affected_call_sites[].incompatibility` separately for each site: one impact can
+contain both confirmed and potential sites. For forwards checks, `changes` compares
+the contract HEAD expects (`old_type`) with what BASE supplies (`new_type`).
+
+For example, if BASE returns `Promise<void>`, both `const { found: exists } = await stub.lookup()`
+and `(await stub.lookup()).found` produce `incompatibility: "deployed method returns void; cannot read 'found'"`.
+The key is `found`, not the local name `exists`. Passing the whole result on to another function
+leaves the change potential. A bare call, `await stub.lookup();` or `void stub.lookup();`
+discards the result, so a return-only change does not flag that site. Missing methods and
+incompatible arguments still matter.
+
+Example missing-method impact:
+
 ```json
 {
-  "packages": [...],
-  "service_binding_impacts": [...],
   "forwards_compat_impacts": [
     {
       "caller_package": "api-gateway",
@@ -273,8 +297,7 @@ api-gateway -> user-service (via USER_SERVICE binding):
           "callee_method": "getMetrics",
           "stub_source": { "type": "DirectEnvAccess" }
         }
-      ],
-      "environment": null
+      ]
     }
   ],
   "summary": {
@@ -319,8 +342,6 @@ While "New Method Called" is the primary and most impactful check, future versio
 
 | Check                        | Description                                         | Complexity |
 | ---------------------------- | --------------------------------------------------- | ---------- |
-| New Parameter Used           | Caller passes argument that old impl doesn't accept | Medium     |
-| New Return Property Accessed | Caller accesses property old impl doesn't return    | High       |
 | New Enum Value Passed        | Caller passes value old impl doesn't handle         | Medium     |
 | Narrower Type Expected       | Caller expects stricter type than old impl returns  | High       |
 
