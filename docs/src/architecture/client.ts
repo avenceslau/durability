@@ -1,7 +1,9 @@
+import socketEvents from '../../../packages/durability/src/socket/events.ts?raw';
+import connectionSource from '../../../packages/durability/src/socket/connection.ts?raw';
 import browserExample from '../../../examples/realtime-todos/client.ts?raw';
 import workerExample from '../../../examples/realtime-todos/worker.ts?raw';
 import client from '../../../packages/durability/src/socket/client.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import socket from '../../../packages/durability/src/socket/index.ts?raw';
 import {
   sourceExcerpt,
@@ -10,10 +12,12 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const socketEventsFile = 'packages/durability/src/socket/events.ts';
+const connectionSourceFile = 'packages/durability/src/socket/connection.ts';
 const browserFile = 'examples/realtime-todos/client.ts';
 const workerFile = 'examples/realtime-todos/worker.ts';
 const clientFile = 'packages/durability/src/socket/client.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
 const socketFile = 'packages/durability/src/socket/index.ts';
 
 const openList = sourceExcerpt(
@@ -53,8 +57,8 @@ const clientClass = sourceExcerpt(
 );
 
 const state = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'state',
   'Connection state in browser memory',
   'class Connection {',
@@ -62,17 +66,17 @@ const state = sourceExcerpt(
 );
 
 const close = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'close',
   'Close the connection for good',
   '  close(): void {',
-  '    this.#ws = undefined;\n  }'
+  '    this.#socket = undefined;\n  }'
 );
 
 const send = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'send',
   'Queue a call with a local timeout',
   '  #send(method: string, input: unknown): Promise<unknown> {',
@@ -80,8 +84,8 @@ const send = sourceExcerpt(
 );
 
 const subscribe = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'subscribe',
   'Subscribe and decide what to resync',
   '  #subscribe(): void {',
@@ -89,17 +93,17 @@ const subscribe = sourceExcerpt(
 );
 
 const flush = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'flush',
   'Send each call once',
   '  #flush(): void {',
-  '      this.#ws.send(pending.text);\n    }\n  }'
+  '      this.#socket.send(pending.text);\n    }\n  }'
 );
 
 const open = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'open',
   'Open the WebSocket',
   '  #connect(): void {',
@@ -107,8 +111,8 @@ const open = sourceExcerpt(
 );
 
 const receive = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'receive',
   'Handle frames from the object',
   '  #receive(text: string): void {',
@@ -116,8 +120,8 @@ const receive = sourceExcerpt(
 );
 
 const disconnected = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'disconnected',
   'Reject sent calls and back off',
   '  #disconnected(code: number): void {',
@@ -125,8 +129,8 @@ const disconnected = sourceExcerpt(
 );
 
 const ping = sourceExcerpt(
-  client,
-  clientFile,
+  connectionSource,
+  connectionSourceFile,
   'ping',
   'Keep-alive pings',
   '  #startPing(): void {',
@@ -152,11 +156,11 @@ const accept = sourceExcerpt(
 );
 
 const replay = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'replay',
   'Subscribe and replay on the object',
-  '  #subscribe(\n    ws: WebSocket,',
+  '  subscribe(\n    socket: WebSocket,',
   '    return true;\n  }'
 );
 
@@ -165,17 +169,17 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the durable operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 const publish = sourceExcerpt(
-  socket,
-  socketFile,
+  socketEvents,
+  socketEventsFile,
   'publish',
   'Store and push an event',
-  '  #publish(name: string, payload: unknown): void {',
-  '      sendFrame(ws, frame);\n    }\n  }'
+  '  publish(name: string, payload: unknown): void {',
+  '      sendFrame(socket, frame);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -396,7 +400,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             open,
             "this.#setStatus('connecting');",
-            'this.#ws = ws;'
+            'this.#socket = socket;'
           ),
           durable: 'Nothing.',
           volatile:
@@ -443,7 +447,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             subscribe,
             'const names = [...this.#handlers.keys()];',
-            'this.#ws?.send(JSON.stringify(frame));'
+            'this.#socket?.send(JSON.stringify(frame));'
           ),
           durable:
             'The object writes the names into the socket’s attachment, not SQLite.',
@@ -475,7 +479,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             flush,
             'for (const pending of this.#pending.values()) {',
-            'this.#ws.send(pending.text);'
+            'this.#socket.send(pending.text);'
           ),
           durable: 'Nothing; the call frame is never stored on either side.',
           volatile: 'The pending call, its timer, and its promise.',
@@ -489,7 +493,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:object'],
           source: sourceFocus(
             register,
-            'const { inserted, winner } = await this.#engine.transaction((sql) => {',
+            'INSERT INTO durability_calls',
             'return { inserted: created, winner: current };'
           ),
           durable: 'The operation row and the alarm, committed together.',
@@ -537,7 +541,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             publish,
             'INSERT INTO durability_socket_events',
-            'sendFrame(ws, frame);'
+            'sendFrame(socket, frame);'
           ),
           durable: 'The event row, kept until retention trims it.',
           volatile: 'The event frame sent to subscribed sockets.',
@@ -590,7 +594,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:events'],
           source: sourceFocus(
             publish,
-            'for (const ws of this.#context.getWebSockets()) {',
+            'for (const socket of this.#context.getWebSockets()) {',
             'continue;'
           ),
           durable:
@@ -607,7 +611,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             disconnected,
             "this.#setStatus('disconnected');",
-            'jitter(exponential(this.#attempt, 250, 60_000))'
+            'jitter(exponential(this.#attempt, initialRetryMs, maxRetryMs))'
           ),
           durable: 'Nothing.',
           volatile: 'The attempt count and the retry timer.',
@@ -732,7 +736,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             ping,
             'const ping = (): void => {',
-            'this.#ws?.send(pingText);'
+            'this.#socket?.send(pingText);'
           ),
           durable: 'Nothing.',
           volatile: 'The ping timer and the time anything last arrived.',
@@ -792,7 +796,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             close,
             "this.#setStatus('closed');",
-            "this.#ws?.close(1000, 'Client closed');"
+            "this.#socket?.close(normalCloseCode, 'Client closed');"
           ),
           durable: 'Event rows stay until retention trims them.',
           volatile: 'Everything the connection held.',

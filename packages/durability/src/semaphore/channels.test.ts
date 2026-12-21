@@ -6,7 +6,7 @@ import {
   durabilitySemaphoreMigrations,
   durabilitySemaphoreQueueMigrations,
 } from './migrations';
-import { migrateCapability } from '../migrations';
+import { migrateCapability } from '../shared/migrations';
 import { DurabilityOutbox } from '../outbox';
 import {
   DurabilitySemaphoreQueue,
@@ -27,7 +27,7 @@ import {
   DurabilitySemaphoreServer,
   type DurabilitySemaphoreConfig,
 } from './server';
-import { serialize } from '../serialization';
+import { serialize } from '../shared/serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 beforeEach(() => {

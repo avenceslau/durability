@@ -32,4 +32,4 @@ A handle contains a record snapshot, its generation, and `get()`/`wait()` method
 
 See [live job dashboards](/compositions/job-dashboard/) for both transports and their failure boundaries.
 
-Implementation: [`tracker/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/index.ts) (collection and waiting) and [`tracker/source.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/source.ts).
+Implementation: [`tracker/index.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/index.ts) (collection and waiting), [`scheduler/watchers.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/scheduler/watchers.ts) (settlement listeners), and [`tracker/source.ts`](https://github.com/avenceslau/durability/blob/main/packages/durability/src/tracker/source.ts).

@@ -1,7 +1,7 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec';
-import type { SerializedError } from '../errors.js';
-import { isJsonObject, isString } from '../predicates.js';
-import type { Json, JsonObject } from '../serialization.js';
+import type { SerializedError } from '../shared/errors.js';
+import { isJsonObject, isString } from '../shared/predicates.js';
+import type { Json, JsonObject } from '../shared/serialization.js';
 
 export const socketProtocolVersion = 1;
 

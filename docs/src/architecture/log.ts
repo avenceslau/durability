@@ -1,6 +1,12 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import alarms from '../../../packages/durability/src/alarms/index.ts?raw';
 import log from '../../../packages/durability/src/log/index.ts?raw';
+import leases from '../../../packages/durability/src/log/leases/index.ts?raw';
+import { trim, flush } from './log/retention.ts';
+import reader from '../../../packages/durability/src/log/reader.ts?raw';
+import records from '../../../packages/durability/src/log/records.ts?raw';
+import leaseStore from '../../../packages/durability/src/log/leases/store.ts?raw';
+import cursors from '../../../packages/durability/src/log/cursors.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -10,6 +16,11 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const leasesFile = 'packages/durability/src/log/leases/index.ts';
+const readerFile = 'packages/durability/src/log/reader.ts';
+const recordsFile = 'packages/durability/src/log/records.ts';
+const leaseStoreFile = 'packages/durability/src/log/leases/store.ts';
+const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
 
 const partition = sourceExcerpt(
@@ -40,11 +51,11 @@ const construct = sourceExcerpt(
 );
 
 const appendRecords = sourceExcerpt(
-  log,
-  logFile,
+  records,
+  recordsFile,
   'append-records',
   'Allocate offsets',
-  'const appendRecords = (',
+  'export const appendRecords = (',
   '  return records.map((record) => assigned.get(record.dedup_key)!);\n};'
 );
 
@@ -67,57 +78,48 @@ const read = sourceExcerpt(
 );
 
 const rehydrate = sourceExcerpt(
-  log,
-  logFile,
+  reader,
+  readerFile,
   'rehydrate',
   'Read a flushed segment back',
-  '  async #rehydrate(',
+  '  async rehydrate(',
   '      maxBytes\n    );\n  }'
 );
 
 const commitCursor = sourceExcerpt(
-  log,
-  logFile,
+  cursors,
+  cursorsFile,
   'commit-cursor',
   'Advance a cursor, never rewind it',
-  'const commitCursor = (',
+  'export const commitCursor = (',
   '    committedAt\n  );\n};'
 );
 
-const trim = sourceExcerpt(
-  log,
-  logFile,
-  'trim',
-  'Flush or delete the oldest records',
-  '  async trim(): Promise<number> {',
-  '        (cutoff !== undefined && row.appended_at < cutoff)\n      );\n    });\n  }'
-);
-
-const claimExpired = sourceExcerpt(
-  log,
-  logFile,
+const claimOldestPendingOrExpiredLease = sourceExcerpt(
+  leaseStore,
+  leaseStoreFile,
   'claim-expired',
   'Redeliver an expired range',
-  'const claimExpired = (',
+  'export const claimOldestPendingOrExpiredLease = (',
   '        now\n      )\n      .toArray()[0]\n  );'
 );
 
 const lease = sourceExcerpt(
-  log,
-  logFile,
+  leases,
+  leasesFile,
   'lease',
   'Record a range before returning it',
-  '  async lease(',
-  '    return undefined;\n  }'
+  '  select(',
+  '      expiresAt,\n    };\n  }'
 );
 
 const settle = sourceExcerpt(
-  log,
-  logFile,
+  leases,
+  leasesFile,
   'settle',
   'Settle a range by batch ID',
-  '  async ack(consumer: string, batchId: string): Promise<void> {',
-  '    throw new LogLeaseError(batchId);\n  }'
+  '  settleAndAdvance(',
+  '      this.#advanceCursor(sql, consumer);\n    });\n  }'
 );
 
 const schedule = sourceExcerpt(
@@ -299,8 +301,9 @@ export const walkthrough = validateWalkthrough({
     rehydrate,
     commitCursor,
     trim,
+    flush,
     lease,
-    claimExpired,
+    claimOldestPendingOrExpiredLease,
     settle,
     schedule,
   ],
@@ -413,7 +416,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:log'],
           source: sourceFocus(
             read,
-            'const records = await this.#readFrom(',
+            'const records = await this.#reader.readFrom(',
             '      options.maxBytes'
           ),
           durable: 'Rows are read, not changed.',
@@ -466,7 +469,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             'this.#routing = config.routing ?? new RoutingLoad();',
-            'this.#leases = config.leases;'
+            'const leases = config.leases;'
           ),
           durable: 'Records, offsets, and cursors as committed.',
           volatile: 'A fresh helper with the same configuration.',
@@ -594,7 +597,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             trim,
             'return takeWhile(oldest, (row, index) => {',
-            '(cutoff !== undefined && row.appended_at < cutoff)'
+            '(this.#cutoff !== undefined && row.appended_at < this.#cutoff)'
           ),
           durable: 'Rows are read, not changed.',
           volatile: 'The run of records about to leave.',
@@ -607,9 +610,9 @@ export const walkthrough = validateWalkthrough({
             'With cold storage, a range left by an unfinished flush is flushed again exactly as recorded. Otherwise the selected run, capped at 64 MiB of payload, has its first and last offsets written to durability_log_pending_flushes before anything is written, so a retry cannot widen the run.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            trim,
-            'const pending = readPendingFlush(sql, this.#channel);',
-            'this.#recordNextFlush(retention, cutoff, oldest, hotOffset);'
+            flush,
+            'const pending = readPendingFlush(sql, this.channel);',
+            'this.#recordNextFlush(oldest, hotOffset);'
           ),
           durable:
             'The range in durability_log_pending_flushes; the records are still hot.',
@@ -623,7 +626,7 @@ export const walkthrough = validateWalkthrough({
             'The run goes to cold.write with the log’s channel and its first and last offsets. The example puts it under the object ID and first offset, refusing to overwrite. If the write fails, trim() throws with every record still in the object and the range still recorded, and the named alarm retries.',
           stage: ['focus:r2'],
           source: sourceFocus(
-            trim,
+            flush,
             'const locator = await cold.write({',
             "throw new TypeError('Cold storage must return a non-empty locator');"
           ),
@@ -638,9 +641,9 @@ export const walkthrough = validateWalkthrough({
             'The locator goes into durability_log_segments, the hot records are deleted, and the recorded range is cleared in one transaction, so a crash leaves either the records hot with their range recorded or a readable segment. If an overlapping trim() finished the range or discardBefore() cancelled it, the transaction changes nothing.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            trim,
-            'insertSegment(transaction, this.#channel, {',
-            'return trimThrough('
+            flush,
+            'insertSegment(transaction, this.channel, {',
+            'return trimOldestBelowInTransaction('
           ),
           durable:
             'The segment row, fewer records, a smaller byte count, and no recorded range.',
@@ -671,8 +674,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:r2'],
           source: sourceFocus(
             rehydrate,
-            'const segment = findSegment(this.#engine.sql, this.#channel, from);',
-            '? await this.#cold?.read(segment.locator)'
+            'const segment = findSegment(this.engine.sql, this.channel, from);',
+            '? await this.cold?.read(segment.locator)'
           ),
           durable: 'Nothing is written by a cold read.',
           volatile: 'The segment fetched from R2.',
@@ -720,12 +723,12 @@ export const walkthrough = validateWalkthrough({
           id: 'lease',
           title: 'Record the range before returning it',
           description:
-            'lease() reads the consumer’s allocation and the records, then, in one transaction, checks the allocation, cursor and available slots again and writes an active lease row and the new allocation before returning them. The read yields, and a cold read awaits R2, so another call may lease those offsets meanwhile; the check catches that and the selection starts again from the new allocation.',
+            'lease() reads hot records synchronously and writes the lease and new allocation in one transaction. A cold read awaits R2, so another poller can claim the records meanwhile. After a cold read, the transaction rechecks the allocation, cursor and available slots and retries selection if they changed.',
           stage: ['*', 'focus:sqlite'],
           source: sourceFocus(
             lease,
-            'const allocated = readAllocation(sql, this.#channel, consumer);',
-            'setAllocation(transaction, this.#channel, consumer, last + 1);'
+            'const allocated = readAllocatedEndExclusive(sql, this.channel, consumer);',
+            'setAllocation(transaction, this.channel, consumer, last + 1);'
           ),
           durable: 'The lease row with its batch ID and expiry.',
           volatile: 'The records on their way to the poller.',
@@ -738,7 +741,7 @@ export const walkthrough = validateWalkthrough({
             'The poller crashes, or the object is evicted, while the range is held. Nothing in memory times the lease out: expiry is a timestamp checked when the next lease() call arrives, with no timer or alarm behind it.',
           stage: ['focus:poller'],
           source: sourceFocus(
-            claimExpired,
+            claimOldestPendingOrExpiredLease,
             "AND (state = 'pending'",
             "OR (state = 'active' AND expires_at <= ?5))"
           ),
@@ -750,10 +753,10 @@ export const walkthrough = validateWalkthrough({
           id: 'reclaim',
           title: 'Redeliver under a fresh batch ID',
           description:
-            'After leaseMs, the next lease() for that consumer claims the expired range first, rewriting its batch ID. Only a read that still owns the range after loading all its records counts as another delivery attempt.',
+            'After leaseMs, the next lease() for that consumer selects the expired range first. For a complete hot range, one update replaces the batch ID and counts the delivery. Otherwise the log claims the range before reading it and counts the attempt only if it still owns the range afterward.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            claimExpired,
+            claimOldestPendingOrExpiredLease,
             "SET batch_id = ?1, state = 'active', expires_at = ?2"
           ),
           durable: 'The same range, a new batch ID, attempt 2.',
@@ -768,8 +771,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['flow:consume'],
           source: sourceFocus(
             settle,
-            "this.#settle(consumer, batchId, 'acked');",
-            'this.#advanceCursorPastSettledAndDiscardedRanges(consumer);'
+            'engine.transactionSync((sql) => {',
+            'this.#advanceCursor(sql, consumer);'
           ),
           durable: 'The cursor advances and settled lease rows are deleted.',
           volatile: 'Nothing.',

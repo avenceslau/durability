@@ -1,7 +1,7 @@
 import * as v from 'valibot';
-import type { DurabilityAlarmMethodOptions } from '../policy.js';
-import { isFunction, isNumber, isObject } from '../predicates.js';
-import type { DurableAlarmInfo } from './index.js';
+import type { DurabilityAlarmMethodOptions } from '../shared/policy.js';
+import { isFunction, isNumber, isObject } from '../shared/predicates.js';
+import type { DurableAlarmInfo } from './types.js';
 
 /** Positive finite milliseconds, rounded up before adding to the clock, or a function returning them. */
 export type AlarmPeriod = number | (() => number);

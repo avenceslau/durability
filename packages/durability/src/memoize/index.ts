@@ -1,18 +1,18 @@
 import * as v from 'valibot';
-import { traceFunction } from '../dev.js';
+import { traceFunction } from '../shared/dev.js';
 import {
   DurableMemoLimitError,
   DurableMemoSerializationError,
-} from '../errors.js';
-import { isNonEmptyString } from '../predicates.js';
-import { deserialize, serialize } from '../serialization.js';
+} from './errors.js';
+import { isNonEmptyString } from '../shared/predicates.js';
+import { deserialize, serialize } from '../shared/serialization.js';
 import {
   channelBindings,
   pendingGeneration,
   tableOwner,
   type AttemptRef,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
 
 /**
  * Returns the saved result for `key`, or runs `callback` and saves its result.

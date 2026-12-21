@@ -11,7 +11,7 @@ import {
   type DurabilityOutboxConfig,
   type QueuedOutboxEntry,
 } from '../experimental';
-import { migrateCapability } from '../migrations';
+import { migrateCapability } from '../shared/migrations';
 import { engineFor } from '../scheduler/index';
 import { contextFor, FakeStorage } from '../test-fakes';
 import { durabilityOutboxMigrations } from './migrations';

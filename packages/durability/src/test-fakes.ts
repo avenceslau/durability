@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { isString } from './predicates.js';
+import { isString } from './shared/predicates.js';
 
 /** SQLite-backed Durable Objects reject a query with more bound parameters. */
 const maxBoundParameters = 100;

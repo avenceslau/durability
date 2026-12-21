@@ -1,3 +1,5 @@
+import physicalSource from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
+import engineSource from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import worker from '../../../examples/document-review/worker.ts?raw';
 import definition from '../../../examples/document-review/machine.ts?raw';
 import actors from '../../../packages/durability/src/machine/runtime/actors.ts?raw';
@@ -9,7 +11,7 @@ import migrations from '../../../packages/durability/src/machine/persistence/mig
 import snapshot from '../../../packages/durability/src/machine/persistence/snapshot.ts?raw';
 import timers from '../../../packages/durability/src/machine/runtime/timers.ts?raw';
 import transitions from '../../../packages/durability/src/machine/runtime/transitions.ts?raw';
-import queue from '../../../packages/durability/src/outbox/queue.ts?raw';
+import queue from '../../../packages/durability/src/outbox/queue/index.ts?raw';
 import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
 import {
   sourceExcerpt,
@@ -18,6 +20,10 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const physicalSourceFile =
+  'packages/durability/src/scheduler/physical-alarm.ts';
+
+const engineSourceFile = 'packages/durability/src/scheduler/engine.ts';
 const workerFile = 'examples/document-review/worker.ts';
 const definitionFile = 'examples/document-review/machine.ts';
 const machineDirectory = 'packages/durability/src/machine';
@@ -30,7 +36,7 @@ const migrationsFile = `${machineDirectory}/persistence/migrations.ts`;
 const snapshotFile = `${machineDirectory}/persistence/snapshot.ts`;
 const timersFile = `${machineDirectory}/runtime/timers.ts`;
 const transitionsFile = `${machineDirectory}/runtime/transitions.ts`;
-const queueFile = 'packages/durability/src/outbox/queue.ts';
+const queueFile = 'packages/durability/src/outbox/queue/index.ts';
 const schedulerFile = 'packages/durability/src/scheduler/index.ts';
 
 const reviewObject = sourceExcerpt(
@@ -205,12 +211,12 @@ const checkCommits = sourceExcerpt(
 );
 
 const readInstance = sourceExcerpt(
-  instances,
-  instancesFile,
+  snapshot,
+  snapshotFile,
   'read-instance',
   'Restore a stored snapshot',
-  '  #read(instance: LoadedInstance, restartAt: number): void {',
-  '        cause\n      );\n    }\n  }'
+  'export function restoreInstance(',
+  '      cause\n    );\n  }\n}'
 );
 
 const storedChildren = sourceExcerpt(
@@ -322,17 +328,26 @@ const deleteSettled = sourceExcerpt(
 );
 
 const schedulerCommit = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'scheduler-commit',
   'Write rows and set the alarm in one block',
   '  commit<T>(write: (sql: SqlStorage) => T): T {',
-  '    this.checkKnownAlarm();\n\n    return result;\n  }'
+  '    this.physical.checkKnownAlarm(this.runs);\n\n    return committed.result;\n  }'
+);
+
+const writeWithAlarm = sourceExcerpt(
+  physicalSource,
+  physicalSourceFile,
+  'write-with-alarm',
+  'Update the alarm inside the write',
+  '  writeWithAlarm<T>(',
+  '    return { result, timer };\n  }'
 );
 
 const hasUndelivered = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'has-undelivered',
   'Check both outbox tables for undelivered messages',
   '  hasUndelivered(): boolean {',
@@ -340,8 +355,8 @@ const hasUndelivered = sourceExcerpt(
 );
 
 const deleteEverything = sourceExcerpt(
-  scheduler,
-  schedulerFile,
+  engineSource,
+  engineSourceFile,
   'delete-everything',
   'Delete the storage and the alarm',
   '  private async deleteEverything(waitMs: number): Promise<void> {',
@@ -612,6 +627,7 @@ export const walkthrough = validateWalkthrough({
     settle,
     deleteSettled,
     schedulerCommit,
+    writeWithAlarm,
     hasUndelivered,
     deleteEverything,
   ],
@@ -771,7 +787,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:scheduler'],
           source: sourceFocus(
             schedulerCommit,
-            'if (this.commitDepth > 0) {',
+            'if (this.commitDepth > 0 || this.physical.readingAlarm) {',
             'return this.transactionSync(write);'
           ),
           durable: 'The entry row, in the same commit as the step.',
@@ -801,9 +817,9 @@ export const walkthrough = validateWalkthrough({
             'Before the block ends, the scheduler asks each helper when it next has work, and sets the object’s alarm from the earliest, never sooner than alarmMinDelayMs from now. The new entry is due now. The rows and the alarm change commit or roll back together.',
           stage: ['alarm', 'focus:alarm'],
           source: sourceFocus(
-            schedulerCommit,
-            'const written = write(this.sql);',
-            'this.armKnownAlarm(pending.physical);'
+            writeWithAlarm,
+            'const written = write(this.engine.sql);',
+            'this.armKnownAlarm(pending.physical, runs);'
           ),
           durable: 'The alarm, committed with the snapshot row and the entry.',
           volatile:

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DurabilitySemaphoreQueue } from './queue';
-import { QueueStore } from './queue-store';
+import { QueueStore } from './queue/store';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 afterEach(() => {

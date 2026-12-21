@@ -8,7 +8,7 @@ import {
   vi,
 } from 'vitest';
 import * as v from 'valibot';
-import { serialize } from '../serialization';
+import { serialize } from '../shared/serialization';
 import {
   DurabilitySocket,
   event,

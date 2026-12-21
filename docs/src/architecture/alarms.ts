@@ -1,7 +1,9 @@
+import occurrences from '../../../packages/durability/src/alarms/occurrences.ts?raw';
+import alarmStore from '../../../packages/durability/src/alarms/store.ts?raw';
 import example from '../../../examples/subscription-renewals/worker.ts?raw';
-import durability from '../../../packages/durability/src/operations/index.ts?raw';
+import durability from '../../../packages/durability/src/operations/store.ts?raw';
 import durabilityAlarms from '../../../packages/durability/src/alarms/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -9,10 +11,12 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const occurrencesFile = 'packages/durability/src/alarms/occurrences.ts';
 const exampleFile = 'examples/subscription-renewals/worker.ts';
-const durabilityFile = 'packages/durability/src/operations/index.ts';
+const durabilityFile = 'packages/durability/src/operations/store.ts';
+const alarmStoreFile = 'packages/durability/src/alarms/store.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/physical-alarm.ts';
 
 const subscription = sourceExcerpt(
   example,
@@ -42,11 +46,11 @@ const schedule = sourceExcerpt(
 );
 
 const invoke = sourceExcerpt(
-  durabilityAlarms,
-  alarmsFile,
+  occurrences,
+  occurrencesFile,
   'invoke',
   'Call the handler',
-  '  #invoke(',
+  '  invoke(',
   '    return handler(alarmInfo);\n  }'
 );
 
@@ -60,12 +64,12 @@ const cancel = sourceExcerpt(
 );
 
 const runDue = sourceExcerpt(
-  durabilityAlarms,
-  alarmsFile,
+  alarmStore,
+  alarmStoreFile,
   'run-due',
   'Find due occurrences',
-  '  async #runDue(',
-  '      throw failures[0];\n    }\n  }'
+  'export function dueAlarms(',
+  '  );\n}'
 );
 
 const execute = sourceExcerpt(
@@ -91,8 +95,8 @@ const register = sourceExcerpt(
   durabilityFile,
   'register',
   'Register the charge operation',
-  '  async #run(input: {',
-  '    this.#engine.waitUntil(background, onError);\n  }'
+  'export function registerCall(',
+  '  return { inserted: created, winner: current };\n}'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -348,7 +352,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'The alarm is stored with the row it serves.',

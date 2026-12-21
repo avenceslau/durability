@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SharedTimer } from './shared-timer';
+import { SharedTimer } from './shared/timer';
 
 beforeEach(() => {
   vi.useFakeTimers();

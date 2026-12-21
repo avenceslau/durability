@@ -4,8 +4,8 @@ import {
   type InspectionEvent,
 } from 'xstate';
 import * as v from 'valibot';
-import { reportFailure } from '../errors.js';
-import { isFunction, isThenable } from '../predicates.js';
+import { reportFailure } from '../shared/errors.js';
+import { isFunction, isThenable } from '../shared/predicates.js';
 import { assertChannel, defaultChannel } from '../scheduler/index.js';
 import type { DurabilityMachineConfig } from './types.js';
 

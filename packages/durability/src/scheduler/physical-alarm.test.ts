@@ -507,6 +507,24 @@ describe('Engine.commit', () => {
     expect(storage.alarmAt).toBeNull();
   });
 
+  it('retries and releases redelivery protection when handoff timer cancellation throws', async () => {
+    const { storage, scheduler, engine } = setupCustomWorkScheduler();
+    await flush();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const pass = scheduler.alarm();
+    engine.timer.schedule(() => undefined, 60 * minute);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(() => {
+      throw new Error('cannot schedule the next timer');
+    });
+
+    await pass;
+    expect(storage.alarmAt).toBe(start + 15_000);
+
+    await engine.scheduleNextAlarm();
+    expect(storage.alarmAt).toBeNull();
+  });
+
   it('skips a redelivery fallback queued behind a transaction when destruction starts', async () => {
     const report = vi.spyOn(console, 'error');
     const runDue = vi.fn(async () => undefined);

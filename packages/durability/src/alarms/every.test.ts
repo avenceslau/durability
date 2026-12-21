@@ -461,4 +461,22 @@ describe('every', () => {
     expect(() => every(0, () => undefined)).toThrow(RangeError);
     expect(() => every({ active: -1 }, () => undefined)).toThrow(RangeError);
   });
+
+  it('keeps the alarms instance as the activity callback receiver', async () => {
+    startClock();
+    const storage = new FakeStorage();
+    const activity = vi.fn((): Level => 'active');
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(storage),
+      activity,
+      handlers: { sweep: every({ active: 30_000 }, () => undefined) },
+    });
+
+    await alarms.sweep(Date.now());
+    await runNextOccurrence(storage, alarms);
+
+    expect(activity.mock.contexts[0]).toBe(alarms);
+    expect(activity.mock.contexts[1]).toBe(alarms);
+  });
 });

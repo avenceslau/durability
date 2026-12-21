@@ -1,7 +1,10 @@
 import example from '../../../examples/event-topics/worker.ts?raw';
 import logSource from '../../../packages/durability/src/log/index.ts?raw';
+import { trim, flush } from './log/retention.ts';
+import recordsSource from '../../../packages/durability/src/log/records.ts?raw';
+import cursorsSource from '../../../packages/durability/src/log/cursors.ts?raw';
 import alarmsSource from '../../../packages/durability/src/alarms/index.ts?raw';
-import schedulerSource from '../../../packages/durability/src/scheduler/index.ts?raw';
+import schedulerSource from '../../../packages/durability/src/scheduler/attempts.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -11,8 +14,10 @@ import {
 
 const exampleFile = 'examples/event-topics/worker.ts';
 const logFile = 'packages/durability/src/log/index.ts';
+const recordsFile = 'packages/durability/src/log/records.ts';
+const cursorsFile = 'packages/durability/src/log/cursors.ts';
 const alarmsFile = 'packages/durability/src/alarms/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/attempts.ts';
 
 const partition = sourceExcerpt(
   example,
@@ -60,20 +65,20 @@ const handle = sourceExcerpt(
 );
 
 const appendRecords = sourceExcerpt(
-  logSource,
-  logFile,
+  recordsSource,
+  recordsFile,
   'append-records',
   'Assign offsets and deduplicate',
-  'const appendRecords = (',
+  'export const appendRecords = (',
   '  return records.map((record) => assigned.get(record.dedup_key)!);\n};'
 );
 
 const commitCursor = sourceExcerpt(
-  logSource,
-  logFile,
+  cursorsSource,
+  cursorsFile,
   'commit-cursor',
   'Store a group cursor',
-  'const commitCursor = (',
+  'export const commitCursor = (',
   '  );\n};'
 );
 
@@ -92,16 +97,7 @@ const read = sourceExcerpt(
   'read',
   'Read hot rows or a cold segment',
   '  async read(options: LogReadOptions): Promise<LogPage<Body>> {',
-  '      maxBytes\n    );\n  }'
-);
-
-const trim = sourceExcerpt(
-  logSource,
-  logFile,
-  'trim',
-  'Flush the oldest records to cold storage',
-  '  async trim(): Promise<number> {',
-  '        (cutoff !== undefined && row.appended_at < cutoff)\n      );\n    });\n  }'
+  '      lag: Math.max(0, bounds.nextOffset - nextOffset),\n    };\n  }'
 );
 
 const schedule = sourceExcerpt(
@@ -356,6 +352,7 @@ export const walkthrough = validateWalkthrough({
     read,
     commitCursor,
     trim,
+    flush,
     schedule,
     execute,
     decideRetry,
@@ -513,7 +510,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             trim,
             'return takeWhile(oldest, (row, index) => {',
-            '(cutoff !== undefined && row.appended_at < cutoff)'
+            '(this.#cutoff !== undefined && row.appended_at < this.#cutoff)'
           ),
           durable: 'The batch’s range; the rows are not changed.',
           volatile: 'The batch being moved.',
@@ -541,9 +538,9 @@ export const walkthrough = validateWalkthrough({
             'The locator is stored in durability_log_segments, the rows are deleted, and the recorded range is cleared in one transaction, so a crash leaves either the rows hot with their range recorded or the segment readable, never records that point nowhere.',
           stage: ['focus:storage'],
           source: sourceFocus(
-            trim,
-            'insertSegment(transaction, this.#channel, {',
-            'return trimThrough('
+            flush,
+            'insertSegment(transaction, this.channel, {',
+            'return trimOldestBelowInTransaction('
           ),
           durable:
             'The segment locator, the deletion of the flushed rows, and the cleared range.',
@@ -709,7 +706,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['r2', 'focus:log'],
           source: sourceFocus(
             read,
-            'const records = await this.#readFrom(',
+            'const records = await this.#reader.readFrom(',
             '      options.maxBytes'
           ),
           durable: 'The cursor is unchanged by reading.',

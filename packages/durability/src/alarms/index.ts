@@ -1,68 +1,54 @@
 import * as v from 'valibot';
-import { traceFunction, traceMethods } from '../dev.js';
+import { isFunction } from '../shared/predicates.js';
+import { traceFunction, traceMethods } from '../shared/dev.js';
+import { DurableAlarmTimeoutError } from './errors.js';
 import {
-  DurableAlarmTimeoutError,
   DurableAttemptsExhaustedError,
   isErrorInstance,
-  NonRetryableError,
-  reportFailure,
-} from '../errors.js';
+} from '../shared/errors.js';
 import {
   createLifecycleHooks,
   type AlarmLifecycleEntity,
-  type DurabilityLifecycleEvent,
   type LifecycleHook,
   type LifecycleHooks,
-} from '../lifecycle.js';
+} from '../shared/lifecycle.js';
 import { durabilityNamedAlarmMigrations } from './migrations.js';
 import { durabilityMemoMigrations } from '../memoize/migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
-import {
-  alarmMethodOptionsSchema,
-  createPolicyResolver,
-  type AlarmMethodPolicy,
-  type DurabilityAlarmMethodOptions,
-  type ExecutionPolicyOptions,
-  type PolicyResolver,
-} from '../policy.js';
-import { isFunction } from '../predicates.js';
-import {
-  isAlarmPeriod,
-  nextRunAt,
-  periodFor,
-  recurringAlarmSchema,
-  type RecurringAlarm,
-  type RecurringAlarmEntry,
-} from './every.js';
+} from '../shared/migrations.js';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type ActiveExecution,
   type Engine,
-  type SchedulerAttachment,
 } from '../scheduler/index.js';
-import {
-  createMemoize,
-  deleteMemos,
-  deleteMemosOfDroppedTable,
-  memoizedKeys,
-  type DurableMemoize,
-} from '../memoize/index.js';
+import { deleteMemos, deleteMemosOfDroppedTable } from '../memoize/index.js';
 import {
   deleteAttempt,
-  listCreated,
   updateAttempt,
   type DurableTable,
-} from '../storage.js';
+} from '../shared/storage.js';
+import { registerTrackedSource } from '../tracker/source.js';
+import type {
+  DurabilityAlarmsConfig,
+  DurabilityAlarmEvent,
+  DurableNamedAlarm,
+} from './types.js';
 import {
-  registerTrackedSource,
-  type UntypedRecord,
-  type UntypedSource,
-} from '../tracker/source.js';
+  type AlarmRow,
+  alarmsTable,
+  upsertOccurrence,
+  nextOccurrenceAssignments,
+  replaceFailedOccurrence,
+  type ScheduledOccurrence,
+  readAlarm,
+  dueAlarms,
+} from './store.js';
+import { trackedAlarms } from './tracking.js';
+import { AlarmOccurrences } from './occurrences.js';
 
 export {
   every,
@@ -71,220 +57,6 @@ export {
   type RecurringAlarm,
   type RecurringAlarmInfo,
 } from './every.js';
-
-const alarmRowSchema = v.object({
-  name: v.string(),
-  channel: v.string(),
-  generation_id: v.string(),
-  status: v.picklist(['pending', 'failed']),
-  scheduled_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_attempt_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  last_error: v.nullable(v.string()),
-  last_error_name: v.nullable(v.string()),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-});
-
-type AlarmRow = v.InferOutput<typeof alarmRowSchema>;
-
-const alarmsTable: DurableTable = { name: 'durability_alarms', key: 'name' };
-
-/** Information passed to a named alarm handler for one execution attempt. */
-export type DurableAlarmInfo = {
-  /** Configured name of the logical alarm. */
-  name: string;
-  /** Timestamp originally passed to the named alarm method. */
-  scheduledTime: number;
-  /**
-   * One-based attempt ordinal for this scheduled occurrence, durably recorded
-   * before the handler runs. It is retry and logging context, not a record of
-   * what the handler did: never gate once-only work on it (such as
-   * `attempt === 1`). Key such work on durable state keyed by `idempotencyKey`
-   * instead. See the README identity glossary.
-   */
-  attempt: number;
-  /** Whether this scheduled occurrence has run before. */
-  isRetry: boolean;
-  /** Number of previous attempts for this scheduled occurrence. */
-  retryCount: number;
-  /**
-   * Stable key shared by every attempt of this scheduled occurrence. This is
-   * the occurrence's logical identity: pass it to downstream services for
-   * deduplication rather than relying on `attempt`.
-   */
-  idempotencyKey: string;
-  /** Aborts when the attempt exceeds its configured timeout. */
-  signal: AbortSignal;
-  /** Persists a callback's result by key so a retry of this occurrence reuses it. */
-  memoize: DurableMemoize;
-  /** Invocation information for the shared physical Durable Object alarm. */
-  platform: AlarmInvocationInfo | undefined;
-};
-
-/** A handler for one named logical alarm. */
-export type DurableAlarmHandler = (
-  info: DurableAlarmInfo
-) => void | Promise<void>;
-
-const alarmHandlerSchema = v.union([
-  v.custom<DurableAlarmHandler>(isFunction),
-  recurringAlarmSchema,
-]);
-
-const upsertOccurrence = (
-  sql: SqlStorage,
-  occurrence: {
-    channel: string;
-    name: string;
-    generation: string;
-    scheduledTime: number;
-    createdAt: number;
-  }
-): void => {
-  sql.exec(
-    `INSERT INTO durability_alarms
-       (name, channel, generation_id, status, scheduled_at,
-        next_attempt_at, attempt, last_error, last_error_name, created_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, 0, NULL, NULL, ?)
-     ON CONFLICT(channel, name) DO UPDATE SET
-       generation_id = excluded.generation_id,
-       status = excluded.status,
-       scheduled_at = excluded.scheduled_at,
-       next_attempt_at = excluded.next_attempt_at,
-       attempt = excluded.attempt,
-       last_error = excluded.last_error,
-       last_error_name = excluded.last_error_name,
-       created_at = excluded.created_at`,
-    occurrence.name,
-    occurrence.channel,
-    occurrence.generation,
-    occurrence.scheduledTime,
-    occurrence.scheduledTime,
-    occurrence.createdAt
-  );
-};
-
-// Turns a settled occurrence into the next one in place, so no moment exists
-// where a recurring alarm has no row.
-const nextOccurrenceAssignments = `generation_id = ?, status = 'pending',
-  scheduled_at = ?, next_attempt_at = ?, attempt = 0, last_error = NULL,
-  last_error_name = NULL, created_at = ?`;
-
-type ScheduledOccurrence = {
-  name: string;
-  generation: string;
-  scheduledTime: number;
-  createdAt: number;
-};
-
-type OccurrenceChange = ScheduledOccurrence & { replaced: boolean };
-
-/** Policy configuration for named alarms. */
-export type DurabilityAlarmsOptions<Names extends string = string> =
-  ExecutionPolicyOptions & {
-    /** Execution policy overrides keyed by alarm name. */
-    methods?: Partial<Record<NoInfer<Names>, DurabilityAlarmMethodOptions>>;
-    /** Receives best-effort, non-durable lifecycle metrics events. */
-    onLifecycleEvent?: LifecycleHook;
-  };
-
-/**
- * Constructor configuration: the alarm handlers, their policies, and either a
- * shared `scheduler` or the Durable Object `context` (plus scheduler options)
- * to create a private one.
- */
-export type DurabilityAlarmsConfig<
-  Names extends string = string,
-  Level extends string = never,
-> = DurabilityAlarmsOptions<Names> &
-  SchedulerAttachment & {
-    /**
-     * Alarm handlers keyed by the scheduling method names they become. A
-     * handler built by {@link every} recurs at the period of the current
-     * activity level.
-     */
-    handlers: Record<
-      Names,
-      DurableAlarmHandler | RecurringAlarm<NoInfer<Level> | '*'>
-    >;
-    /**
-     * Returns the object's current activity level. Recurring alarms read it
-     * when an attempt starts, to skip a level they list no period for, and
-     * when it settles, to schedule the next occurrence. It must be
-     * synchronous and must not throw.
-     */
-    activity?: () => Level;
-    /**
-     * Stable channel ID. Instances on one scheduler share storage,
-     * partitioned by channel; alarm names are unique within a channel, and
-     * each instance runs, lists and purges only its own. A library should
-     * use its own channel so its alarms never meet the application's.
-     * Defaults to `default`.
-     */
-    channel?: string;
-  };
-
-/** A lifecycle event for one of this instance's named alarms. */
-export type DurabilityAlarmEvent =
-  | Extract<DurabilityLifecycleEvent, { entityKind: 'named_alarm' }>
-  | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;
-
-/** Schedules (or replaces) the named alarm's pending occurrence. */
-export type DurableNamedAlarm = ((scheduledTime: number) => Promise<void>) & {
-  /**
-   * Experimental. Deletes the alarm's pending occurrence and reconciles the
-   * physical alarm, then aborts only that occurrence’s attempt. It can no
-   * longer retry when it settles, but calling the scheduling method again,
-   * including from that handler, schedules a new occurrence. Resolves whether
-   * a pending occurrence was deleted.
-   */
-  cancel: () => Promise<boolean>;
-};
-
-const readAlarm = (
-  sql: SqlStorage,
-  channel: string,
-  name: string
-): AlarmRow | undefined =>
-  v.parse(
-    v.optional(alarmRowSchema),
-    sql
-      .exec(
-        'SELECT * FROM durability_alarms WHERE channel = ? AND name = ?',
-        channel,
-        name
-      )
-      .toArray()[0]
-  );
-
-const alarmRecord = (sql: SqlStorage, row: AlarmRow): UntypedRecord => ({
-  id: row.name,
-  name: row.name,
-  generation: row.generation_id,
-  createdAt: row.created_at,
-  state:
-    row.status === 'pending'
-      ? {
-          status: 'pending',
-          attempt: row.attempt,
-          nextAttemptAt: row.next_attempt_at,
-          lastError: row.last_error,
-          memoized: memoizedKeys(
-            sql,
-            { ...alarmsTable, channel: row.channel },
-            row.name,
-            row.generation_id
-          ),
-        }
-      : {
-          status: 'failed',
-          attempt: row.attempt,
-          error: {
-            name: row.last_error_name ?? 'Error',
-            message: row.last_error ?? 'Durable alarm failed',
-          },
-        },
-});
 
 const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   entityKind: 'named_alarm',
@@ -296,11 +68,8 @@ const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
 class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
   readonly #engine: Engine;
   readonly #channel: string;
-  readonly #table: DurableTable;
-  readonly #handlers = new Map<string, DurableAlarmHandler>();
-  readonly #recurring = new Map<string, RecurringAlarmEntry>();
-  readonly #activity: (() => string) | undefined;
-  readonly #policy: PolicyResolver<AlarmMethodPolicy>;
+  readonly #table: DurableTable & { channel: string };
+  readonly #occurrences: AlarmOccurrences<Names, Level>;
   readonly #lifecycle: LifecycleHooks;
   readonly #emit: LifecycleHooks['emit'];
   readonly #active = new Map<string, ActiveExecution>();
@@ -312,30 +81,17 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     );
     this.#table = { ...alarmsTable, channel: this.#channel };
     this.#engine = engineFor(config);
-    this.#activity = v.parse(
+
+    const activity = v.parse(
       v.optional(v.custom<() => string>(isFunction)),
       config.activity
     );
 
-    const methods: NonNullable<DurabilityAlarmsOptions['methods']> = {
-      ...config.methods,
-    };
-
-    for (const [name, value] of Object.entries<unknown>(config.handlers)) {
-      const handler = v.parse(alarmHandlerSchema, value);
-
-      if (isFunction(handler)) {
-        this.#handlers.set(name, handler);
-        continue;
-      }
-
-      this.#addRecurring(name, handler, methods);
-    }
-
-    this.#policy = createPolicyResolver(
+    this.#occurrences = new AlarmOccurrences(
+      this.#engine,
+      this.#table,
       config,
-      methods,
-      alarmMethodOptionsSchema
+      activity?.bind(this)
     );
     this.#lifecycle = createLifecycleHooks(
       (hook) => this.#engine.emitter(hook),
@@ -377,7 +133,7 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       helper: 'DurabilityAlarms',
       runDue: (now, info) => this.#runDue(now, info),
     });
-    registerTrackedSource(this, this.#trackedSource());
+    registerTrackedSource(this, trackedAlarms(this.#engine, this.#table));
   }
 
   /** Applies or reverts the `durability_alarms` schema; see {@link migrateCapability}. */
@@ -397,41 +153,6 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     return result;
   }
 
-  #addRecurring(
-    name: string,
-    recurring: v.InferOutput<typeof recurringAlarmSchema>,
-    methods: NonNullable<DurabilityAlarmsOptions['methods']>
-  ): void {
-    const { periods, run, options } = recurring;
-
-    const listsLevels =
-      !isAlarmPeriod(periods) &&
-      Object.keys(periods).some((level) => level !== '*');
-
-    if (listsLevels && this.#activity === undefined) {
-      throw new TypeError(
-        `Named alarm "${name}" lists activity levels but no activity is configured`
-      );
-    }
-
-    if (options !== undefined) {
-      if (methods[name] !== undefined) {
-        throw new TypeError(
-          `Named alarm "${name}" sets options in both every() and methods`
-        );
-      }
-
-      methods[name] = options;
-    }
-
-    this.#recurring.set(name, {
-      periods: isAlarmPeriod(periods)
-        ? periods
-        : new Map(Object.entries(periods)),
-      run,
-    });
-  }
-
   /** Runs due named alarms and re-arms the physical alarm. */
   alarm(info?: AlarmInvocationInfo): Promise<void> {
     return this.#engine.alarm(info);
@@ -445,36 +166,7 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
    * settlement reads `activity` and schedules from the level it reports.
    */
   async raiseActivity(level: Level): Promise<void> {
-    if (this.#activity === undefined) {
-      throw new TypeError('raiseActivity requires the activity option');
-    }
-
-    const now = Date.now();
-
-    const scheduled = await this.#engine.transaction((sql) => {
-      const changes: OccurrenceChange[] = [];
-
-      for (const [name, { periods }] of this.#recurring) {
-        const period = periodFor(periods, level);
-
-        if (period === undefined) {
-          continue;
-        }
-
-        const change = this.#scheduleNoLaterThan(
-          sql,
-          name,
-          nextRunAt(period, now),
-          now
-        );
-
-        if (change !== undefined) {
-          changes.push(change);
-        }
-      }
-
-      return changes;
-    });
+    const scheduled = await this.#occurrences.scheduleForActivity(level);
 
     for (const occurrence of scheduled) {
       if (occurrence.replaced) {
@@ -483,57 +175,6 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
 
       this.#emitScheduled(occurrence);
     }
-  }
-
-  #scheduleNoLaterThan(
-    sql: SqlStorage,
-    name: string,
-    scheduledTime: number,
-    now: number
-  ): OccurrenceChange | undefined {
-    const row = readAlarm(sql, this.#channel, name);
-
-    if (row?.status === 'pending') {
-      if (row.attempt > 0 || row.next_attempt_at <= scheduledTime) {
-        return undefined;
-      }
-
-      sql.exec(
-        `UPDATE durability_alarms SET scheduled_at = ?, next_attempt_at = ?
-         WHERE channel = ? AND name = ? AND generation_id = ?`,
-        scheduledTime,
-        scheduledTime,
-        this.#channel,
-        name,
-        row.generation_id
-      );
-
-      return {
-        name,
-        generation: row.generation_id,
-        scheduledTime,
-        createdAt: now,
-        replaced: false,
-      };
-    }
-
-    const generation = crypto.randomUUID();
-    upsertOccurrence(sql, {
-      channel: this.#channel,
-      name,
-      generation,
-      scheduledTime,
-      createdAt: now,
-    });
-    deleteMemos(sql, this.#table, name);
-
-    return {
-      name,
-      generation,
-      scheduledTime,
-      createdAt: now,
-      replaced: row !== undefined,
-    };
   }
 
   /**
@@ -571,69 +212,11 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     return count;
   }
 
-  /** Success deletes an occurrence, so only pending and failed ones are listed. */
-  #trackedSource(): UntypedSource {
-    const sql = this.#engine.sql;
-
-    return {
-      get: async (name) => {
-        const row = readAlarm(sql, this.#channel, name);
-
-        return row && alarmRecord(sql, row);
-      },
-      list: async ({ limit, cursor, status, name }) => {
-        const page = listCreated(sql, this.#table, 'name', {
-          limit,
-          after: cursor,
-          status,
-          name,
-        });
-
-        const records = v
-          .parse(v.array(alarmRowSchema), page.rows)
-          .map((row) => alarmRecord(sql, row));
-
-        return page.next === undefined
-          ? { records }
-          : { records, cursor: page.next };
-      },
-      watch: (name, listener) => {
-        return this.#engine.watch(this.#table, name, (completed) => {
-          if (!completed) {
-            listener();
-
-            return;
-          }
-
-          listener({
-            id: name,
-            name,
-            generation: completed.generation_id,
-            createdAt: completed.created_at,
-            state: { status: 'completed', result: undefined },
-          });
-        });
-      },
-    };
-  }
-
   async #runDue(
     now: number,
     info: AlarmInvocationInfo | undefined
   ): Promise<void> {
-    const due = v.parse(
-      v.array(alarmRowSchema),
-      this.#engine.sql
-        .exec(
-          `SELECT * FROM durability_alarms
-             WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
-             ORDER BY next_attempt_at ASC
-             LIMIT 100`,
-          this.#channel,
-          now
-        )
-        .toArray()
-    );
+    const due = dueAlarms(this.#engine.sql, this.#channel, now);
 
     // With liveTimers a running occurrence re-arms itself when it settles, so
     // skipping it keeps a long handler from blocking a concurrent alarm pass.
@@ -692,29 +275,6 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     });
   }
 
-  #nextRunAt(name: string, now: number): number | undefined {
-    const recurring = this.#recurring.get(name);
-
-    if (recurring === undefined) {
-      return undefined;
-    }
-
-    try {
-      const period = periodFor(recurring.periods, this.#activity?.());
-
-      return period === undefined ? undefined : nextRunAt(period, now);
-    } catch (error) {
-      // Throwing from settlement would retry a handler that already succeeded.
-      reportFailure(
-        'durability.alarm.recurrence_failed',
-        { channel: this.#channel, name },
-        error
-      );
-
-      return undefined;
-    }
-  }
-
   async #cancel(name: string): Promise<boolean> {
     const generation = await this.#engine.transaction((sql) => {
       const [removed] = sql
@@ -751,53 +311,6 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     return true;
   }
 
-  #invoke(
-    row: AlarmRow,
-    attempt: number,
-    signal: AbortSignal,
-    platform: AlarmInvocationInfo | undefined
-  ): void | Promise<void> {
-    const name = row.name;
-
-    const alarmInfo: DurableAlarmInfo = {
-      name,
-      scheduledTime: row.scheduled_at,
-      attempt,
-      isRetry: attempt > 1,
-      retryCount: attempt - 1,
-      idempotencyKey: `durability-alarm:v1:${row.generation_id}`,
-      signal,
-      memoize: createMemoize(this.#engine.sql, this.#table, {
-        key: name,
-        generation: row.generation_id,
-        attempt,
-      }),
-      platform,
-    };
-
-    const recurring = this.#recurring.get(name);
-
-    if (recurring !== undefined) {
-      const level = this.#activity?.();
-
-      if (periodFor(recurring.periods, level) === undefined) {
-        return undefined;
-      }
-
-      return recurring.run({ ...alarmInfo, level });
-    }
-
-    const handler = this.#handlers.get(name);
-
-    if (!handler) {
-      throw new NonRetryableError(
-        `No named alarm handler registered for "${name}"`
-      );
-    }
-
-    return handler(alarmInfo);
-  }
-
   /**
    * One name never has more than one attempt in progress in this instance. A
    * handler whose attempt timed out may still be running beside the next one.
@@ -813,34 +326,9 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     }
 
     const name = row.name;
-    const policy = this.#policy(name);
+    const policy = this.#occurrences.policy(name);
     const retryTimeouts = policy.method?.retryTimeouts ?? false;
     let next: ScheduledOccurrence | undefined;
-
-    const replaceWithNextOccurrence = (
-      replace: (
-        generation: string,
-        scheduledTime: number,
-        createdAt: number
-      ) => boolean
-    ): boolean => {
-      const createdAt = Date.now();
-      const scheduledTime = this.#nextRunAt(name, createdAt);
-
-      if (scheduledTime === undefined) {
-        return false;
-      }
-
-      const generation = crypto.randomUUID();
-
-      if (!replace(generation, scheduledTime, createdAt)) {
-        return false;
-      }
-
-      next = { name, generation, scheduledTime, createdAt };
-
-      return true;
-    };
 
     const execution = this.#engine.startExecution({
       table: this.#table,
@@ -859,7 +347,8 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
         ),
       timeoutError: () =>
         new DurableAlarmTimeoutError(name, policy.attemptTimeoutMs),
-      invoke: (attempt, signal) => this.#invoke(row, attempt, signal, platform),
+      invoke: (attempt, signal) =>
+        this.#occurrences.invoke(row, attempt, signal, platform),
       complete: (_result, attempt) => {
         const timestamp = Date.now();
         const sql = this.#engine.sql;
@@ -870,21 +359,23 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
           attempt,
         };
 
-        const replaced = replaceWithNextOccurrence(
-          (generation, scheduledTime, createdAt) =>
-            updateAttempt(
-              sql,
-              this.#table,
-              ref,
-              nextOccurrenceAssignments,
-              generation,
-              scheduledTime,
-              scheduledTime,
-              createdAt
-            )
-        );
+        const following = this.#occurrences.next(name);
 
-        if (replaced) {
+        if (
+          following &&
+          updateAttempt(
+            sql,
+            this.#table,
+            ref,
+            nextOccurrenceAssignments,
+            following.generation,
+            following.scheduledTime,
+            following.scheduledTime,
+            following.createdAt
+          )
+        ) {
+          next = following;
+
           return timestamp;
         }
 
@@ -893,23 +384,19 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       // A recurring alarm keeps its cadence: the next occurrence replaces the
       // failed one, whose error stays in the lifecycle events.
       failed: (sql) => {
-        replaceWithNextOccurrence(
-          (generation, scheduledTime, createdAt) =>
-            sql
-              .exec(
-                `UPDATE durability_alarms SET ${nextOccurrenceAssignments}
-                 WHERE channel = ? AND name = ? AND generation_id = ?
-                 RETURNING name`,
-                generation,
-                scheduledTime,
-                scheduledTime,
-                createdAt,
-                this.#channel,
-                name,
-                row.generation_id
-              )
-              .toArray().length > 0
-        );
+        const following = this.#occurrences.next(name);
+
+        if (
+          following &&
+          replaceFailedOccurrence(
+            sql,
+            this.#channel,
+            row.generation_id,
+            following
+          )
+        ) {
+          next = following;
+        }
       },
       isTerminal: (error) =>
         isErrorInstance(error, DurableAlarmTimeoutError) && !retryTimeouts,
@@ -977,3 +464,12 @@ traceMethods(DurabilityAlarmsCore.prototype, 'DurabilityAlarms');
 // the instance, members TypeScript cannot declare from a generic name union.
 export const DurabilityAlarms =
   DurabilityAlarmsCore as DurabilityAlarmsConstructor;
+
+export type {
+  DurableAlarmInfo,
+  DurableAlarmHandler,
+  DurabilityAlarmsOptions,
+  DurabilityAlarmsConfig,
+  DurabilityAlarmEvent,
+  DurableNamedAlarm,
+} from './types.js';

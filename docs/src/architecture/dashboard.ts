@@ -2,7 +2,7 @@ import pipelineSource from '../../../examples/job-dashboard/pipeline.ts?raw';
 import dashboardSource from '../../../examples/job-dashboard/dashboard.ts?raw';
 import clientSource from '../../../examples/job-dashboard/client.ts?raw';
 import workerSource from '../../../examples/job-dashboard/worker.ts?raw';
-import socketSource from '../../../packages/durability/src/socket/index.ts?raw';
+import socketSource from '../../../packages/durability/src/socket/events.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -12,7 +12,7 @@ import {
 
 const pipelineFile = 'examples/job-dashboard/pipeline.ts';
 const dashboardFile = 'examples/job-dashboard/dashboard.ts';
-const socketFile = 'packages/durability/src/socket/index.ts';
+const socketFile = 'packages/durability/src/socket/events.ts';
 
 const workerFetch = sourceExcerpt(
   workerSource,
@@ -91,8 +91,8 @@ const socketPublish = sourceExcerpt(
   socketFile,
   'socket-publish',
   'Store an event, then send it',
-  '  #publish(name: string, payload: unknown): void {',
-  '      sendFrame(ws, frame);\n    }\n  }'
+  '  publish(name: string, payload: unknown): void {',
+  '      sendFrame(socket, frame);\n    }\n  }'
 );
 
 const socketReplay = sourceExcerpt(

@@ -8,6 +8,7 @@ import type {
   SendToExecutableEffect,
   StartExecutableEffect,
   StopExecutableEffect,
+  TimerKey,
 } from 'xstate';
 import type { DurableEffect, DurableExecution } from 'xstate/durable';
 import type { Engine } from '../../scheduler/index.js';
@@ -87,6 +88,19 @@ export type UnconfirmedCommit = {
    */
   deletionSequence?: number;
   rolledBack?: boolean;
+};
+
+export type InstanceHooks = {
+  performTask: (instance: LoadedInstance, task: AfterCommitTask) => void;
+  deliverActorEvent: (delivery: ActorEvent) => void;
+  scheduleTimer: (
+    sourceActorAddress: string,
+    timer: TimerKey,
+    delayMs: number
+  ) => void;
+  cancelTimer: (sourceActorAddress: string, timer: TimerKey) => void;
+  inspect: ((event: InspectionEvent) => void) | undefined;
+  afterCommitsChecked: () => void;
 };
 
 export type MachineModules = {

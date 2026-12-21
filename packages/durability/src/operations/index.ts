@@ -1,358 +1,61 @@
-import * as v from 'valibot';
-import { traceFunction, traceMethods } from '../dev.js';
+import { traceFunction, traceMethods } from '../shared/dev.js';
 import {
-  DuplicateDurableCallError,
-  DuplicateDurablePayloadError,
   DurableAttemptsExhaustedError,
-  DurableAttemptTimeoutError,
-  DurableResultSerializationError,
   isErrorInstance,
   NonRetryableError,
   reportFailure,
-} from '../errors.js';
+} from '../shared/errors.js';
+import {
+  DurableAttemptTimeoutError,
+  DurableResultSerializationError,
+} from './errors.js';
 import {
   createLifecycleHooks,
-  type DurabilityLifecycleEvent,
   type LifecycleHook,
   type LifecycleHooks,
   type OperationLifecycleEntity,
-} from '../lifecycle.js';
+} from '../shared/lifecycle.js';
 import { durabilityOperationMigrations } from './migrations.js';
 import { durabilityMemoMigrations } from '../memoize/migrations.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
+} from '../shared/migrations.js';
 import {
   createPolicyResolver,
   methodOptionsSchema,
-  type DurabilityMethodOptions,
-  type ExecutionPolicyOptions,
   type MethodPolicy,
   type PolicyResolver,
-} from '../policy.js';
+} from '../shared/policy.js';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type ActiveExecution,
   type Engine,
-  type SchedulerAttachment,
 } from '../scheduler/index.js';
-import { canonical, deserialize, serialize } from '../serialization.js';
+import { deserialize, serialize } from '../shared/serialization.js';
+import { createMemoize, deleteMemosOfDroppedTable } from '../memoize/index.js';
+import type { DurableTable } from '../shared/storage.js';
+import { registerTrackedSource } from '../tracker/source.js';
+import type {
+  DurableCall,
+  HandlerMap,
+  DurableOperationResult,
+  DurabilityOperationEvent,
+  DurableOperation,
+  DurabilityConfig,
+} from './types.js';
 import {
-  createMemoize,
-  deleteMemosOfDroppedTable,
-  memoizedKeys,
-  type DurableMemoize,
-} from '../memoize/index.js';
-import { listCreated, updateAttempt, type DurableTable } from '../storage.js';
-import {
-  registerTrackedSource,
-  type UntypedRecord,
-  type UntypedSource,
-} from '../tracker/source.js';
-
-const callRowSchema = v.object({
-  id: v.string(),
-  channel: v.string(),
-  operation: v.string(),
-  payload: v.string(),
-  status: v.picklist(['pending', 'completed', 'failed']),
-  result: v.nullable(v.string()),
-  attempt: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  next_attempt_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  last_error: v.nullable(v.string()),
-  last_error_name: v.nullable(v.string()),
-  completed_at: v.nullable(v.pipe(v.number(), v.safeInteger(), v.minValue(0))),
-  created_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
-  generation_id: v.string(),
-});
-
-type CallRow = v.InferOutput<typeof callRowSchema>;
-
-const callsTable: DurableTable = { name: 'durability_calls', key: 'id' };
-
-const readCall = (
-  sql: SqlStorage,
-  channel: string,
-  id: string
-): CallRow | undefined =>
-  v.parse(
-    v.optional(callRowSchema),
-    sql
-      .exec(
-        'SELECT * FROM durability_calls WHERE channel = ? AND id = ?',
-        channel,
-        id
-      )
-      .toArray()[0]
-  );
-
-/**
- * The context passed to a durable operation handler for each attempt.
- *
- * @example
- * ```ts
- * const sendEmail = async ({ id, payload, signal }: DurableCall<EmailPayload>) =>
- *   fetch(payload.url, {
- *     method: 'POST',
- *     headers: { 'Idempotency-Key': id },
- *     signal,
- *   });
- * ```
- */
-export type DurableCall<Payload> = {
-  /**
-   * The stable idempotency key supplied when the operation was registered. This
-   * is the operation's logical identity: key any external deduplication or
-   * once-only effect by `id`, never by `attempt`.
-   */
-  id: string;
-  /** The handler name used to register the operation. */
-  operation: string;
-  /** The JSON-serializable payload supplied when the operation was registered. */
-  payload: Payload;
-  /**
-   * The one-based attempt ordinal, durably recorded before the handler runs. It
-   * is retry and logging context, not a record of what the handler did: never
-   * gate once-only work on it (such as `attempt === 1`). Key such work on
-   * durable state keyed by `id` instead. See the README identity glossary.
-   */
-  attempt: number;
-  /** Aborts when the attempt exceeds its configured timeout. */
-  signal: AbortSignal;
-  /** Persists a callback's result by key so a retry of this operation reuses it. */
-  memoize: DurableMemoize;
-};
-
-/** A function that executes one attempt of a durable operation. */
-export type DurableHandler<Payload, Result> = (
-  call: DurableCall<Payload>
-) => Result | Promise<Result>;
-
-export type HandlerMap = Record<string, (...args: never[]) => unknown>;
-
-type HandlerPayload<Handler> = Handler extends (
-  call: DurableCall<infer Payload>
-) => unknown
-  ? Payload
-  : never;
-
-type HandlerResult<Handler> = Handler extends (...args: never[]) => infer Result
-  ? Awaited<Result>
-  : never;
-
-/** Result types of every operation, keyed by handler name. */
-export type OperationResults<Handlers extends HandlerMap> = {
-  [Operation in Extract<keyof Handlers, string>]: HandlerResult<
-    Handlers[Operation]
-  >;
-};
-
-type DurableOperationInput<Handler> = {
-  /** Stable idempotency key; bound to the operation and its payload. */
-  id: string;
-  /** JSON-serializable input passed to the operation handler. */
-  payload: HandlerPayload<Handler>;
-};
-
-/**
- * The persisted state and result of a durable operation.
- *
- * Operation methods only wait for durable registration, not handler completion.
- * Call `getResult` later and narrow on `status` before reading a result or error.
- */
-export type DurableOperationResult<Result> =
-  | {
-      /** No operation exists for the supplied idempotency key. */
-      status: 'not_found';
-    }
-  | {
-      /** The operation is waiting to run or retry. */
-      status: 'pending';
-      /** The number of attempts already started. */
-      attempt: number;
-      /** Unix timestamp in milliseconds when the next attempt becomes eligible. */
-      nextAttemptAt: number;
-      /** The previous attempt's error message, or null before the first attempt. */
-      lastError: string | null;
-    }
-  | {
-      /** The operation exhausted its attempts or failed with a non-retryable error. */
-      status: 'failed';
-      /** The number of attempts that were started. */
-      attempt: number;
-      /** The terminal error's serialized name and message. */
-      error: { name: string; message: string };
-    }
-  | {
-      /** The operation completed successfully. */
-      status: 'completed';
-      /** The handler's persisted return value. */
-      result: Result;
-    };
-
-type OperationEvent = Extract<
-  DurabilityLifecycleEvent,
-  { entityKind: 'operation' }
->;
-
-type TypedOperationEvent<
-  Operation extends string,
-  Result,
-> = OperationEvent extends infer Event
-  ? Event extends { outcome: 'completed' }
-    ? Omit<Event, 'operation' | 'result'> & {
-        operation: Operation;
-        /** Present only when the instance was created with `includeResults: true`. */
-        result?: Result;
-      }
-    : Event extends object
-      ? Omit<Event, 'operation'> & { operation: Operation }
-      : never
-  : never;
-
-/**
- * A lifecycle event for one of this instance's operations. Completed events
- * carry the handler's typed result only when the instance is created with
- * `includeResults: true`.
- */
-export type DurabilityOperationEvent<Handlers extends HandlerMap> =
-  | {
-      [Operation in Extract<keyof Handlers, string>]: TypedOperationEvent<
-        Operation,
-        HandlerResult<Handlers[Operation]>
-      >;
-    }[Extract<keyof Handlers, string>]
-  | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;
-
-/** Registers calls for one handler and reads their persisted results. */
-export type DurableOperation<Handler> = ((
-  input: DurableOperationInput<Handler>
-) => Promise<void>) & {
-  /** Reads the persisted state for an idempotency key. */
-  getResult: (
-    idempotencyKey: string
-  ) => Promise<DurableOperationResult<HandlerResult<Handler>>>;
-};
-
-/**
- * Configuration for durable operations.
- *
- * @example
- * ```ts
- * const options: DurabilityOptions<typeof handlers> = {
- *   attemptTimeoutMs: 30_000,
- *   retries: { maxAttempts: 5 },
- *   methods: {
- *     resizeImage: { attemptTimeoutMs: 60_000, retries: { maxAttempts: 2 } },
- *   },
- * };
- * ```
- */
-export type DurabilityOptions<Handlers extends HandlerMap = HandlerMap> =
-  ExecutionPolicyOptions & {
-    /** Execution policy overrides keyed by handler name. */
-    methods?: Partial<
-      Record<Extract<keyof NoInfer<Handlers>, string>, DurabilityMethodOptions>
-    >;
-    /** Receives best-effort, non-durable lifecycle metrics events. */
-    onLifecycleEvent?: LifecycleHook;
-    /**
-     * Attach the handler's return value to `completed` lifecycle events.
-     * Off by default so results never reach telemetry sinks unintentionally;
-     * enable only when the sink is trusted with result content.
-     */
-    includeResults?: boolean;
-  };
-
-/**
- * Constructor configuration: the operation handlers, their policies, and
- * either a shared `scheduler` or the Durable Object `context` (plus scheduler
- * options) to create a private one.
- */
-export type DurabilityConfig<Handlers extends HandlerMap = HandlerMap> =
-  DurabilityOptions<Handlers> &
-    SchedulerAttachment & {
-      /** Operation handlers keyed by the method names they become. */
-      handlers: Handlers;
-      /**
-       * Stable channel ID. Instances on one scheduler share storage,
-       * partitioned by channel; call IDs are unique within a channel, and
-       * each instance runs, lists and purges only its own. A library should
-       * use its own channel so its calls never meet the application's.
-       * Defaults to `default`.
-       */
-      channel?: string;
-    };
-
-const assertOperation = (
-  id: string,
-  existingOperation: string,
-  requestedOperation: string
-): void => {
-  if (existingOperation !== requestedOperation) {
-    throw new DuplicateDurableCallError(
-      id,
-      existingOperation,
-      requestedOperation
-    );
-  }
-};
-
-const callState = (
-  call: CallRow
-): Exclude<DurableOperationResult<unknown>, { status: 'not_found' }> => {
-  if (call.status === 'pending') {
-    return {
-      status: 'pending',
-      attempt: call.attempt,
-      nextAttemptAt: call.next_attempt_at,
-      lastError: call.last_error,
-    };
-  }
-
-  if (call.status === 'failed') {
-    return {
-      status: 'failed',
-      attempt: call.attempt,
-      error: {
-        name: call.last_error_name ?? 'Error',
-        message: call.last_error ?? 'Durable operation failed',
-      },
-    };
-  }
-
-  if (call.result === null) {
-    throw new Error(`Completed durable call "${call.id}" has no result`);
-  }
-
-  return { status: 'completed', result: deserialize(call.result) };
-};
-
-const callRecord = (sql: SqlStorage, call: CallRow): UntypedRecord => {
-  const state = callState(call);
-
-  return {
-    id: call.id,
-    name: call.operation,
-    generation: call.generation_id,
-    createdAt: call.created_at,
-    state:
-      state.status === 'pending'
-        ? {
-            ...state,
-            memoized: memoizedKeys(
-              sql,
-              { ...callsTable, channel: call.channel },
-              call.id,
-              call.generation_id
-            ),
-          }
-        : state,
-  };
-};
+  type CallRow,
+  callsTable,
+  readCall,
+  assertOperation,
+  registerCall,
+  dueCalls,
+  completeCall,
+} from './store.js';
+import { callState, trackedCalls } from './tracking.js';
 
 const operationEntity = (call: CallRow): OperationLifecycleEntity => ({
   entityKind: 'operation',
@@ -364,7 +67,7 @@ const operationEntity = (call: CallRow): OperationLifecycleEntity => ({
 class DurabilityCore<Handlers extends HandlerMap> {
   readonly #engine: Engine;
   readonly #channel: string;
-  readonly #table: DurableTable;
+  readonly #table: DurableTable & { channel: string };
   readonly #handlers: Handlers;
   readonly #policy: PolicyResolver<MethodPolicy>;
   readonly #lifecycle: LifecycleHooks;
@@ -432,7 +135,7 @@ class DurabilityCore<Handlers extends HandlerMap> {
       helper: 'Durability',
       runDue: (now) => this.#runDue(now),
     });
-    registerTrackedSource(this, this.#trackedSource());
+    registerTrackedSource(this, trackedCalls(this.#engine, this.#table));
   }
 
   /** Applies or reverts the `durability_calls` schema; see {@link migrateCapability}. */
@@ -493,50 +196,8 @@ class DurabilityCore<Handlers extends HandlerMap> {
     return count;
   }
 
-  #trackedSource(): UntypedSource {
-    const sql = this.#engine.sql;
-
-    return {
-      get: async (id) => {
-        const call = readCall(sql, this.#channel, id);
-
-        return call && callRecord(sql, call);
-      },
-      list: async ({ limit, cursor, status, name }) => {
-        const page = listCreated(sql, this.#table, 'operation', {
-          limit,
-          after: cursor,
-          status,
-          name,
-        });
-
-        const records = v
-          .parse(v.array(callRowSchema), page.rows)
-          .map((call) => callRecord(sql, call));
-
-        return page.next === undefined
-          ? { records }
-          : { records, cursor: page.next };
-      },
-      watch: (id, listener) =>
-        this.#engine.watch(this.#table, id, () => listener()),
-    };
-  }
-
   async #runDue(now: number): Promise<void> {
-    const due = v.parse(
-      v.array(v.object({ id: v.string() })),
-      this.#engine.sql
-        .exec(
-          `SELECT id FROM durability_calls
-           WHERE channel = ? AND status = 'pending' AND next_attempt_at <= ?
-           ORDER BY next_attempt_at ASC
-           LIMIT 100`,
-          this.#channel,
-          now
-        )
-        .toArray()
-    );
+    const due = dueCalls(this.#engine.sql, this.#channel, now);
 
     // With liveTimers an active operation reschedules itself when it settles, so
     // skipping it keeps a long handler from blocking a concurrent alarm pass.
@@ -578,42 +239,9 @@ class DurabilityCore<Handlers extends HandlerMap> {
     const now = Date.now();
     const generation = crypto.randomUUID();
 
-    const { inserted, winner } = await this.#engine.transaction((sql) => {
-      const created =
-        sql
-          .exec(
-            `INSERT INTO durability_calls
-               (id, channel, operation, payload, status, attempt,
-                next_attempt_at, created_at, generation_id)
-             VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)
-             ON CONFLICT(channel, id) DO NOTHING
-             RETURNING id`,
-            key,
-            this.#channel,
-            input.operation,
-            payload,
-            now,
-            now,
-            generation
-          )
-          .toArray().length > 0;
-
-      const current = readCall(sql, this.#channel, key);
-
-      if (!current) {
-        throw new Error(`Durable call "${input.id}" was not persisted`);
-      }
-
-      assertOperation(input.id, current.operation, input.operation);
-
-      // Reuse is idempotent only for the same data; anything else is a caller
-      // bug that would otherwise be dropped silently.
-      if (!created && canonical(current.payload) !== canonical(payload)) {
-        throw new DuplicateDurablePayloadError(input.id, input.operation);
-      }
-
-      return { inserted: created, winner: current };
-    });
+    const { inserted, winner } = await this.#engine.transaction((sql) =>
+      registerCall(sql, this.#channel, input, payload, now, generation)
+    );
 
     if (!inserted) {
       return;
@@ -757,19 +385,13 @@ class DurabilityCore<Handlers extends HandlerMap> {
             throw new DurableResultSerializationError(call.operation, error);
           }
 
-          const timestamp = Date.now();
-
-          const updated = updateAttempt(
+          return completeCall(
             this.#engine.sql,
             this.#table,
-            { key: call.id, generation: call.generation_id, attempt },
-            `status = 'completed', result = ?, last_error = NULL,
-             last_error_name = NULL, completed_at = ?`,
-            serialized,
-            timestamp
+            call,
+            attempt,
+            serialized
           );
-
-          return updated ? timestamp : undefined;
         },
         isTerminal: (error) =>
           isErrorInstance(error, DurableResultSerializationError),
@@ -833,3 +455,15 @@ traceMethods(DurabilityCore.prototype, 'Durability');
 // SAFETY: the constructor defines a method for every handler name on the
 // instance, members TypeScript cannot declare from a generic handler map.
 export const Durability = DurabilityCore as DurabilityConstructor;
+
+export type {
+  DurableCall,
+  DurableHandler,
+  HandlerMap,
+  OperationResults,
+  DurableOperationResult,
+  DurabilityOperationEvent,
+  DurableOperation,
+  DurabilityOptions,
+  DurabilityConfig,
+} from './types.js';

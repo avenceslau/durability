@@ -1,6 +1,9 @@
+import batchSource from '../../../packages/durability/src/fanout/batch.ts?raw';
+import settlement from '../../../packages/durability/src/fanout/settlement.ts?raw';
+import fanoutStore from '../../../packages/durability/src/fanout/store.ts?raw';
 import example from '../../../examples/email-queue/worker.ts?raw';
 import fanout from '../../../packages/durability/src/fanout/index.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/physical-alarm.ts?raw';
 import {
   sourceExcerpt,
   sourceFocus,
@@ -8,9 +11,12 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const batchSourceFile = 'packages/durability/src/fanout/batch.ts';
+const settlementFile = 'packages/durability/src/fanout/settlement.ts';
+const fanoutStoreFile = 'packages/durability/src/fanout/store.ts';
 const exampleFile = 'examples/email-queue/worker.ts';
 const fanoutFile = 'packages/durability/src/fanout/index.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/physical-alarm.ts';
 
 const emailDelivery = sourceExcerpt(
   example,
@@ -54,7 +60,16 @@ const enqueue = sourceExcerpt(
   'enqueue',
   'Accept a batch',
   '  async enqueue(',
-  '    return { success: true, value: entries.map(({ id }) => id), load };\n  }'
+  '    return { success: true, value: batch.entries.map(({ id }) => id), load };\n  }'
+);
+
+const insert = sourceExcerpt(
+  fanoutStore,
+  fanoutStoreFile,
+  'register',
+  'Insert the manifest and deliveries',
+  '  register(sql:',
+  '    return claims;\n  }'
 );
 
 const runTarget = sourceExcerpt(
@@ -67,47 +82,47 @@ const runTarget = sourceExcerpt(
 );
 
 const deliver = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  batchSource,
+  batchSourceFile,
   'deliver',
   'Call the target outside the transaction',
-  '  async #deliver(',
+  '  async deliver(',
   '        state.storageError ?? failure,\n        startedAt\n      );\n    }\n  }'
 );
 
 const remove = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  fanoutStore,
+  fanoutStoreFile,
   'remove',
   'Delete one settled delivery',
-  '  #removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {',
+  '  removeDelivery(sql: SqlStorage, row: DeliveryRow): boolean {',
   '    return true;\n  }'
 );
 
 const retry = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  settlement,
+  settlementFile,
   'retry',
   'Store the next attempt time',
-  '  async #retry(',
+  '  async retry(',
   '      nextAttemptAt,\n      error,\n    });\n  }'
 );
 
 const deadLetter = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  settlement,
+  settlementFile,
   'dead-letter',
   'Record intent, then write the DLQ',
-  '  async #deadLetter(',
+  '  async deadLetter(',
   '        caught\n      );\n    }\n  }'
 );
 
 const listDue = sourceExcerpt(
-  fanout,
-  fanoutFile,
+  fanoutStore,
+  fanoutStoreFile,
   'list-due',
   'First deliveries, then retries',
-  '  #listDue(target: string, now: number): DeliveryRow[] {',
+  '  listDue(target: string, now: number): DeliveryRow[] {',
   '    return [...first, ...retries];\n  }'
 );
 
@@ -288,6 +303,7 @@ export const walkthrough = validateWalkthrough({
     fetchHandler,
     construct,
     enqueue,
+    insert,
     runTarget,
     listDue,
     deliver,
@@ -358,8 +374,8 @@ export const walkthrough = validateWalkthrough({
             'One transaction inserts a manifest per message, with its sorted target list, and one pending delivery row per target, all under the fanout’s channel. A repeated deduplication key in this channel with the same ID, payload, and targets is skipped; different work under it rejects the whole batch.',
           stage: ['focus:sqlite'],
           source: sourceFocus(
-            enqueue,
-            'registered = await this.#transaction((sql) => {',
+            insert,
+            'const claims: Claim[] = [];',
             'ON CONFLICT(channel, id) DO NOTHING'
           ),
           durable:
@@ -375,7 +391,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['alarm', '-alarm->object', 'focus:alarm'],
           source: sourceFocus(
             reconcile,
-            'const target = Math.max(next, now + this.alarmMinDelayMs);',
+            'const target = Math.max(next, now + this.options.alarmMinDelayMs);',
             'await this.writeAlarm(change, physicalAlarm);'
           ),
           durable: 'The alarm is stored with the rows it serves.',
@@ -406,7 +422,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             runTarget,
-            'const { claims, terminal } = await this.#transaction((sql) => {',
+            'const { claims, terminal } = await this.#store.transaction((sql) => {',
             '            deadline\n          );'
           ),
           durable:
@@ -423,8 +439,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['consumer', 'api', 'r2', '-consumer->object', 'flow:run'],
           source: sourceFocus(
             deliver,
-            'const invoke = async () => {',
-            'stored.push(state);'
+            'const writeDelivery = async',
+            'await Promise.all(deliveries.map(writeDelivery));'
           ),
           durable:
             'The delivery rows stay pending while the requests are in flight.',
@@ -541,7 +557,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:consumer'],
           source: sourceFocus(
             retry,
-            'await this.#transaction((sql) => {',
+            'await this.#store.transaction((sql) => {',
             "'next_attempt_at = ?, last_error = ?, last_error_name = ?',"
           ),
           durable:
@@ -558,7 +574,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             retry,
             'if (row.attempt >= policy.maxAttempts) {',
-            "await this.#deadLetter(claim, 'exhausted', error);"
+            "await this.deadLetter(claim, 'exhausted', error);"
           ),
           durable: 'The row is still pending, with its last error.',
           volatile: 'The decision is made in memory.',
@@ -572,7 +588,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             deadLetter,
-            'await this.#transaction((sql) => {',
+            'await this.#store.transaction((sql) => {',
             'Date.now() + infrastructureRetryMs,'
           ),
           durable: 'phase = dead_letter, with its reason and timestamp.',
@@ -618,8 +634,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:r2'],
           source: sourceFocus(
             deadLetter,
-            'await this.#deadline(() => this.#dlq!(stored), infrastructureRetryMs);',
-            'await this.#remove(row);'
+            'await this.deadline(() => this.#dlq!(stored), infrastructureRetryMs);',
+            'await this.remove(row);'
           ),
           durable: 'The R2 entry is keyed by the delivery identity.',
           volatile: 'Nothing in the object records that the write succeeded.',

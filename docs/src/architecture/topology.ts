@@ -1,6 +1,7 @@
+import publication from '../../../packages/durability/src/topology/publication.ts?raw';
 import coordinatorWorker from '../../../packages/durability/tests/topology/worker.ts?raw';
 import outbox from '../../../packages/durability/src/outbox/replace.ts?raw';
-import scheduler from '../../../packages/durability/src/scheduler/index.ts?raw';
+import scheduler from '../../../packages/durability/src/scheduler/engine.ts?raw';
 import client from '../../../packages/durability/src/topology/client.ts?raw';
 import snapshot from '../../../packages/durability/src/topology/snapshot.ts?raw';
 import topology from '../../../packages/durability/src/topology/index.ts?raw';
@@ -11,9 +12,10 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const publicationFile = 'packages/durability/src/topology/publication.ts';
 const workerFile = 'packages/durability/tests/topology/worker.ts';
 const outboxFile = 'packages/durability/src/outbox/replace.ts';
-const schedulerFile = 'packages/durability/src/scheduler/index.ts';
+const schedulerFile = 'packages/durability/src/scheduler/engine.ts';
 const clientFile = 'packages/durability/src/topology/client.ts';
 const snapshotFile = 'packages/durability/src/topology/snapshot.ts';
 const topologyFile = 'packages/durability/src/topology/index.ts';
@@ -42,7 +44,7 @@ const construct = sourceExcerpt(
   'construct',
   'Attach tables and outbox channels',
   '    const scheduler = config.scheduler ?? new DurabilityScheduler(config);',
-  '            this.#deliver(name, channel, entries, timeoutMs),'
+  '            delivery.deliver(name, channel, entries, timeoutMs),'
 );
 
 const update = sourceExcerpt(
@@ -73,17 +75,17 @@ const stageDeliveries = sourceExcerpt(
 );
 
 const publish = sourceExcerpt(
-  topology,
-  topologyFile,
+  publication,
+  publicationFile,
   'publish',
   'Record each write before it starts',
-  '  async #publishSnapshots(',
+  '  async publishSnapshots(',
   '          entry.retry(Math.min(outstandingUntil - Date.now(), maxTimeoutMs));\n        }\n      })\n    );\n  }'
 );
 
 const landing = sourceExcerpt(
-  topology,
-  topologyFile,
+  publication,
+  publicationFile,
   'landing',
   'Bound how long an old write can land',
   ' * How long after its timeout an abandoned publisher write is assumed able to',
@@ -91,11 +93,11 @@ const landing = sourceExcerpt(
 );
 
 const deliver = sourceExcerpt(
-  topology,
-  topologyFile,
+  publication,
+  publicationFile,
   'deliver',
   'Deliver to each member',
-  '  async #deliver(',
+  '  async deliver(',
   '          entry.retry();\n        }\n      })\n    );\n  }'
 );
 
@@ -466,7 +468,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             transaction,
             'const committed = this.storage.transaction(async (transaction) => {',
-            'await this.reconcilePhysicalAlarm(transaction);'
+            'await this.physical.reconcilePhysicalAlarm(transaction, this.runs);'
           ),
           durable:
             'Group rows, outbox rows, and the alarm commit together or not at all.',

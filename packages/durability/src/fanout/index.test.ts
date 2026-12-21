@@ -12,8 +12,8 @@ import type { FanoutTarget } from './index';
 import { RoutingLoad } from '../routing/load';
 import { RoutingClient } from '../routing/client';
 import { durabilityMemoMigrations } from '../memoize/migrations';
-import { migrateCapability } from '../migrations';
-import { serialize } from '../serialization';
+import { migrateCapability } from '../shared/migrations';
+import { serialize } from '../shared/serialization';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 /** A destination is just a write function; this one records what it received. */
@@ -592,7 +592,7 @@ describe('fanout', () => {
     expect(await transactionsToStore(10)).toBe(await transactionsToStore(1));
   });
 
-  it('acknowledges storage writes that finished before the batch timed out', async () => {
+  it('timeoutBeforeAckAcknowledgesCompletedWritesOnce', async () => {
     const write = vi.fn(async (message: StoredMessage<string>) => {
       if (message.messageId === 'hung' && write.mock.calls.length === 1) {
         return new Promise<void>(() => undefined);
@@ -737,6 +737,44 @@ describe('fanout', () => {
     expect(writes[1]?.id).toBe(writes[0]?.id);
     expect(writes[2]?.id).not.toBe(writes[0]?.id);
     expect(writes[2]?.body).toBe('new');
+  });
+
+  it('timeoutDuringAckRetainsOriginalClaimDeadline', async () => {
+    const { storage, config } = fixture({
+      archive: { storage: async () => undefined },
+    });
+
+    const write = vi.fn(async () => {
+      vi.spyOn(storage, 'transaction').mockImplementationOnce(
+        () => new Promise<never>(() => undefined)
+      );
+    });
+
+    const attemptTimeoutMs = 25;
+
+    const fanout = new DurabilityFanout({
+      ...config,
+      targets: { archive: { storage: write } },
+      attemptTimeoutMs,
+    });
+
+    const deadline = Date.now() + attemptTimeoutMs;
+    await fanout.enqueue({ id: 'waiting', body: 'stored' });
+    const running = fanout.alarm();
+    await vi.advanceTimersByTimeAsync(attemptTimeoutMs);
+    await running;
+
+    expect(write).toHaveBeenCalledOnce();
+    expect(
+      storage.sql
+        .exec(
+          'SELECT attempt, next_attempt_at FROM durability_fanout_deliveries'
+        )
+        .one()
+    ).toMatchObject({
+      attempt: 1,
+      next_attempt_at: deadline,
+    });
   });
 
   it('ends the pass at the attempt deadline while a storage acknowledgement is still pending', async () => {
@@ -1163,6 +1201,27 @@ describe('fanout', () => {
     expect(alarmHandler).toHaveBeenCalledOnce();
     expect((await fanout.load()).outbound.pendingDeliveries).toBe(0);
     expect(storage.alarmAt).toBeNull();
+  });
+
+  it('keeps the fanout instance as the dead-letter callback receiver', async () => {
+    const dlq = vi.fn(async () => undefined);
+
+    const fanout = new DurabilityFanout({
+      context: contextFor(new FakeStorage()),
+      targets: {
+        consumer: {
+          deliver: async ([message]) => {
+            await message!.deadLetter();
+          },
+        },
+      },
+      dlq,
+    });
+
+    await fanout.enqueue({ body: 'message' });
+    await fanout.alarm();
+
+    expect(dlq.mock.contexts[0]).toBe(fanout);
   });
 });
 

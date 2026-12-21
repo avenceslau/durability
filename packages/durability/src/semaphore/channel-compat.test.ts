@@ -1,12 +1,10 @@
 import * as v from 'valibot';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { SemaphoreProtocolError } from '../errors';
+import { SemaphoreProtocolError } from './errors';
 import { DurabilitySemaphoreQueue } from './queue';
 import { semaphoreRequestSchema } from './protocol';
-import {
-  DurabilitySemaphoreServer,
-  type DurabilitySemaphoreEvent,
-} from './server';
+import { DurabilitySemaphoreServer } from './server';
+import type { DurabilitySemaphoreEvent } from './round';
 import { contextFor, FakeStorage } from '../test-fakes';
 
 beforeEach(() => {

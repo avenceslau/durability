@@ -9,7 +9,8 @@ import {
 } from 'xstate';
 import * as v from 'valibot';
 import { describe, expect, it, vi } from 'vitest';
-import { MachineUnsupportedError, serializeError } from '../../errors';
+import { MachineUnsupportedError } from '../errors';
+import { serializeError } from '../../shared/errors';
 import { contextFor, FakeStorage } from '../../test-fakes';
 import { DurabilityMachine, type DurabilityMachineEvent } from '../index';
 import {

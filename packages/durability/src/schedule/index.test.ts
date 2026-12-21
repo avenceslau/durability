@@ -750,9 +750,17 @@ describe('DurabilitySchedule', () => {
     ]);
   });
 
-  it.each(['acknowledgement', 'retry'])(
-    'redelivers after a rolled-back %s while the timed-out handler is still running',
-    async (operation) => {
+  it.each([
+    { operation: 'acknowledgement', firstOutcome: () => undefined },
+    {
+      operation: 'retry',
+      firstOutcome: () => {
+        throw new Error('sink failed');
+      },
+    },
+  ])(
+    'redelivers after a rolled-back $operation while the timed-out handler is still running',
+    async ({ firstOutcome }) => {
       start();
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const storage = new FakeStorage();
@@ -765,9 +773,7 @@ describe('DurabilitySchedule', () => {
             new Error('rollback')
           );
 
-          if (operation === 'retry') {
-            throw new Error('sink failed');
-          }
+          return firstOutcome();
         });
 
       const { schedule } = setup(
@@ -1939,5 +1945,25 @@ describe('DurabilitySchedule channels', () => {
     expect(setAlarm).not.toHaveBeenCalled();
     expect(transaction).not.toHaveBeenCalled();
     expect(storage.alarmAt).toBe(60_000);
+  });
+
+  it('keeps the schedule as the run, outcome and retry callback receiver', async () => {
+    start();
+    const run = vi.fn(async () => undefined);
+
+    const onOutcome = vi
+      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .mockRejectedValueOnce(new Error('retry'));
+
+    const delay = vi.fn(() => 0);
+    const { schedule } = setup({ run, onOutcome, outcomeRetries: { delay } });
+
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    await schedule.alarm();
+
+    expect(run.mock.contexts[0]).toBe(schedule);
+    expect(onOutcome.mock.contexts[0]).toBe(schedule);
+    expect(delay.mock.contexts[0]).toBe(schedule);
   });
 });

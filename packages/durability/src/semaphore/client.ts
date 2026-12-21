@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import { SemaphoreProtocolError } from '../errors.js';
-import { isNonEmptyString } from '../predicates.js';
+import { SemaphoreProtocolError } from './errors.js';
+import { isNonEmptyString } from '../shared/predicates.js';
 import {
   permitGrantSchema,
   permitSyncResultSchema,

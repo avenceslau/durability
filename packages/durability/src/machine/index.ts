@@ -6,15 +6,16 @@ import type {
   SnapshotFrom,
 } from 'xstate';
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../dev.js';
-import { MachineNotStartedError, reportFailure } from '../errors.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.js';
+import { MachineNotStartedError } from './errors.js';
+import { reportFailure } from '../shared/errors.js';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../migrations.js';
-import { isFunction, isNonEmptyString } from '../predicates.js';
+} from '../shared/migrations.js';
+import { isFunction, isNonEmptyString } from '../shared/predicates.js';
 import { engineFor } from '../scheduler/index.js';
-import type { DurableTable } from '../storage.js';
+import type { DurableTable } from '../shared/storage.js';
 import { ActorRunner } from './runtime/actors.js';
 import { Committer } from './runtime/commit.js';
 import type {
@@ -59,7 +60,7 @@ export {
   MachineSnapshotError,
   MachineTransitionInProgressError,
   MachineUnsupportedError,
-} from '../errors.js';
+} from './errors.js';
 
 export { durabilityMachineMigrations } from './persistence/migrations.js';
 

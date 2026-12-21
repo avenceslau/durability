@@ -1,4 +1,4 @@
-import { isNonEmptyString } from '../../src/predicates.ts';
+import { isNonEmptyString } from '../../src/shared/predicates.ts';
 
 const maxGenerations = 2;
 const configuredTargetCount = 2;

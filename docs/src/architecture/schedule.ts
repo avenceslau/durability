@@ -1,3 +1,6 @@
+import eventsSource from '../../../packages/durability/src/schedule/events.ts?raw';
+import outcomesSource from '../../../packages/durability/src/schedule/outcomes.ts?raw';
+import runsSource from '../../../packages/durability/src/schedule/runs.ts?raw';
 import schedule from '../../../packages/durability/src/schedule/index.ts?raw';
 import {
   sourceExcerpt,
@@ -6,6 +9,9 @@ import {
   type ArchitectureWalkthrough,
 } from '../lib/architecture.ts';
 
+const eventsSourceFile = 'packages/durability/src/schedule/events.ts';
+const outcomesSourceFile = 'packages/durability/src/schedule/outcomes.ts';
+const runsSourceFile = 'packages/durability/src/schedule/runs.ts';
 const scheduleFile = 'packages/durability/src/schedule/index.ts';
 
 const construct = sourceExcerpt(
@@ -45,8 +51,8 @@ const nextPending = sourceExcerpt(
 );
 
 const identity = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  eventsSource,
+  eventsSourceFile,
   'identity',
   'Derive the run’s idempotency key',
   '  #idempotencyKey(scheduledTime: number): string {',
@@ -59,30 +65,30 @@ const hold = sourceExcerpt(
   'hold',
   'Keep the alarm invocation open',
   '  #hold(): Promise<void> {',
-  '      await this.#startQueued();\n    }\n  }'
+  '      await this.#runs.startQueued();\n    }\n  }'
 );
 
 const interrupt = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'interrupt',
   'Report runs that lost their instance',
-  '  async #interruptOrphans(): Promise<void> {',
+  '  async interruptOrphans(): Promise<void> {',
   '        error,\n      });\n    }\n  }'
 );
 
 const tick = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'tick',
   'Advance the cursor and insert the run',
-  '  async #tick(): Promise<void> {',
+  '  async tick(): Promise<void> {',
   '      this.#start(due.run);\n    }\n  }'
 );
 
 const start = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'start',
   'Start a run outside the transaction',
   '  #start(run: ScheduledRun): void {',
@@ -90,26 +96,26 @@ const start = sourceExcerpt(
 );
 
 const record = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  runsSource,
+  runsSourceFile,
   'record',
   'Persist the outcome',
   '  async #record(',
-  '    this.#deliver(run, outcome, 1);\n  }'
+  '    this.#outcomes.deliver(run, outcome, 1);\n  }'
 );
 
 const deliverDue = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  outcomesSource,
+  outcomesSourceFile,
   'deliver-due',
   'Find outcomes to deliver',
-  '  #deliverDue(): void {',
-  '      this.#deliver(this.#describe(row), outcomeOf(row), row.attempt + 1);\n    }\n  }'
+  '  deliverDue(active:',
+  '      this.deliver(this.#events.describe(row), outcomeOf(row), row.attempt + 1);\n    }\n  }'
 );
 
 const deliverOnce = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  outcomesSource,
+  outcomesSourceFile,
   'deliver-once',
   'Deliver and delete the run',
   '  async #deliverOnce(',
@@ -117,8 +123,8 @@ const deliverOnce = sourceExcerpt(
 );
 
 const failDelivery = sourceExcerpt(
-  schedule,
-  scheduleFile,
+  outcomesSource,
+  outcomesSourceFile,
   'fail-delivery',
   'Retry or dead-letter a delivery',
   '  async #failDelivery(',
@@ -331,7 +337,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             construct,
             'this.#engine = engineFor(config);',
-            ': `:${JSON.stringify(this.#channel)}`;'
+            'const events = new RunEvents('
           ),
           durable: 'Nothing is written yet.',
           volatile:
@@ -492,7 +498,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarm'],
           source: sourceFocus(
             nextPending,
-            'if (isHeld(row, this.#active, this.#delivering)) {',
+            'if (isHeld(row, this.#runs.active, this.#outcomes.delivering)) {',
             'return held.length === 0 ? undefined : Math.min(...held);'
           ),
           durable: 'The alarm, at the next tick at the latest.',
@@ -538,7 +544,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             deliverDue,
             "WHERE channel = ? AND state IN ('complete', 'errored') AND next_at <= ?",
-            'this.#deliver(this.#describe(row), outcomeOf(row), row.attempt + 1);'
+            'this.deliver(this.#events.describe(row), outcomeOf(row), row.attempt + 1);'
           ),
           durable: 'The row stays until onOutcome returns.',
           volatile: 'The delivery promise.',
@@ -590,7 +596,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:schedule'],
           source: sourceFocus(
             hold,
-            'if (this.#active.size === 0 && this.#delivering.size === 0) {',
+            'this.#runs.active.size === 0 &&',
             'await this.#sleep(this.#nextWakeAt());'
           ),
           durable: 'The row and the alarm.',
