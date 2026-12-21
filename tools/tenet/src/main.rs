@@ -145,6 +145,8 @@ struct CheckArgs {
     packages: Option<Vec<String>>,
 
     /// Only report breaking changes that have call sites.
+    /// Exit 2 if an unresolved receiver could hide a change on a bound RPC method.
+    /// Dynamic method names are not checked.
     /// Use --callsites-only to enable, --callsites-only=false to disable.
     #[arg(long, num_args = 0..=1, default_missing_value = "true")]
     callsites_only: Option<bool>,
@@ -1002,6 +1004,7 @@ fn run_single_directory_analysis(
             ignore_patterns,
             &caller_checker(checker, head)?,
             &methods,
+            false,
         )?;
         analyze_forwards_compat_impacts(
             &old,
@@ -1329,6 +1332,7 @@ fn detect_workspace_callers(
     ignore_patterns: &[String],
     checker: &RefCell<TypeCheckerClient>,
     methods: &rustc_hash::FxHashSet<String>,
+    requires_caller_coverage: bool,
 ) -> Result<rustc_hash::FxHashMap<String, CallerDetectionResult>> {
     let mut callers = rustc_hash::FxHashMap::default();
     for package in workspace.worker_packages() {
@@ -1369,6 +1373,7 @@ fn detect_workspace_callers(
             ignore_patterns,
             checker,
             methods,
+            requires_caller_coverage,
         )?;
         callers.insert(package.name.clone(), calls);
     }
@@ -1526,6 +1531,7 @@ fn run_monorepo_analysis(
             ignore_patterns,
             &head_checker,
             &rpc_method_names,
+            callsites_only,
         )?;
     }
 
@@ -1549,6 +1555,7 @@ fn run_monorepo_analysis(
             ignore_patterns,
             &caller_checker(checker, &base_workspace.root)?,
             &collect_rpc_method_names(&base_classes_by_package),
+            callsites_only,
         )?
     } else {
         Default::default()
@@ -1788,6 +1795,7 @@ fn run_monorepo_analysis_traced(
             ignore_patterns,
             &head_checker,
             &rpc_method_names,
+            callsites_only,
         )?;
         timer.trace("  detect_callers");
     }
@@ -1812,6 +1820,7 @@ fn run_monorepo_analysis_traced(
             ignore_patterns,
             &RefCell::new(base_result.checker_client),
             &collect_rpc_method_names(&base_classes_by_package),
+            callsites_only,
         )?
     } else {
         Default::default()
@@ -1947,6 +1956,7 @@ fn detect_callers_in_directory(
     ignore_patterns: &[String],
     checker_client: &RefCell<TypeCheckerClient>,
     rpc_method_names: &rustc_hash::FxHashSet<String>,
+    requires_caller_coverage: bool,
 ) -> Result<CallerDetectionResult> {
     trace!(
         file_count = files.len(),
@@ -1990,16 +2000,8 @@ fn detect_callers_in_directory(
         .collect();
     let interface_to_binding = build_interface_binding_map(&interface_pairs, Some(bindings));
 
-    let checker_cell = if interface_to_binding.is_empty() || rpc_method_names.is_empty() {
-        debug!(
-            interface_bindings = interface_to_binding.len(),
-            rpc_method_names = rpc_method_names.len(),
-            "Skipping the type checker for caller detection; type-driven path cannot match"
-        );
-        None
-    } else {
-        Some(checker_client)
-    };
+    let needs_hover = requires_caller_coverage || !interface_to_binding.is_empty();
+    let checker_cell = (needs_hover && !rpc_method_names.is_empty()).then_some(checker_client);
 
     let mut combined_result = CallerDetectionResult::default();
 
@@ -2030,6 +2032,11 @@ fn detect_callers_in_directory(
         );
 
         combined_result.call_sites.extend(file_result.call_sites);
+        if requires_caller_coverage {
+            combined_result
+                .unresolved_calls
+                .extend(file_result.unresolved_calls);
+        }
     }
 
     debug!(

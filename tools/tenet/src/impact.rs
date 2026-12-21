@@ -208,6 +208,39 @@ pub fn analyze_service_binding_impacts_with_callers(
         }
     }
 
+    for impact in &impacts {
+        let Some(calls) = caller_results.get(&impact.caller_package) else {
+            continue;
+        };
+        if !impact.affected_call_sites.is_empty() || calls.unresolved_calls.is_empty() {
+            continue;
+        }
+
+        let change = &impact.breaking_change;
+        let unresolved = match change.method_name() {
+            Some(method) => calls.unresolved_calls.get_key_value(method),
+            None => base_classes
+                .get(&impact.callee_package)
+                .and_then(|classes| {
+                    let class = classes
+                        .iter()
+                        .find(|class| class.name == change.class_name())?;
+                    calls
+                        .unresolved_calls
+                        .iter()
+                        .find(|(method, _)| rpc_method(class, classes, method).is_some())
+                }),
+        };
+        if let Some((method, location)) = unresolved {
+            return Err(crate::TenetError::UnresolvedCaller {
+                revision: "base",
+                caller: impact.caller_package.clone(),
+                method: method.clone(),
+                location: location.clone(),
+            });
+        }
+    }
+
     Ok(impacts)
 }
 
@@ -338,6 +371,20 @@ pub fn get_package_services(
         .unwrap_or_default()
 }
 
+fn binding_class<'a>(
+    workspace: &WorkspaceInfo,
+    package: &str,
+    classes: &'a [ClassDefinition],
+    name: Option<&str>,
+) -> Option<&'a ClassDefinition> {
+    let Some(name) = name else {
+        return default_entrypoint(workspace, package, classes);
+    };
+    let mut matches = classes.iter().filter(|class| class.name == name);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
+}
+
 fn default_entrypoint<'a>(
     workspace: &WorkspaceInfo,
     package: &str,
@@ -464,11 +511,41 @@ pub fn analyze_forwards_compat_impacts(
                 }
             }
 
-            for call_site in &caller_detection.call_sites {
-                let binding = call_site.binding_name.as_str();
+            let calls = caller_detection
+                .call_sites
+                .iter()
+                .map(|site| (site.binding_name.as_str(), &site.callee_method, None));
+
+            let proposed_method = |script: Option<&str>, name: Option<&str>, method: &str| {
+                let package = match script {
+                    Some(script) => *proposed_names.get(script)?,
+                    None => caller_package,
+                };
+                let classes = head_classes_by_package.get(package)?;
+                let class = binding_class(head_workspace, package, classes, name)?;
+                rpc_method(class, classes, method)
+            };
+
+            let candidates =
+                caller_detection
+                    .unresolved_calls
+                    .iter()
+                    .flat_map(|(method, location)| {
+                        targets
+                            .keys()
+                            .map(move |&binding| (binding, method, Some(location)))
+                    });
+
+            for (binding, method, unknown_receiver) in calls.chain(candidates) {
                 let Some(&(script, target_class)) = targets.get(binding) else {
                     continue;
                 };
+                if unknown_receiver.is_some()
+                    && proposed_method(script, target_class, method).is_none()
+                {
+                    continue;
+                }
+
                 let target = script.unwrap_or(caller_package);
                 let unresolved = || crate::TenetError::UnresolvedBinding {
                     caller: caller_package.clone(),
@@ -495,25 +572,18 @@ pub fn analyze_forwards_compat_impacts(
                 let base_classes = base_classes_by_package
                     .get(&callee_package)
                     .ok_or_else(unresolved)?;
-                let target_class_def = match target_class {
-                    Some(name) => {
-                        let mut matches = base_classes.iter().filter(|class| class.name == name);
-                        let first = matches.next();
-                        first.filter(|_| matches.next().is_none())
-                    }
-                    None => default_entrypoint(base_workspace, &callee_package, base_classes),
-                }
-                .ok_or_else(unresolved)?;
+                let target_class_def =
+                    binding_class(base_workspace, &callee_package, base_classes, target_class)
+                        .ok_or_else(unresolved)?;
 
-                let method = &call_site.callee_method;
                 let key = (
                     caller_package.clone(),
                     callee_package.clone(),
-                    call_site.binding_name.clone(),
+                    binding.to_owned(),
                     method.clone(),
                     env_name.map(String::from),
                 );
-                if !seen_impacts.insert(key) {
+                if unknown_receiver.is_none() && !seen_impacts.insert(key) {
                     continue;
                 }
 
@@ -532,6 +602,15 @@ pub fn analyze_forwards_compat_impacts(
                 else {
                     continue;
                 };
+                if let Some(location) = unknown_receiver {
+                    return Err(crate::TenetError::UnresolvedCaller {
+                        revision: "head",
+                        caller: caller_package.clone(),
+                        method: method.clone(),
+                        location: location.clone(),
+                    });
+                }
+
                 let mut affected_call_sites: Vec<_> = caller_detection
                     .call_sites
                     .iter()
@@ -973,6 +1052,7 @@ mod tests {
                     make_call_site("USER_SERVICE", "foo", "handleFoo"),
                     make_call_site("USER_SERVICE", "newMethod", "handleNew"),
                 ],
+                ..Default::default()
             },
         );
 
@@ -1022,6 +1102,7 @@ mod tests {
             "api-gateway".to_string(),
             CallerDetectionResult {
                 call_sites: vec![make_call_site("USER_SERVICE", "newMethod", "handleNew")],
+                ..Default::default()
             },
         );
 
@@ -1066,6 +1147,7 @@ mod tests {
             "api-gateway".to_string(),
             CallerDetectionResult {
                 call_sites: vec![make_call_site("USER_SERVICE", "newMethod", "handleNew")],
+                ..Default::default()
             },
         );
 
@@ -1162,6 +1244,7 @@ mod tests {
             "api-gateway".to_string(),
             CallerDetectionResult {
                 call_sites: vec![make_call_site("USER_DO", "newMethod", "handleNew")],
+                ..Default::default()
             },
         );
 
@@ -1212,6 +1295,7 @@ mod tests {
             "api-gateway".to_string(),
             CallerDetectionResult {
                 call_sites: vec![make_call_site("USER_SERVICE", "foo", "handleFoo")],
+                ..Default::default()
             },
         );
 
@@ -1407,6 +1491,7 @@ mod tests {
                     make_call_site("CHAT_ROOMS", "getData", "handleMessage"),
                     make_call_site("CHAT_ROOMS", "trulyMissing", "handleMessage"),
                 ],
+                ..Default::default()
             },
         );
 
