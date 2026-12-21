@@ -997,6 +997,7 @@ pub(crate) enum ResultUse {
     Fields(Vec<String>),
 }
 
+/// Call locations use one-based line and column numbers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
     #[serde(skip)]
@@ -1008,9 +1009,7 @@ pub struct RpcCallSite {
     /// File where the call occurs (relative path)
     pub file_path: String,
     pub caller_function: String,
-    /// Line number of the call (1-based)
     pub line: u32,
-    /// Column number of the call (1-based)
     pub column: u32,
     pub binding_name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1079,17 +1078,13 @@ pub enum ForwardsBreakingChange {
         class_name: String,
         changes: Vec<BreakingChange>,
     },
-    /// Caller invokes a method that doesn't exist in the base implementation.
     MethodNotInBase {
-        /// The method name being called that doesn't exist in base
         method_name: String,
-        /// Class name in the callee where method should exist
         class_name: String,
     },
 }
 
 impl ForwardsBreakingChange {
-    /// Get the method name associated with this forwards breaking change.
     pub fn method_name(&self) -> &str {
         match self {
             ForwardsBreakingChange::SignatureMismatch { method_name, .. }
@@ -1097,7 +1092,6 @@ impl ForwardsBreakingChange {
         }
     }
 
-    /// Get the class name associated with this forwards breaking change.
     pub fn class_name(&self) -> &str {
         match self {
             ForwardsBreakingChange::SignatureMismatch { class_name, .. }

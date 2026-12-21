@@ -68,28 +68,20 @@ struct TrackedStub {
     properties: FxHashMap<String, TrackedStub>,
 }
 
-/// Visitor for detecting RPC call sites in TypeScript code.
 pub struct CallerDetector<'a> {
     /// File path being analyzed (relative)
     file_path: String,
 
-    /// Current function context for caller_function field
     current_function: Option<String>,
 
-    /// Stack of function names for nested functions
     function_stack: Vec<String>,
 
-    /// Stack of variable scopes for tracking stub references
-    /// Each scope is a HashMap mapping variable name -> tracked stub info
-    /// Variables are scoped per function to prevent cross-function leakage
     stub_variable_scopes: Vec<FxHashMap<String, TrackedStub>>,
 
-    /// Collected call sites
     call_sites: Vec<RpcCallSite>,
     pending_result_use: Option<(Span, ResultUse)>,
     concise_arrow_body: Option<Span>,
 
-    /// Source position helper for line/column
     source_position: SourcePosition,
 
     /// Known binding names from wrangler config (optional)
@@ -99,9 +91,6 @@ pub struct CallerDetector<'a> {
     /// Known proxy/wrapper function names that return stubs
     known_proxy_functions: FxHashMap<String, ()>,
 
-    /// Optional type checker client for type verification.
-    /// When provided, passthrough wrappers are verified by checking that
-    /// the function's return type matches its argument type.
     checker_client: Option<&'a RefCell<TypeCheckerClient>>,
 
     /// File URI for type checker queries (only set if checker_client is Some)
@@ -127,13 +116,11 @@ pub struct CallerDetector<'a> {
 }
 
 impl<'a> CallerDetector<'a> {
-    /// Create a new CallerDetector for analyzing a file.
     pub fn new(file_path: String, source: &str) -> Self {
         Self {
             file_path,
             current_function: None,
             function_stack: Vec::new(),
-            // Initialize with one global scope
             stub_variable_scopes: vec![FxHashMap::default()],
             call_sites: Vec::new(),
             pending_result_use: None,
@@ -1711,6 +1698,14 @@ mod tests {
 
     fn detect_with_bindings(source: &str, bindings: &[String]) -> CallerDetectionResult {
         detect_callers("test.ts", source, Some(bindings))
+    }
+
+    #[test]
+    fn test_rpc_call_site_coordinates_are_one_based() {
+        let calls = detect("env.BACKEND.lookup();");
+        let site = &calls.call_sites[0];
+        assert_eq!(site.line, 1);
+        assert_eq!(site.column, 1);
     }
 
     #[test]
