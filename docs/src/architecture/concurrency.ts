@@ -62,7 +62,7 @@ const request = sourceExcerpt(
   queueFile,
   'request',
   'Ask AccountLimit for permits',
-  '  async #request(key: string): Promise<void> {',
+  '  async #requestPermitsForQueuedItems(',
   '      this.#requesting.delete(key);\n    }\n  }'
 );
 

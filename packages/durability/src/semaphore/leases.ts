@@ -1,5 +1,6 @@
 import { assertPositiveInteger } from '../policy.js';
 import { isNumber } from '../predicates.js';
+import type { PermitBudget } from './capacity.js';
 import type {
   LeaseGrant,
   LeaseReport,
@@ -12,9 +13,8 @@ import type { HolderStore, LeaseRow } from './store.js';
  *
  * - `over`: leases draw from a separate budget above the limit, so the
  *   ceiling is `limit + extra` (the original gatekeeper behaviour).
- * - `under`: a slice of the limit is reserved for leases; grants may use at
- *   most `limit - reserve`, and always at least one permit. Nothing ever
- *   exceeds the limit and leases have guaranteed headroom.
+ * - `under`: reserve part of the limit for leases, leaving at least one
+ *   grant permit when the limit is positive. Outstanding permits still count.
  * - `strict`: grants and live lease footprint share the limit, grants first.
  */
 export type SemaphoreProvisioning =
@@ -26,7 +26,7 @@ export type SemaphoreLeaseOptions = {
   provisioning: SemaphoreProvisioning;
   /** Permits per lease. Defaults to 64. */
   permitsPerLease?: number;
-  /** A lease not reported for this long is swept. Defaults to 30 minutes. */
+  /** Unreported leases retire after this time. Queues need over 30 seconds to draw. Defaults to 30 minutes. */
   ttlMs?: number;
   /** Groups that may receive new leases in one round, oldest demand first. Defaults to 100. */
   maxGroups?: number;
@@ -109,6 +109,10 @@ export const resolveLeasePolicy = (
   if (amount !== undefined) {
     const value = isNumber(amount) ? amount : amount.ratio;
 
+    if (isNumber(amount) && !Number.isSafeInteger(amount)) {
+      throw new RangeError('absolute lease amounts must be safe integers');
+    }
+
     if (!Number.isFinite(value) || value < 0) {
       throw new RangeError('lease provisioning amounts must be non-negative');
     }
@@ -117,20 +121,34 @@ export const resolveLeasePolicy = (
   return policy;
 };
 
-const scaled = (amount: number | { ratio: number }, limit: number): number =>
-  isNumber(amount) ? amount : Math.floor(limit * amount.ratio);
+const scaled = (amount: number | { ratio: number }, limit: number): number => {
+  const count = isNumber(amount) ? amount : Math.floor(limit * amount.ratio);
 
-type PermitBudget = { grants: number; leases: number; shared: boolean };
+  if (!Number.isSafeInteger(count) || count < 0) {
+    throw new RangeError('lease capacity must be a non-negative safe integer');
+  }
 
-/** Permits grants may use, and permits leases may hold, for one limit. */
+  return count;
+};
+
 export const budgets = (
-  provisioning: SemaphoreProvisioning,
+  provisioning: SemaphoreProvisioning | undefined,
   limit: number
 ): PermitBudget => {
+  if (!provisioning) {
+    return { grants: limit, leases: 0, shared: false };
+  }
+
   if (provisioning.mode === 'over') {
+    const extra = scaled(provisioning.extra, limit);
+
+    if (!Number.isSafeInteger(limit + extra)) {
+      throw new RangeError('limit plus extra must be a safe integer');
+    }
+
     return {
       grants: limit,
-      leases: scaled(provisioning.extra, limit),
+      leases: extra,
       shared: false,
     };
   }
@@ -176,15 +194,9 @@ export type LeaseReportOutcome = {
   drawn: Map<string, number>;
 };
 
-/**
- * Applies one client's lease reports: heartbeats live leases, advances the
- * release high-water mark, retires leases the holder forgot or that expired,
- * and charges their reported live footprint so a forgotten lease cannot
- * over-admit for the rest of this round.
- */
 export const applyLeaseReports = (
   store: HolderStore,
-  policy: LeasePolicy,
+  policy: LeasePolicy | undefined,
   client: SemaphoreClientIdentity,
   reports: LeaseReport[],
   now: number
@@ -207,7 +219,7 @@ export const applyLeaseReports = (
       });
       // Client-reported usage is untrusted: clamp before it can affect budget.
       const live = Math.max(0, report.drawn - Math.max(0, report.released));
-      outcome.unknownDebt += Math.min(live, policy.permitsPerLease);
+      outcome.unknownDebt += Math.min(live, policy?.permitsPerLease ?? 0);
       continue;
     }
 
@@ -223,7 +235,10 @@ export const applyLeaseReports = (
     // Only the client's own retired report shrinks a lease to what it drew:
     // until then it may still be drawing, whoever asked it to stop.
     const retired =
-      lease.retired === 1 || report.retired === true || lease.expires_at <= now;
+      !policy ||
+      lease.retired === 1 ||
+      report.retired === true ||
+      lease.expires_at <= now;
 
     const permits =
       report.retired === true ? Math.max(released, drawn) : lease.permits;
