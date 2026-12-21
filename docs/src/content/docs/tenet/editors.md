@@ -32,10 +32,10 @@ vim.lsp.enable('tenet')
 
 ## TypeScript plugin instead of an editor extension
 
-For editors using tsserver, build `tenet-ts-plugin` from the [Durability repository](https://github.com/avenceslau/durability/tree/main/tools/tenet/ts-plugin). It's separate from the npm CLI. From the repository root:
+For editors using tsserver, build `tenet-ts-plugin` from the [Durability repository](https://github.com/avenceslau/durability/tree/main/tools/tenet/ts-plugin). The plugin is separate from the npm CLI and has its own lockfile outside the pnpm workspace. From the repository root:
 
 ```sh
-pnpm --dir tools/tenet/ts-plugin install --frozen-lockfile
+pnpm --dir tools/tenet/ts-plugin install --ignore-workspace --frozen-lockfile
 pnpm --dir tools/tenet/ts-plugin build
 ```
 
