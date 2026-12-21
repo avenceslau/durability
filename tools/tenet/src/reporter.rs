@@ -5,7 +5,7 @@ use crate::types::{
     ForwardsCompatImpact, MonorepoResult, MonorepoSummary, PackageResult, RpcCallSite,
     ServiceBindingImpact, StubSource,
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::io::Write;
 
@@ -712,7 +712,7 @@ fn report_monorepo_human<W: Write>(writer: &mut W, result: &MonorepoResult) -> s
     )?;
     if result.summary.service_binding_impacts_count > 0 {
         let ambiguous = service_calls.ambiguous.len();
-        let total_call_sites = service_calls.exact_count + ambiguous;
+        let total_call_sites = service_calls.exact.len() + ambiguous;
 
         writeln!(
             writer,
@@ -744,7 +744,7 @@ type CallLocation<'a> = (&'a str, Option<&'a str>, &'a str, u32, u32, &'a str);
 
 #[derive(Default)]
 struct CallSites<'a> {
-    exact_count: usize,
+    exact: FxHashSet<CallLocation<'a>>,
     ambiguous: BTreeMap<CallLocation<'a>, &'a RpcCallSite>,
 }
 
@@ -757,11 +757,6 @@ impl<'a> CallSites<'a> {
     ) -> Vec<&'a RpcCallSite> {
         let mut exact = Vec::new();
         for site in sites {
-            if site.ambiguous_bindings.is_empty() {
-                exact.push(site);
-                continue;
-            }
-
             let location = (
                 caller,
                 environment,
@@ -770,9 +765,13 @@ impl<'a> CallSites<'a> {
                 site.column,
                 site.callee_method.as_str(),
             );
-            self.ambiguous.insert(location, site);
+            if site.ambiguous_bindings.is_empty() {
+                self.exact.insert(location);
+                exact.push(site);
+            } else {
+                self.ambiguous.insert(location, site);
+            }
         }
-        self.exact_count += exact.len();
         exact
     }
 

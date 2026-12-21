@@ -227,6 +227,64 @@ mod binding_ambiguity {
     "#;
 
     #[test]
+    fn multiple_changes_to_one_method_count_each_call_once() {
+        let base = workspace();
+        let head = workspace();
+        worker(base.path(), "gateway", BINDINGS, GATEWAY);
+        worker(head.path(), "gateway", BINDINGS, GATEWAY);
+        worker(base.path(), "api", "", SERVICE);
+        let changed = SERVICE
+            .replace("read(): string", "read(key: string): number")
+            .replace("return \"ok\";", "return 1;");
+        worker(head.path(), "api", "", &changed);
+
+        let output = compare(base.path(), head.path(), &[]);
+        let human = String::from_utf8(output.stdout).unwrap();
+        assert!(human.contains("4 service binding impacts"), "{human}");
+        assert!(
+            human.contains("2 call sites affected (1 ambiguous)"),
+            "{human}"
+        );
+    }
+
+    #[test]
+    fn backward_impact_resolves_local_default_alias_or_reports_uncertainty() {
+        let base = workspace();
+        let head = workspace();
+        worker(base.path(), "gateway", API_BINDING, CALLER);
+        worker(
+            head.path(),
+            "gateway",
+            "",
+            &CALLER.replace("this.env.API.read()", "0"),
+        );
+        let classes = format!(
+            "{}\nexport class Admin extends WorkerEntrypoint {{ audit() {{}} }}",
+            SERVICE.replace("export default class", "class")
+        );
+        let aliased = format!("{classes}\nexport {{ Api as default }};");
+        worker(
+            head.path(),
+            "api",
+            "",
+            &aliased.replace("read()", "other()"),
+        );
+        worker(base.path(), "api", "", &aliased);
+
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let impacts = report["service_binding_impacts"].as_array().unwrap();
+        assert_eq!(impacts.len(), 1, "{report}");
+        assert_eq!(impacts[0]["affected_call_sites"][0]["binding_name"], "API");
+
+        worker(base.path(), "api", "", &classes);
+        let unresolved = compare(base.path(), head.path(), &[]);
+        assert_eq!(unresolved.status.code(), Some(2), "{unresolved:?}");
+        assert!(String::from_utf8_lossy(&unresolved.stderr).contains("gateway.API"));
+    }
+
+    #[test]
     fn direct_call_is_exact_and_factory_keeps_both_candidates() {
         let deployed = workspace();
         let updated = workspace();
