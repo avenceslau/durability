@@ -11,6 +11,7 @@
   "preview_urls": true,
   "routes": [
     { "pattern": "durability.build", "custom_domain": true },
+    { "pattern": "www.durability.build", "custom_domain": true },
     { "pattern": "durability.shirei.dev", "custom_domain": true },
     { "pattern": "shirei.dev", "custom_domain": true },
   ],

@@ -5,6 +5,7 @@ import { root } from 'astro:config/server';
 import NimbusHead from '@cloudflare/nimbus-docs/components/NimbusHead.astro';
 import Logo from '../../components/Logo.astro';
 import { blueprints } from '../../blueprints/catalog';
+import { altTags, figureCard } from '../og/_content';
 import Routing from '../../blueprints/routing/Routing.astro';
 import Socket from '../../blueprints/socket/Socket.astro';
 import Client from '../../blueprints/client/Client.astro';
@@ -83,6 +84,7 @@ function asset(path: string, type: string) {
       title={`${entry.name} — Interactive blueprint`}
       description={entry.summary}
       socialImage={`/og/blueprints/${slug}.png`}
+      head={altTags(figureCard(entry, 'Interactive blueprint'))}
     />
     <link rel="stylesheet" href={asset('/blueprints/vendor/styles.css', 'text/css')} />
     <noscript><style is:inline>.autoplay-bar, .plate-controls .ctrl-group, .theme-toggle, .shortcuts { display: none; }</style></noscript>
