@@ -19,9 +19,9 @@ ${crate}
 [dependencies.other]
 version = "0.0.1"
 `;
-const other = '[[package]]\nname = "other"\nversion = "0.0.1"\n';
+const unrelatedEntry = '[[package]]\nname = "other"\nversion = "0.0.1"\n';
 const entry = `[[package]]\n${crate}`;
-const lock = `version = 4\n\n${other}\n${entry}\n${other}`;
+const lock = `version = 4\n\n${unrelatedEntry}\n${entry}\n${unrelatedEntry}`;
 
 function fixture(context: TestContext, cargo: string, locked: string) {
   const cwd = mkdtempSync(join(tmpdir(), 'tenet-version-'));
@@ -42,7 +42,7 @@ function fixture(context: TestContext, cargo: string, locked: string) {
   writeFileSync(lockfile, locked);
 
   return {
-    run() {
+    syncVersions() {
       execFileSync(
         process.execPath,
         ['--experimental-strip-types', 'npm/version.ts'],
@@ -58,21 +58,21 @@ function fixture(context: TestContext, cargo: string, locked: string) {
 test('updates only Tenet in both files and is idempotent', (context) => {
   const files = fixture(context, manifest, lock);
   const bumped = 'name = "tenet"\nversion = "0.1.0"\n';
-  files.run();
+  files.syncVersions();
   const updated = files.read();
   assert.deepEqual(updated, [
     manifest.replace(crate, bumped),
     lock.replace(crate, bumped),
   ]);
 
-  files.run();
+  files.syncVersions();
   assert.deepEqual(files.read(), updated);
 });
 
 for (const [problem, cargo, locked] of [
   ['missing crate', '[dependencies]\n', lock],
   ['duplicate crate', manifest + manifest, lock],
-  ['missing lock entry', manifest, other],
+  ['missing lock entry', manifest, unrelatedEntry],
   ['duplicate lock entry', manifest, lock + entry],
   ['ambiguous name', manifest, entry + 'name = "other"\n'],
   ['missing version', manifest, lock.replace(crate, 'name = "tenet"\n')],
@@ -80,7 +80,7 @@ for (const [problem, cargo, locked] of [
 ]) {
   test(`${problem} leaves both files untouched`, (context) => {
     const files = fixture(context, cargo, locked);
-    assert.throws(files.run, /Expected one tenet/u);
+    assert.throws(files.syncVersions, /Expected one tenet/u);
     assert.deepEqual(files.read(), [cargo, locked]);
   });
 }
