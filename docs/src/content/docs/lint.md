@@ -122,7 +122,7 @@ Durable Objects have one alarm per object, a constructor that runs on every load
 
 ## Opt-in categories
 
-- [`opinionated-cf`](/reference/lint/#opinionated-cf-opt-in) covers deployment boundaries, service layout, HTTP routing, and how steps handle promises and retries.
+- [`opinionated-cf`](/reference/lint/#opinionated-cf-opt-in) includes conventions for readability, like [using Hono for HTTP routes](/reference/lint/#require-hono), and for production operations, like [deploying Durable Object classes independently](/reference/lint/#one-durable-object-per-worker).
 - [`workflows`](/reference/lint/#workflows-opt-in) checks step execution and replay, including step names, mutations and nondeterministic code.
 
 Enable both alongside the core rules with `durability({ all: true })`, or select a group with `durability({ workflows: true })` or `durability({ opinionatedCf: true })`. Overlapping checks report each issue once. `no-console-outside-step` is a warning. All other rules are errors.
