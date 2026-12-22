@@ -282,6 +282,8 @@ importers:
 
   packages/typescript-config: {}
 
+  tools/tenet/npm: {}
+
 packages:
 
   '@antfu/install-pkg@2.1.0':

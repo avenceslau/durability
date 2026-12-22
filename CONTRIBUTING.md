@@ -59,7 +59,7 @@ Run `pnpm --filter durability-docs dev` to edit the docs site. Guides live in `d
 
 ## Tenet development and releases
 
-[Tenet](./tools/tenet) builds separately from the pnpm workspace. Use Rust 1.99+ and Cargo with access to the pinned tsrs Git revision. Keep the tsrs crates on the same revision. From the repository root:
+[Tenet](./tools/tenet) builds with Cargo. Use Rust 1.99+ and Cargo with access to the pinned tsrs Git revision. Keep the tsrs crates on the same revision. From the repository root:
 
 ```sh
 cargo test --locked --manifest-path tools/tenet/Cargo.toml
@@ -70,20 +70,18 @@ cargo run --locked --manifest-path tools/tenet/Cargo.toml -- \
 
 The example exits 1 because the new version removes `MyDurableObject.handleMessage`. The [overview](./docs/src/content/docs/tenet/index.md) also supplies the npm README. Use plain Markdown and root-relative site links there.
 
-[Tenet pull requests](./.github/workflows/tenet.yaml) build and test the CLI on Linux x64. Only the manual [Release Tenet workflow](./.github/workflows/release-tenet.yaml) builds all five native binaries with bundled tsrs, vendored libgit2 and static zlib. It packs them into one tarball. To reproduce packaging with Node.js 24 and Cargo, extract the native artifacts into `tools/tenet/target/native/<platform>-<arch>/` and run these commands from `tools/tenet`:
+Use `pnpm changeset` and select `@durability/tenet`. The workspace [manifest](./tools/tenet/npm/package.json) is private so the regular publisher never ships an incomplete CLI. The **Version packages** PR updates that version, the changelog, `Cargo.toml` and `Cargo.lock` together. Don't bump Cargo separately.
+
+Merging that PR into `main` triggers [Release Tenet](./.github/workflows/release-tenet.yaml) when Tenet's version changes. It builds five native binaries with bundled tsrs, vendored libgit2 and static zlib, then publishes one public npm package with provenance. A normal [Tenet PR](./.github/workflows/tenet.yaml) runs the version checks and Linux x64 tests only.
+
+For a manual build, run **Release Tenet** with **publish** unchecked. Select **smoke** to test offline installation on all five targets. Smoke tests don't block publishing. If automatic publication failed before npm accepted the package, rerun the failed jobs or dispatch on `main` with **publish** checked.
+
+To reproduce packaging with Node.js 24 and Cargo, extract the native artifacts into `tools/tenet/target/native/<platform>-<arch>/` and run these commands from `tools/tenet`:
 
 ```sh
 node npm/stage.ts
 npm pack ./target/npm --pack-destination target
 ```
-
-Tenet uses Cargo's version instead of Changesets. To publish:
-
-1. Bump `version` in `tools/tenet/Cargo.toml`, run `cargo check` there and commit the manifest and updated `Cargo.lock`.
-2. After merge, run **Release Tenet** on `main`. Both inputs default to off for a build-only run.
-3. Select **publish** to publish the packed tarball with provenance. Approve the `npm` environment if prompted.
-
-Select **smoke** to test offline installation on all five targets. Smoke tests and publishing run independently after packaging. To review smoke results first, run with **smoke** alone before starting a separate publish run.
 
 Restrict the GitHub environment to `main`. The [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) must match `avenceslau/durability`, `release-tenet.yaml` and environment `npm`. Only the publish job needs OIDC. No stored npm token is required.
 

@@ -1,6 +1,10 @@
 name: Release Tenet
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - tools/tenet/npm/CHANGELOG.md
   workflow_dispatch:
     inputs:
       smoke:
@@ -17,7 +21,41 @@ permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      docs: ${{ steps.version.outputs.docs }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the Changesets version
+        id: version
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          manifest=tools/tenet/npm/package.json
+          version=$(jq -er '.version' "$manifest")
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            previous=$(git show "$BEFORE:$manifest" | jq -er '.version')
+            if [[ "$version" == "$previous" ]]; then
+              exit 0
+            fi
+            printf '%s\n' "$previous" "$version" | sort --version-sort --check
+            grep -Fxq "## $version" tools/tenet/npm/CHANGELOG.md
+            # The normal release already deploys docs for mixed releases.
+            if git diff --quiet "$BEFORE" HEAD -- 'packages/*/CHANGELOG.md'; then
+              echo "docs=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: plan
+    if: needs.plan.outputs.version != ''
     strategy: &native
       fail-fast: false
       matrix:
@@ -133,11 +171,11 @@ jobs:
           test "$status" = 2
 
   publish:
-    needs: pack
+    needs: [plan, pack]
     if: >-
-      github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' &&
-      inputs.publish == true
+      (github.event_name == 'push' || inputs.publish)
+    concurrency: tenet-npm-publish
     environment: npm
     permissions:
       actions: read
@@ -153,4 +191,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name tenet-npm
-      - run: npx --yes npm@11.18.0 publish ./durability-tenet-*.tgz --access public --provenance --ignore-scripts
+      - name: Publish Tenet
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: npx --yes npm@11.18.0 publish "./durability-tenet-$VERSION.tgz" --access public --provenance --ignore-scripts
+
+  release:
+    needs: [plan, publish]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          tag="@durability/tenet@$VERSION"
+          awk -v heading="## $VERSION" '
+            $0 == heading { entry = 1; next }
+            /^## / { entry = 0 }
+            entry { print }
+          ' tools/tenet/npm/CHANGELOG.md > notes.md
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --notes-file notes.md --latest=false
+
+  docs:
+    needs: [plan, publish]
+    if: needs.plan.outputs.docs == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/docs-deploy.yaml
+    secrets: inherit

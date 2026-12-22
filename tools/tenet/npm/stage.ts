@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import npm from './package.json' with { type: 'json' };
 
 const metadata = execFileSync(
   'cargo',
@@ -16,6 +17,11 @@ const metadata = execFileSync(
   { encoding: 'utf8' }
 );
 const { version } = JSON.parse(metadata).packages[0];
+if (version !== npm.version) {
+  throw new Error(
+    `Tenet version mismatch: npm ${npm.version}, Cargo ${version}`
+  );
+}
 
 const output = 'target/npm';
 const executableMode = 0o755;
