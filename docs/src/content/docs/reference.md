@@ -5,23 +5,25 @@ description: Package entry points, core defaults, and links to the complete API 
 
 ## Entry points
 
-| Import                              | Purpose                                                                                                   |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `durability`                        | Operations, named alarms, scheduler, fanout, retained log, migration helpers, lifecycle types, and errors |
-| `durability/utils`                  | Retry and timing utilities, including `exponential` and `jitter`                                          |
-| `durability/routing`                | Object-side load observation and client-side shard selection                                              |
-| `durability/socket`                 | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
-| `durability/client`                 | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
-| `durability/experimental`           | Outbox, schedule, topology, and work tracking                                                             |
-| `durability/experimental/xstate`    | Durable XState machines; XState is an optional peer dependency                                            |
-| `durability/experimental/semaphore` | Shared concurrency holder, client, and admission queue                                                    |
-| `@durability/storage`               | Shared storage migration types                                                                            |
-| `@durability/transforms`            | Typed caller/callee transforms for Cloudflare RPC                                                         |
-| `@durability/transforms/vite`       | Build-time RPC and Durable Object wiring                                                                  |
-| `@durability/lint`                  | Oxlint rules for migration and alarm delegation safety                                                    |
-| `@durability/tanstack-db`           | TanStack DB collections over Durability socket snapshots and events                                       |
+| Import                                     | Purpose                                                                                                   |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `durability`                               | Operations, named alarms, scheduler, fanout, retained log, migration helpers, lifecycle types, and errors |
+| `durability/utils`                         | Retry and timing utilities, including `exponential` and `jitter`                                          |
+| `durability/routing`                       | Object-side load observation and client-side shard selection                                              |
+| `durability/socket`                        | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
+| `durability/client`                        | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
+| `durability/experimental`                  | Outbox, schedule, topology, and work tracking                                                             |
+| `durability/experimental/xstate`           | Durable XState machines; XState is an optional peer dependency                                            |
+| `durability/experimental/semaphore`        | Shared concurrency holder, client, and admission queue                                                    |
+| `durability/experimental/workflows`        | Cloudflare Workflow events streamed from a Worker over Server-Sent Events                                 |
+| `durability/experimental/workflows/client` | Browser-safe client for those events; no Workers runtime imports                                          |
+| `@durability/storage`                      | Shared storage migration types                                                                            |
+| `@durability/transforms`                   | Typed caller/callee transforms for Cloudflare RPC                                                         |
+| `@durability/transforms/vite`              | Build-time RPC and Durable Object wiring                                                                  |
+| `@durability/lint`                         | Oxlint rules for migration and alarm delegation safety                                                    |
+| `@durability/tanstack-db`                  | TanStack DB collections over Durability socket snapshots and events                                       |
 
-Import browser code from `durability/client`, and use type-only imports for Worker-side types in browser modules. Experimental APIs do not carry the stable root package's semver guarantee.
+Import browser code from `durability/client` or `durability/experimental/workflows/client`, and use type-only imports for Worker-side types in browser modules. Experimental APIs do not carry the stable root package's semver guarantee.
 
 ## Core configuration defaults
 
@@ -51,7 +53,7 @@ Each primitive has its own source file and navigation entry covering when to use
 - [DurabilitySocket](/primitives/socket/) and [DurabilitySocketClient](/primitives/client/).
 - Experimental: [Outbox](/primitives/outbox/), [Schedule](/primitives/schedule/), [Machine](/primitives/machine/), [Tracker](/primitives/tracker/), [Topology](/primitives/topology/), [Semaphore](/primitives/semaphore/), and [SemaphoreQueue](/primitives/semaphore-queue/).
 
-Cross-cutting references cover [delivery guarantees](/reference/guarantees/), [retries](/reference/retries/), [memoization](/reference/memoization/), [migrations](/reference/migrations/), [retention](/reference/retention/), and [lifecycle hooks](/reference/lifecycle/).
+Cross-cutting references cover [delivery guarantees](/reference/guarantees/), [retries](/reference/retries/), [memoization](/reference/memoization/), [migrations](/reference/migrations/), [retention](/reference/retention/), and [lifecycle hooks](/reference/lifecycle/). To show a Cloudflare Workflow's progress in a browser, see [Workflow events](/reference/workflow-events/).
 
 For complete systems combining these APIs, read the [composition guides](/compositions/).
 

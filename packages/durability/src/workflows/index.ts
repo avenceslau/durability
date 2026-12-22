@@ -35,9 +35,9 @@ function subscribeOptions(request: Request): SubscribeOptions | null {
     return null;
   }
 
-  const cursor = lastId ?? cursors[0];
+  const cursor = lastId ?? cursors[0] ?? null;
 
-  if (cursor !== undefined) {
+  if (cursor !== null) {
     if (!/^(0|[1-9]\d*)$/.test(cursor) || !isEventId(Number(cursor))) {
       return null;
     }
@@ -73,17 +73,24 @@ export function workflowEvents<Event extends NativeEvent>(
 
   const encoder = new TextEncoder();
   const { signal } = request;
-  let subscription: Subscription<Event> | undefined;
+  let subscription: Subscription<Event> | null = null;
   let stopped = false;
   let reading = false;
-  let heartbeat: ReturnType<typeof setTimeout> | undefined;
+  let heartbeat: ReturnType<typeof setTimeout> | null = null;
+
+  function clearHeartbeat() {
+    if (heartbeat !== null) {
+      clearTimeout(heartbeat);
+      heartbeat = null;
+    }
+  }
 
   function stop() {
     stopped = true;
-    clearTimeout(heartbeat);
+    clearHeartbeat();
     signal.removeEventListener('abort', close);
     const active = subscription;
-    subscription = undefined;
+    subscription = null;
     active?.[Symbol.dispose]();
   }
 
@@ -150,8 +157,7 @@ export function workflowEvents<Event extends NativeEvent>(
         return;
       }
 
-      clearTimeout(heartbeat);
-      heartbeat = undefined;
+      clearHeartbeat();
       reading = false;
       controller.enqueue(message);
     } catch {
@@ -176,7 +182,7 @@ export function workflowEvents<Event extends NativeEvent>(
       pull() {
         // Idle sockets may not report a disconnect until the next write.
         heartbeat ??= setTimeout(() => {
-          heartbeat = undefined;
+          heartbeat = null;
           controller.enqueue(encoder.encode(': keep-alive\n\n'));
         }, heartbeatIntervalMs);
 

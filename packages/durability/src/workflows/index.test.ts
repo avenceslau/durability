@@ -1,5 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
 import { workflowEvents } from 'durability/experimental/workflows';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const endpoint = 'https://example.com/videos/123/events';
 
@@ -27,12 +28,14 @@ type SubscriptionRead = IteratorResult<NativeEvent, void>;
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
 
-  const promise = new Promise<T>((complete) => {
+  const promise = new Promise<T>((complete, fail) => {
     resolve = complete;
+    reject = fail;
   });
 
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 function mockInstance() {
@@ -46,6 +49,20 @@ function mockInstance() {
     dispose,
   };
 }
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+});
+
+afterEach(() => {
+  const timers = vi.getTimerCount();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+
+  if (timers > 0) {
+    throw new Error('The stream left a timer running');
+  }
+});
 
 it('pulls retained then live events on demand, framing only projected data', async () => {
   const instance = mockInstance();
@@ -153,100 +170,156 @@ it('never falls back to the initial cursor on a malformed Last-Event-ID', () => 
   expect(workflowEvents(request, mockInstance(), { project }).status).toBe(400);
 });
 
-it.each([
+describe.each([
   {
-    name: 'abort',
+    name: 'request abort',
     disconnect: (abort: AbortController) => abort.abort(),
   },
   {
-    name: 'cancel',
+    name: 'consumer cancel',
     disconnect: (
       _abort: AbortController,
       reader: ReadableStreamDefaultReader<Uint8Array>
     ) => reader.cancel(),
   },
-])('disposes immediately on $name during next()', async ({ disconnect }) => {
-  const instance = mockInstance();
-  const pending = deferred<SubscriptionRead>();
-  const started = deferred<void>();
-  instance.next.mockImplementation(() => {
-    started.resolve();
+])('on $name', ({ disconnect }) => {
+  function observe(
+    instance: Pick<ReturnType<typeof mockInstance>, 'subscribe'>
+  ) {
+    const abort = new AbortController();
+    const projection = vi.fn(project);
+    const request = new Request(endpoint, { signal: abort.signal });
 
-    return pending.promise;
+    const reader = workflowEvents(request, instance, {
+      project: projection,
+    }).body!.getReader();
+
+    return {
+      projection,
+      read: reader.read(),
+      disconnect: () => disconnect(abort, reader),
+    };
+  }
+
+  it.each([
+    {
+      outcome: 'returns an event',
+      settle: (next: ReturnType<typeof deferred<SubscriptionRead>>) =>
+        next.resolve({ done: false, value: retained }),
+    },
+    {
+      outcome: 'finishes',
+      settle: (next: ReturnType<typeof deferred<SubscriptionRead>>) =>
+        next.resolve(done),
+    },
+    {
+      outcome: 'fails',
+      settle: (next: ReturnType<typeof deferred<SubscriptionRead>>) =>
+        next.reject(new Error('private')),
+    },
+  ])(
+    'disposes at once and writes nothing when a pending next() $outcome',
+    async ({ settle }) => {
+      const instance = mockInstance();
+      const next = deferred<SubscriptionRead>();
+      instance.next.mockReturnValue(next.promise);
+      const observation = observe(instance);
+      await setImmediate();
+      expect(instance.next).toHaveBeenCalledOnce();
+
+      await observation.disconnect();
+
+      expect(instance.dispose).toHaveBeenCalledOnce();
+      expect((await observation.read).done).toBe(true);
+
+      const controller = ReadableStreamDefaultController.prototype;
+      const enqueue = vi.spyOn(controller, 'enqueue');
+      const close = vi.spyOn(controller, 'close');
+      settle(next);
+      await setImmediate();
+
+      expect(observation.projection).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(instance.dispose).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('disposes a subscription that opens afterwards without reading it', async () => {
+    const instance = mockInstance();
+    const subscription = await instance.subscribe();
+    instance.subscribe.mockClear();
+    const opening = deferred<typeof subscription>();
+    instance.subscribe.mockReturnValue(opening.promise);
+    const observation = observe(instance);
+    await setImmediate();
+    expect(instance.subscribe).toHaveBeenCalledOnce();
+
+    await observation.disconnect();
+    expect((await observation.read).done).toBe(true);
+    opening.resolve(subscription);
+    await setImmediate();
+
+    expect(instance.dispose).toHaveBeenCalledOnce();
+    expect(instance.next).not.toHaveBeenCalled();
   });
+
+  it('ignores a subscribe() failure that arrives afterwards', async () => {
+    const instance = mockInstance();
+    const opening = deferred<Awaited<ReturnType<typeof instance.subscribe>>>();
+    instance.subscribe.mockReturnValue(opening.promise);
+    const observation = observe(instance);
+    await setImmediate();
+    expect(instance.subscribe).toHaveBeenCalledOnce();
+
+    await observation.disconnect();
+    expect((await observation.read).done).toBe(true);
+    opening.reject(new Error('private'));
+    await setImmediate();
+
+    expect(instance.next).not.toHaveBeenCalled();
+    expect(instance.dispose).not.toHaveBeenCalled();
+  });
+});
+
+it('does not close the stream again when the request aborts after completion', async () => {
+  const instance = mockInstance();
   const abort = new AbortController();
   const request = new Request(endpoint, { signal: abort.signal });
-  const projection = vi.fn(project);
+  const response = workflowEvents(request, instance, { project });
+  expect(await response.text()).toBe('event: end\ndata: {}\n\n');
 
-  const reader = workflowEvents(request, instance, {
-    project: projection,
-  }).body!.getReader();
+  const close = vi.spyOn(ReadableStreamDefaultController.prototype, 'close');
+  abort.abort();
 
-  const read = reader.read();
-  await started.promise;
-
-  await disconnect(abort, reader);
-
-  expect(instance.dispose).toHaveBeenCalledTimes(1);
-  expect((await read).done).toBe(true);
-  pending.resolve({ done: false, value: retained });
-  await pending.promise;
-  expect(projection).not.toHaveBeenCalled();
-  expect(instance.dispose).toHaveBeenCalledTimes(1);
+  expect(close).not.toHaveBeenCalled();
+  expect(instance.dispose).toHaveBeenCalledOnce();
 });
 
 it('writes idle comments only on demand without overlapping RPC reads', async () => {
-  vi.useFakeTimers();
-
-  try {
-    const instance = mockInstance();
-    const pending = deferred<SubscriptionRead>();
-    instance.next.mockReturnValue(pending.promise);
-
-    const response = workflowEvents(new Request(endpoint), instance, {
-      project,
-    });
-
-    const reader = response.body!.getReader();
-    const read = reader.read();
-    await vi.advanceTimersByTimeAsync(15_000);
-
-    expect(new TextDecoder().decode((await read).value)).toBe(
-      ': keep-alive\n\n'
-    );
-    expect(vi.getTimerCount()).toBe(0);
-    const next = reader.read();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(instance.next).toHaveBeenCalledTimes(1);
-
-    pending.resolve({ done: false, value: retained });
-    expect(new TextDecoder().decode((await next).value)).toContain('id: 7\n');
-    expect(vi.getTimerCount()).toBe(0);
-    await reader.cancel();
-    expect(instance.dispose).toHaveBeenCalledOnce();
-  } finally {
-    vi.useRealTimers();
-  }
-});
-
-it('disposes a subscription acquired after cancellation without reading it', async () => {
   const instance = mockInstance();
+  const pending = deferred<SubscriptionRead>();
+  instance.next.mockReturnValue(pending.promise);
 
-  const pending = deferred<Awaited<ReturnType<typeof instance.subscribe>>>();
+  const response = workflowEvents(new Request(endpoint), instance, {
+    project,
+  });
 
-  const reader = workflowEvents(
-    new Request(endpoint),
-    { subscribe: () => pending.promise },
-    { project }
-  ).body!.getReader();
-
+  const reader = response.body!.getReader();
   const read = reader.read();
-  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(15_000);
+
+  expect(new TextDecoder().decode((await read).value)).toBe(': keep-alive\n\n');
+  expect(vi.getTimerCount()).toBe(0);
+  const next = reader.read();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(instance.next).toHaveBeenCalledTimes(1);
+
+  pending.resolve({ done: false, value: retained });
+  expect(new TextDecoder().decode((await next).value)).toContain('id: 7\n');
+  expect(vi.getTimerCount()).toBe(0);
   await reader.cancel();
-  pending.resolve(await instance.subscribe());
-  await read;
-  expect(instance.dispose).toHaveBeenCalledTimes(1);
-  expect(instance.next).not.toHaveBeenCalled();
+  expect(instance.dispose).toHaveBeenCalledOnce();
 });
 
 it('does not open a subscription for a disconnected request', async () => {

@@ -12,6 +12,7 @@ Composable capabilities for application-owned Cloudflare Durable Objects:
 - **`DurabilityRouting`** — a DO-side load observer and client-side shard selector (`durability/routing`), supporting location hints and caller transforms.
 - **`DurabilitySocket`** — typed WebSocket RPC and replayable event push from a Durable Object to browsers (`durability/socket`), with a dependency-free browser client (`durability/client`).
 - **`DurabilityTracker`** _(experimental, `durability/experimental`)_ — lists work across capabilities and custom sources, as RPC handles that can be waited on or as plain records.
+- **`workflowEvents`** _(experimental, `durability/experimental/workflows`)_ — streams a [Cloudflare Workflow](#native-cloudflare-workflow-events-experimental) instance's retained and live events from a Worker to browsers, with a browser client (`durability/experimental/workflows/client`).
 
 Add resumable uploads to every R2 binding in the entry Worker with `doTransforms({ bindings: [r2Uploads] })`, importing the plugin from `@durability/transforms/vite` and the description from `durability/r2/upload/vite`. Application code uses `env.ARTIFACTS.uploads.get(uploadId)`; ordinary R2 methods stay unchanged. The plugin generates an independent durable coordinator per binding, with Durability-managed SQL migrations and expiry cleanup. The browser-safe `uploadFile` client from `durability/r2/upload/client` supplies typed transport, capped concurrency, retries, resume progress, and explicit completion. See the [upload guide](https://durability.shirei.dev/primitives/r2-multipart/) and [build-your-own transform example](https://github.com/avenceslau/durability/tree/main/examples/binding-transform). Completing an upload is not publication.
 
@@ -655,7 +656,7 @@ const instance = await videos.create({ params: { videoId: 'v42' } });
 const stop = instance.subscribe((event) => console.log(event.type, event.data));
 ```
 
-The app implements creation and checks ownership on every connection. `videos.get(id)` observes an existing run when you call `subscribe`; `stop()` never terminates it. See the [paired Worker and browser example](https://durability.shirei.dev/reference/workflow-events/) for projection, filtering, resumption and runtime prerequisites. Pin an exact version: these experimental subpaths can change in a minor release.
+The app implements creation and checks ownership on every connection. `videos.get(id)` observes an existing run when you call `subscribe`; `stop()` never terminates it. See the [paired Worker and browser example](https://durability.build/reference/workflow-events/) for projection, filtering, resumption and runtime prerequisites. Pin an exact version: these experimental subpaths can change in a minor release.
 
 ## Durable state machines (experimental)
 
