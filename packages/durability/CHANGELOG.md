@@ -1,5 +1,44 @@
 # durability
 
+## 5.7.0
+
+### Minor Changes
+
+- bb9a487: Add `DurabilityScheduler.define()` to create reusable SQLite-backed primitives. Construct a definition with `new Sessions({ scheduler, channel: 'users' })`. Queries, mutations and constructor overrides are inferred from the definition. Optional scheduled work shares the object's alarm and concurrency limit; synchronous mutations and scheduled runs commit their writes and alarm updates together.
+
+### Patch Changes
+
+- b0e31e4: Prevent late Fanout callbacks from automatically acknowledging timed-out messages while a sibling is being dead-lettered. Preserve each storage write's own error on retry and dead-letter handoff, even when another write hangs.
+- d473ec0: Preserve operation and named alarm timeouts even when an abort listener resolves the handler. Reject memo reads from superseded attempts, including saved keys, while allowing retries to reuse earlier results. Keep a replacement operation tracked by live timers when a purged handler finishes late.
+- 498e28d: Cancelling a pending named alarm no longer aborts a still-running handler from an earlier occurrence of the same name. `cancel()` still returns whether it deleted a pending occurrence.
+
+  `every()` now rounds positive periods up to whole milliseconds before adding them to the clock. If the next deadline is invalid, settlement reports `durability.alarm.recurrence_failed` and stops recurrence without retrying a successful handler. An explicit `raiseActivity()` rejects instead of storing an invalid deadline.
+
+- 8c1036d: Normalize omitted optional configuration fields, callbacks, and internal helper arguments to explicit `null` after option resolution without changing public option types or runtime behavior.
+- 161eb28: Use explicit `null` for missing internal values across private fields and internal helpers while keeping public types, option defaults, and runtime contracts unchanged.
+- f53ef19: Fix queue-mode Outbox retries so fractional `RetryAfterError` delays no longer block the queue, and respect the retry floor even when the delay policy fails, up to the existing timer limit. Editing the entry passed to `deliver` no longer changes the attempt used for settlement.
+
+  Keep the first queued value and its position when a getter stages the same key during serialization.
+
+- 881e4db: Prevent stale callbacks from reaching a replacement actor’s state in `DurabilityMachine`, and prevent a timer already listed for delivery from firing on a newly started instance under a reused key.
+- 0e166b0: Keep DurabilityLog redeliveries complete and fenced across slow cold reads, concurrent flushes and discards. Failed reads no longer spend processing attempts. Discarded offsets stay discarded even when a write finishes late, and leased consumers can continue across gaps without losing the retained records.
+
+  Reject unsafe cursor offsets and malformed Unicode identifiers before SQLite can store ambiguous keys or unreadable positions.
+
+- 0f3cdc7: Prevent `DurabilitySchedule.reschedule()` from replaying ticks after a jitter increase, reject unsafe jittered firing times, and start queued runs before new ticks after eviction. The automatic `durability_0038_schedule_start_after` migration records the search boundary for new versions. Downgrading drops that boundary.
+
+  Wait for the recorded outcome to commit before delivery, isolate lifecycle event errors from delivered outcomes, and keep earlier outcome retries on the alarm while a timed-out run still holds its slot.
+
+- 1ce48b0: Keep the physical alarm for committed work when a synchronous write overlaps alarm reconciliation or surrounding transactions roll back. Previously the scheduler could delete or delay the alarm, leaving work stranded after eviction.
+
+  If setting an earlier in-memory timeout throws, the shared timer now tries to restore the previous deadline before returning the error.
+
+- 347baef: Fix semaphore allocation after a live limit reduction. Existing grants and leases now count against the combined ceiling in both allocation passes and in `usage().available`. Work already admitted is not cancelled. A reported unknown lease also reduces grant capacity in the reporting round when leasing is enabled. Disabling leases now stops issuance without forgetting outstanding permits, and the holder still processes their retirement and release reports.
+- 347baef: Keep semaphore requests within protocol limits by rotating demand and cumulative reports across paced rounds. Return unused lease capacity when delivery is too late for safe local draws. Reject fractional absolute provisioning and unsafe lease budgets before storing permit counts.
+- Updated dependencies [8c1036d]
+- Updated dependencies [161eb28]
+  - @durability/transforms@0.7.3
+
 ## 5.6.2
 
 ### Patch Changes
