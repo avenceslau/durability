@@ -1159,6 +1159,231 @@ describe('fanout', () => {
     expect(transactions.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
+  it('batches failed retries in one transaction across retryable, exhausted and reclaimed deliveries', async () => {
+    const storage = new FakeStorage();
+    const deadLettered: string[] = [];
+    const retryEvents: string[] = [];
+    const maxAttempts = 2;
+
+    const simulateLaterAttemptReclaimingDelivery = (deliveryId: string) => {
+      storage.sql.exec(
+        `UPDATE durability_fanout_deliveries
+         SET attempt = ?, next_attempt_at = 9999999999999
+         WHERE id = ?`,
+        maxAttempts,
+        deliveryId
+      );
+    };
+
+    const fanout = new DurabilityFanout<string>({
+      context: contextFor(storage),
+      batchDelayMs: 50,
+      maxBatchSize: 10,
+      retries: { maxAttempts, delay: () => 5_000 },
+      dlq: async (message) => {
+        deadLettered.push(message.messageId);
+      },
+      onLifecycleEvent: (event) => {
+        if (
+          event.type === 'attempt_settled' &&
+          event.outcome === 'retry_scheduled'
+        ) {
+          retryEvents.push(event.id);
+        }
+      },
+      targets: {
+        flaky: {
+          deliver: () => {
+            simulateLaterAttemptReclaimingDelivery(
+              JSON.stringify(['reclaimed', 'flaky'])
+            );
+
+            throw new Error('downstream unavailable');
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'r0', body: 'x' },
+      { id: 'r1', body: 'x' },
+      { id: 'r2', body: 'x' },
+      { id: 'reclaimed', body: 'x' },
+      { id: 'exhausted', body: 'x' },
+    ]);
+
+    storage.sql.exec(
+      `UPDATE durability_fanout_deliveries
+       SET attempt = ?
+       WHERE id = ?`,
+      maxAttempts - 1,
+      JSON.stringify(['exhausted', 'flaky'])
+    );
+
+    vi.advanceTimersByTime(50);
+    const retryTime = Date.now() + 5_000;
+    const transactions = vi.spyOn(storage, 'transaction');
+    await fanout.alarm();
+
+    const claimTransactions = 1;
+    const batchedRetryTransactions = 1;
+    const deadLetterMarkTransactions = 1;
+    const deadLetterRemoveTransactions = 1;
+    const alarmEndReconcileTransactions = 1;
+
+    expect(transactions).toHaveBeenCalledTimes(
+      claimTransactions +
+        batchedRetryTransactions +
+        deadLetterMarkTransactions +
+        deadLetterRemoveTransactions +
+        alarmEndReconcileTransactions
+    );
+    expect(deadLettered).toEqual(['exhausted']);
+    expect(retryEvents.sort()).toEqual(['r0', 'r1', 'r2']);
+
+    const rows = storage.sql
+      .exec<{
+        id: string;
+        attempt: number;
+        next_attempt_at: number;
+        last_error: string | null;
+      }>(
+        `SELECT id, attempt, next_attempt_at, last_error
+         FROM durability_fanout_deliveries
+         ORDER BY id`
+      )
+      .toArray();
+
+    expect(rows).toEqual([
+      {
+        id: JSON.stringify(['r0', 'flaky']),
+        attempt: 1,
+        next_attempt_at: retryTime,
+        last_error: 'downstream unavailable',
+      },
+      {
+        id: JSON.stringify(['r1', 'flaky']),
+        attempt: 1,
+        next_attempt_at: retryTime,
+        last_error: 'downstream unavailable',
+      },
+      {
+        id: JSON.stringify(['r2', 'flaky']),
+        attempt: 1,
+        next_attempt_at: retryTime,
+        last_error: 'downstream unavailable',
+      },
+      {
+        id: JSON.stringify(['reclaimed', 'flaky']),
+        attempt: 2,
+        next_attempt_at: 9_999_999_999_999,
+        last_error: null,
+      },
+    ]);
+  });
+
+  it('batches failed storage-target retries in one transaction while keeping each message error', async () => {
+    const storage = new FakeStorage();
+
+    const fanout = new DurabilityFanout<string>({
+      context: contextFor(storage),
+      batchDelayMs: 50,
+      maxBatchSize: 10,
+      retries: { maxAttempts: 3, delay: () => 2_000 },
+      targets: {
+        archive: {
+          storage: async (message) => {
+            throw new Error(`write failed for ${message.messageId}`);
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 's0', body: 'a' },
+      { id: 's1', body: 'b' },
+      { id: 's2', body: 'c' },
+    ]);
+
+    vi.advanceTimersByTime(50);
+    const transactions = vi.spyOn(storage, 'transaction');
+    await fanout.alarm();
+
+    const claimTransactions = 1;
+    const batchedRetryTransactions = 1;
+    const alarmEndReconcileTransactions = 1;
+
+    expect(transactions).toHaveBeenCalledTimes(
+      claimTransactions +
+        batchedRetryTransactions +
+        alarmEndReconcileTransactions
+    );
+
+    const rows = storage.sql
+      .exec<{ id: string; last_error: string | null }>(
+        `SELECT id, last_error
+         FROM durability_fanout_deliveries
+         ORDER BY id`
+      )
+      .toArray();
+
+    expect(rows).toEqual([
+      {
+        id: JSON.stringify(['s0', 'archive']),
+        last_error: 'write failed for s0',
+      },
+      {
+        id: JSON.stringify(['s1', 'archive']),
+        last_error: 'write failed for s1',
+      },
+      {
+        id: JSON.stringify(['s2', 'archive']),
+        last_error: 'write failed for s2',
+      },
+    ]);
+  });
+
+  it('skips a stale exhausted delivery without aborting sibling dead-letter settlements', async () => {
+    const storage = new FakeStorage();
+    const deadLettered: string[] = [];
+
+    const fanout = new DurabilityFanout<string>({
+      context: contextFor(storage),
+      batchDelayMs: 50,
+      maxBatchSize: 10,
+      retries: { maxAttempts: 1, delay: () => 5_000 },
+      dlq: async (message) => {
+        deadLettered.push(message.messageId);
+      },
+      targets: {
+        flaky: {
+          deliver: () => {
+            // Remove the first exhausted delivery mid-batch to simulate a concurrent settlement.
+            storage.sql.exec(
+              `DELETE FROM durability_fanout_deliveries WHERE id = ?`,
+              JSON.stringify(['stale-exhausted', 'flaky'])
+            );
+
+            throw new Error('downstream unavailable');
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'stale-exhausted', body: 'a' },
+      { id: 'owned-exhausted', body: 'b' },
+    ]);
+
+    vi.advanceTimersByTime(50);
+    await fanout.alarm();
+
+    expect(deadLettered).toEqual(['owned-exhausted']);
+    expect(
+      storage.sql.exec('SELECT id FROM durability_fanout_deliveries').toArray()
+    ).toEqual([]);
+  });
+
   it('shares a physical alarm with existing operations and named alarms', async () => {
     const storage = new FakeStorage();
 

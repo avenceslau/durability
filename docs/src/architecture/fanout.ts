@@ -87,7 +87,7 @@ const deliver = sourceExcerpt(
   'deliver',
   'Call the target outside the transaction',
   '  async deliver(',
-  '        state.storageError ?? failure,\n        startedAt\n      );\n    }\n  }'
+  '    if (toRetry.length > 0) {\n      await this.#settlement.retryBatch(toRetry, policy, startedAt);\n    }\n  }'
 );
 
 const remove = sourceExcerpt(
@@ -105,7 +105,7 @@ const retry = sourceExcerpt(
   'retry',
   'Store the next attempt time',
   '  async retry(',
-  '      nextAttemptAt,\n      error,\n    });\n  }'
+  '      Math.max(0, timestamp - startedAt)\n    );\n  }'
 );
 
 const deadLetter = sourceExcerpt(

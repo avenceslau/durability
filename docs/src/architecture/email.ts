@@ -101,7 +101,7 @@ const retry = sourceExcerpt(
   'fanout-retry',
   'Back off or dead-letter a failed delivery',
   '  async retry(',
-  '      error,\n    });\n  }'
+  '      Math.max(0, timestamp - startedAt)\n    );\n  }'
 );
 
 const deadLetter = sourceExcerpt(
@@ -581,7 +581,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             retry,
             'if (row.attempt >= policy.maxAttempts) {',
-            'nextAttemptAt = Date.now() + delay;'
+            'nextAttemptAt = this.#nextAttemptAt(row, policy, override);'
           ),
           durable:
             'The email row with a new next attempt time, or the dead-letter decision.',

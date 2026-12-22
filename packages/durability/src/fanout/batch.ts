@@ -187,6 +187,8 @@ export class BatchDelivery<Body> {
       }
     }
 
+    const toRetry: Array<{ claim: Claim; error: SerializedError }> = [];
+
     for (const state of states) {
       if (state.completed) {
         continue;
@@ -222,14 +224,14 @@ export class BatchDelivery<Body> {
       }
 
       state.outcome = 'retry';
-      // eslint-disable-next-line no-await-in-loop
-      await this.#settlement.retry(
-        state.claim,
-        policy,
-        null,
-        state.storageError ?? failure,
-        startedAt
-      );
+      toRetry.push({
+        claim: state.claim,
+        error: state.storageError ?? failure,
+      });
+    }
+
+    if (toRetry.length > 0) {
+      await this.#settlement.retryBatch(toRetry, policy, startedAt);
     }
   }
 
