@@ -374,3 +374,19 @@ it('disposes when projecting a retained event fails', async () => {
   expect(projection).toHaveBeenCalledWith(retained);
   expect(instance.dispose).toHaveBeenCalledOnce();
 });
+
+it('still ends the body when disposing the subscription fails', async () => {
+  const instance = mockInstance();
+  instance.dispose.mockImplementation(() => {
+    throw new Error('private');
+  });
+
+  const observe = () =>
+    workflowEvents(new Request(endpoint), instance, { project }).text();
+
+  expect(await observe()).toBe(endFrame);
+
+  instance.next.mockRejectedValue(new Error('private'));
+  await expect(observe()).rejects.toThrow('Workflow observation failed');
+  expect(instance.dispose).toHaveBeenCalledTimes(2);
+});

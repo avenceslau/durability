@@ -91,7 +91,12 @@ export function workflowEvents<Event extends NativeEvent>(
     signal.removeEventListener('abort', close);
     const active = subscription;
     subscription = null;
-    active?.[Symbol.dispose]();
+
+    try {
+      active?.[Symbol.dispose]();
+    } catch {
+      // Observation is over; a failed disposal must not change how the body ends.
+    }
   }
 
   let controller: ReadableStreamDefaultController<Uint8Array>;
