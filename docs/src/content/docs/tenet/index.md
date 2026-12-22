@@ -38,11 +38,13 @@ That means Alice's `Inbox` can run v2 while Bob's still runs v1. Even though the
 
 **Keep RPC compatible in both directions** across any versions that can coexist, including during a rollback. The same rule applies across different classes and Workers.
 
-### Change the parameter in stages
+### Change it in three deployments
 
-1. Deploy receivers that accept `string | { text: string }`. Keep sending strings.
-2. Once every receiver accepts both forms, switch callers to send `{ text: 'hello' }`. Keep a rollback version that accepts both forms.
-3. Remove string support only when no live caller or rollback target can send strings.
+1. Add a method that takes `{ text: string }`. Keep `deliver` for existing callers.
+2. Once every receiver has the new method, switch callers to it.
+3. Remove `deliver` only when no live caller or rollback target can still use it.
+
+[Roll out an incompatible change](/tenet/safe-rollouts/) walks through the code and what Tenet reports at each step.
 
 Plan storage changes separately. [Rolling back Worker code](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) doesn't undo writes or run a down migration for you. If v2 persists messages in the new format, check that the code you might roll back to can read them.
 
@@ -72,6 +74,7 @@ For a global `tenet` command, run `npm install --global @durability/tenet`.
 
 Tenet doesn't run Workers, validate storage migrations or prove that unchanged signatures still behave the same way. Dynamic method names, wrappers and missing declarations can hide calls. Keep your TypeScript checks and runtime tests.
 
+- [Roll out an incompatible change](/tenet/safe-rollouts/)
 - [Caller detection and rollout findings](/tenet/caller-detection/)
 - [Type checking and configuration](/tenet/type-checking/)
 - [Editor setup and TypeScript plugin](/tenet/editors/)
