@@ -11,6 +11,10 @@ describe('durability', () => {
   const workflows = categories.workflows.rules;
   const opinionatedCf = categories['opinionated-cf'].rules;
 
+  const ruleIds = Object.keys(plugin.rules)
+    .map((name) => `durability/${name}`)
+    .sort();
+
   it('enables every rule once with its preset severity by default', () => {
     const config = durability();
     expectTypeOf(config).toExtend<OxlintConfig>();
@@ -20,10 +24,9 @@ describe('durability', () => {
     expect(config).toEqual(durability({}));
     expect(config).toEqual(durability({ all: true }));
 
-    const rules = Object.keys(plugin.rules).map((name) => `durability/${name}`);
-    expect(Object.keys(config.rules).sort()).toEqual(rules.sort());
+    expect(Object.keys(config.rules).sort()).toEqual(ruleIds);
 
-    for (const rule of rules) {
+    for (const rule of ruleIds) {
       const severity =
         rule === 'durability/no-console-outside-step' ? 'warn' : 'error';
 
@@ -32,12 +35,12 @@ describe('durability', () => {
   });
 
   it('preserves the core-only configuration with all: false', () => {
-    const core = Object.keys(plugin.rules)
-      .map((name) => `durability/${name}`)
-      .filter((id) => !(id in workflows || id in opinionatedCf));
+    const core = ruleIds.filter(
+      (id) => !(id in workflows || id in opinionatedCf)
+    );
 
     const config = durability({ all: false });
-    expect(Object.keys(config.rules).sort()).toEqual(core.sort());
+    expect(Object.keys(config.rules).sort()).toEqual(core);
     expect(Object.values(config.rules)).toEqual(core.map(() => 'error'));
   });
 
