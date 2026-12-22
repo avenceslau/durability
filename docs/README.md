@@ -58,13 +58,13 @@ GitHub Actions deploys the site. Nothing needs to be run by hand.
 - **Production.** The release workflow calls [`docs-deploy.yaml`](../.github/workflows/docs-deploy.yaml) after it publishes packages, so the site follows each release. For a docs-only fix, run the **Docs deploy** workflow by hand from `main`.
 - **Previews.** A pull request from a branch of this repository that changes the site or the source it reads gets a preview at `pr-<number>-durability-docs.<subdomain>.workers.dev`, with the URL posted as a comment. The preview is deleted when the pull request closes.
 
-Both serve the `durability-docs` Worker from [`wrangler.jsonc`](./wrangler.jsonc), which has three Custom Domains:
+Both serve the `durability-docs` Worker from [`wrangler.jsonc`](./wrangler.jsonc), which has four Custom Domains:
 
 - `https://durability.build` is the canonical site for links, search and social previews.
 - `https://durability.shirei.dev` still serves the documentation.
-- `https://shirei.dev` permanently redirects with HTTP `308`, preserving the path and query string.
+- `https://www.durability.build` and `https://shirei.dev` permanently redirect with HTTP `308`, preserving the path and query string.
 
-`workers.dev` is disabled. The Worker must run before asset matching so the apex domain redirects even for paths that match existing assets.
+`workers.dev` is disabled. The Worker must run before asset matching so those domains redirect even for paths that match existing assets.
 
 ### The Worker has no bindings
 

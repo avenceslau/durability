@@ -147,7 +147,7 @@ updating that baseline. Do not reset or discard unrelated work to update scaffol
 
 ## Deployment invariants
 
-Keep the existing Worker entry and `ASSETS` binding, both Custom Domains, and
-`run_worker_first: true`. `durability.shirei.dev` serves docs; `shirei.dev` returns a
-path/query-preserving permanent redirect. No SSR adapter, database, or remote execution
-service is needed for these walkthroughs.
+Keep the existing Worker entry and `ASSETS` binding, every Custom Domain, and
+`run_worker_first: true`. `durability.shirei.dev` serves docs; `www.durability.build` and
+`shirei.dev` return a path/query-preserving permanent redirect. No SSR adapter, database,
+or remote execution service is needed for these walkthroughs.
