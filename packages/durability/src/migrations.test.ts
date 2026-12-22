@@ -696,6 +696,71 @@ describe('migrate', () => {
     ).toEqual(['0001_create_jobs', '0002_create_runs']);
   });
 
+  it('reads the history once without opening a transaction when already current', () => {
+    const storage = new FakeStorage();
+    migrate(storage, jobsMigrations);
+
+    const exec = vi.spyOn(storage.sql, 'exec');
+    const transactionSync = vi.spyOn(storage, 'transactionSync');
+
+    expect(migrate(storage, jobsMigrations)).toEqual({
+      applied: [],
+      rolledBack: [],
+    });
+    expect(transactionSync).not.toHaveBeenCalled();
+    expect(exec.mock.calls.map(([query]) => query.trim())).toEqual([
+      'SELECT capability, name, down FROM schema_migrations',
+    ]);
+  });
+
+  it('falls back to a transaction for legacy null capabilities, updated down scripts and unknown targets', () => {
+    const storage = new FakeStorage();
+    migrate(storage, jobsMigrations);
+
+    storage.sql.exec('UPDATE schema_migrations SET capability = NULL');
+
+    const transactionSync = vi.spyOn(storage, 'transactionSync');
+    expect(migrate(storage, jobsMigrations)).toEqual({
+      applied: [],
+      rolledBack: [],
+    });
+    expect(transactionSync).toHaveBeenCalledTimes(1);
+    expect(
+      storage.sql
+        .exec<{ capability: string | null }>(
+          'SELECT DISTINCT capability FROM schema_migrations'
+        )
+        .toArray()
+    ).toEqual([{ capability: 'schema' }]);
+
+    transactionSync.mockClear();
+
+    const updatedDown = [
+      {
+        ...jobsMigrations[0]!,
+        down: 'DROP TABLE IF EXISTS jobs;',
+      },
+      jobsMigrations[1]!,
+    ];
+
+    expect(migrate(storage, updatedDown)).toEqual({
+      applied: [],
+      rolledBack: [],
+    });
+    expect(transactionSync).toHaveBeenCalledTimes(1);
+    expect(
+      storage.sql
+        .exec<{ down: string | null }>(
+          "SELECT down FROM schema_migrations WHERE name = '0001_create_jobs'"
+        )
+        .one().down
+    ).toBe('DROP TABLE IF EXISTS jobs;');
+
+    expect(() =>
+      migrate(storage, updatedDown, { target: '9999_missing' })
+    ).toThrow(/Unknown "schema_migrations" migration target "9999_missing"/);
+  });
+
   it('rejects a history table it cannot safely name', () => {
     const storage = new FakeStorage();
 

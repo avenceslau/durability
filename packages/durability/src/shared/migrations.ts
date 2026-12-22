@@ -187,6 +187,33 @@ const currentRowSchema = v.object({
   down: v.nullable(v.string()),
 });
 
+const scopeRowSchema = v.object({
+  capability: v.nullable(v.string()),
+  name: v.string(),
+  down: v.nullable(v.string()),
+});
+
+const historyMatches = (
+  rows: readonly {
+    name: string;
+    down: string | null;
+    capability?: string | null;
+  }[],
+  migrations: DurableMigrations,
+  capability?: string
+): boolean => {
+  const expected = new Map(migrations.map(({ name, down }) => [name, down]));
+
+  return (
+    rows.length === expected.size &&
+    rows.every(
+      (row) =>
+        (capability === undefined || row.capability === capability) &&
+        expected.get(row.name) === row.down
+    )
+  );
+};
+
 /**
  * Whether a capability's history already lists exactly these migrations with
  * these `down` scripts, so construction can skip {@link migrateCapability}. Every Durable
@@ -216,22 +243,14 @@ export const isSchemaCurrent = (
     return false;
   }
 
-  const known = new Map(migrations.map(({ name, down }) => [name, down]));
-
-  return (
-    rows.length === known.size &&
-    rows.every((row) => known.get(row.name) === row.down)
-  );
+  return historyMatches(rows, migrations);
 };
 
-const migrateScope = (
-  storage: MigrationStorage,
+const resolveTargetIndex = (
   scope: HistoryScope,
   migrations: DurableMigrations,
   target: string | null | undefined
-): DurabilityMigrationResult => {
-  storage = traceStorage(storage);
-
+): number => {
   const resolvedTarget =
     target === undefined
       ? (migrations[migrations.length - 1]?.name ?? null)
@@ -248,6 +267,43 @@ const migrateScope = (
     );
   }
 
+  return targetIndex;
+};
+
+const isScopeCurrent = (
+  sql: SqlStorage,
+  scope: HistoryScope,
+  migrations: DurableMigrations,
+  targetIndex: number
+): boolean => {
+  if (targetIndex < 0) {
+    return false;
+  }
+
+  let rows: v.InferOutput<typeof scopeRowSchema>[];
+
+  try {
+    rows = v.parse(
+      v.array(scopeRowSchema),
+      sql.exec(`SELECT capability, name, down FROM ${scope.table}`).toArray()
+    );
+  } catch {
+    return false;
+  }
+
+  return historyMatches(
+    rows,
+    migrations.slice(0, targetIndex + 1),
+    scope.capability
+  );
+};
+
+const migrateScope = (
+  storage: MigrationStorage,
+  scope: HistoryScope,
+  migrations: DurableMigrations,
+  targetIndex: number
+): DurabilityMigrationResult => {
   // Every step shares one transaction so a failure anywhere, including after
   // future migrations were reverted, leaves the schema and history as they were.
   return storage.transactionSync(() => {
@@ -344,17 +400,17 @@ export const migrateCapability = (
   capability: MigrationCapability,
   migrations: DurableMigrations,
   target: string | null | undefined
-): DurabilityMigrationResult =>
-  migrateScope(
-    storage,
-    {
-      table: migrationTableName,
-      capability,
-      label: `Durability ${capability}`,
-    },
-    migrations,
-    target
-  );
+): DurabilityMigrationResult => {
+  const scope: HistoryScope = {
+    table: migrationTableName,
+    capability,
+    label: `Durability ${capability}`,
+  };
+
+  const targetIndex = resolveTargetIndex(scope, migrations, target);
+
+  return migrateScope(traceStorage(storage), scope, migrations, targetIndex);
+};
 
 /** Options for {@link migrate}. */
 export type MigrateOptions = {
@@ -404,14 +460,18 @@ export const migrate = (
     throw new Error(`Invalid schema migration table "${table}"`);
   }
 
-  return migrateScope(
-    storage,
-    {
-      table,
-      capability: 'schema',
-      label: `"${table}"`,
-    },
-    migrations,
-    options.target
-  );
+  const scope: HistoryScope = {
+    table,
+    capability: 'schema',
+    label: `"${table}"`,
+  };
+
+  const targetIndex = resolveTargetIndex(scope, migrations, options.target);
+  const traced = traceStorage(storage);
+
+  if (isScopeCurrent(traced.sql, scope, migrations, targetIndex)) {
+    return { applied: [], rolledBack: [] };
+  }
+
+  return migrateScope(traced, scope, migrations, targetIndex);
 };
