@@ -63,7 +63,7 @@ exit "$status"
 | Exit | Meaning                                                | Action                                                            |
 | ---- | ------------------------------------------------------ | ----------------------------------------------------------------- |
 | 0    | Complete, no findings in scope.                        | Check that the expected workers were covered.                     |
-| 1    | Complete, backward or forward incompatibilities found. | Review the API change and rollout order.                          |
+| 1    | Complete, backward or forward incompatibilities found. | Review the API change and [rollout order](/tenet/safe-rollouts/). |
 | 2    | Error or incomplete analysis.                          | Fail the check, investigate stderr and retain any partial report. |
 
 With [workspace call-site filtering](/tenet/caller-detection/), Tenet can print confirmed findings **before** exiting 2. An incomplete report takes precedence over exit 1. Other errors can leave no JSON at all. Never infer success from a parseable file or from the backward change count alone.
