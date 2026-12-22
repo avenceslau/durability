@@ -288,7 +288,9 @@ Imported `DOQB` aliases, direct construction, local builder variables, and publi
 
 _Category: `opinionated-cf` (opt-in)_
 
-A Worker should export at most one Durable Object class so each Durable Object keeps an independent deployment boundary, lifecycle, and Wrangler configuration.
+A Worker may export at most one concrete Durable Object class under this rule. It can still serve many instances and bind to classes defined in other Workers.
+
+**Why:** A hotfix deploys the entire Worker. If you export both `BillingObject` and `InvoiceObject`, an immediate billing fix can interrupt active invoice objects too. Separate Workers let you deploy or roll back billing alone. Cloudflare [supports grouping related classes](https://developers.cloudflare.com/durable-objects/best-practices/architecture-guidance/#split-workers-by-class-family); this stricter convention is useful when you need to update them independently.
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -372,7 +374,7 @@ Awaited promise combinators (`Promise.all`, `Promise.allSettled`, `Promise.race`
 
 _Category: `opinionated-cf` (opt-in)_
 
-Disallows disabling retries with `retries.limit: 0` on Cloudflare Workflow `step.do()` calls:
+A transient failure can end a step on its first attempt if retries are disabled. Make side effects safe to repeat before retrying them: for example, pass a stable idempotency key to a payment provider that deduplicates charges. The rule rejects `retries.limit: 0` on Cloudflare Workflow `step.do()` calls:
 
 ```ts
 await step.do(
@@ -399,7 +401,7 @@ Local `const` config objects and object spreads are followed so `{ retries: { ..
 
 _Category: `opinionated-cf` (opt-in)_
 
-Requires Cloudflare Worker HTTP entrypoints to route inbound `fetch` requests through [Hono](https://hono.dev/) instead of hand-written `fetch` handlers.
+Requires Worker HTTP entrypoints to route inbound `fetch` requests through [Hono](https://hono.dev/). Using the same router across Workers makes it easier to trace which middleware runs before a handler. The rule checks the router, not whether a particular middleware is installed.
 
 Raw Worker `fetch` handlers on a default export object or a `WorkerEntrypoint` subclass are rejected:
 
@@ -477,7 +479,7 @@ The rule checks for an actual `Hono` instance constructed from `hono` or `hono/*
 
 _Category: `opinionated-cf` (opt-in)_
 
-Enforces a service-and-Worker directory layout based on real Workers discovered through Wrangler configuration files (`wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`, excluding Pages-only configs with `pages_build_output_dir` and no `main`):
+Keeping each Worker in a sibling directory makes it clear which code and Wrangler configuration to deploy together. The rule discovers Workers through `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`, excluding Pages-only configs with `pages_build_output_dir` and no `main`:
 
 - Each service should have multiple Workers, each in its own sibling directory.
 - Workers must not live at the repository root or be nested inside another Worker directory.
