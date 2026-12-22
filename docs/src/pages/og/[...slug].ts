@@ -31,6 +31,7 @@ const relatedArt = new Map([
   ['vite', 'routing'],
   ['migrations', 'log'],
   ['lint', 'broken-clock'],
+  ['tenet', 'coupling'],
 ]);
 
 const captions = new Map([
@@ -46,6 +47,7 @@ const captions = new Map([
   ['transforms', 'Add retries, timeouts and tracing to typed RPC calls.'],
   ['storage', 'Evolve SQLite tables with reversible migrations.'],
   ['lint', 'Catch alarm, storage and migration mistakes before deployment.'],
+  ['tenet', 'Catch incompatible RPC changes before they break a deployment.'],
   ['primitives/machine', 'Run an XState machine inside a Durable Object.'],
   [
     'internals/machine',
@@ -115,7 +117,9 @@ async function pageCard(page: Page): Promise<Card> {
 
   let label = section ?? 'Documentation';
 
-  if (group === 'reference') {
+  if (path === 'tenet') {
+    label = 'Static analysis';
+  } else if (group === 'reference') {
     label = 'API reference';
   } else if (group === 'compositions') {
     label = 'Composition guide';
@@ -127,7 +131,7 @@ async function pageCard(page: Page): Promise<Card> {
     title: page.title,
     section: label === page.title ? 'Documentation' : label,
     description: captions.get(path) ?? page.description,
-    illustration: relatedArt.get(slug ?? group) ?? 'alarms',
+    illustration: relatedArt.get(slug) ?? relatedArt.get(group) ?? 'alarms',
   };
 }
 
