@@ -57,6 +57,13 @@ for (const route of routes) {
       html.includes(`name="twitter:image" content="${origin}/${image}"`)
     );
     assert.match(html, /name="twitter:card" content="summary_large_image"/u);
+
+    const alts = [
+      ...html.matchAll(/="(?:og|twitter):image:alt" content="([^"]+)"/gu),
+    ].map(([, alt]) => alt);
+
+    assert.equal(alts.length, 2);
+    assert.equal(alts[0], alts[1]);
     assert.equal(metadata.format, 'png');
     assert.equal(metadata.width, 1200);
     assert.equal(metadata.height, 630);

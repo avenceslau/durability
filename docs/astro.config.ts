@@ -35,8 +35,6 @@ const nimbusConfig = defineNimbusConfig({
   locale: 'en',
   github: 'https://github.com/avenceslau/durability',
   editPattern: 'https://github.com/avenceslau/durability/edit/main/docs/{path}',
-  socialImageAlt:
-    'Durability documentation with a mechanical drawing on a cyanotype grid',
   sidebar: {
     items: [
       {
