@@ -1658,13 +1658,271 @@ describe('fanout channels', () => {
 
     DurabilityFanout.migrate(context);
     expect(indexes()).toEqual([
-      'durability_fanout_deliveries_channel_pending_idx',
-      'durability_fanout_deliveries_due_idx',
+      'durability_fanout_deliveries_first_attempt_idx',
+      'durability_fanout_deliveries_next_attempt_idx',
     ]);
 
     DurabilityFanout.migrate(context, 'durability_0017_fanout_channels');
     expect(indexes()).toContain('durability_fanout_deliveries_pending_idx');
     expect(indexes()).toContain('durability_fanout_deliveries_created_idx');
+  });
+
+  it('uses the first-attempt and next-attempt indexes for due work and earliest pending', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    DurabilityFanout.migrate(context);
+
+    const plan = (query: string, ...bindings: SqlStorageValue[]) =>
+      storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...bindings)
+        .toArray()
+        .map((row) => row.detail);
+
+    const firstPlan = plan(
+      `SELECT * FROM durability_fanout_deliveries
+       WHERE channel = ? AND target_id = ? AND phase = 'delivery'
+         AND status = 'pending' AND attempt = 0 AND next_attempt_at <= ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+      'default',
+      'consumer',
+      Date.now(),
+      10
+    );
+
+    expect(firstPlan.join('\n')).toContain(
+      'USING INDEX durability_fanout_deliveries_first_attempt_idx'
+    );
+    expect(firstPlan.join('\n')).not.toContain('TEMP B-TREE');
+
+    const retryPlan = plan(
+      `SELECT * FROM durability_fanout_deliveries
+       WHERE +channel = ? AND target_id = ? AND status = 'pending'
+         AND attempt > 0 AND next_attempt_at <= ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+      'default',
+      'consumer',
+      Date.now(),
+      10
+    );
+
+    expect(retryPlan.join('\n')).toContain(
+      'USING INDEX durability_fanout_deliveries_next_attempt_idx'
+    );
+
+    const earliestPlan = plan(
+      `SELECT id AS pk, next_attempt_at, channel
+       FROM durability_fanout_deliveries
+       WHERE status = 'pending'
+       ORDER BY next_attempt_at ASC
+       LIMIT ?`,
+      1
+    );
+
+    expect(earliestPlan.join('\n')).toContain(
+      'USING INDEX durability_fanout_deliveries_next_attempt_idx'
+    );
+    expect(earliestPlan.join('\n')).not.toContain('TEMP B-TREE');
+  });
+
+  it('delivers first attempts in sequence order before due retries', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const seen: string[][] = [];
+    let shouldFailFirst = true;
+
+    const fanout = new DurabilityFanout<string>({
+      context,
+      batchDelayMs: 60_000,
+      maxBatchSize: 3,
+      retries: { maxAttempts: 3, delay: () => 0 },
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: (messages) => {
+            seen.push(messages.map((message) => message.id));
+
+            if (shouldFailFirst) {
+              shouldFailFirst = false;
+              throw new Error('retry the first batch');
+            }
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'r1', body: 'a' },
+      { id: 'r2', body: 'b' },
+    ]);
+
+    vi.advanceTimersByTime(60_000);
+    await fanout.alarm();
+    expect(seen).toEqual([['r1', 'r2']]);
+
+    await fanout.enqueue([
+      { id: 'f1', body: 'c' },
+      { id: 'f2', body: 'd' },
+    ]);
+
+    vi.advanceTimersByTime(60_000);
+    await fanout.alarm();
+    await fanout.alarm();
+
+    expect(seen).toEqual([['r1', 'r2'], ['f1', 'f2', 'r1'], ['r2']]);
+  });
+
+  it('migrates fanout delivery indexes up and down with retries, dead letters and named channels', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const scheduler = new DurabilityScheduler({ context });
+    const previousMigration = 'durability_0032_fanout_deliveries_without_rowid';
+
+    const indexes = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'durability_fanout_deliveries'
+             AND sql IS NOT NULL
+           ORDER BY name`
+        )
+        .toArray()
+        .map((row) => row['name']);
+
+    const snapshot = () =>
+      storage.sql
+        .exec(
+          `SELECT channel, id, phase, attempt, next_attempt_at
+           FROM durability_fanout_deliveries
+           ORDER BY channel, id`
+        )
+        .toArray();
+
+    let shouldFailDlq = true;
+    const dlqWritten: string[] = [];
+    const delivered: string[] = [];
+
+    const app = new DurabilityFanout<string>({
+      scheduler,
+      batchDelayMs: 60_000,
+      retries: { maxAttempts: 2, delay: () => 10_000 },
+      dlq: async (message) => {
+        if (shouldFailDlq) {
+          throw new Error('dlq unavailable');
+        }
+
+        dlqWritten.push(message.messageId);
+      },
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: async (messages) => {
+            let shouldRetry = false;
+
+            for (const message of messages) {
+              if (message.id === 'dlq-msg') {
+                // eslint-disable-next-line no-await-in-loop
+                await message.deadLetter();
+                continue;
+              }
+
+              if (message.id === 'retry-msg' && message.attempt === 1) {
+                shouldRetry = true;
+                continue;
+              }
+
+              delivered.push(`default:${message.id}`);
+            }
+
+            if (shouldRetry) {
+              throw new Error('transient');
+            }
+          },
+        },
+      },
+    });
+
+    const named = new DurabilityFanout<string>({
+      scheduler,
+      channel: 'billing',
+      batchDelayMs: 60_000,
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: (messages) => {
+            for (const message of messages) {
+              delivered.push(`billing:${message.id}`);
+            }
+          },
+        },
+      },
+    });
+
+    await app.enqueue([
+      { id: 'retry-msg', body: 'a' },
+      { id: 'dlq-msg', body: 'b' },
+    ]);
+    await named.enqueue({ id: 'named-fresh', body: 'c' });
+
+    vi.advanceTimersByTime(60_000);
+    await app.alarm();
+
+    await app.enqueue({ id: 'default-fresh', body: 'd' });
+
+    const beforeRollback = snapshot();
+    expect(beforeRollback).toEqual([
+      expect.objectContaining({
+        channel: 'default',
+        id: JSON.stringify(['default-fresh', 'consumer']),
+        phase: 'delivery',
+        attempt: 0,
+      }),
+      expect.objectContaining({
+        channel: 'default',
+        id: JSON.stringify(['dlq-msg', 'consumer']),
+        phase: 'dead_letter',
+        attempt: 1,
+      }),
+      expect.objectContaining({
+        channel: 'default',
+        id: JSON.stringify(['retry-msg', 'consumer']),
+        phase: 'delivery',
+        attempt: 1,
+      }),
+    ]);
+
+    await named.enqueue({ id: 'billing-fresh', body: 'e' });
+    const withNamed = snapshot();
+    expect(withNamed).toHaveLength(4);
+
+    expect(
+      DurabilityFanout.migrate(context, previousMigration).rolledBack
+    ).toEqual(['durability_0039_fanout_fresh_index']);
+    expect(indexes()).toEqual([
+      'durability_fanout_deliveries_channel_pending_idx',
+      'durability_fanout_deliveries_due_idx',
+    ]);
+    expect(snapshot()).toEqual(withNamed);
+
+    expect(DurabilityFanout.migrate(context).applied).toEqual([
+      'durability_0039_fanout_fresh_index',
+    ]);
+    expect(indexes()).toEqual([
+      'durability_fanout_deliveries_first_attempt_idx',
+      'durability_fanout_deliveries_next_attempt_idx',
+    ]);
+    expect(snapshot()).toEqual(withNamed);
+
+    shouldFailDlq = false;
+    vi.advanceTimersByTime(60_000);
+    await app.alarm();
+    expect(dlqWritten).toEqual(['dlq-msg']);
+    expect(delivered).toContain('default:default-fresh');
+    expect(delivered).toContain('default:retry-msg');
+    expect(delivered).toContain('billing:billing-fresh');
+    expect(snapshot()).toEqual([]);
   });
 
   it('keeps pending deliveries when deliveries move to a table without rowids and back', async () => {
@@ -1774,6 +2032,7 @@ describe('fanout channels', () => {
     expect(
       DurabilityFanout.migrate(context, beforeChannels).rolledBack
     ).toEqual([
+      'durability_0039_fanout_fresh_index',
       'durability_0032_fanout_deliveries_without_rowid',
       'durability_0031_fanout_drop_unused_indexes',
       'durability_0017_fanout_channels',

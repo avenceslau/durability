@@ -292,12 +292,14 @@ export class FanoutStore {
       return first;
     }
 
+    // Unary + keeps SQLite on the next_attempt_at index instead of scanning
+    // every row in the channel through the primary key.
     const retries = v.parse(
       v.array(deliveryRowSchema),
       this.#engine.sql
         .exec(
           `SELECT * FROM durability_fanout_deliveries
-           WHERE channel = ? AND target_id = ? AND status = 'pending'
+           WHERE +channel = ? AND target_id = ? AND status = 'pending'
              AND attempt > 0 AND next_attempt_at <= ?
            ORDER BY seq ASC
            LIMIT ?`,
