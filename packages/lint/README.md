@@ -18,11 +18,9 @@ import { durability } from '@durability/lint';
 export default durability();
 ```
 
-`durability()` registers the plugin once and enables the core rules as errors. Both [optional categories](#categories) are off by default.
+`durability()` registers the plugin once and enables every rule in the core, `workflows` and `opinionated-cf` groups. `no-console-outside-step` is a warning. All other rules are errors.
 
-- `durability({ workflows: true, opinionatedCf: true })` adds both optional groups to the core rules.
-- `durability({ all: true })` enables every group. Explicit group settings take precedence over `all`.
-- `durability({ core: false, workflows: true })` enables only the Workflows rules.
+`durability({ all: true })` is equivalent to `durability()`. The `all` option sets the default for `workflows` and `opinionatedCf`; `core` defaults to `true` independently. Explicit group settings take precedence.
 
 The helper returns a regular Oxlint config. Extend it to change individual rules without changing the preset:
 
@@ -31,7 +29,7 @@ import { durability } from '@durability/lint';
 import { defineConfig } from 'oxlint';
 
 export default defineConfig({
-  extends: [durability({ all: true })],
+  extends: [durability()],
   rules: {
     'durability/no-console-outside-step': 'error',
   },
@@ -40,7 +38,7 @@ export default defineConfig({
 
 ## Categories
 
-### `opinionated-cf` (opt-in)
+### `opinionated-cf`
 
 The `opinionated-cf` preset covers both readability and production readiness:
 
@@ -50,9 +48,9 @@ The `opinionated-cf` preset covers both readability and production readiness:
 - [`no-zero-retries`](#no-zero-retries) (`error`)
 - [`service-worker-layout`](#service-worker-layout) (`error`)
 
-### `workflows` (opt-in)
+### `workflows`
 
-The `workflows` category groups opt-in rules based on the [Cloudflare Rules of Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/):
+The `workflows` category is based on the [Cloudflare Rules of Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/):
 
 - [`no-nested-steps`](#no-nested-steps) (`error`)
 - [`no-step-outer-mutation`](#no-step-outer-mutation) (`error`)
@@ -298,7 +296,7 @@ Imported `DOQB` aliases, direct construction, local builder variables, and publi
 
 ## `one-durable-object-per-worker`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
 Export at most one concrete Durable Object class per Worker. A Worker can still serve many instances and bind to classes in other Workers.
 
@@ -337,7 +335,7 @@ Unrelated exports (plain classes, functions, constants, `WorkerEntrypoint`, `Wor
 
 ## `workflow-await-promises`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
 Await or return promises in Workflow code. If a notification step starts a webhook request and returns before the request fails, the Workflow can record the step as successful and skip it on replay.
 
@@ -386,7 +384,7 @@ Awaited promise combinators (`Promise.all`, `Promise.allSettled`, `Promise.race`
 
 ## `no-zero-retries`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
 Setting `retries.limit: 0` on `step.do()` lets a brief network outage fail the step after just one attempt. For payments, use the same idempotency key on each retry so the provider can recognize a charge that succeeded before the connection dropped.
 
@@ -413,7 +411,7 @@ Local `const` config objects and object spreads are followed so `{ retries: { ..
 
 ## `require-hono`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
 Route incoming HTTP requests through [Hono](https://hono.dev/). With `app.get('/health', handler)`, you can read the method, path and handler on one line. Coding agents can follow the same pattern in every Worker instead of writing a different `fetch()` dispatcher each time.
 
@@ -491,7 +489,7 @@ The rule checks for an actual `Hono` instance constructed from `hono` or `hono/*
 
 ## `service-worker-layout`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
 Keep each service's Workers in sibling directories. In the layout below, you can find the billing event consumer and its deployment config at `apps/billing/events/` without reading the API Worker's code.
 
@@ -535,7 +533,7 @@ The parent folder name (`apps`, `services`, `domains`, or the repository root it
 
 ## `no-nested-steps`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Keep `step.do()`, `step.sleep()`, `step.sleepUntil()` and `step.waitForEvent()` outside other `step.do()` callbacks. The runtime can skip a completed callback on replay, so it needs to encounter each step independently. This includes steps called through local helpers.
 
@@ -556,7 +554,7 @@ await step.do('second', async () => first);
 
 ## `no-step-outer-mutation`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Return values from `step.do()` instead of mutating outer state. On replay the Workflow restores the step result, but it won't repeat the `push()` that populated `processed`.
 
@@ -588,7 +586,7 @@ When `no-workflow-event-mutation` is also enabled, mutations on the workflow `ev
 
 ## `no-workflow-event-mutation`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Treat `event` and `event.payload` as read-only, including aliases and destructured references. A payment step that sets `event.payload.status` to `'paid'` can leave later code seeing the original status when replay skips the step.
 
@@ -611,7 +609,7 @@ const updatedPayload = {
 
 ## `no-nondeterminism-outside-step`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Read the clock or generate random values inside `step.do()`. Otherwise a resumed Workflow can take a different branch or generate a different token from the one you already sent.
 
@@ -633,7 +631,7 @@ When `deterministic-step-name` is also enabled, nondeterministic expressions ins
 
 ## `deterministic-step-name`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Use stable names for `step.do()`, `step.sleep()`, `step.sleepUntil()` and `step.waitForEvent()`. The runtime uses the name to find a saved result. A fresh timestamp can turn a replay into another charge attempt, even if you assigned it to a variable first.
 
@@ -657,7 +655,7 @@ await step.do(`dispatch-${generatedId}`, async () => 'sent');
 
 ## `no-unsafe-promise-race`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Keep `Promise.race()` and `Promise.any()` inside a single step. A different promise can win on replay, so save the winning result with `step.do()`.
 
@@ -683,7 +681,7 @@ const fastest = await step.do('fetch-fastest', async () =>
 
 ## `await-workflow-steps`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
 Await or return step promises. Starting a charge without awaiting it can let the Workflow ship an order before payment succeeds. The rule follows step promises through `void`, variable assignments, mapped arrays and promise combinators.
 
@@ -702,7 +700,7 @@ await Promise.all([first, second]);
 
 ## `no-console-outside-step`
 
-_Category: `workflows` (opt-in, `warn`)_
+_Category: `workflows` (`warn`)_
 
 The rule warns on `console.*()` outside `step.do()` callbacks. A single order can log “starting workflow” on every replay. Logging inside a step ties each line to an actual attempt, including retries.
 

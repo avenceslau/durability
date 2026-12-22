@@ -17,11 +17,11 @@ import { durability } from '@durability/lint';
 export default durability();
 ```
 
-Run `oxlint` to check the core rules as errors. The [Workflows and architecture checks](#opt-in-categories) are off by default.
+Run `oxlint` to check all three [rule groups](#rule-groups). `no-console-outside-step` is a warning. All other rules are errors.
 
 ## When should you use it?
 
-Use `@durability/lint` in any Worker that uses Durability or writes Durable Object storage directly. Its rules catch mistakes that compile, pass ordinary tests, and only fail after an eviction, a deploy, or a reset: a lost alarm retry, a write dropped after a response, or a schema created outside its migration history. These are the core rules; two [opt-in categories](#opt-in-categories) add Workflows and architecture checks.
+Use `@durability/lint` in Workers that use Durability, access Durable Object storage directly or run Cloudflare Workflows. The core rules catch mistakes that can pass ordinary tests and only surface after an eviction, a deployment or a reset:
 
 | Rule                                                                                      | Catches                                                                           |
 | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
@@ -120,12 +120,13 @@ Durable Objects have one alarm per object, a constructor that runs on every load
 - **Same-file analysis:** inherited methods, functions imported from another file, and functions passed around as values are not followed.
 - **Static SQL only:** `durability-migrations-only` checks string literals and static templates; SQL built from variables is ignored.
 
-## Opt-in categories
+## Rule groups
 
-- [`opinionated-cf`](/reference/lint/#opinionated-cf-opt-in) includes conventions for readability, like [using Hono for HTTP routes](/reference/lint/#require-hono), and for production operations, like [deploying Durable Object classes independently](/reference/lint/#one-durable-object-per-worker).
-- [`workflows`](/reference/lint/#workflows-opt-in) checks step execution and replay, including step names, mutations and nondeterministic code.
+- `core` covers the alarm, storage, migration and transform checks [listed above](#when-should-you-use-it).
+- [`opinionated-cf`](/reference/lint/#opinionated-cf) includes conventions for readability, like [using Hono for HTTP routes](/reference/lint/#require-hono), and for production operations, like [deploying Durable Object classes independently](/reference/lint/#one-durable-object-per-worker).
+- [`workflows`](/reference/lint/#workflows) checks step execution and replay, including step names, mutations and nondeterministic code.
 
-Enable both alongside the core rules with `durability({ all: true })`, or select a group with `durability({ workflows: true })` or `durability({ opinionatedCf: true })`. Overlapping checks report each issue once. `no-console-outside-step` is a warning. All other rules are errors.
+`durability()` enables all three groups and reports overlapping findings once. The [configuration reference](/reference/lint/#configure) covers group settings and individual rule severities.
 
 ## Related
 

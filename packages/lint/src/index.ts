@@ -2042,6 +2042,7 @@ const coreRules = {
 };
 
 export type DurabilityOptions = {
+  /** Defaults to true. Sets the default for workflows and opinionatedCf, not core. */
   all?: boolean;
   core?: boolean;
   workflows?: boolean;
@@ -2049,7 +2050,7 @@ export type DurabilityOptions = {
 };
 
 export const durability = ({
-  all = false,
+  all = true,
   core = true,
   workflows = all,
   opinionatedCf = all,
