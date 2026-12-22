@@ -1,5 +1,15 @@
 # @durability/lint
 
+## 0.8.0
+
+### Minor Changes
+
+- dab3c15: Add the typed `durability()` helper for `oxlint.config.ts`. It enables core rules by default and lets you opt into Workflows and Cloudflare architecture checks or enable every group with `durability({ all: true })`.
+
+### Patch Changes
+
+- 161eb28: Use explicit `null` for missing internal values across private fields and internal helpers while keeping public types, option defaults, and runtime contracts unchanged.
+
 ## 0.7.0
 
 ### Minor Changes

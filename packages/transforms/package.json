@@ -1,6 +1,6 @@
 {
   "name": "@durability/transforms",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Typed caller and callee transforms for Cloudflare RPC",
   "type": "module",
   "license": "ISC",

@@ -1,5 +1,12 @@
 # @durability/transforms
 
+## 0.7.3
+
+### Patch Changes
+
+- 8c1036d: Normalize omitted optional configuration fields, callbacks, and internal helper arguments to explicit `null` after option resolution without changing public option types or runtime behavior.
+- 161eb28: Use explicit `null` for missing internal values across private fields and internal helpers while keeping public types, option defaults, and runtime contracts unchanged.
+
 ## 0.7.2
 
 ### Patch Changes
