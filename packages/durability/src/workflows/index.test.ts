@@ -12,6 +12,7 @@ const retained = {
 } as const;
 
 const done = { done: true, value: undefined } as const;
+const endFrame = 'event: end\ndata: {}\n\n';
 const project = () => 'public';
 
 type NativeEvent = {
@@ -102,9 +103,7 @@ it('pulls retained then live events on demand, framing only projected data', asy
   expect(decoder.decode((await pending).value)).toBe(
     'id: 8\ndata: {"eventId":8,"type":"workflow_completed","data":"done\\r\\n\\nid: 9"}\n\n'
   );
-  expect(decoder.decode((await reader.read()).value)).toBe(
-    'event: end\ndata: {}\n\n'
-  );
+  expect(decoder.decode((await reader.read()).value)).toBe(endFrame);
   expect((await reader.read()).done).toBe(true);
   expect(instance.dispose).toHaveBeenCalledTimes(1);
 });
@@ -113,7 +112,7 @@ it('signals completion even if the native filter excludes the terminal event', a
   const instance = mockInstance();
   const request = new Request(`${endpoint}?cursor=0&filter=step_completed`);
   const response = workflowEvents(request, instance, { project });
-  expect(await response.text()).toBe('event: end\ndata: {}\n\n');
+  expect(await response.text()).toBe(endFrame);
   expect(instance.subscribe).toHaveBeenCalledWith({
     cursor: 0,
     filter: ['step_completed'],
@@ -134,7 +133,7 @@ it.each(['workflow_errored', 'workflow_terminated'] as const)(
       project: () => null,
     });
 
-    expect(await response.text()).toBe('event: end\ndata: {}\n\n');
+    expect(await response.text()).toBe(endFrame);
     expect(instance.dispose).toHaveBeenCalledTimes(1);
   }
 );
@@ -183,7 +182,7 @@ describe.each([
     ) => reader.cancel(),
   },
 ])('on $name', ({ disconnect }) => {
-  function observe(
+  async function observe(
     instance: Pick<ReturnType<typeof mockInstance>, 'subscribe'>
   ) {
     const abort = new AbortController();
@@ -194,9 +193,12 @@ describe.each([
       project: projection,
     }).body!.getReader();
 
+    const read = reader.read();
+    await setImmediate();
+
     return {
       projection,
-      read: reader.read(),
+      read,
       disconnect: () => disconnect(abort, reader),
     };
   }
@@ -223,8 +225,7 @@ describe.each([
       const instance = mockInstance();
       const next = deferred<SubscriptionRead>();
       instance.next.mockReturnValue(next.promise);
-      const observation = observe(instance);
-      await setImmediate();
+      const observation = await observe(instance);
       expect(instance.next).toHaveBeenCalledOnce();
 
       await observation.disconnect();
@@ -251,8 +252,7 @@ describe.each([
     instance.subscribe.mockClear();
     const opening = deferred<typeof subscription>();
     instance.subscribe.mockReturnValue(opening.promise);
-    const observation = observe(instance);
-    await setImmediate();
+    const observation = await observe(instance);
     expect(instance.subscribe).toHaveBeenCalledOnce();
 
     await observation.disconnect();
@@ -268,8 +268,7 @@ describe.each([
     const instance = mockInstance();
     const opening = deferred<Awaited<ReturnType<typeof instance.subscribe>>>();
     instance.subscribe.mockReturnValue(opening.promise);
-    const observation = observe(instance);
-    await setImmediate();
+    const observation = await observe(instance);
     expect(instance.subscribe).toHaveBeenCalledOnce();
 
     await observation.disconnect();
@@ -287,7 +286,7 @@ it('does not close the stream again when the request aborts after completion', a
   const abort = new AbortController();
   const request = new Request(endpoint, { signal: abort.signal });
   const response = workflowEvents(request, instance, { project });
-  expect(await response.text()).toBe('event: end\ndata: {}\n\n');
+  expect(await response.text()).toBe(endFrame);
 
   const close = vi.spyOn(ReadableStreamDefaultController.prototype, 'close');
   abort.abort();
