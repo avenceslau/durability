@@ -96,7 +96,7 @@ const register = sourceExcerpt(
   'register',
   'Register the charge operation',
   'export function registerCall(',
-  '  return { inserted: created, winner: current };\n}'
+  '  return { inserted: false, winner: current };\n}'
 );
 
 export const walkthrough = validateWalkthrough({

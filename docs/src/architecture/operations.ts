@@ -55,7 +55,7 @@ const insert = sourceExcerpt(
   'insert',
   'Insert or verify an operation',
   'export function registerCall(',
-  '  return { inserted: created, winner: current };\n}'
+  '  return { inserted: false, winner: current };\n}'
 );
 
 const runDue = sourceExcerpt(
