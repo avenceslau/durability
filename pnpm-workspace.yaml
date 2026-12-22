@@ -2,6 +2,7 @@ packages:
   - docs
   - examples
   - packages/*
+  - tools/tenet/npm
 
 autoInstallPeers: true
 linkWorkspacePackages: true

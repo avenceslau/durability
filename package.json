@@ -20,7 +20,7 @@
     "spec": "node --experimental-strip-types packages/durability/specs/check.ts",
     "test": "turbo run test",
     "typecheck": "turbo run typecheck",
-    "version-packages": "changeset version && pnpm install --lockfile-only && pnpm format"
+    "version-packages": "changeset version && node --experimental-strip-types tools/tenet/npm/version.ts && pnpm install --lockfile-only && pnpm format"
   },
   "devDependencies": {
     "@changesets/cli": "^2.31.1",
