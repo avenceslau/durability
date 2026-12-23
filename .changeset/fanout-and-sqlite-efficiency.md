@@ -2,9 +2,10 @@
 'durability': patch
 ---
 
-Reduce SQLite reads, writes and transactions across fanout deliveries, schema migrations and operation registration:
+Reduce SQLite work during fanout delivery and on Durable Object wake. No application code changes are required.
 
-- Replace `durability_fanout_deliveries_due_idx` and `durability_fanout_deliveries_channel_pending_idx` with a `next_attempt_at` index and a partial first-attempt index (`durability_0039_fanout_fresh_index`), keeping earliest-pending lookups and retries indexed without rewriting the first-attempt index on retries or dead-lettering.
-- Batch failed `DurabilityFanout` delivery retries into one storage transaction while preserving per-delivery storage errors and skipping reclaimed rows.
-- Check the migration history table read-only in `migrate()` so current schemas—including custom `DurabilityScheduler.define()` primitives—skip opening `transactionSync()` on wake.
-- Skip the redundant `readCall()` lookup after a fresh operation insert in `Durability`.
+- `DurabilityFanout` skips targets with no deliveries due while still waiting for in-flight deliveries. It schedules retries for a failed batch in one transaction without overwriting newer claims.
+- `migrate()` checks current schemas without opening a write transaction, including for custom primitives registered with `DurabilityScheduler.define()`.
+- `Durability` returns newly inserted operations without reading them back from SQLite.
+
+The reversible `durability_0039_fanout_fresh_index` migration separates first attempts from due-time lookups to reduce index writes on retries. If you plan to roll back, check whether the target release still limits automatic downgrades to two unknown migrations per primitive.
