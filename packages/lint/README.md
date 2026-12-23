@@ -18,11 +18,9 @@ import { durability } from '@durability/lint';
 export default durability();
 ```
 
-`durability()` registers the plugin once and enables the core rules as errors. Both [optional categories](#categories) are off by default.
+`durability()` registers the plugin once and enables every rule in the core, `workflows` and `opinionated-cf` groups. `no-console-outside-step` is a warning. All other rules are errors.
 
-- `durability({ workflows: true, opinionatedCf: true })` adds both optional groups to the core rules.
-- `durability({ all: true })` enables every group. Explicit group settings take precedence, so `durability({ all: true, opinionatedCf: false })` skips the architecture checks.
-- `durability({ core: false, workflows: true })` enables only the Workflows rules.
+`durability({ all: true })` is equivalent to `durability()`. The `all` option sets the default for `workflows` and `opinionatedCf`; `core` defaults to `true` independently. Explicit group settings take precedence.
 
 The helper returns a regular Oxlint config. Extend it to change individual rules without changing the preset:
 
@@ -31,18 +29,18 @@ import { durability } from '@durability/lint';
 import { defineConfig } from 'oxlint';
 
 export default defineConfig({
-  extends: [durability({ all: true })],
+  extends: [durability()],
   rules: {
-    'durability/service-worker-layout': 'off',
+    'durability/no-console-outside-step': 'error',
   },
 });
 ```
 
 ## Categories
 
-### `opinionated-cf` (opt-in)
+### `opinionated-cf`
 
-The `opinionated-cf` category groups optional rules for Cloudflare Workers, Durable Objects, and Workflows architecture preferences. These rules reflect team conventions rather than platform requirements, so they are opt-in and leave existing defaults unchanged:
+The `opinionated-cf` preset covers both readability and production readiness:
 
 - [`one-durable-object-per-worker`](#one-durable-object-per-worker) (`error`)
 - [`require-hono`](#require-hono) (`error`)
@@ -50,9 +48,9 @@ The `opinionated-cf` category groups optional rules for Cloudflare Workers, Dura
 - [`no-zero-retries`](#no-zero-retries) (`error`)
 - [`service-worker-layout`](#service-worker-layout) (`error`)
 
-### `workflows` (opt-in)
+### `workflows`
 
-The `workflows` category groups opt-in rules based on the [Cloudflare Rules of Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/):
+The `workflows` category is based on the [Cloudflare Rules of Workflows](https://developers.cloudflare.com/workflows/build/rules-of-workflows/):
 
 - [`no-nested-steps`](#no-nested-steps) (`error`)
 - [`no-step-outer-mutation`](#no-step-outer-mutation) (`error`)
@@ -73,7 +71,9 @@ Rules that check what runs in a place, such as the constructor, `alarm()` or a t
 
 ## `abort-after-sync`
 
-`ctx.abort()` resets the Durable Object before its pending storage writes are flushed, and those writes are discarded. That includes `put()`, `delete()`, `setAlarm()`, `deleteAlarm()`, synchronous `kv` and SQL writes, `transactionSync()`, and `put()` calls that were awaited, because awaiting a write does not wait for it to be flushed. Awaiting a storage read or yielding a microtask does not flush writes either. Every `abort()` on a `ctx` or `state` receiver, including private fields such as `this.#ctx`, must come after a statement that awaits that object's `storage.sync()`, or awaits a [called function](#called-functions) whose last statement does, with only synchronous code that does not write to storage in between:
+Await `storage.sync()` on the same object before calling `ctx.abort()`, with no intervening writes or `await`. Aborting discards unflushed writes, including alarm changes and writes from `transactionSync()`. Even awaiting `put()` doesn't guarantee a flush.
+
+The rule checks `abort()` on `ctx` and `state` receivers, including private fields such as `this.#ctx`. A [called function](#called-functions) whose last statement awaits `storage.sync()` also counts.
 
 ```ts
 async reset(reason: string) {
@@ -99,7 +99,7 @@ Other calls the rule cannot follow, such as imported functions and methods of ot
 
 ## `alarm-runner-only`
 
-A class holding a `Durability`, `DurabilityAlarms`, `DurabilityFanout`, or `DurabilityScheduler` instance must delegate its alarm method directly to that instance's alarm handler. Additional alarm work can replace or delay the single Durable Object alarm that durability owns.
+Delegate `alarm()` directly to the object's `Durability`, `DurabilityAlarms`, `DurabilityFanout` or `DurabilityScheduler` instance. All helpers share one physical alarm. If a cleanup task throws before the scheduler runs, unrelated jobs have to wait for a retry.
 
 ```ts
 class ImageJobs extends DurableObject<Env> {
@@ -115,7 +115,9 @@ A `setAlarm()` or `deleteAlarm()` reached through a [function declared outside t
 
 ## `no-alarm-changes-in-alarm-handler`
 
-A failing `alarm()` is retried with backoff. Calling `setAlarm()` or `deleteAlarm()` inside the handler replaces that retry: an error thrown afterwards is not retried before the new alarm time, an earlier alarm reruns the handler as a fresh alarm with no backoff and no retry limit, and after `deleteAlarm()` the failed run never happens again. Every `setAlarm()` and `deleteAlarm()` call inside an `alarm` method or class field is rejected, including calls on a transaction handle. Schedule follow-up work through durability instead:
+Calling `setAlarm()` or `deleteAlarm()` inside `alarm()` replaces the platform's retry schedule. If the handler then fails, a later alarm delays the retry, an earlier one starts a fresh run without backoff, and deleting the alarm can lose the retry entirely.
+
+The rule covers both methods and class fields named `alarm`, including calls on a transaction handle.
 
 ```ts
 class Reports extends DurableObject<Env> {
@@ -131,9 +133,9 @@ class Reports extends DurableObject<Env> {
 
 ## `no-alarm-changes-in-constructor`
 
-The constructor runs every time the object is loaded: after an eviction, a deploy or a reset, and to deliver an alarm. A Durable Object has one alarm, so a constructor that calls `setAlarm()` or `deleteAlarm()` replaces or removes whatever was pending, such as the retry of a failed run or the alarm durability scheduled, on every load. Scheduling through durability there repeats the work on every load too: it moves the object's alarm, and a named alarm or schedule set there replaces its pending occurrence each time, so it may never fire.
+Schedule work when the request arrives, not in the constructor or an instance field initializer. The constructor runs on every load, including when an alarm wakes the object. Setting a renewal for 30 days from now on each load can keep postponing it forever.
 
-The rule rejects, in a constructor and in instance field initializers:
+The rule checks:
 
 - `setAlarm()` and `deleteAlarm()` on any receiver, including a transaction handle;
 - durability calls that schedule work: `Durability` and `DurabilityAlarms` handler methods, `purgeBefore()`, a named alarm's `cancel()`, and `alarm()` on every helper, `DurabilityFanout.enqueue()`, `DurabilityOutbox.stage()`, `DurabilitySchedule.set()`, `reschedule()` and `cancel()`, `DurabilityTopology.update()` and `delete()`, `DurabilitySemaphore.handle()`, and `DurabilitySemaphoreQueue.enqueue()`, `release()` and `cancel()`.
@@ -161,7 +163,7 @@ Helpers are recognized as class fields, `this` fields assigned in the constructo
 
 ## `no-delete-all-in-transaction`
 
-`deleteAll()` cannot be part of a transaction. Inside `transaction()`, through `ctx.storage` or the transaction handle, it rejects with `Cannot call deleteAll() within a transaction`. Inside `transactionSync()` it runs immediately, outside the transaction: the call fails with an internal error, but the data, the alarm and the SQL tables stay deleted even when the callback throws. The rule rejects `deleteAll()` anywhere inside a `transaction()` or `transactionSync()` callback. Call it before or after the transaction:
+Keep `deleteAll()` outside `transaction()` and `transactionSync()` callbacks. The async API rejects it even through a transaction handle. In a synchronous transaction, the deletion can take effect outside the transaction, leaving the data, alarm and SQL tables deleted even after a rollback.
 
 ```ts
 await this.ctx.storage.deleteAll();
@@ -174,7 +176,9 @@ A `deleteAll()` reached through a [function called in the callback](#called-func
 
 ## `no-deferred-storage-writes`
 
-The output gate holds a response until the storage writes issued before it are stored. A write that starts later, in work the request does not await, is not covered: the caller is told the request succeeded, and the write is lost if the object resets first, for example during a deploy or an eviction. The rule rejects storage writes (`put()`, `delete()`, `deleteAll()`, `setAlarm()`, `deleteAlarm()`, `transaction()`, `transactionSync()`, `kv.put()`, `kv.delete()` and `sql.exec()` other than a static `SELECT`) in:
+A write deferred to a timer or an unawaited promise can start after the response goes out. The output gate only protects writes already issued. In the example below, a reset during rendering can leave the caller with a successful response and no saved result.
+
+The rule rejects storage writes (`put()`, `delete()`, `deleteAll()`, `setAlarm()`, `deleteAlarm()`, `transaction()`, `transactionSync()`, `kv.put()`, `kv.delete()` and `sql.exec()` other than a static `SELECT`) in:
 
 - `setTimeout()` and `setInterval()` callbacks;
 - `.then()`, `.catch()` and `.finally()` callbacks on a promise that is discarded with `void`, left as a statement, or passed to `waitUntil()`;
@@ -189,17 +193,19 @@ this.ctx.waitUntil(
 );
 ```
 
-A write issued before the request returns is held by the output gate even when it is not awaited, so `void this.ctx.storage.put('job', job)` and `this.ctx.waitUntil(this.ctx.storage.put('job', job))` are accepted. Await the work, or store what is needed before responding and finish the work from an alarm. Best-effort writes that may be lost can be exempted with an `oxlint-disable-next-line` comment. Storage is recognised by a receiver named `storage`. [Called functions](#called-functions) are followed: a call from deferred work to a function that writes is rejected, and so is a dropped call, such as `void this.save()`, to an async function that writes after an await.
+A write issued before the request returns is held by the output gate even when it is not awaited, so `void this.ctx.storage.put('job', job)` and `this.ctx.waitUntil(this.ctx.storage.put('job', job))` are accepted by this rule. Await the work, or store what is needed before responding and finish the work from an alarm. Storage is recognized by a receiver named `storage`. [Called functions](#called-functions) are followed: a call from deferred work to a function that writes is rejected, and so is a dropped call, such as `void this.save()`, to an async function that writes after an await.
 
 ## `no-wait-until-in-durable-object`
 
-In a Worker, `ctx.waitUntil()` lets work continue after the response. In a Durable Object, `waitUntil()` on the object's state does not make that work durable. The [Durable Object state reference](https://developers.cloudflare.com/durable-objects/api/state/#waituntil) says it is available "for API compatibility with Workers Runtime APIs", and:
+`waitUntil()` on Durable Object state keeps a promise alive temporarily but doesn't retry it. If a deploy interrupts a report upload, the caller may already have received a successful response. Persist the request before responding so an alarm can finish the job.
+
+The [Durable Object state reference](https://developers.cloudflare.com/durable-objects/api/state/#waituntil) describes how long the promise can keep an object in memory:
 
 > A promise passed to `waitUntil` prevents eviction until it settles or for up to 15 minutes, whichever comes first. This lets work continue after the client disconnects. It does not affect when a request or RPC completes.
 
-The [Workers context reference](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil) adds: "Do not use `waitUntil()` to keep a Durable Object alive during normal request or RPC handling." While the promise is pending the object stays in memory and cannot hibernate, but nothing retries the work: it is lost if the object is evicted after that limit, reset by a deploy or `ctx.abort()`, or crashes. Before the `durable_object_io_tasks_prevent_eviction` compatibility flag, on by default from compatibility date 2026-10-01, a pending `waitUntil()` did not prevent eviction at all.
+The [Workers context reference](https://developers.cloudflare.com/workers/runtime-apis/context/#waituntil) adds: "Do not use `waitUntil()` to keep a Durable Object alive during normal request or RPC handling." Before the `durable_object_io_tasks_prevent_eviction` compatibility flag, on by default from compatibility date 2026-10-01, a pending `waitUntil()` did not prevent eviction at all.
 
-The rule rejects `waitUntil()` on a `ctx` or `state` receiver, including fields such as `this.ctx` and `this.#state`, inside a Durable Object class: one that extends `DurableObject` from `cloudflare:workers`, under any local name or through a namespace import, or one that holds a durability helper, as `alarm-runner-only` recognises. Await the work, or store it and finish it from an alarm, for example with a durable operation:
+The rule recognizes `ctx` and `state` receivers in classes that extend `DurableObject` from `cloudflare:workers` (including aliases and namespace imports) or hold a Durability helper recognized by `alarm-runner-only`. Here a durable operation records the work before `submit` returns:
 
 ```ts
 class Reports extends DurableObject<Env> {
@@ -224,11 +230,13 @@ class Reports extends DurableObject<Env> {
 }
 ```
 
-A call to a [function declared outside the class](#called-functions) that calls `waitUntil()` on a `ctx` or `state` receiver, such as `sendLater(this.ctx, job)`, is rejected at the call. `waitUntil()` in module Worker handlers, `WorkerEntrypoint` classes and other classes, and on other receivers, is accepted. There is no autofix: removing `waitUntil()` changes when the object can hibernate or be evicted. Best-effort work that may be lost can be exempted with an `oxlint-disable-next-line` comment.
+A call to a [function declared outside the class](#called-functions) that calls `waitUntil()` on a `ctx` or `state` receiver, such as `sendLater(this.ctx, job)`, is rejected at the call. `waitUntil()` in module Worker handlers, `WorkerEntrypoint` classes and other classes, and on other receivers, is accepted. There is no autofix: removing `waitUntil()` changes when the object can hibernate or be evicted.
 
 ## `transaction-sync-callback`
 
-`transactionSync()` commits when its callback returns. An async callback returns at its first `await`: the statements before it are committed, the rest run outside the transaction, and a later error rolls nothing back. The rule rejects an `async` function passed to `transactionSync()`, including a method passed by reference such as `transactionSync(this.reset)`. It also follows the [functions the callback calls](#called-functions) and rejects a call that leads to an async function writing to storage after an await, since those writes land outside the transaction.
+Keep `transactionSync()` callbacks synchronous. An async callback returns a promise at its first `await`, so a debit before that point can commit even if the matching credit fails afterwards.
+
+The rule also checks method references such as `transactionSync(this.reset)` and follows [called functions](#called-functions) that write to storage after an `await`.
 
 ```ts
 this.ctx.storage.transactionSync(() => {
@@ -238,7 +246,7 @@ this.ctx.storage.transactionSync(() => {
 
 ## `transform-next-once`
 
-Each transform handler may contain one call site for its `next` function. Multiple call sites are rejected conservatively, even when they appear in mutually exclusive branches, because later edits can make both paths execute. A single call site may still execute repeatedly when placed in a loop or repeatedly invoked callback, so intentional retry transforms remain the author's responsibility.
+Give each transform handler one place to call `next()`. Two calls can send the same RPC twice, so the rule flags multiple call sites even in branches that are mutually exclusive today. It counts call sites, not executions: a loop can still call `next()` repeatedly.
 
 ```ts
 const invalid = defineTransform().caller((_options) => async ({ next }) => {
@@ -251,7 +259,9 @@ Caller and callee handlers are checked separately. The rule supports inline cont
 
 ## `durability-migrations-only`
 
-Every static `CREATE TABLE`, `CREATE TEMP TABLE`, or `CREATE TEMPORARY TABLE` statement must live in a migration list typed with `DurableMigrations`. Keywords are matched case-insensitively across whitespace. The rule supports explicit annotations, `satisfies`, and aliased type imports from `durability` or `@durability/storage`.
+Put static `CREATE TABLE`, `CREATE TEMP TABLE` and `CREATE TEMPORARY TABLE` statements in a `DurableMigrations` list. If a request creates `jobs` without recording it in migration history, a later migration can pass on a fresh database but fail on an existing one because the table is already there.
+
+Keywords are matched case-insensitively across whitespace. The rule supports explicit annotations, `satisfies`, and aliased type imports from `durability` or `@durability/storage`.
 
 ```ts
 import type { DurableMigrations } from '@durability/storage';
@@ -286,9 +296,11 @@ Imported `DOQB` aliases, direct construction, local builder variables, and publi
 
 ## `one-durable-object-per-worker`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
-A Worker should export at most one Durable Object class so each Durable Object keeps an independent deployment boundary, lifecycle, and Wrangler configuration.
+Export at most one concrete Durable Object class per Worker. A Worker can still serve many instances and bind to classes in other Workers.
+
+If `BillingObject` and `InvoiceObject` share a Worker, an urgent billing hotfix can reset active invoice objects too. Even with [deferred updates](https://developers.cloudflare.com/durable-objects/deployments/durable-objects-code-updates/), busy objects can reset when the delay expires. [Separate Workers](https://developers.cloudflare.com/durable-objects/best-practices/architecture-guidance/#split-workers-by-class-family) let you deploy or roll back billing without restarting invoice objects.
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
@@ -323,9 +335,11 @@ Unrelated exports (plain classes, functions, constants, `WorkerEntrypoint`, `Wor
 
 ## `workflow-await-promises`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
-Promises created inside Cloudflare Workflow code (`WorkflowEntrypoint` methods, functions taking a `WorkflowStep`, local helpers called by them, and `step.do()` callbacks) should be awaited so background work does not outlive a step or workflow run.
+Await or return promises in Workflow code. If a notification step starts a webhook request and returns before the request fails, the Workflow can record the step as successful and skip it on replay.
+
+The rule covers `WorkflowEntrypoint` methods, functions taking a `WorkflowStep`, local helpers they call, and `step.do()` callbacks.
 
 ```ts
 import {
@@ -370,9 +384,9 @@ Awaited promise combinators (`Promise.all`, `Promise.allSettled`, `Promise.race`
 
 ## `no-zero-retries`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
-Disallows disabling retries with `retries.limit: 0` on Cloudflare Workflow `step.do()` calls:
+Setting `retries.limit: 0` on `step.do()` lets a brief network outage fail the step after just one attempt. For payments, use the same idempotency key on each retry so the provider can recognize a charge that succeeded before the connection dropped.
 
 ```ts
 await step.do(
@@ -397,9 +411,9 @@ Local `const` config objects and object spreads are followed so `{ retries: { ..
 
 ## `require-hono`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
-Requires Cloudflare Worker HTTP entrypoints to route inbound `fetch` requests through [Hono](https://hono.dev/) instead of hand-written `fetch` handlers.
+Route incoming HTTP requests through [Hono](https://hono.dev/). With `app.get('/health', handler)`, you can read the method, path and handler on one line. Coding agents can follow the same pattern in every Worker instead of writing a different `fetch()` dispatcher each time.
 
 Raw Worker `fetch` handlers on a default export object or a `WorkerEntrypoint` subclass are rejected:
 
@@ -475,9 +489,11 @@ The rule checks for an actual `Hono` instance constructed from `hono` or `hono/*
 
 ## `service-worker-layout`
 
-_Category: `opinionated-cf` (opt-in)_
+_Category: `opinionated-cf` (`error`)_
 
-Enforces a service-and-Worker directory layout based on real Workers discovered through Wrangler configuration files (`wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`, excluding Pages-only configs with `pages_build_output_dir` and no `main`):
+Keep each service's Workers in sibling directories. In the layout below, you can find the billing event consumer and its deployment config at `apps/billing/events/` without reading the API Worker's code.
+
+The rule discovers Workers through `wrangler.jsonc`, `wrangler.json`, or `wrangler.toml`, excluding Pages-only configs with `pages_build_output_dir` and no `main`:
 
 - Each service should have multiple Workers, each in its own sibling directory.
 - Workers must not live at the repository root or be nested inside another Worker directory.
@@ -517,9 +533,9 @@ The parent folder name (`apps`, `services`, `domains`, or the repository root it
 
 ## `no-nested-steps`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Rejects calling any workflow step API (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`) inside a `step.do()` callback, including through local helper functions called from inside `step.do()`.
+Keep `step.do()`, `step.sleep()`, `step.sleepUntil()` and `step.waitForEvent()` outside other `step.do()` callbacks. The runtime can skip a completed callback on replay, so it needs to encounter each step independently. This includes steps called through local helpers.
 
 ```ts
 await step.do('outer', async () => {
@@ -538,9 +554,11 @@ await step.do('second', async () => first);
 
 ## `no-step-outer-mutation`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Workflow steps are memoized and skipped on replay, so mutating state captured from outside a `step.do()` callback is lost when the workflow resumes. Rejects assignments, updates (`++`/`--`), `delete`, mutating collection methods (`push`, `splice`, `sort`, `set`, `add`, `delete`, `clear`, etc.), and `Object.assign()` on captured variables, module-level state, `this` fields, and callback-local aliases of captured objects.
+Return values from `step.do()` instead of mutating outer state. On replay the Workflow restores the step result, but it won't repeat the `push()` that populated `processed`.
+
+The rule checks assignments, updates (`++` and `--`), `delete`, mutating collection methods (`push`, `splice`, `sort`, `set`, `add`, `delete`, `clear`, etc.) and `Object.assign()` on captured variables, module-level state, `this` fields and callback-local aliases.
 
 ```ts
 const processed: string[] = [];
@@ -568,9 +586,9 @@ When `no-workflow-event-mutation` is also enabled, mutations on the workflow `ev
 
 ## `no-workflow-event-mutation`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Rejects mutating the workflow `event` parameter, `event.payload`, or aliases and destructured references derived from them (both inside and outside `step.do()`).
+Treat `event` and `event.payload` as read-only, including aliases and destructured references. A payment step that sets `event.payload.status` to `'paid'` can leave later code seeing the original status when replay skips the step.
 
 ```ts
 event.payload.status = 'paid'; // rejected
@@ -591,9 +609,11 @@ const updatedPayload = {
 
 ## `no-nondeterminism-outside-step`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Top-level workflow code outside `step.do()` replays on resume. Rejects `Date.now()`, zero-argument `new Date()`, `Date()`, `performance.now()`, `Temporal.Now.*()`, `Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.randomBytes()`, `crypto.randomInt()`, `crypto.randomFill*()`, and random ID helpers imported from `node:crypto`, `uuid`, or `nanoid` outside `step.do()` callbacks.
+Read the clock or generate random values inside `step.do()`. Otherwise a resumed Workflow can take a different branch or generate a different token from the one you already sent.
+
+The rule checks `Date.now()`, zero-argument `new Date()`, `Date()`, `performance.now()`, `Temporal.Now.*()`, `Math.random()`, `crypto.randomUUID()`, `crypto.getRandomValues()`, `crypto.randomBytes()`, `crypto.randomInt()`, `crypto.randomFill*()`, and random ID helpers imported from `node:crypto`, `uuid`, or `nanoid` outside `step.do()` callbacks.
 
 ```ts
 const startedAt = Date.now(); // rejected
@@ -611,9 +631,9 @@ When `deterministic-step-name` is also enabled, nondeterministic expressions ins
 
 ## `deterministic-step-name`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Step names passed to `step.do()`, `step.sleep()`, `step.sleepUntil()`, and `step.waitForEvent()` act as memoization keys across replays. Names constructed from non-deterministic time/randomness APIs or top-level variables derived from them are rejected:
+Use stable names for `step.do()`, `step.sleep()`, `step.sleepUntil()` and `step.waitForEvent()`. The runtime uses the name to find a saved result. A fresh timestamp can turn a replay into another charge attempt, even if you assigned it to a variable first.
 
 ```ts
 await step.do(`charge-${Date.now()}`, async () => 'ok'); // rejected
@@ -635,9 +655,9 @@ await step.do(`dispatch-${generatedId}`, async () => 'sent');
 
 ## `no-unsafe-promise-race`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Rejects `Promise.race()` and `Promise.any()` in workflow code outside a `step.do()` callback because winner selection is non-deterministic across replays:
+Keep `Promise.race()` and `Promise.any()` inside a single step. A different promise can win on replay, so save the winning result with `step.do()`.
 
 ```ts
 await Promise.race([
@@ -661,9 +681,9 @@ const fastest = await step.do('fetch-fastest', async () =>
 
 ## `await-workflow-steps`
 
-_Category: `workflows` (opt-in, `error`)_
+_Category: `workflows` (`error`)_
 
-Rejects dangling workflow step promises (`step.do()`, `step.sleep()`, `step.sleepUntil()`, `step.waitForEvent()`), including bare calls, `void`, unawaited combinators containing step promises, and variables or mapped arrays of step promises that are never awaited or returned:
+Await or return step promises. Starting a charge without awaiting it can let the Workflow ship an order before payment succeeds. The rule follows step promises through `void`, variable assignments, mapped arrays and promise combinators.
 
 ```ts
 step.do('charge', async () => 'done'); // rejected
@@ -680,9 +700,9 @@ await Promise.all([first, second]);
 
 ## `no-console-outside-step`
 
-_Category: `workflows` (opt-in, `warn`)_
+_Category: `workflows` (`warn`)_
 
-Warns on `console.*()` calls outside `step.do()` callbacks, where workflow replay produces duplicate log output:
+The rule warns on `console.*()` outside `step.do()` callbacks. A single order can log “starting workflow” on every replay. Logging inside a step ties each line to an actual attempt, including retries.
 
 ```ts
 console.log('starting workflow'); // warning
