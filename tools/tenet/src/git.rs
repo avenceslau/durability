@@ -306,6 +306,19 @@ fn worktree_name(commit_hash: &str) -> String {
     format!("tenet-{}", &commit_hash[..12.min(commit_hash.len())])
 }
 
+/// Linked worktrees of a repository share its worktree names, so they share a cache too.
+fn repo_cache_dir(repo: &Repository) -> PathBuf {
+    get_cache_dir().join(repo_hash(repo.commondir()))
+}
+
+fn delete_branch(repo: &Repository, name: &str) -> Result<(), git2::Error> {
+    match repo.find_reference(&format!("refs/heads/{name}")) {
+        Ok(mut reference) => reference.delete(),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn prune_worktree(repo: &Repository, name: &str, path: &Path) -> Result<(), TenetError> {
     let failure = |error: git2::Error| {
         TenetError::internal(format!("Failed to clean up worktree {name}: {error}"))
@@ -328,13 +341,7 @@ fn prune_worktree(repo: &Repository, name: &str, path: &Path) -> Result<(), Tene
         Err(error) => return Err(failure(error)),
     }
 
-    // libgit2 leaves the branch behind when pruning a detached worktree.
-    match repo.find_reference(&format!("refs/heads/{name}")) {
-        Ok(mut reference) => reference.delete().map_err(failure)?,
-        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
-        Err(error) => return Err(failure(error)),
-    }
-    Ok(())
+    delete_branch(repo, name).map_err(failure)
 }
 
 fn verify_cached_worktree(repo: &Repository, path: &Path, commit: &str) -> Result<(), TenetError> {
@@ -400,9 +407,7 @@ pub fn prepare_worktree(
     }
 
     // Create cache directory structure
-    let cache_dir = get_cache_dir()
-        .join(repo_hash(&repo_root))
-        .join(&commit_hash);
+    let cache_dir = repo_cache_dir(&open_repo(&repo_root)?).join(&commit_hash);
 
     if cache_dir.exists() {
         verify_cached_worktree(&open_repo(&repo_root)?, &cache_dir, &commit_hash)?;
@@ -450,7 +455,7 @@ pub fn prepare_worktree(
     // Create the worktree
     let wt_name = worktree_name(&commit_hash);
 
-    if repo.path().join("worktrees").join(&wt_name).exists() {
+    if repo.commondir().join("worktrees").join(&wt_name).exists() {
         prune_worktree(&repo, &wt_name, &cache_dir)?;
     }
 
@@ -467,6 +472,9 @@ pub fn prepare_worktree(
     wt_repo
         .set_head_detached(oid)
         .map_err(|e| TenetError::internal(format!("Failed to detach HEAD: {}", e)))?;
+    // libgit2 creates a branch for the worktree, which nothing uses once HEAD is detached.
+    delete_branch(&repo, &wt_name)
+        .map_err(|e| TenetError::internal(format!("Failed to delete branch: {}", e)))?;
 
     // Checkout the commit
     wt_repo
@@ -623,14 +631,12 @@ pub fn cleanup_worktree(repo_dir: &Path, worktree: &WorktreeResult) -> Result<()
 /// Clean up old cached worktrees for a repository.
 /// Keeps the most recent N worktrees.
 pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), TenetError> {
-    let repo_root = get_repo_root(repo_dir)?;
-    let repo_cache_dir = get_cache_dir().join(repo_hash(&repo_root));
+    let repo = open_repo(&get_repo_root(repo_dir)?)?;
+    let repo_cache_dir = repo_cache_dir(&repo);
 
     if !repo_cache_dir.exists() {
         return Ok(());
     }
-
-    let repo = open_repo(&repo_root)?;
 
     let read_error = |error| TenetError::read_dir(&repo_cache_dir, error);
     let mut entries = Vec::new();
@@ -668,8 +674,7 @@ pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), T
 
 /// Remove all cached worktrees for a repository.
 pub fn clear_cache(repo_dir: &Path) -> Result<(), TenetError> {
-    let repo_root = get_repo_root(repo_dir)?;
-    let repo_cache_dir = get_cache_dir().join(repo_hash(&repo_root));
+    let repo_cache_dir = repo_cache_dir(&open_repo(&get_repo_root(repo_dir)?)?);
 
     if repo_cache_dir.exists() {
         cleanup_old_worktrees(repo_dir, 0)?;

@@ -1106,6 +1106,31 @@ fn clean_worktree_at_wrong_commit_is_not_the_requested_baseline() {
 }
 
 #[test]
+fn linked_worktrees_share_the_baseline_and_leave_no_branch() {
+    let dir = committed_service();
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    let base = repo.head().unwrap().target().unwrap().to_string();
+    let linked = dir.path().join(".linked");
+    repo.worktree("linked", &linked, None).unwrap();
+
+    for checkout in [dir.path(), &linked] {
+        let output = tenet(dir.path())
+            .current_dir(checkout)
+            .args(["check", &base, "--no-install"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+    let branches: Vec<_> = repo
+        .branches(Some(git2::BranchType::Local))
+        .unwrap()
+        .map(|branch| branch.unwrap().0.name().unwrap().unwrap().to_owned())
+        .filter(|name| name.starts_with("tenet-"))
+        .collect();
+    assert!(branches.is_empty(), "{branches:?}");
+}
+
+#[test]
 fn cached_missing_dependencies_are_not_treated_as_installed() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
