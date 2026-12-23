@@ -1,7 +1,17 @@
 import * as v from 'valibot';
-import { isEventId } from './events.js';
+import { isEventId, parseEventId } from './events.js';
 
-const message = v.object({ type: v.pipe(v.string(), v.nonEmpty()) });
+const messageTag = v.object({ type: v.pipe(v.string(), v.nonEmpty()) });
+
+function parseMessage(text: string) {
+  try {
+    const payload: unknown = JSON.parse(text);
+
+    return v.is(messageTag, payload) ? payload : null;
+  } catch {
+    return null;
+  }
+}
 
 type Handlers<Message extends { type: string }> = {
   [Name in Message['type']]?: (
@@ -58,33 +68,22 @@ export function subscribe<Message extends { type: string }>(
       return;
     }
 
-    let data: unknown;
-    const eventId = Number(event.lastEventId);
+    const eventId = parseEventId(event.lastEventId);
+    const payload = parseMessage(event.data);
 
-    try {
-      if (!/^(0|[1-9]\d*)$/.test(event.lastEventId) || !isEventId(eventId)) {
-        throw new Error('Invalid workflow event ID');
-      }
-
-      data = JSON.parse(event.data);
-
-      if (!v.is(message, data)) {
-        throw new TypeError('Invalid workflow message');
-      }
-    } catch {
+    if (eventId === null || payload === null) {
       close();
       options.onError?.(new Event('error'));
 
       return;
     }
 
-    if (Object.prototype.hasOwnProperty.call(handlers, data.type)) {
-      // SAFETY: the paired Worker supplies the projected union; the tag selects its matching handler.
-      const type = data.type as Message['type'];
-      // SAFETY: the response is from the matching projection, not an arbitrary JSON endpoint.
-      const received = data as Message;
+    if (Object.prototype.hasOwnProperty.call(handlers, payload.type)) {
+      // SAFETY: only the tag is validated here. Application fields rely on the paired Worker's projection.
+      const projected = payload as Message;
+      const type: Message['type'] = projected.type;
 
-      handlers[type]?.(received, { eventId });
+      handlers[type]?.(projected, { eventId });
     }
   };
 

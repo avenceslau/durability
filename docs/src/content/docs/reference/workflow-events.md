@@ -101,7 +101,7 @@ const unsubscribe = videoProgress.subscribe(
 unsubscribe();
 ```
 
-TypeScript infers the handler names and their messages from the definition. `finished` gets a string `step` and `waiting` gets a number `seconds`. You can omit handlers. The browser checks the message tag and ID, not the types of application fields, so use the matching endpoint.
+TypeScript infers the handler names and their messages from the definition. `finished` gets a string `step` and `waiting` gets a number `seconds`. You can omit handlers. The browser checks the message tag and ID, not the types of application fields. Use the matching endpoint. If an older deployment can send a different payload for the same tag, validate it in the handler before using it or give the new shape a new tag.
 
 ## Why does it exist?
 
@@ -130,7 +130,7 @@ Keep server-only files out of public assets and don't import them separately fro
 - On reconnect, `Last-Event-ID` takes precedence over `?cursor=`. Invalid cursors return 400. Browser resumption tracks received IDs, not successful processing. Handle duplicates and gaps in IDs.
 - A Workflow failure is a native event you can project. `onError` reports transport errors or malformed messages. The browser handles network retries; malformed messages close the connection. `EventSource` cannot set custom request headers, so a same-origin route with cookie authentication is a common choice.
 - When the native subscription finishes, even if the projection hid the terminal event, the server sends a named `end` event. The client closes the connection and calls `onEnd`. Calling `unsubscribe()` closes the observation without terminating the Workflow.
-- The Worker disposes the native subscription on completion, cancellation, request abort or failure. A keep-alive comment every 15 seconds helps detect idle disconnects without advancing the cursor. Cleanup depends on the runtime reporting cancellation or abort.
+- The Worker disposes the native subscription on completion, cancellation, request abort or failure. It logs stream and disposal errors on the Worker without forwarding their details to the browser. A keep-alive comment every 15 seconds helps detect idle disconnects without advancing the cursor. Cleanup depends on the runtime reporting cancellation or abort.
 
 ## Runtime requirements
 

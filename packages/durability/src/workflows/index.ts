@@ -1,8 +1,9 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
+import { reportFailure } from '../shared/errors.js';
 import { isNonEmptyString, isNumber } from '../shared/predicates.js';
 import { subscribe } from './client.js';
-import { isEventId, type NativeEvent } from './events.js';
+import { isEventId, parseEventId, type NativeEvent } from './events.js';
 
 const heartbeatIntervalMs = 15_000;
 
@@ -28,7 +29,6 @@ type PublicData =
 
 function subscribeOptions(request: Request): SubscribeOptions | null {
   const query = new URL(request.url).searchParams;
-  const options: SubscribeOptions = {};
   const cursors = query.getAll('cursor');
   const lastId = request.headers.get('Last-Event-ID');
 
@@ -36,17 +36,15 @@ function subscribeOptions(request: Request): SubscribeOptions | null {
     return null;
   }
 
-  const cursor = lastId ?? cursors[0] ?? null;
+  const text = lastId ?? cursors[0];
 
-  if (cursor !== null) {
-    if (!/^(0|[1-9]\d*)$/.test(cursor) || !isEventId(Number(cursor))) {
-      return null;
-    }
-
-    options.cursor = Number(cursor);
+  if (text === undefined) {
+    return {};
   }
 
-  return options;
+  const cursor = parseEventId(text);
+
+  return cursor === null ? null : { cursor };
 }
 
 type PublicMessage = { type: string; [key: string]: PublicData | undefined };
@@ -100,8 +98,8 @@ function stream(
 
     try {
       active?.[Symbol.dispose]();
-    } catch {
-      // Observation is over; a failed disposal must not change how the body ends.
+    } catch (cause) {
+      reportFailure('durability.workflow_events.dispose_failed', {}, cause);
     }
   }
 
@@ -179,7 +177,12 @@ function stream(
       clearHeartbeat();
       reading = false;
       controller.enqueue(message);
-    } catch {
+    } catch (cause) {
+      if (stopped) {
+        return;
+      }
+
+      reportFailure('durability.workflow_events.stream_failed', {}, cause);
       stop();
       controller.error(new Error('Workflow observation failed'));
     }

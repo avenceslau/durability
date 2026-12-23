@@ -25,8 +25,10 @@ class MockEventSource extends EventTarget {
     MockEventSource.current = this;
   }
 
-  send(data: string, lastEventId = '7') {
-    this.onmessage?.(new MessageEvent('message', { data, lastEventId }));
+  send(messageText: string, lastEventId = '7') {
+    this.onmessage?.(
+      new MessageEvent('message', { data: messageText, lastEventId })
+    );
   }
 }
 
@@ -159,13 +161,15 @@ it.each([
   ['{}', '1'],
   ['{"type":""}', '1'],
   ['{"type":"ready"}', '-1'],
+  ['{"type":"ready"}', '07'],
+  ['{"type":"ready"}', '9007199254740992'],
   ['{"type":"ready"}', ''],
-])('closes on malformed data or ID: %s %s', (data, id) => {
+])('closes on malformed data or ID: %s %s', (messageText, id) => {
   const ready = vi.fn();
   const onError = vi.fn();
   videos.subscribe('/feed', { ready }, { onError });
   const source = MockEventSource.current;
-  source.send(data, id);
+  source.send(messageText, id);
   expect(ready).not.toHaveBeenCalled();
   expect(onError).toHaveBeenCalledOnce();
   expect(source.close).toHaveBeenCalledOnce();

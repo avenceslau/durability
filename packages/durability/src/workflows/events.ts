@@ -52,6 +52,12 @@ export type NativeEvent = {
   | ({ type: 'rollback_step_errored' } & Step & Failure)
 );
 
-export function isEventId(value: number): boolean {
-  return Number.isSafeInteger(value) && value >= 0;
+export function isEventId(eventId: number): boolean {
+  return Number.isSafeInteger(eventId) && eventId >= 0;
+}
+
+export function parseEventId(text: string): number | null {
+  const eventId = Number(text);
+
+  return /^(0|[1-9]\d*)$/.test(text) && isEventId(eventId) ? eventId : null;
 }
