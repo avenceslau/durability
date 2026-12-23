@@ -66,7 +66,8 @@ export function registerCall(
 ) {
   const key = input.id;
 
-  const created =
+  const created = v.parse(
+    v.optional(callRowSchema),
     sql
       .exec(
         `INSERT INTO durability_calls
@@ -74,7 +75,7 @@ export function registerCall(
                 next_attempt_at, created_at, generation_id)
              VALUES (?, ?, ?, ?, 'pending', 0, ?, ?, ?)
              ON CONFLICT(channel, id) DO NOTHING
-             RETURNING id`,
+             RETURNING *`,
         key,
         channel,
         input.operation,
@@ -83,7 +84,12 @@ export function registerCall(
         now,
         generation
       )
-      .toArray().length > 0;
+      .toArray()[0]
+  );
+
+  if (created) {
+    return { inserted: true, winner: created };
+  }
 
   const current = readCall(sql, channel, key);
 
@@ -93,11 +99,11 @@ export function registerCall(
 
   assertOperation(input.id, current.operation, input.operation);
 
-  if (!created && canonical(current.payload) !== canonical(serializedPayload)) {
+  if (canonical(current.payload) !== canonical(serializedPayload)) {
     throw new DuplicateDurablePayloadError(input.id, input.operation);
   }
 
-  return { inserted: created, winner: current };
+  return { inserted: false, winner: current };
 }
 
 export function dueCalls(sql: SqlStorage, channel: string, now: number) {

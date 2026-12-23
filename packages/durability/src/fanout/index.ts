@@ -264,9 +264,10 @@ export class DurabilityFanout<Body = unknown> {
         this.#engine.sql
           .exec(
             `SELECT DISTINCT target_id FROM durability_fanout_deliveries
-             WHERE channel = ?
+             WHERE channel = ? AND next_attempt_at <= ?
              ORDER BY target_id`,
-            this.#channel
+            this.#channel,
+            Date.now()
           )
           .toArray()
       )
@@ -274,23 +275,17 @@ export class DurabilityFanout<Body = unknown> {
 
     // Each target advances independently; a missing or slow target cannot hide
     // another target behind a global LIMIT. Each pass processes one bounded batch.
-    await Promise.all(
-      targets.map((id) => {
-        const running = this.#running.get(id);
+    for (const id of targets) {
+      if (this.#running.has(id)) {
+        continue;
+      }
 
-        if (running) {
-          return running;
-        }
+      const work = this.#runTarget(id).finally(() => this.#running.delete(id));
+      this.#running.set(id, work);
+    }
 
-        const work = this.#runTarget(id).finally(() =>
-          this.#running.delete(id)
-        );
-
-        this.#running.set(id, work);
-
-        return work;
-      })
-    );
+    // In-flight claims have future deadlines, but this pass must still await their settlements.
+    await Promise.all(this.#running.values());
   }
 
   async #runTarget(id: string): Promise<void> {

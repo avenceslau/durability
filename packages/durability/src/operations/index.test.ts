@@ -16,6 +16,7 @@ import {
 import { contextFor, FakeStorage } from '../test-fakes';
 import { engineFor } from '../scheduler/index';
 import { exponential, jitter } from '../utils';
+import { registerCall } from './store';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -1325,5 +1326,80 @@ describe('RetryAfterError in operations', () => {
     expect(() => new RetryAfterError('x', Number.NaN)).toThrow(RangeError);
     expect(() => new RetryAfterError('x', Infinity)).toThrow(RangeError);
     expect(new RetryAfterError('x', 0).retryAfterMs).toBe(0);
+  });
+});
+
+describe('registerCall', () => {
+  it('skips reading back a newly inserted row and still validates duplicates', () => {
+    const storage = new FakeStorage();
+    Durability.migrate(contextFor(storage));
+
+    const exec = vi.spyOn(storage.sql, 'exec');
+
+    const first = registerCall(
+      storage.sql,
+      'default',
+      { id: 'job-1', operation: 'charge' },
+      '{"kind":"value","value":1}',
+      1_000,
+      'gen-1'
+    );
+
+    expect(first).toEqual({
+      inserted: true,
+      winner: {
+        id: 'job-1',
+        channel: 'default',
+        operation: 'charge',
+        payload: '{"kind":"value","value":1}',
+        status: 'pending',
+        result: null,
+        attempt: 0,
+        next_attempt_at: 1_000,
+        last_error: null,
+        last_error_name: null,
+        completed_at: null,
+        created_at: 1_000,
+        generation_id: 'gen-1',
+      },
+    });
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    exec.mockClear();
+
+    const duplicate = registerCall(
+      storage.sql,
+      'default',
+      { id: 'job-1', operation: 'charge' },
+      '{"kind":"value","value":1}',
+      2_000,
+      'gen-2'
+    );
+
+    expect(duplicate.inserted).toBe(false);
+    expect(duplicate.winner.generation_id).toBe('gen-1');
+    expect(exec).toHaveBeenCalledTimes(2);
+
+    expect(() =>
+      registerCall(
+        storage.sql,
+        'default',
+        { id: 'job-1', operation: 'refund' },
+        '{"kind":"value","value":1}',
+        2_000,
+        'gen-3'
+      )
+    ).toThrow(DuplicateDurableCallError);
+
+    expect(() =>
+      registerCall(
+        storage.sql,
+        'default',
+        { id: 'job-1', operation: 'charge' },
+        '{"kind":"value","value":2}',
+        2_000,
+        'gen-4'
+      )
+    ).toThrow(DuplicateDurablePayloadError);
   });
 });

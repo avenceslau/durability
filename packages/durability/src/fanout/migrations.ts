@@ -272,4 +272,28 @@ export const durabilityFanoutMigrations = [
       ON durability_fanout_deliveries (channel, status, next_attempt_at);
     `,
   },
+  {
+    // A single next_attempt_at index serves earliest-pending and due retries
+    // without a sort over the table, and a partial index serves first
+    // deliveries in sequence order without updating on retries or dead-lettering.
+    name: 'durability_0039_fanout_fresh_index',
+    up: `
+      DROP INDEX IF EXISTS durability_fanout_deliveries_due_idx;
+      DROP INDEX IF EXISTS durability_fanout_deliveries_channel_pending_idx;
+      CREATE INDEX durability_fanout_deliveries_next_attempt_idx
+      ON durability_fanout_deliveries (next_attempt_at);
+      CREATE INDEX durability_fanout_deliveries_first_attempt_idx
+      ON durability_fanout_deliveries (channel, target_id, seq)
+      WHERE attempt = 0 AND phase = 'delivery';
+    `,
+    down: `
+      DROP INDEX IF EXISTS durability_fanout_deliveries_next_attempt_idx;
+      DROP INDEX IF EXISTS durability_fanout_deliveries_first_attempt_idx;
+      CREATE INDEX durability_fanout_deliveries_due_idx
+      ON durability_fanout_deliveries
+        (channel, target_id, phase, status, attempt, seq, next_attempt_at);
+      CREATE INDEX durability_fanout_deliveries_channel_pending_idx
+      ON durability_fanout_deliveries (channel, status, next_attempt_at);
+    `,
+  },
 ] satisfies DurableMigrations;

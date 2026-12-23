@@ -170,7 +170,7 @@ const register = sourceExcerpt(
   'register',
   'Register the durable operation',
   'export function registerCall(',
-  '  return { inserted: created, winner: current };\n}'
+  '  return { inserted: false, winner: current };\n}'
 );
 
 const publish = sourceExcerpt(
@@ -494,7 +494,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             register,
             'INSERT INTO durability_calls',
-            'return { inserted: created, winner: current };'
+            'return { inserted: false, winner: current };'
           ),
           durable: 'The operation row and the alarm, committed together.',
           volatile:

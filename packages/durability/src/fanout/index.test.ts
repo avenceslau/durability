@@ -1159,6 +1159,231 @@ describe('fanout', () => {
     expect(transactions.mock.calls.length).toBeLessThanOrEqual(4);
   });
 
+  it('batches failed retries in one transaction across retryable, exhausted and reclaimed deliveries', async () => {
+    const storage = new FakeStorage();
+    const deadLettered: string[] = [];
+    const retryEvents: string[] = [];
+    const maxAttempts = 2;
+
+    const simulateLaterAttemptReclaimingDelivery = (deliveryId: string) => {
+      storage.sql.exec(
+        `UPDATE durability_fanout_deliveries
+         SET attempt = ?, next_attempt_at = 9999999999999
+         WHERE id = ?`,
+        maxAttempts,
+        deliveryId
+      );
+    };
+
+    const fanout = new DurabilityFanout<string>({
+      context: contextFor(storage),
+      batchDelayMs: 50,
+      maxBatchSize: 10,
+      retries: { maxAttempts, delay: () => 5_000 },
+      dlq: async (message) => {
+        deadLettered.push(message.messageId);
+      },
+      onLifecycleEvent: (event) => {
+        if (
+          event.type === 'attempt_settled' &&
+          event.outcome === 'retry_scheduled'
+        ) {
+          retryEvents.push(event.id);
+        }
+      },
+      targets: {
+        flaky: {
+          deliver: () => {
+            simulateLaterAttemptReclaimingDelivery(
+              JSON.stringify(['reclaimed', 'flaky'])
+            );
+
+            throw new Error('downstream unavailable');
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'r0', body: 'x' },
+      { id: 'r1', body: 'x' },
+      { id: 'r2', body: 'x' },
+      { id: 'reclaimed', body: 'x' },
+      { id: 'exhausted', body: 'x' },
+    ]);
+
+    storage.sql.exec(
+      `UPDATE durability_fanout_deliveries
+       SET attempt = ?
+       WHERE id = ?`,
+      maxAttempts - 1,
+      JSON.stringify(['exhausted', 'flaky'])
+    );
+
+    vi.advanceTimersByTime(50);
+    const retryTime = Date.now() + 5_000;
+    const transactions = vi.spyOn(storage, 'transaction');
+    await fanout.alarm();
+
+    const claimTransactions = 1;
+    const batchedRetryTransactions = 1;
+    const deadLetterMarkTransactions = 1;
+    const deadLetterRemoveTransactions = 1;
+    const alarmEndReconcileTransactions = 1;
+
+    expect(transactions).toHaveBeenCalledTimes(
+      claimTransactions +
+        batchedRetryTransactions +
+        deadLetterMarkTransactions +
+        deadLetterRemoveTransactions +
+        alarmEndReconcileTransactions
+    );
+    expect(deadLettered).toEqual(['exhausted']);
+    expect(retryEvents.sort()).toEqual(['r0', 'r1', 'r2']);
+
+    const rows = storage.sql
+      .exec<{
+        id: string;
+        attempt: number;
+        next_attempt_at: number;
+        last_error: string | null;
+      }>(
+        `SELECT id, attempt, next_attempt_at, last_error
+         FROM durability_fanout_deliveries
+         ORDER BY id`
+      )
+      .toArray();
+
+    expect(rows).toEqual([
+      {
+        id: JSON.stringify(['r0', 'flaky']),
+        attempt: 1,
+        next_attempt_at: retryTime,
+        last_error: 'downstream unavailable',
+      },
+      {
+        id: JSON.stringify(['r1', 'flaky']),
+        attempt: 1,
+        next_attempt_at: retryTime,
+        last_error: 'downstream unavailable',
+      },
+      {
+        id: JSON.stringify(['r2', 'flaky']),
+        attempt: 1,
+        next_attempt_at: retryTime,
+        last_error: 'downstream unavailable',
+      },
+      {
+        id: JSON.stringify(['reclaimed', 'flaky']),
+        attempt: 2,
+        next_attempt_at: 9_999_999_999_999,
+        last_error: null,
+      },
+    ]);
+  });
+
+  it('batches failed storage-target retries in one transaction while keeping each message error', async () => {
+    const storage = new FakeStorage();
+
+    const fanout = new DurabilityFanout<string>({
+      context: contextFor(storage),
+      batchDelayMs: 50,
+      maxBatchSize: 10,
+      retries: { maxAttempts: 3, delay: () => 2_000 },
+      targets: {
+        archive: {
+          storage: async (message) => {
+            throw new Error(`write failed for ${message.messageId}`);
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 's0', body: 'a' },
+      { id: 's1', body: 'b' },
+      { id: 's2', body: 'c' },
+    ]);
+
+    vi.advanceTimersByTime(50);
+    const transactions = vi.spyOn(storage, 'transaction');
+    await fanout.alarm();
+
+    const claimTransactions = 1;
+    const batchedRetryTransactions = 1;
+    const alarmEndReconcileTransactions = 1;
+
+    expect(transactions).toHaveBeenCalledTimes(
+      claimTransactions +
+        batchedRetryTransactions +
+        alarmEndReconcileTransactions
+    );
+
+    const rows = storage.sql
+      .exec<{ id: string; last_error: string | null }>(
+        `SELECT id, last_error
+         FROM durability_fanout_deliveries
+         ORDER BY id`
+      )
+      .toArray();
+
+    expect(rows).toEqual([
+      {
+        id: JSON.stringify(['s0', 'archive']),
+        last_error: 'write failed for s0',
+      },
+      {
+        id: JSON.stringify(['s1', 'archive']),
+        last_error: 'write failed for s1',
+      },
+      {
+        id: JSON.stringify(['s2', 'archive']),
+        last_error: 'write failed for s2',
+      },
+    ]);
+  });
+
+  it('skips a stale exhausted delivery without aborting sibling dead-letter settlements', async () => {
+    const storage = new FakeStorage();
+    const deadLettered: string[] = [];
+
+    const fanout = new DurabilityFanout<string>({
+      context: contextFor(storage),
+      batchDelayMs: 50,
+      maxBatchSize: 10,
+      retries: { maxAttempts: 1, delay: () => 5_000 },
+      dlq: async (message) => {
+        deadLettered.push(message.messageId);
+      },
+      targets: {
+        flaky: {
+          deliver: () => {
+            // Remove the first exhausted delivery mid-batch to simulate a concurrent settlement.
+            storage.sql.exec(
+              `DELETE FROM durability_fanout_deliveries WHERE id = ?`,
+              JSON.stringify(['stale-exhausted', 'flaky'])
+            );
+
+            throw new Error('downstream unavailable');
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'stale-exhausted', body: 'a' },
+      { id: 'owned-exhausted', body: 'b' },
+    ]);
+
+    vi.advanceTimersByTime(50);
+    await fanout.alarm();
+
+    expect(deadLettered).toEqual(['owned-exhausted']);
+    expect(
+      storage.sql.exec('SELECT id FROM durability_fanout_deliveries').toArray()
+    ).toEqual([]);
+  });
+
   it('shares a physical alarm with existing operations and named alarms', async () => {
     const storage = new FakeStorage();
 
@@ -1245,6 +1470,60 @@ describe('fanout channels', () => {
     storage.sql
       .exec(`SELECT channel, COUNT(*) AS count FROM ${table} GROUP BY channel`)
       .toArray();
+
+  it('only looks up retries in channels with due deliveries', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const minuteMs = 60_000;
+    const start = Date.now();
+    const delivered: string[] = [];
+
+    const createFanout = (channel: string, delayMs: number) =>
+      new DurabilityFanout<string>({
+        scheduler,
+        channel,
+        batchDelayMs: minuteMs,
+        retries: { maxAttempts: 2, delay: () => delayMs },
+        targets: {
+          mail: {
+            ackOnReturn: true,
+            deliver: ([message]) => {
+              if (message?.attempt === 1) {
+                throw new Error('temporary outage');
+              }
+
+              delivered.push(channel);
+            },
+          },
+        },
+      });
+
+    const early = createFanout('early', minuteMs);
+    const late = createFanout('late', 2 * minuteMs);
+    await early.enqueue({ id: 'same', body: 'early' });
+    await late.enqueue({ id: 'same', body: 'late' });
+
+    await scheduler.alarm();
+    expect(delivered).toEqual([]);
+
+    const exec = vi.spyOn(storage.sql, 'exec');
+    vi.setSystemTime(start + minuteMs);
+    await scheduler.alarm();
+
+    const lookups = exec.mock.calls.filter(([query]) =>
+      query.includes('AND attempt > 0')
+    );
+
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.[1]).toBe('early');
+    expect(delivered).toEqual(['early']);
+    expect(storage.alarmAt).toBe(start + 2 * minuteMs);
+
+    vi.setSystemTime(start + 2 * minuteMs);
+    await scheduler.alarm();
+    expect(delivered).toEqual(['early', 'late']);
+    expect(storage.alarmAt).toBeNull();
+  });
 
   it('delivers the same message ID and target in each channel under its own policy', async () => {
     const storage = new FakeStorage();
@@ -1658,13 +1937,271 @@ describe('fanout channels', () => {
 
     DurabilityFanout.migrate(context);
     expect(indexes()).toEqual([
-      'durability_fanout_deliveries_channel_pending_idx',
-      'durability_fanout_deliveries_due_idx',
+      'durability_fanout_deliveries_first_attempt_idx',
+      'durability_fanout_deliveries_next_attempt_idx',
     ]);
 
     DurabilityFanout.migrate(context, 'durability_0017_fanout_channels');
     expect(indexes()).toContain('durability_fanout_deliveries_pending_idx');
     expect(indexes()).toContain('durability_fanout_deliveries_created_idx');
+  });
+
+  it('uses the first-attempt and next-attempt indexes for due work and earliest pending', () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+
+    DurabilityFanout.migrate(context);
+
+    const plan = (query: string, ...bindings: SqlStorageValue[]) =>
+      storage.sql
+        .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...bindings)
+        .toArray()
+        .map((row) => row.detail);
+
+    const firstPlan = plan(
+      `SELECT * FROM durability_fanout_deliveries
+       WHERE channel = ? AND target_id = ? AND phase = 'delivery'
+         AND status = 'pending' AND attempt = 0 AND next_attempt_at <= ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+      'default',
+      'consumer',
+      Date.now(),
+      10
+    );
+
+    expect(firstPlan.join('\n')).toContain(
+      'USING INDEX durability_fanout_deliveries_first_attempt_idx'
+    );
+    expect(firstPlan.join('\n')).not.toContain('TEMP B-TREE');
+
+    const retryPlan = plan(
+      `SELECT * FROM durability_fanout_deliveries
+       WHERE +channel = ? AND target_id = ? AND status = 'pending'
+         AND attempt > 0 AND next_attempt_at <= ?
+       ORDER BY seq ASC
+       LIMIT ?`,
+      'default',
+      'consumer',
+      Date.now(),
+      10
+    );
+
+    expect(retryPlan.join('\n')).toContain(
+      'USING INDEX durability_fanout_deliveries_next_attempt_idx'
+    );
+
+    const earliestPlan = plan(
+      `SELECT id AS pk, next_attempt_at, channel
+       FROM durability_fanout_deliveries
+       WHERE status = 'pending'
+       ORDER BY next_attempt_at ASC
+       LIMIT ?`,
+      1
+    );
+
+    expect(earliestPlan.join('\n')).toContain(
+      'USING INDEX durability_fanout_deliveries_next_attempt_idx'
+    );
+    expect(earliestPlan.join('\n')).not.toContain('TEMP B-TREE');
+  });
+
+  it('delivers first attempts in sequence order before due retries', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const seen: string[][] = [];
+    let shouldFailFirst = true;
+
+    const fanout = new DurabilityFanout<string>({
+      context,
+      batchDelayMs: 60_000,
+      maxBatchSize: 3,
+      retries: { maxAttempts: 3, delay: () => 0 },
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: (messages) => {
+            seen.push(messages.map((message) => message.id));
+
+            if (shouldFailFirst) {
+              shouldFailFirst = false;
+              throw new Error('retry the first batch');
+            }
+          },
+        },
+      },
+    });
+
+    await fanout.enqueue([
+      { id: 'r1', body: 'a' },
+      { id: 'r2', body: 'b' },
+    ]);
+
+    vi.advanceTimersByTime(60_000);
+    await fanout.alarm();
+    expect(seen).toEqual([['r1', 'r2']]);
+
+    await fanout.enqueue([
+      { id: 'f1', body: 'c' },
+      { id: 'f2', body: 'd' },
+    ]);
+
+    vi.advanceTimersByTime(60_000);
+    await fanout.alarm();
+    await fanout.alarm();
+
+    expect(seen).toEqual([['r1', 'r2'], ['f1', 'f2', 'r1'], ['r2']]);
+  });
+
+  it('migrates fanout delivery indexes up and down with retries, dead letters and named channels', async () => {
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const scheduler = new DurabilityScheduler({ context });
+    const previousMigration = 'durability_0032_fanout_deliveries_without_rowid';
+
+    const indexes = () =>
+      storage.sql
+        .exec(
+          `SELECT name FROM sqlite_master
+           WHERE type = 'index' AND tbl_name = 'durability_fanout_deliveries'
+             AND sql IS NOT NULL
+           ORDER BY name`
+        )
+        .toArray()
+        .map((row) => row['name']);
+
+    const snapshot = () =>
+      storage.sql
+        .exec(
+          `SELECT channel, id, phase, attempt, next_attempt_at
+           FROM durability_fanout_deliveries
+           ORDER BY channel, id`
+        )
+        .toArray();
+
+    let shouldFailDlq = true;
+    const dlqWritten: string[] = [];
+    const delivered: string[] = [];
+
+    const app = new DurabilityFanout<string>({
+      scheduler,
+      batchDelayMs: 60_000,
+      retries: { maxAttempts: 2, delay: () => 10_000 },
+      dlq: async (message) => {
+        if (shouldFailDlq) {
+          throw new Error('dlq unavailable');
+        }
+
+        dlqWritten.push(message.messageId);
+      },
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: async (messages) => {
+            let shouldRetry = false;
+
+            for (const message of messages) {
+              if (message.id === 'dlq-msg') {
+                // eslint-disable-next-line no-await-in-loop
+                await message.deadLetter();
+                continue;
+              }
+
+              if (message.id === 'retry-msg' && message.attempt === 1) {
+                shouldRetry = true;
+                continue;
+              }
+
+              delivered.push(`default:${message.id}`);
+            }
+
+            if (shouldRetry) {
+              throw new Error('transient');
+            }
+          },
+        },
+      },
+    });
+
+    const named = new DurabilityFanout<string>({
+      scheduler,
+      channel: 'billing',
+      batchDelayMs: 60_000,
+      targets: {
+        consumer: {
+          ackOnReturn: true,
+          deliver: (messages) => {
+            for (const message of messages) {
+              delivered.push(`billing:${message.id}`);
+            }
+          },
+        },
+      },
+    });
+
+    await app.enqueue([
+      { id: 'retry-msg', body: 'a' },
+      { id: 'dlq-msg', body: 'b' },
+    ]);
+    await named.enqueue({ id: 'named-fresh', body: 'c' });
+
+    vi.advanceTimersByTime(60_000);
+    await app.alarm();
+
+    await app.enqueue({ id: 'default-fresh', body: 'd' });
+
+    const beforeRollback = snapshot();
+    expect(beforeRollback).toEqual([
+      expect.objectContaining({
+        channel: 'default',
+        id: JSON.stringify(['default-fresh', 'consumer']),
+        phase: 'delivery',
+        attempt: 0,
+      }),
+      expect.objectContaining({
+        channel: 'default',
+        id: JSON.stringify(['dlq-msg', 'consumer']),
+        phase: 'dead_letter',
+        attempt: 1,
+      }),
+      expect.objectContaining({
+        channel: 'default',
+        id: JSON.stringify(['retry-msg', 'consumer']),
+        phase: 'delivery',
+        attempt: 1,
+      }),
+    ]);
+
+    await named.enqueue({ id: 'billing-fresh', body: 'e' });
+    const withNamed = snapshot();
+    expect(withNamed).toHaveLength(4);
+
+    expect(
+      DurabilityFanout.migrate(context, previousMigration).rolledBack
+    ).toEqual(['durability_0039_fanout_fresh_index']);
+    expect(indexes()).toEqual([
+      'durability_fanout_deliveries_channel_pending_idx',
+      'durability_fanout_deliveries_due_idx',
+    ]);
+    expect(snapshot()).toEqual(withNamed);
+
+    expect(DurabilityFanout.migrate(context).applied).toEqual([
+      'durability_0039_fanout_fresh_index',
+    ]);
+    expect(indexes()).toEqual([
+      'durability_fanout_deliveries_first_attempt_idx',
+      'durability_fanout_deliveries_next_attempt_idx',
+    ]);
+    expect(snapshot()).toEqual(withNamed);
+
+    shouldFailDlq = false;
+    vi.advanceTimersByTime(60_000);
+    await app.alarm();
+    expect(dlqWritten).toEqual(['dlq-msg']);
+    expect(delivered).toContain('default:default-fresh');
+    expect(delivered).toContain('default:retry-msg');
+    expect(delivered).toContain('billing:billing-fresh');
+    expect(snapshot()).toEqual([]);
   });
 
   it('keeps pending deliveries when deliveries move to a table without rowids and back', async () => {
@@ -1774,6 +2311,7 @@ describe('fanout channels', () => {
     expect(
       DurabilityFanout.migrate(context, beforeChannels).rolledBack
     ).toEqual([
+      'durability_0039_fanout_fresh_index',
       'durability_0032_fanout_deliveries_without_rowid',
       'durability_0031_fanout_drop_unused_indexes',
       'durability_0017_fanout_channels',

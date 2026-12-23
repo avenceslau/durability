@@ -467,4 +467,28 @@ describe('DurabilityScheduler.define', () => {
     );
     await destroying;
   });
+
+  it('attaches a custom primitive without opening a migration transaction when current', () => {
+    const storage = new FakeStorage();
+    const first = new DurabilityScheduler({ context: contextFor(storage) });
+    const initial = new Reminders({ scheduler: first });
+    expect(initial.deadline()).toBeUndefined();
+
+    const transactionSync = vi.spyOn(storage, 'transactionSync');
+    const exec = vi.spyOn(storage.sql, 'exec');
+    const revived = new DurabilityScheduler({ context: contextFor(storage) });
+    const reattached = new Reminders({ scheduler: revived });
+
+    expect(reattached.deadline()).toBeUndefined();
+    expect(transactionSync).not.toHaveBeenCalled();
+    expect(
+      exec.mock.calls
+        .map(([query]) => query.trim())
+        .filter((query) =>
+          query.includes('durability_source_reminders_migrations')
+        )
+    ).toEqual([
+      'SELECT capability, name, down FROM durability_source_reminders_migrations',
+    ]);
+  });
 });

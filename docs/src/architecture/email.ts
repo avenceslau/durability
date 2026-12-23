@@ -72,9 +72,9 @@ const runDue = sourceExcerpt(
   fanoutSource,
   fanoutFile,
   'fanout-run-due',
-  'Find targets with work',
+  'Find targets with due work',
   '  async #runDue(): Promise<void> {',
-  '    );\n  }'
+  '    await Promise.all(this.#running.values());\n  }'
 );
 
 const runTarget = sourceExcerpt(
@@ -101,7 +101,7 @@ const retry = sourceExcerpt(
   'fanout-retry',
   'Back off or dead-letter a failed delivery',
   '  async retry(',
-  '      error,\n    });\n  }'
+  '      Math.max(0, timestamp - startedAt)\n    );\n  }'
 );
 
 const deadLetter = sourceExcerpt(
@@ -581,7 +581,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             retry,
             'if (row.attempt >= policy.maxAttempts) {',
-            'nextAttemptAt = Date.now() + delay;'
+            'nextAttemptAt = this.#nextAttemptAt(row, policy, override);'
           ),
           durable:
             'The email row with a new next attempt time, or the dead-letter decision.',
@@ -698,7 +698,7 @@ export const walkthrough = validateWalkthrough({
           id: 'naive-stop',
           title: 'Naive: a stop loses the email',
           description:
-            'If the naive process stops before sending, the caller believes in an email that never leaves. Here the same transaction set the object alarm, and every alarm pass lists the targets that still have rows.',
+            'If the naive process stops before sending, the caller believes in an email that never leaves. Here the same transaction set the object alarm, and each alarm pass lists the targets with deliveries due.',
           stage: ['flow:recover'],
           source: sourceFocus(
             runDue,

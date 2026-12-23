@@ -82,17 +82,7 @@ export class DeliverySettlement<Body> {
     let nextAttemptAt: number;
 
     try {
-      const rawDelay = override === null ? policy.delay(row.attempt) : override;
-      const delay = Math.round(rawDelay);
-      nextAttemptAt = Date.now() + delay;
-
-      if (
-        !Number.isFinite(rawDelay) ||
-        rawDelay < 0 ||
-        !Number.isSafeInteger(nextAttemptAt)
-      ) {
-        throw new DurableRetryPolicyError('fanout');
-      }
+      nextAttemptAt = this.#nextAttemptAt(row, policy, override);
     } catch (caught) {
       await this.deadLetter(claim, 'exhausted', serializeError(caught));
 
@@ -114,12 +104,133 @@ export class DeliverySettlement<Body> {
         throw new FanoutSettlementError(row.id);
       }
     });
+
+    const timestamp = Date.now();
+    this.#emitRetryScheduled(
+      claim,
+      nextAttemptAt,
+      error,
+      timestamp,
+      Math.max(0, timestamp - startedAt)
+    );
+  }
+
+  async retryBatch(
+    failures: Array<{ claim: Claim; error: SerializedError }>,
+    policy: AttemptPolicy,
+    startedAt: number
+  ): Promise<void> {
+    const scheduled: Array<{
+      claim: Claim;
+      nextAttemptAt: number;
+      error: SerializedError;
+    }> = [];
+
+    const exhausted: Array<{ claim: Claim; failure: SerializedError }> = [];
+
+    for (const { claim, error } of failures) {
+      const { row } = claim;
+
+      if (row.attempt >= policy.maxAttempts) {
+        exhausted.push({ claim, failure: error });
+        continue;
+      }
+
+      try {
+        scheduled.push({
+          claim,
+          nextAttemptAt: this.#nextAttemptAt(row, policy, null),
+          error,
+        });
+      } catch (caught) {
+        exhausted.push({ claim, failure: serializeError(caught) });
+      }
+    }
+
+    if (scheduled.length > 0) {
+      const updated = await this.#store.transaction((sql) => {
+        const settled: typeof scheduled = [];
+
+        for (const item of scheduled) {
+          const stillOwnsAttempt = updateAttempt(
+            sql,
+            this.#table,
+            attemptOf(item.claim.row),
+            'next_attempt_at = ?, last_error = ?, last_error_name = ?',
+            item.nextAttemptAt,
+            item.error.message,
+            item.error.name
+          );
+
+          if (stillOwnsAttempt) {
+            settled.push(item);
+          }
+        }
+
+        return settled;
+      });
+
+      const timestamp = Date.now();
+      const durationMs = Math.max(0, timestamp - startedAt);
+
+      for (const { claim, nextAttemptAt, error } of updated) {
+        this.#emitRetryScheduled(
+          claim,
+          nextAttemptAt,
+          error,
+          timestamp,
+          durationMs
+        );
+      }
+    }
+
+    for (const { claim, failure: deadLetterError } of exhausted) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await this.deadLetter(claim, 'exhausted', deadLetterError);
+      } catch (error) {
+        if (error instanceof FanoutSettlementError) {
+          continue;
+        }
+
+        throw error;
+      }
+    }
+  }
+
+  #nextAttemptAt(
+    row: DeliveryRow,
+    policy: AttemptPolicy,
+    override: number | null
+  ): number {
+    const rawDelay = override === null ? policy.delay(row.attempt) : override;
+    const delay = Math.round(rawDelay);
+    const nextAttemptAt = Date.now() + delay;
+
+    if (
+      !Number.isFinite(rawDelay) ||
+      rawDelay < 0 ||
+      !Number.isSafeInteger(nextAttemptAt)
+    ) {
+      throw new DurableRetryPolicyError('fanout');
+    }
+
+    return nextAttemptAt;
+  }
+
+  #emitRetryScheduled(
+    claim: Claim,
+    nextAttemptAt: number,
+    error: SerializedError,
+    timestamp: number,
+    durationMs: number
+  ): void {
     this.#emit({
       ...entity(claim),
       type: 'attempt_settled',
-      timestamp: Date.now(),
-      attempt: row.attempt,
-      durationMs: Math.max(0, Date.now() - startedAt),
+      timestamp,
+      attempt: claim.row.attempt,
+      durationMs,
       outcome: 'retry_scheduled',
       nextAttemptAt,
       error,
