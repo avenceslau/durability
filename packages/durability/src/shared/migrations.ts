@@ -28,12 +28,7 @@ export type MigrationCapability =
   | 'r2Multipart'
   | 'machine';
 
-/**
- * Newer library versions may leave migrations this one does not know about.
- * On downgrade their stored `down` scripts are run, but only this many, so an
- * accidental deploy of an ancient version cannot silently unwind a schema.
- */
-const maxFutureMigrations = 2;
+const maxUnknownApplicationMigrations = 2;
 
 type MigrationStorage = Pick<DurableObjectStorage, 'sql' | 'transactionSync'>;
 
@@ -152,11 +147,6 @@ const runDown = (
   sql.exec(`DELETE FROM ${table} WHERE name = ?`, name);
 };
 
-/**
- * Reverts migrations recorded by a newer version, newest first, using the down
- * scripts it stored. Refuses when the schema is further ahead than
- * {@link maxFutureMigrations}.
- */
 const revertFutureMigrations = (
   sql: SqlStorage,
   scope: HistoryScope,
@@ -165,13 +155,12 @@ const revertFutureMigrations = (
 ): string[] => {
   const future = history.filter(({ name }) => !known.has(name)).reverse();
 
-  if (future.length === 0) {
-    return [];
-  }
-
-  if (future.length > maxFutureMigrations) {
+  if (
+    scope.table !== migrationTableName &&
+    future.length > maxUnknownApplicationMigrations
+  ) {
     throw new Error(
-      `${scope.label} schema is ${future.length} migrations ahead of this version; refusing to revert more than ${maxFutureMigrations}`
+      `${scope.label} schema is ${future.length} migrations ahead of this version; refusing to revert more than ${maxUnknownApplicationMigrations}`
     );
   }
 
@@ -426,11 +415,10 @@ export type MigrateOptions = {
 const sqlIdentifier = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Moves an application's own schema to a target migration, with the same
- * guarantees durability gives its tables: each batch applies or reverts in one
- * synchronous transaction, every history row stores its `down` script, and a
- * Durable Object running older code reverts up to two migrations it does not
- * know before refusing.
+ * Moves an application's schema to a target in one synchronous transaction.
+ * On downgrade, stored `down` scripts run newest first. Unlike built-in
+ * primitives, application schemas reject the entire batch if more than two
+ * migrations are unknown.
  *
  * The history lives in its own table, apart from `durability_migrations`, and
  * is dropped once no migration remains applied.
