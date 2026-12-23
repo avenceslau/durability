@@ -11,6 +11,9 @@ mod workspace_environments;
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
 
+#[path = "rollout/unchanged_types.rs"]
+mod unchanged_types;
+
 #[path = "rollout/unresolved_callers.rs"]
 mod unresolved_callers;
 

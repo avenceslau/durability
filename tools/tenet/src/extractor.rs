@@ -316,28 +316,28 @@ fn extract_classes_in_two_passes(
         "First pass complete"
     );
 
-    let needed = match second_pass {
-        SecondPass::AllFiles => None,
-        SecondPass::ReachableFromClasses => {
-            let keys: Vec<&str> = parsed_files
-                .iter()
-                .map(|(_, _, key)| key.as_str())
-                .collect();
-            Some(files_reachable_from_classes(registry, &keys))
-        }
+    let files_by_key: FxHashMap<&str, _> = parsed_files
+        .iter()
+        .map(|file| (file.2.as_str(), file))
+        .collect();
+    let keys: Vec<&str> = files_by_key.keys().copied().collect();
+    let second_pass_keys = match second_pass {
+        SecondPass::AllFiles => dependencies_first(registry, &keys, keys.clone()),
+        SecondPass::ReachableFromClasses => files_reachable_from_classes(registry, &keys),
     };
+    let second_pass_files: Vec<_> = second_pass_keys
+        .iter()
+        .map(|key| files_by_key[key.as_str()])
+        .collect();
 
     let start = std::time::Instant::now();
     let mut all_classes = Vec::new();
-    for (file_path, source, key) in parsed_files {
-        if needed.as_ref().is_some_and(|needed| !needed.contains(&key)) {
-            continue;
-        }
+    for (file_path, source, key) in &second_pass_files {
         let allocator = Allocator::default();
 
-        let parse_result = parse_typescript(&source, file_path, &allocator).into_diagnostic()?;
+        let parse_result = parse_typescript(source, file_path, &allocator).into_diagnostic()?;
 
-        let mut extractor = TypeExtractor::with_source(key, registry, &source);
+        let mut extractor = TypeExtractor::with_source(key.clone(), registry, source);
         extractor.visit_program(&parse_result.program);
 
         all_classes.extend(extractor.classes);
@@ -345,7 +345,7 @@ fn extract_classes_in_two_passes(
     debug!(
         elapsed_ms = start.elapsed().as_millis(),
         class_count = all_classes.len(),
-        second_pass_files = needed.as_ref().map_or(files.len(), FxHashSet::len),
+        second_pass_files = second_pass_files.len(),
         "Second pass complete"
     );
 
@@ -356,27 +356,39 @@ fn extract_classes_in_two_passes(
 /// that declare a class, and the package files they reach through imports and
 /// re-exports. Type lookups only follow those edges, so skipping the second
 /// pass (and its type checker hovers) everywhere else leaves the result as is.
-fn files_reachable_from_classes(registry: &TypeRegistry, keys: &[&str]) -> FxHashSet<String> {
+fn files_reachable_from_classes(registry: &TypeRegistry, keys: &[&str]) -> Vec<String> {
+    let mut roots = keys.to_vec();
+    roots.retain(|key| registry.classes.contains_key(*key));
+    dependencies_first(registry, keys, roots)
+}
+
+/// The roots and the package files they reach, each after its dependencies: a
+/// signature only expands an imported alias whose file has already been through
+/// the second pass.
+fn dependencies_first(registry: &TypeRegistry, keys: &[&str], mut roots: Vec<&str>) -> Vec<String> {
     let in_package: FxHashSet<&str> = keys.iter().copied().collect();
-    let mut queue: Vec<String> = keys
-        .iter()
-        .filter(|key| registry.classes.contains_key(**key))
-        .map(|key| key.to_string())
-        .collect();
-    let mut reachable = FxHashSet::default();
-    while let Some(key) = queue.pop() {
-        if reachable.contains(&key) {
-            continue;
+    roots.sort_unstable();
+
+    let mut seen = FxHashSet::default();
+    let mut ordered = Vec::new();
+    for root in roots {
+        let mut stack = vec![(root.to_string(), false)];
+        while let Some((key, dependencies_done)) = stack.pop() {
+            if dependencies_done {
+                ordered.push(key);
+                continue;
+            }
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let mut dependencies = registry.module_dependencies(&key);
+            dependencies.retain(|dependency| in_package.contains(dependency.as_str()));
+            dependencies.sort_unstable();
+            stack.push((key, true));
+            stack.extend(dependencies.into_iter().map(|key| (key, false)));
         }
-        queue.extend(
-            registry
-                .module_dependencies(&key)
-                .into_iter()
-                .filter(|dependency| in_package.contains(dependency.as_str())),
-        );
-        reachable.insert(key);
     }
-    reachable
+    ordered
 }
 
 // =============================================================================
