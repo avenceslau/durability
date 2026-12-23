@@ -2,12 +2,14 @@ import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
 import { resolve } from 'node:path';
 import { build } from 'vite';
 import { configDefaults, defineConfig } from 'vitest/config';
+import { library } from '../../tools/tasks';
 import { doTransforms } from './src/vite';
 
 // The plugin tests load the real Wrangler package, which only runs in Node.
 const nodeTests = ['tests/vite.test.ts', 'tests/bindings/config.test.ts'];
 
 export default defineConfig({
+  ...library,
   test: {
     projects: [
       {

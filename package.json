@@ -9,17 +9,17 @@
   },
   "packageManager": "pnpm@10.32.1",
   "scripts": {
-    "build": "turbo run build",
+    "build": "vp run -r repo:build",
     "changeset": "changeset",
     "check": "pnpm format:check && pnpm lint && pnpm build && pnpm typecheck && pnpm test && pnpm pack:check",
     "format": "oxfmt --write \"**/*.{json,jsonc,md,ts}\"",
     "format:check": "oxfmt --check \"**/*.{json,jsonc,md,ts}\"",
-    "lint": "turbo run lint",
+    "lint": "vp run -r repo:lint",
     "pack:check": "pnpm --filter durability --filter @durability/storage --filter @durability/transforms --filter @durability/lint --filter @durability/tanstack-db exec publint",
     "release": "pnpm build && changeset publish",
     "spec": "node --experimental-strip-types packages/durability/specs/check.ts",
-    "test": "turbo run test",
-    "typecheck": "turbo run typecheck",
+    "test": "vp run -r repo:test",
+    "typecheck": "vp run -r repo:typecheck",
     "version-packages": "changeset version && node --experimental-strip-types tools/tenet/npm/version.ts && pnpm install --lockfile-only && pnpm format"
   },
   "devDependencies": {
@@ -30,6 +30,6 @@
     "pkg-pr-new": "0.0.88",
     "publint": "^0.3.21",
     "tla": "0.0.22",
-    "turbo": "^2.10.5"
+    "vite-plus": "0.2.9"
   }
 }
