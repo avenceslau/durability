@@ -1,5 +1,22 @@
 # durability
 
+## 5.7.1
+
+### Patch Changes
+
+- e637feb: Reduce SQLite work during fanout delivery and on Durable Object wake. No application code changes are required.
+  - `DurabilityFanout` skips targets with no deliveries due while still waiting for in-flight deliveries. It schedules retries for a failed batch in one transaction without overwriting newer claims.
+  - `migrate()` checks current schemas without opening a write transaction, including for custom primitives registered with `DurabilityScheduler.define()`.
+  - `Durability` returns newly inserted operations without reading them back from SQLite.
+
+  The reversible `durability_0039_fanout_fresh_index` migration separates first attempts from due-time lookups to reduce index writes on retries. If you plan to roll back, check whether the target release still limits automatic downgrades to two unknown migrations per primitive.
+
+- 03c4f24: Add experimental `workflowEvents()` for streaming selected Cloudflare Workflow events over SSE. Define public messages once, serve them with `.stream()`, and use `.subscribe()` with inferred browser handlers. The Vite plugin keeps the projection and its imports in the Worker build.
+
+  **Nothing breaks:** the entry points are new.
+
+- 9a7df18: Allow built-in primitives to roll back any number of migrations using their stored `down` scripts. Application migrations and custom primitives still reject more than two unknown migrations. Older releases retain their original limit when used as rollback targets.
+
 ## 5.7.0
 
 ### Minor Changes
