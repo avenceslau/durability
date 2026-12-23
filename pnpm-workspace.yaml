@@ -4,10 +4,10 @@ packages:
   - packages/*
   - tools/tenet/npm
 
+allowBuilds:
+  esbuild: true
+  sharp: true
+  workerd: true
 autoInstallPeers: true
 linkWorkspacePackages: true
-onlyBuiltDependencies:
-  - esbuild
-  - sharp
-  - workerd
 strictPeerDependencies: false
