@@ -1131,6 +1131,39 @@ fn linked_worktrees_share_the_baseline_and_leave_no_branch() {
 }
 
 #[test]
+fn baselines_cached_per_checkout_by_earlier_versions_are_removed() {
+    for args in [vec!["--no-install"], vec!["--clear-cache"]] {
+        let dir = committed_service();
+        let repo = git2::Repository::open(dir.path()).unwrap();
+        let base = repo.head().unwrap().target().unwrap().to_string();
+        let other = "0123456789abcdef0123456789abcdef01234567";
+        let cache = dir.path().canonicalize().unwrap().join(CACHE_DIR);
+        let previous = [&base, other].map(|commit| {
+            let path = cache.join("tenet/worktrees/previous").join(commit);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            repo.worktree(&format!("tenet-{}", &commit[..12]), &path, None)
+                .unwrap();
+            path
+        });
+        let unrelated = dir.path().join(".unrelated");
+        repo.worktree("tenet-experiment", &unrelated, None).unwrap();
+
+        let output = tenet(dir.path())
+            .current_dir(dir.path())
+            .args(["check", &base])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(previous.iter().all(|path| !path.exists()));
+        assert!(unrelated.exists());
+        assert!(repo
+            .find_branch(&format!("tenet-{}", &other[..12]), git2::BranchType::Local)
+            .is_err());
+    }
+}
+
+#[test]
 fn concurrent_checks_do_not_remove_a_baseline_in_use() {
     let dir = committed_service();
     // Outside the checkout, whose own scan would otherwise read the cache.
