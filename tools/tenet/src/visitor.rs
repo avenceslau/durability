@@ -1571,6 +1571,21 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
         }
     }
 
+    fn visit_export_all_declaration(&mut self, decl: &ExportAllDeclaration<'a>) {
+        if decl.exported.is_none() {
+            self.registry.register_export(
+                &self.file_path,
+                ExportInfo {
+                    name: "*".to_string(),
+                    kind: ExportKind::ReExport {
+                        source: decl.source.value.to_string(),
+                        original_name: "*".to_string(),
+                    },
+                },
+            );
+        }
+    }
+
     fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
         self.registry.register_export(
             &self.file_path,

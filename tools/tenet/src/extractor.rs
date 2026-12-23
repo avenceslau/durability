@@ -522,7 +522,10 @@ pub fn extract_all_packages_for_side(
                     if let Ok(parse_result) =
                         parse_typescript(&parsed_file.source, file_path, &allocator)
                     {
+                        // Import resolution looks files up relative to the workspace root.
                         let relative_to_workspace = pkg_path
+                            .strip_prefix(&input.workspace.root)
+                            .unwrap_or(pkg_path)
                             .join(&parsed_file.relative_path)
                             .to_string_lossy()
                             .to_string();
