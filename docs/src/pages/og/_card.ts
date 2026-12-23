@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { createCardRenderer, type CardNode } from '@cloudflare/nimbus-docs/og';
 import { root } from 'astro:config/server';
 import { docsOrigin } from '../../site';
+import type { Card } from './_content';
 
 const width = 1200;
 const height = 630;
@@ -96,20 +97,6 @@ const logo = block(
     block({ marginLeft: -2 }, 'urability'),
   ]
 );
-
-export type Card = {
-  title: string;
-  section?: string;
-  description?: string;
-  illustration: string;
-};
-
-export const homeCard: Card = {
-  title: 'Durable work. Your objects.',
-  description:
-    'Retries, alarms and realtime sync for Cloudflare Durable Objects.',
-  illustration: 'alarms',
-};
 
 export async function renderCard({
   title,

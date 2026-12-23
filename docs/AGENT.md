@@ -83,7 +83,7 @@ writes and registration, orange execution, green recovery.
 Import actual example and library files with `?raw`; never maintain copied code or line numbers.
 Use unique anchors with `sourceExcerpt()` / `sourceFocus()`. Build-time validation must
 fail when an anchor disappears or graph references become invalid. Example files and
-`packages/durability/src` and `tests` are docs Turbo inputs.
+`packages/durability/src` and `tests` are inputs to both docs tasks in `vite.config.ts`.
 
 Walkthroughs are explanatory traces, **not executable simulations**. Keep failure windows
 and unimplemented recovery explicit. A passed idempotency header is not receiver-side
@@ -147,7 +147,7 @@ updating that baseline. Do not reset or discard unrelated work to update scaffol
 
 ## Deployment invariants
 
-Keep the existing Worker entry and `ASSETS` binding, both Custom Domains, and
-`run_worker_first: true`. `durability.shirei.dev` serves docs; `shirei.dev` returns a
-path/query-preserving permanent redirect. No SSR adapter, database, or remote execution
-service is needed for these walkthroughs.
+Keep the existing Worker entry and `ASSETS` binding, every Custom Domain, and
+`run_worker_first: true`. `durability.shirei.dev` serves docs; `www.durability.build` and
+`shirei.dev` return a path/query-preserving permanent redirect. No SSR adapter, database,
+or remote execution service is needed for these walkthroughs.

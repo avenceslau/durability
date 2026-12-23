@@ -35,8 +35,6 @@ const nimbusConfig = defineNimbusConfig({
   locale: 'en',
   github: 'https://github.com/avenceslau/durability',
   editPattern: 'https://github.com/avenceslau/durability/edit/main/docs/{path}',
-  socialImageAlt:
-    'Durability documentation with a mechanical drawing on a cyanotype grid',
   sidebar: {
     items: [
       {
@@ -107,6 +105,7 @@ const nimbusConfig = defineNimbusConfig({
             label: 'Tenet',
             items: [
               { label: 'Set up Tenet', link: '/tenet/' },
+              'tenet/safe-rollouts',
               'tenet/comparisons',
               'tenet/workspaces',
               'tenet/caller-detection',
@@ -140,6 +139,7 @@ const nimbusConfig = defineNimbusConfig({
           'reference/tracing',
           'reference/load-envelope',
           'reference/experimental-options',
+          'reference/workflow-events',
           'reference/migrating-v3',
           'reference/tanstack-db',
         ],

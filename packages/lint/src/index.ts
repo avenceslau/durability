@@ -2049,7 +2049,7 @@ export type DurabilityOptions = {
 };
 
 export const durability = ({
-  all = false,
+  all = true,
   core = true,
   workflows = all,
   opinionatedCf = all,

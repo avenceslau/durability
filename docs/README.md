@@ -49,7 +49,7 @@ pnpm --filter durability-docs exec playwright install chromium
 pnpm --filter durability-docs test:browser
 ```
 
-The browser checks use the built site through Wrangler. They verify complete source against the repository, automatic scrolling/file switching, code/graph synchronization, full-screen close/focus behavior, client-side navigation, no-JavaScript fallback, themes, and mobile layout. `deploy:check` is a Wrangler dry run; it does not publish anything and requires no Cloudflare credentials. Repository-wide `pnpm build`, `pnpm typecheck`, and `pnpm test` also include the docs workspace through Turbo.
+The browser checks use the built site through Wrangler. They verify complete source against the repository, automatic scrolling/file switching, code/graph synchronization, full-screen close/focus behavior, client-side navigation, no-JavaScript fallback, themes, and mobile layout. `deploy:check` is a Wrangler dry run; it does not publish anything and requires no Cloudflare credentials. Repository-wide `pnpm build`, `pnpm typecheck`, and `pnpm test` also include the docs workspace through the local Vite+ task runner.
 
 ## Deploy
 
@@ -58,13 +58,13 @@ GitHub Actions deploys the site. Nothing needs to be run by hand.
 - **Production.** The release workflow calls [`docs-deploy.yaml`](../.github/workflows/docs-deploy.yaml) after it publishes packages, so the site follows each release. For a docs-only fix, run the **Docs deploy** workflow by hand from `main`.
 - **Previews.** A pull request from a branch of this repository that changes the site or the source it reads gets a preview at `pr-<number>-durability-docs.<subdomain>.workers.dev`, with the URL posted as a comment. The preview is deleted when the pull request closes.
 
-Both serve the `durability-docs` Worker from [`wrangler.jsonc`](./wrangler.jsonc), which has three Custom Domains:
+Both serve the `durability-docs` Worker from [`wrangler.jsonc`](./wrangler.jsonc), which has four Custom Domains:
 
 - `https://durability.build` is the canonical site for links, search and social previews.
 - `https://durability.shirei.dev` still serves the documentation.
-- `https://shirei.dev` permanently redirects with HTTP `308`, preserving the path and query string.
+- `https://www.durability.build` and `https://shirei.dev` permanently redirect with HTTP `308`, preserving the path and query string.
 
-`workers.dev` is disabled. The Worker must run before asset matching so the apex domain redirects even for paths that match existing assets.
+`workers.dev` is disabled. The Worker must run before asset matching so those domains redirect even for paths that match existing assets.
 
 ### The Worker has no bindings
 
@@ -123,6 +123,6 @@ The composition models are `billing`, `email`, `dashboard`, `concurrency`, and `
 - Import the actual example using `?raw`. Use `sourceExcerpt()` and `sourceFocus()` from [`src/lib/architecture.ts`](./src/lib/architecture.ts) with unique text anchors. **Do not copy code or hardcode line numbers.** Anchors locate the corresponding repository lines; `sourceFiles()` deduplicates and renders each entire file. Missing/ambiguous anchors and invalid graph references fail the build.
 - Add a model to `src/architecture/index.ts`, then use its key in MDX. Registering the component globally happens in `src/components.ts`. If generated Markdown behavior changes, increment its `markdown.componentMap` revision in `astro.config.ts`; the textual fallback is preserved in `index.md` and `llms-full.txt`.
 - Describe failures as illustrative assumptions, not as code the component executes. Never imply that caller-side headers implement remote idempotency, that a best-effort hook is durable, or that an unimplemented reconciliation step exists.
-- Add the composition to `tests/browser/architecture.spec.ts`. Every scenario is checked for source highlights, graph highlights, state notes, and control boundaries. The docs Turbo task includes example source files as inputs so code changes invalidate the built walkthroughs.
+- Add the composition to `tests/browser/architecture.spec.ts`. Every scenario is checked for source highlights, graph highlights, state notes, and control boundaries. Both the build and typecheck tasks in `vite.config.ts` track example sources, package READMEs and Durability source and test files outside the docs workspace.
 
 Nimbus supplies the docs shell and authoring pipeline; the architecture component is owned here and can evolve independently of Nimbus releases.

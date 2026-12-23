@@ -12,6 +12,7 @@ Composable capabilities for application-owned Cloudflare Durable Objects:
 - **`DurabilityRouting`** — a DO-side load observer and client-side shard selector (`durability/routing`), supporting location hints and caller transforms.
 - **`DurabilitySocket`** — typed WebSocket RPC and replayable event push from a Durable Object to browsers (`durability/socket`), with a dependency-free browser client (`durability/client`).
 - **`DurabilityTracker`** _(experimental, `durability/experimental`)_ — lists work across capabilities and custom sources, as RPC handles that can be waited on or as plain records.
+- **`workflowEvents`** _(experimental, `durability/experimental/workflows`)_ — streams a [Cloudflare Workflow](#native-cloudflare-workflow-events-experimental) instance's retained and live events from a Worker to browsers, with a typed browser subscription.
 
 Add resumable uploads to every R2 binding in the entry Worker with `doTransforms({ bindings: [r2Uploads] })`, importing the plugin from `@durability/transforms/vite` and the description from `durability/r2/upload/vite`. Application code uses `env.ARTIFACTS.uploads.get(uploadId)`; ordinary R2 methods stay unchanged. The plugin generates an independent durable coordinator per binding, with Durability-managed SQL migrations and expiry cleanup. The browser-safe `uploadFile` client from `durability/r2/upload/client` supplies typed transport, capped concurrency, retries, resume progress, and explicit completion. See the [upload guide](https://durability.shirei.dev/primitives/r2-multipart/) and [build-your-own transform example](https://github.com/avenceslau/durability/tree/main/examples/binding-transform). Completing an upload is not publication.
 
@@ -642,6 +643,33 @@ export class Cron extends DurableObject<Env> {
 - **Channels.** `channel` (default `default`) gives each instance its own schedule, versions, cancels, runs, outcome deliveries, and hooks, so a library can keep a schedule of its own in an object whose application has one; both may tick at the same scheduled time. One instance attaches per channel; attaching a second throws `DurabilitySchedule for channel "library" is already attached to this scheduler`. A channel whose runs hold the alarm invocation open does not delay another channel's ticks. Interrupted-run recovery only looks at the instance's own channel. The schedule and runs of a channel no instance attached, such as one a deploy removed, are kept unchanged and do not arm the alarm, with a `durability.channel_missing` report; reattaching that channel restores its alarm without requiring another application write, and its next alarm pass reports interrupted runs and fires missed ticks under the rules above. The `durability_0018_schedule_channels` migration moves an existing schedule and its runs to the default channel without changing their idempotency keys. Downgrading refuses to discard the schedules, including cancelled ones, and runs of named channels; let their outcomes deliver and remove their rows before rolling back.
 
 Construct each channel's schedule once per object instance, as with every helper. `DurabilitySchedule.migrate(this.ctx, null)` removes its schema.
+
+## Native Cloudflare Workflow events (experimental)
+
+Define the public messages in a dedicated module. Return `null` to omit an event.
+
+```ts
+// video.workflow-events.ts
+import { workflowEvents } from 'durability/experimental/workflows';
+
+export const videoProgress = workflowEvents((event) =>
+  event.type === 'step_completed'
+    ? { type: 'finished', step: event.stepName }
+    : null
+);
+```
+
+In your authorized Worker route, return `videoProgress.stream(request, instance)`. With `workflowEventsPlugin()` from `durability/experimental/workflows/vite` installed in Vite, the browser imports the same name without bundling the projection:
+
+```ts
+import { videoProgress } from './video.workflow-events';
+
+const unsubscribe = videoProgress.subscribe('/api/videos/v42/events', {
+  finished: ({ step }) => console.log(step),
+});
+```
+
+The app creates the run and checks access on every connection. Unsubscribing never terminates the run. See the [Hono and browser example](https://durability.build/reference/workflow-events/) for Vite setup, cursor resumption and runtime requirements.
 
 ## Durable state machines (experimental)
 

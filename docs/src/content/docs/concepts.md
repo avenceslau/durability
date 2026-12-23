@@ -110,4 +110,4 @@ Memoization is a retry optimization, not permanent storage or an exactly-once bo
 
 ## Stable and experimental surfaces
 
-Stable capabilities have dedicated root or subpath exports. APIs under `durability/experimental` and its subpaths (`durability/experimental/semaphore` and `durability/experimental/xstate`) may change in a minor release; pin an exact package version when using them. Some scheduler options and alarm cancellation are also explicitly marked experimental in the reference.
+Stable capabilities have dedicated root or subpath exports. APIs under `durability/experimental` and its subpaths (`durability/experimental/semaphore`, `durability/experimental/workflows` and `durability/experimental/xstate`) may change in a minor release; pin an exact package version when using them. Some scheduler options and alarm cancellation are also explicitly marked experimental in the reference.

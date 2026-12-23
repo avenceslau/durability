@@ -11,59 +11,63 @@ describe('durability', () => {
   const workflows = categories.workflows.rules;
   const opinionatedCf = categories['opinionated-cf'].rules;
 
-  it('enables only core rules as errors by default', () => {
+  const ruleIds = Object.keys(plugin.rules)
+    .map((name) => `durability/${name}`)
+    .sort();
+
+  it('enables every rule once with its preset severity by default', () => {
     const config = durability();
     expectTypeOf(config).toExtend<OxlintConfig>();
     expect(config.jsPlugins).toEqual([
       { name: 'durability', specifier: '@durability/lint' },
     ]);
+    expect(config).toEqual(durability({}));
+    expect(config).toEqual(durability({ all: true }));
 
-    const core = Object.keys(plugin.rules)
-      .map((name) => `durability/${name}`)
-      .filter((id) => !(id in workflows || id in opinionatedCf));
+    expect(Object.keys(config.rules).sort()).toEqual(ruleIds);
 
-    expect(Object.keys(config.rules).sort()).toEqual(core.sort());
+    for (const rule of ruleIds) {
+      const severity =
+        rule === 'durability/no-console-outside-step' ? 'warn' : 'error';
+
+      expect(config.rules[rule]).toBe(severity);
+    }
+  });
+
+  it('preserves the core-only configuration with all: false', () => {
+    const core = ruleIds.filter(
+      (id) => !(id in workflows || id in opinionatedCf)
+    );
+
+    const config = durability({ all: false });
+    expect(Object.keys(config.rules).sort()).toEqual(core);
     expect(Object.values(config.rules)).toEqual(core.map(() => 'error'));
   });
 
-  it('combines all groups once with their preset severities', () => {
-    const config = durability({ all: true });
-    expect(config).toEqual(
-      durability({ workflows: true, opinionatedCf: true })
-    );
-    expect(config.jsPlugins).toHaveLength(1);
-    expect(config.rules).toEqual({
-      ...durability().rules,
+  it('lets explicit group choices override the defaults and all', () => {
+    const core = durability({ all: false }).rules;
+    expect(durability({ opinionatedCf: false }).rules).toEqual({
+      ...core,
       ...workflows,
+    });
+    expect(durability({ workflows: false }).rules).toEqual({
+      ...core,
       ...opinionatedCf,
     });
-    expect(config.rules['durability/no-console-outside-step']).toBe('warn');
-  });
-
-  it('lets explicit group choices override the defaults and all', () => {
-    expect(durability({ core: false, workflows: true }).rules).toEqual(
-      workflows
-    );
-    expect(durability({ all: true, opinionatedCf: false }).rules).toEqual({
-      ...durability().rules,
-      ...workflows,
-    });
-
-    const architectureOnly = durability({
-      all: true,
-      core: false,
-      workflows: false,
-    });
-
-    expect(architectureOnly.rules).toEqual(opinionatedCf);
+    expect(
+      durability({ all: false, core: false, workflows: true }).rules
+    ).toEqual(workflows);
+    expect(
+      durability({ all: true, core: false, workflows: false }).rules
+    ).toEqual(opinionatedCf);
   });
 
   it('keeps changes to one config out of the presets and subsequent calls', () => {
-    const config = durability({ all: true });
+    const config = durability();
     config.rules['durability/no-console-outside-step'] = 'off';
     config.jsPlugins.pop();
 
-    const next = durability({ all: true });
+    const next = durability();
 
     expect(workflows['durability/no-console-outside-step']).toBe('warn');
     expect(next.jsPlugins).toHaveLength(1);
@@ -80,7 +84,7 @@ describe('durability', () => {
           import { durability } from '@durability/lint';
 
           export default defineConfig({
-            extends: [durability({ all: true })],
+            extends: [durability()],
             rules: { 'durability/service-worker-layout': 'off' },
           });
         `,

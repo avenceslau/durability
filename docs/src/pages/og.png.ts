@@ -1,4 +1,5 @@
-import { homeCard, renderCard } from './og/_card';
+import { renderCard } from './og/_card';
+import { homeCard } from './og/_content';
 
 export const prerender = true;
 

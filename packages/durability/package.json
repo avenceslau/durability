@@ -32,6 +32,13 @@
     "./socket": "./src/socket/index.ts",
     "./experimental/semaphore": "./src/semaphore/index.ts",
     "./utils": "./src/utils.ts",
+    "./experimental/workflows": {
+      "types": "./src/workflows/index.ts",
+      "workerd": "./src/workflows/index.ts",
+      "node": "./src/workflows/index.ts"
+    },
+    "./experimental/workflows/vite": "./src/workflows/vite.ts",
+    "./experimental/workflows/client": "./src/workflows/client.ts",
     "./experimental/xstate": "./src/machine/index.ts"
   },
   "publishConfig": {
@@ -77,6 +84,19 @@
       "./utils": {
         "types": "./dist/utils.d.ts",
         "import": "./dist/utils.js"
+      },
+      "./experimental/workflows": {
+        "types": "./dist/workflows/index.d.ts",
+        "workerd": "./dist/workflows/index.js",
+        "node": "./dist/workflows/index.js"
+      },
+      "./experimental/workflows/vite": {
+        "types": "./dist/workflows/vite.d.ts",
+        "import": "./dist/workflows/vite.js"
+      },
+      "./experimental/workflows/client": {
+        "types": "./dist/workflows/client.d.ts",
+        "import": "./dist/workflows/client.js"
       },
       "./experimental/xstate": {
         "types": "./dist/machine/index.d.ts",

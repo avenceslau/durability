@@ -8,24 +8,26 @@ const noAssets = {
   ASSETS: { fetch: () => assert.fail('redirects must not fetch assets') },
 };
 
-for (const path of [
-  '/',
-  '/getting-started/?from=home',
-  '/favicon.svg',
-  '/missing/?q=a%2Fb',
-]) {
-  test(`apex redirects ${path} before asset lookup`, async () => {
-    const response = await worker.fetch(
-      new Request(`https://shirei.dev${path}`),
-      noAssets
-    );
+for (const host of ['shirei.dev', 'www.durability.build']) {
+  for (const path of [
+    '/',
+    '/getting-started/?from=home',
+    '/favicon.svg',
+    '/missing/?q=a%2Fb',
+  ]) {
+    test(`${host} redirects ${path} before asset lookup`, async () => {
+      const response = await worker.fetch(
+        new Request(`https://${host}${path}`),
+        noAssets
+      );
 
-    assert.equal(response.status, 308);
-    assert.equal(
-      response.headers.get('Location'),
-      `https://durability.build${path}`
-    );
-  });
+      assert.equal(response.status, 308);
+      assert.equal(
+        response.headers.get('Location'),
+        `https://durability.build${path}`
+      );
+    });
+  }
 }
 
 test('redirect normalizes protocol and removes the incoming port', async () => {
@@ -44,7 +46,7 @@ for (const host of [
   'https://durability.build',
   'https://durability.shirei.dev',
   'http://durability.shirei.dev',
-  // A pull request's preview: only the apex itself redirects.
+  // A pull request's preview never redirects.
   'https://pr-124-durability-docs.example.workers.dev',
   'http://localhost:8787',
 ]) {
@@ -67,7 +69,7 @@ for (const host of [
   });
 }
 
-test('Wrangler routes all three domains through the Worker before matching assets', async () => {
+test('Wrangler routes every domain through the Worker before matching assets', async () => {
   const source = await readFile(
     new URL('../wrangler.jsonc', import.meta.url),
     'utf8'
@@ -88,6 +90,7 @@ test('Wrangler routes all three domains through the Worker before matching asset
   assert.equal(config.preview_urls, true);
   assert.deepEqual(config.routes, [
     { pattern: 'durability.build', custom_domain: true },
+    { pattern: 'www.durability.build', custom_domain: true },
     { pattern: 'durability.shirei.dev', custom_domain: true },
     { pattern: 'shirei.dev', custom_domain: true },
   ]);

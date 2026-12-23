@@ -15,7 +15,7 @@ import {
   cleanOutcome,
 } from '../test-helpers.ts';
 
-describe('opt-in categories', () => {
+describe('category presets', () => {
   const expectedOpinionatedCfRules: (keyof typeof plugin.rules)[] = [
     'no-zero-retries',
     'one-durable-object-per-worker',
@@ -95,7 +95,7 @@ describe('opt-in categories', () => {
     );
   });
 
-  it('supports opting into both categories via oxlint JS config extends', () => {
+  it('combines both categories via oxlint JS config extends', () => {
     const directory = mkdtempSync(join(tmpdir(), 'durability-lint-cfg-'));
 
     writeFiles(directory, {
@@ -148,7 +148,7 @@ describe('opt-in categories', () => {
     }
   });
 
-  it('keeps existing defaults unchanged when opt-in categories are not enabled', () => {
+  it('does not activate other rules when registering the plugin with one explicit rule', () => {
     const lintOutcome = lintWorkspace(
       {
         'worker.ts': `
