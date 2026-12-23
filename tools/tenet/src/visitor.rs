@@ -64,6 +64,8 @@ pub struct TypeExtractor<'a> {
     skip_checker_in_convert: bool,
     /// Cycle detection for resolve_type_for_signature (mirrors resolver's `resolving` set).
     signature_resolving: RefCell<FxHashSet<String>>,
+    /// Register declared names without collecting classes.
+    names_only: bool,
 }
 
 struct ClassBuilder {
@@ -84,6 +86,17 @@ impl<'a> TypeExtractor<'a> {
             source_position: None,
             skip_checker_in_convert: false,
             signature_resolving: RefCell::new(FxHashSet::default()),
+            names_only: false,
+        }
+    }
+
+    /// Create a TypeExtractor for the first pass, which registers the names a file
+    /// declares but not its RPC classes: resolving base classes in every file of a
+    /// workspace is slow, and the second pass does it for the files that matter.
+    pub fn names_only(file_path: String, registry: &'a mut TypeRegistry) -> Self {
+        Self {
+            names_only: true,
+            ..Self::new(file_path, registry)
         }
     }
 
@@ -99,6 +112,7 @@ impl<'a> TypeExtractor<'a> {
             source_position: Some(SourcePosition::new(source)),
             skip_checker_in_convert: false,
             signature_resolving: RefCell::new(FxHashSet::default()),
+            names_only: false,
         }
     }
 
@@ -1479,6 +1493,7 @@ impl<'a> TypeExtractor<'a> {
                 Some(member.property.name.to_string())
             }
             // A class a function returns has no name here, only its base class does.
+            _ if self.names_only => None,
             extends => self.class_argument(extends).map(|(_, name)| name),
         }
     }
@@ -1654,7 +1669,9 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
 
     fn visit_program(&mut self, program: &Program<'a>) {
         walk::walk_program(self, program);
-        self.collect_wrapped_classes(program);
+        if !self.names_only {
+            self.collect_wrapped_classes(program);
+        }
     }
 
     fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'a>) {
@@ -1974,6 +1991,11 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
                 superclass: superclass_name.clone(),
             },
         );
+
+        if self.names_only {
+            walk::walk_class(self, class);
+            return;
+        }
 
         // Check if this class extends DurableObject or WorkerEntrypoint (directly or transitively)
         let class_kind = match self.get_class_kind(class) {
