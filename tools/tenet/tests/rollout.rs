@@ -14,6 +14,9 @@ mod workspace_environments;
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
 
+#[path = "rollout/cloudflare_config.rs"]
+mod cloudflare_config;
+
 #[path = "rollout/rpc_classes.rs"]
 mod rpc_classes;
 

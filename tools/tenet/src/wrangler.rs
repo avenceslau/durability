@@ -1,4 +1,5 @@
-//! Parse Wrangler configuration files (wrangler.toml, wrangler.json, wrangler.jsonc).
+//! Parse Wrangler configuration files (wrangler.toml, wrangler.json, wrangler.jsonc)
+//! and `cloudflare.config.ts`.
 //!
 //! This module extracts worker configuration including:
 //! - Worker name and entry point
@@ -13,6 +14,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cloudflare_config::{
+    is_cloudflare_config, load_cloudflare_configs, CLOUDFLARE_CONFIG_FILE,
+};
 use crate::error::{Result, TenetError};
 
 /// Parsed wrangler configuration.
@@ -189,7 +193,7 @@ struct ServiceJson {
 impl WranglerConfig {
     /// Parse a wrangler configuration file.
     ///
-    /// Supports wrangler.toml, wrangler.json, and wrangler.jsonc formats.
+    /// Supports wrangler.toml, wrangler.json, wrangler.jsonc and cloudflare.config.ts.
     pub fn parse(path: &Path) -> Result<Self> {
         Self::parse_worker(path)?
             .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))
@@ -197,6 +201,11 @@ impl WranglerConfig {
 
     /// Like `parse`, but returns `None` for an assets-only Worker.
     pub fn parse_worker(path: &Path) -> Result<Option<Self>> {
+        if is_cloudflare_config(path) {
+            let configs = load_cloudflare_configs(&[path.to_owned()])?;
+            return Self::parse_cloudflare_json(&configs[path], path);
+        }
+
         let content = fs::read_to_string(path)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to read: {}", e)))?;
 
@@ -220,6 +229,17 @@ impl WranglerConfig {
             .map_err(|e| TenetError::parse_error(path, format!("Failed to parse TOML: {}", e)))?;
 
         Self::from_toml(toml, path)
+    }
+
+    /// Parse a converted `cloudflare.config.ts`. Its entrypoint is always part of the
+    /// config, so unlike in Wrangler's, a missing one means there is no script.
+    pub(crate) fn parse_cloudflare_json(content: &str, path: &Path) -> Result<Option<Self>> {
+        let json: WranglerJson = serde_json::from_str(content)
+            .map_err(|e| TenetError::parse_error(path, format!("Failed to parse JSON: {}", e)))?;
+        if json.main.is_none() {
+            return Ok(None);
+        }
+        Self::from_json(json, path)
     }
 
     /// Parse JSON/JSONC format wrangler config.
@@ -507,7 +527,12 @@ impl WranglerConfig {
 }
 
 /// Valid wrangler config file names.
-pub const WRANGLER_CONFIG_FILES: [&str; 3] = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"];
+pub const WRANGLER_CONFIG_FILES: [&str; 4] = [
+    "wrangler.toml",
+    "wrangler.json",
+    "wrangler.jsonc",
+    CLOUDFLARE_CONFIG_FILE,
+];
 
 /// Find a wrangler config file in a directory (not recursive).
 /// Returns the path to the first found config file, or None if not found.

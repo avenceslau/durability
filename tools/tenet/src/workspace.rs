@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, trace};
 
+use crate::cloudflare_config::{is_cloudflare_config, load_cloudflare_configs};
 use crate::error::{Result, TenetError};
 use crate::wrangler::{find_wrangler_config, find_wrangler_configs, WranglerConfig};
 
@@ -207,7 +208,7 @@ impl WorkspaceInfo {
         patterns: &[String],
     ) -> Result<HashMap<String, WorkspacePackage>> {
         debug!(pattern_count = patterns.len(), "Discovering packages");
-        let mut packages = HashMap::new();
+        let mut package_jsons = Vec::new();
 
         let mut includes = Vec::new();
         let mut include_dirs = Vec::new();
@@ -270,7 +271,19 @@ impl WorkspaceInfo {
             if !includes.iter().any(matches) || excludes.iter().any(matches) {
                 continue;
             }
-            if let Some(pkg) = Self::parse_package(entry.path(), root)? {
+            package_jsons.push(entry.into_path());
+        }
+
+        let cloudflare_configs: Vec<_> = package_jsons
+            .iter()
+            .filter_map(|path| find_wrangler_config(path.parent()?))
+            .filter(|path| is_cloudflare_config(path))
+            .collect();
+        let cloudflare_configs = load_cloudflare_configs(&cloudflare_configs)?;
+
+        let mut packages = HashMap::new();
+        for package_json in package_jsons {
+            if let Some(pkg) = Self::parse_package(&package_json, root, &cloudflare_configs)? {
                 packages.insert(pkg.name.clone(), pkg);
             }
         }
@@ -283,6 +296,7 @@ impl WorkspaceInfo {
     fn parse_package(
         package_json_path: &Path,
         workspace_root: &Path,
+        cloudflare_configs: &HashMap<PathBuf, String>,
     ) -> Result<Option<WorkspacePackage>> {
         let content = fs::read_to_string(package_json_path).map_err(|e| {
             TenetError::parse_error(package_json_path, format!("Failed to read: {}", e))
@@ -319,7 +333,10 @@ impl WorkspaceInfo {
         // Check for wrangler config
         let config_path = find_wrangler_config(package_dir);
         let wrangler_config = match &config_path {
-            Some(config_path) => WranglerConfig::parse_worker(config_path)?,
+            Some(config_path) => match cloudflare_configs.get(config_path) {
+                Some(json) => WranglerConfig::parse_cloudflare_json(json, config_path)?,
+                None => WranglerConfig::parse_worker(config_path)?,
+            },
             None => None,
         };
 
