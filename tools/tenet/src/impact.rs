@@ -89,8 +89,16 @@ pub fn analyze_service_binding_impacts_with_coverage(
                     default_entrypoint(workspace, &callee.package_name, classes?)
                         .map(|class| class.name.as_str())
                 });
+                // A change to an inherited method is reported on the class that declares it.
+                let lineage = target.map(|name| match classes {
+                    Some(classes) => crate::differ::lineage(name, classes),
+                    None => vec![name],
+                });
                 for change in &callee.breaking_changes {
-                    if target.is_some_and(|name| name != change.class_name()) {
+                    if lineage
+                        .as_ref()
+                        .is_some_and(|names| !names.contains(&change.class_name()))
+                    {
                         continue;
                     }
                     if let (None, Some(classes)) = (target, classes) {

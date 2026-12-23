@@ -226,6 +226,19 @@ pub(crate) fn class_index<'a>(
         .collect()
 }
 
+/// The class and the classes it inherits from, nearest first.
+pub(crate) fn lineage<'a>(name: &'a str, classes: &'a [ClassDefinition]) -> Vec<&'a str> {
+    let by_name = class_index(classes);
+    let mut names = vec![name];
+    while let Some(class) = names.last().and_then(|name| by_name.get(name)) {
+        if names.contains(&class.extends_name.as_str()) {
+            break;
+        }
+        names.push(&class.extends_name);
+    }
+    names
+}
+
 /// Compare two sets of class definitions and detect breaking changes.
 #[instrument(level = "info", skip(base_classes, head_classes), fields(base_count = base_classes.len(), head_count = head_classes.len()))]
 pub fn compare_classes(

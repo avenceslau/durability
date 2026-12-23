@@ -109,3 +109,17 @@ fn base_class_in_bundled_declarations() {
         },
     );
 }
+
+#[test]
+fn inherited_method_called_through_the_subclass() {
+    assert_removal_detected(
+        r#"
+            import { WorkerEntrypoint } from "cloudflare:workers";
+            class ApiBase extends WorkerEntrypoint {
+                read(): string { return "ok"; }
+            }
+            export class Api extends ApiBase {}
+        "#,
+        |_| {},
+    );
+}
