@@ -12,7 +12,7 @@ npx tenet --base ./previous --head ./current --packages gateway,catalog --format
 
 ## Which Workers are checked?
 
-Tenet reads `pnpm-workspace.yaml` or the npm/Yarn `workspaces` field in `package.json`. It applies workspace globs and exclusions to named packages. A Worker has a `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` in its package directory. Shared packages can supply imported types without becoming Workers.
+Tenet reads `pnpm-workspace.yaml` or the npm/Yarn `workspaces` field in `package.json`. It applies workspace globs and exclusions to named packages. A Worker has a `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` in its package directory. Workers without a `main` entry point only serve static assets, so Tenet skips them and lists them in `coverage.skipped_packages`. Shared packages can supply imported types without becoming Workers.
 
 Use **package names**, not paths or Wrangler script names, in `--packages`. Tenet pairs Workers by name even if a directory moved. A base TypeScript Worker missing from head can stop the comparison. A new caller can have no RPC classes of its own.
 

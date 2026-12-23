@@ -108,7 +108,6 @@ struct WranglerToml {
 #[derive(Debug, Deserialize, Default)]
 struct EnvironmentToml {
     name: Option<String>,
-    #[allow(dead_code)]
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsToml>,
@@ -152,7 +151,6 @@ struct WranglerJson {
 #[derive(Debug, Deserialize, Default)]
 struct EnvironmentJson {
     name: Option<String>,
-    #[allow(dead_code)]
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsJson>,
@@ -184,6 +182,12 @@ impl WranglerConfig {
     ///
     /// Supports wrangler.toml, wrangler.json, and wrangler.jsonc formats.
     pub fn parse(path: &Path) -> Result<Self> {
+        Self::parse_worker(path)?
+            .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))
+    }
+
+    /// Like `parse`, but `None` without a script, as for static assets.
+    pub fn parse_worker(path: &Path) -> Result<Option<Self>> {
         let content = fs::read_to_string(path)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to read: {}", e)))?;
 
@@ -202,7 +206,7 @@ impl WranglerConfig {
     }
 
     /// Parse TOML format wrangler config.
-    fn parse_toml(content: &str, path: &Path) -> Result<Self> {
+    fn parse_toml(content: &str, path: &Path) -> Result<Option<Self>> {
         let toml: WranglerToml = toml::from_str(content)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to parse TOML: {}", e)))?;
 
@@ -210,7 +214,7 @@ impl WranglerConfig {
     }
 
     /// Parse JSON/JSONC format wrangler config.
-    fn parse_json(content: &str, path: &Path) -> Result<Self> {
+    fn parse_json(content: &str, path: &Path) -> Result<Option<Self>> {
         // Use json5 for JSONC support (comments and trailing commas)
         let json: WranglerJson = json5::from_str(content)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to parse JSON: {}", e)))?;
@@ -219,12 +223,19 @@ impl WranglerConfig {
     }
 
     /// Convert parsed TOML to WranglerConfig.
-    fn from_toml(toml: WranglerToml, path: &Path) -> Result<Self> {
+    fn from_toml(toml: WranglerToml, path: &Path) -> Result<Option<Self>> {
         let name = toml.name;
 
-        let main = toml
-            .main
-            .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))?;
+        let Some(main) = toml.main else {
+            let mut environments = toml.environments.iter().flat_map(HashMap::values);
+            if environments.any(|env| env.main.is_some()) {
+                return Err(TenetError::parse_error(
+                    path,
+                    "'main' is only set for named environments; set it at the top level too",
+                ));
+            }
+            return Ok(None);
+        };
 
         let default_env = EnvironmentConfig {
             effective_name: name.clone().unwrap_or_default(),
@@ -295,21 +306,28 @@ impl WranglerConfig {
             })
             .collect();
 
-        Ok(WranglerConfig {
+        Ok(Some(WranglerConfig {
             name,
             main: PathBuf::from(main),
             default_env,
             environments,
-        })
+        }))
     }
 
     /// Convert parsed JSON to WranglerConfig.
-    fn from_json(json: WranglerJson, path: &Path) -> Result<Self> {
+    fn from_json(json: WranglerJson, path: &Path) -> Result<Option<Self>> {
         let name = json.name;
 
-        let main = json
-            .main
-            .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))?;
+        let Some(main) = json.main else {
+            let mut environments = json.environments.iter().flat_map(HashMap::values);
+            if environments.any(|env| env.main.is_some()) {
+                return Err(TenetError::parse_error(
+                    path,
+                    "'main' is only set for named environments; set it at the top level too",
+                ));
+            }
+            return Ok(None);
+        };
 
         let default_env = EnvironmentConfig {
             effective_name: name.clone().unwrap_or_default(),
@@ -380,12 +398,12 @@ impl WranglerConfig {
             })
             .collect();
 
-        Ok(WranglerConfig {
+        Ok(Some(WranglerConfig {
             name,
             main: PathBuf::from(main),
             default_env,
             environments,
-        })
+        }))
     }
 
     pub fn selected_environments<'a>(

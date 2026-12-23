@@ -62,6 +62,8 @@ pub struct WorkspacePackage {
     pub is_worker: bool,
     /// Parsed wrangler config (if worker package)
     pub wrangler_config: Option<WranglerConfig>,
+    /// Whether the wrangler config has no script, only static assets
+    pub assets_only: bool,
 }
 
 /// Discovered worker package with its configuration.
@@ -110,6 +112,7 @@ impl WorkspaceInfo {
             dependencies: HashMap::new(),
             is_worker: true,
             wrangler_config: config,
+            assets_only: false,
         };
         Self {
             root: root.to_owned(),
@@ -314,19 +317,19 @@ impl WorkspaceInfo {
         }
 
         // Check for wrangler config
-        let (is_worker, wrangler_config) =
-            if let Some(config_path) = find_wrangler_config(package_dir) {
-                (true, Some(WranglerConfig::parse(&config_path)?))
-            } else {
-                (false, None)
-            };
+        let config_path = find_wrangler_config(package_dir);
+        let wrangler_config = match &config_path {
+            Some(config_path) => WranglerConfig::parse_worker(config_path)?,
+            None => None,
+        };
 
         Ok(Some(WorkspacePackage {
             name,
             path,
             entry_point,
             dependencies,
-            is_worker,
+            is_worker: wrangler_config.is_some(),
+            assets_only: config_path.is_some() && wrangler_config.is_none(),
             wrangler_config,
         }))
     }

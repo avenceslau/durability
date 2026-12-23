@@ -120,3 +120,31 @@ fn unreadable_directories_outside_the_workspace_do_not_matter() {
     fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(output.status.code(), Some(0), "{output:?}");
 }
+
+#[test]
+fn workers_with_only_assets_are_reported_as_skipped() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    worker(dir, "site", "", "");
+    let config = dir.join("workers/site/wrangler.toml");
+    fs::write(&config, "name = 'site'\n[assets]\ndirectory = 'public'\n").unwrap();
+
+    let output = compare(dir, dir, &["--format=json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let skipped = &report["coverage"]["skipped_packages"];
+    assert!(skipped["site"].is_string(), "{report:#}");
+
+    let output = compare(dir, dir, &["--packages", "api,site"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+
+    // This Worker has a script, so skipping it would hide its changes.
+    fs::write(
+        &config,
+        "name = 'site'\n[env.production]\nmain = 'index.ts'\n",
+    )
+    .unwrap();
+    let output = compare(dir, dir, &["--format=json"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+}

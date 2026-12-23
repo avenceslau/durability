@@ -929,6 +929,7 @@ mod tests {
                     entry_point: Some(PathBuf::from("src/index.ts")),
                     dependencies: HashMap::new(),
                     is_worker: true,
+                    assets_only: false,
                     wrangler_config,
                 },
             );
