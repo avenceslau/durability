@@ -1471,6 +1471,60 @@ describe('fanout channels', () => {
       .exec(`SELECT channel, COUNT(*) AS count FROM ${table} GROUP BY channel`)
       .toArray();
 
+  it('only looks up retries in channels with due deliveries', async () => {
+    const storage = new FakeStorage();
+    const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
+    const minuteMs = 60_000;
+    const start = Date.now();
+    const delivered: string[] = [];
+
+    const createFanout = (channel: string, delayMs: number) =>
+      new DurabilityFanout<string>({
+        scheduler,
+        channel,
+        batchDelayMs: minuteMs,
+        retries: { maxAttempts: 2, delay: () => delayMs },
+        targets: {
+          mail: {
+            ackOnReturn: true,
+            deliver: ([message]) => {
+              if (message?.attempt === 1) {
+                throw new Error('temporary outage');
+              }
+
+              delivered.push(channel);
+            },
+          },
+        },
+      });
+
+    const early = createFanout('early', minuteMs);
+    const late = createFanout('late', 2 * minuteMs);
+    await early.enqueue({ id: 'same', body: 'early' });
+    await late.enqueue({ id: 'same', body: 'late' });
+
+    await scheduler.alarm();
+    expect(delivered).toEqual([]);
+
+    const exec = vi.spyOn(storage.sql, 'exec');
+    vi.setSystemTime(start + minuteMs);
+    await scheduler.alarm();
+
+    const lookups = exec.mock.calls.filter(([query]) =>
+      query.includes('AND attempt > 0')
+    );
+
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]?.[1]).toBe('early');
+    expect(delivered).toEqual(['early']);
+    expect(storage.alarmAt).toBe(start + 2 * minuteMs);
+
+    vi.setSystemTime(start + 2 * minuteMs);
+    await scheduler.alarm();
+    expect(delivered).toEqual(['early', 'late']);
+    expect(storage.alarmAt).toBeNull();
+  });
+
   it('delivers the same message ID and target in each channel under its own policy', async () => {
     const storage = new FakeStorage();
     const scheduler = new DurabilityScheduler({ context: contextFor(storage) });
