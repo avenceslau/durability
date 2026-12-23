@@ -83,3 +83,40 @@ fn selected_caller_does_not_need_rpc_classes() {
         .unwrap();
     assert_eq!(caller["classes_checked"], 0);
 }
+
+#[test]
+fn recursive_patterns_find_nested_packages() {
+    let root = workspace();
+    let dir = root.path();
+    fs::write(
+        dir.join("pnpm-workspace.yaml"),
+        "packages: ['workers/**', '!workers/skipped']",
+    )
+    .unwrap();
+    worker(dir, "group/api", "", SERVICE);
+    worker(dir, "skipped", "", SERVICE);
+
+    let output = compare(dir, dir, &["--format=json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let packages = report["packages"].as_array().unwrap();
+    assert_eq!(packages.len(), 1, "{report:#}");
+    assert_eq!(packages[0]["package_name"], "group/api", "{report:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_directories_outside_the_workspace_do_not_matter() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    let store = dir.join(".pnpm-store");
+    fs::create_dir(&store).unwrap();
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let output = compare(dir, dir, &["--format=json"]);
+    fs::set_permissions(&store, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
