@@ -83,7 +83,7 @@ writes and registration, orange execution, green recovery.
 Import actual example and library files with `?raw`; never maintain copied code or line numbers.
 Use unique anchors with `sourceExcerpt()` / `sourceFocus()`. Build-time validation must
 fail when an anchor disappears or graph references become invalid. Example files and
-`packages/durability/src` and `tests` are docs Turbo inputs.
+`packages/durability/src` and `tests` are inputs to both docs tasks in `vite.config.ts`.
 
 Walkthroughs are explanatory traces, **not executable simulations**. Keep failure windows
 and unimplemented recovery explicit. A passed idempotency header is not receiver-side
