@@ -73,3 +73,46 @@ fn snapshot(root: &Path) -> PathBuf {
     assert!(output.status.success(), "{output:?}");
     out
 }
+
+/// Generated declarations often exist only in the checkout that has been built.
+#[test]
+fn missing_global_types_in_one_checkout_are_not_a_change() {
+    let write = |constraint: &str| {
+        let root = workspace();
+        worker(
+            root.path(),
+            "api",
+            "",
+            &format!(
+                r#"
+                    import {{ WorkerEntrypoint }} from "cloudflare:workers";
+                    export class Api extends WorkerEntrypoint {{
+                        async cached<T extends {constraint}>(value: T): Promise<void> {{}}
+                        async last(): Promise<Platform.Result<string>> {{ throw new Error(); }}
+                    }}
+                "#
+            ),
+        );
+        root
+    };
+    let missing = write("Platform.Storable<string>");
+    let generated = write("Platform.Storable<string>");
+    let changed = write("Platform.Storable<number>");
+    fs::write(
+        generated.path().join("workers/api/platform.d.ts"),
+        "declare namespace Platform {\n\
+             type Storable<T> = T | T[];\n\
+             type Result<T> = { value: T };\n\
+         }",
+    )
+    .unwrap();
+
+    for (base, head, code) in [
+        (&missing, &generated, 0),
+        (&generated, &missing, 0),
+        (&missing, &changed, 1),
+    ] {
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
