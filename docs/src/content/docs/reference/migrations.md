@@ -29,11 +29,11 @@ DurabilityAlarms.migrate(this.ctx, null); // remove the named alarm schema
 
 Passing a name moves that capability's schema to exactly that version. Each batch of migrations applies or reverts in one synchronous transaction, so a failure leaves the schema untouched.
 
-Every history row stores its migration's `down` script. If a Durable Object later runs an older `durability` version, that version reverts the migrations it does not recognize using the stored scripts, so downgrades are safe without code changes. To guard against deploying a very old version by mistake, at most two unknown migrations are reverted; beyond that, construction throws. Reverting a migration that added `channel` to a table fails while that table holds records on a channel other than `default`, so a downgrade never discards them silently. The `durability_migrations` table is dropped once no durability history remains.
+Built-in primitives can apply or revert any number of migrations in one transaction. On downgrade, the version you deploy runs the stored `down` scripts for migrations it doesn't recognize, newest first. Check the version you're rolling back to: older releases may still refuse more than two unknown migrations. Reverting a migration that added `channel` to a table fails while that table holds records on a channel other than `default`, so a downgrade never discards them silently. The `durability_migrations` table is dropped once no durability history remains.
 
 ### Application schemas
 
-`migrate` gives an application's own tables the same guarantees. Its history lives in a separate table (`schema_migrations` unless `table` is set), so it never mixes with durability's:
+`migrate` keeps application history in a separate table (`schema_migrations` unless `table` is set). To guard against accidentally deploying old application code, it rejects the entire batch if more than two migrations in that history are unknown. This limit also applies to custom primitives registered with `DurabilityScheduler.define()`.
 
 ```ts
 import { DurableObject } from 'cloudflare:workers';
