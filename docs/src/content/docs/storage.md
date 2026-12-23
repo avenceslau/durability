@@ -78,7 +78,7 @@ A Durable Object's SQLite database lives as long as the object, across every dep
 **What it guarantees:**
 
 - **Reversible by construction:** `DurableMigrations` requires a stable `name`, an `up`, and a `down` for every entry, so every applied migration can be undone.
-- **Safe downgrades:** each history row stores its `down` script, so a Durable Object running older code reverts up to two migrations it does not know before refusing to start.
+- **Downgrades:** each history row stores its `down` script. Built-in primitives can revert any number of unknown migrations, newest first. For application tables and custom primitives, `migrate` rejects the entire batch if more than two migrations are unknown.
 - **Separate histories:** each migration list records its history in its own table, so application, library, and Durability schemas move independently.
 
 **Where those guarantees stop:**

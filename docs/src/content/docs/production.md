@@ -88,7 +88,7 @@ There are two distinct migration layers:
 
 Durability tracks capability migrations in `durability_migrations`. Application tables can use exported `migrate()` with their own history table. A migration batch applies or reverts in one synchronous transaction.
 
-Explicitly moving a capability to `null` removes its schema and records. Treat this as destructive maintenance, not routine startup. Stored down scripts support downgrades, but construction rejects more than two unknown migrations rather than silently reverting an arbitrarily old deployment. A downgrade past the migration that added channels fails while records exist on a channel other than `default`; remove that state first.
+Explicitly moving a capability to `null` removes its schema and records. Treat this as destructive maintenance, not routine startup. Built-in primitives can revert any number of migrations using stored `down` scripts. Test the actual rollback build against the upgraded schema: older releases may still reject more than two unknown migrations per primitive. A downgrade past the migration that added channels fails while records exist on a channel other than `default`; remove that state first.
 
 [Storage & migrations guide](/storage/) · [Migrations reference](/reference/migrations/#storage)
 

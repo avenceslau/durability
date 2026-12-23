@@ -468,22 +468,32 @@ describe('migrations', () => {
     ).toBe('DROP INDEX IF EXISTS durability_calls_pending_idx;');
   });
 
-  it('refuses to unwind a schema more than two migrations ahead', () => {
+  it('round-trips pending calls across all later operations migrations', () => {
     const storage = new FakeStorage();
     const context = contextFor(storage);
-    Durability.migrate(context);
+    const initial = durabilityOperationMigrations.slice(0, 1);
 
-    for (const version of [5, 6, 7]) {
-      storage.sql.exec(
-        `INSERT INTO durability_migrations (name, capability, down)
-         VALUES (?, 'operations', 'SELECT 1;')`,
-        `durability_000${version}_calls_future`
-      );
-    }
+    const later = durabilityOperationMigrations
+      .slice(1)
+      .map(({ name }) => name);
 
-    expect(() => Durability.migrate(context)).toThrow(
-      'refusing to revert more than 2'
+    migrateCapability(storage, 'operations', initial, undefined);
+    storage.sql.exec(
+      `INSERT INTO durability_calls
+       (id, operation, payload, status, next_attempt_at)
+       VALUES ('invoice', 'send', '{}', 'pending', 123)`
     );
+
+    expect(Durability.migrate(context).applied).toEqual(later);
+    expect(
+      migrateCapability(storage, 'operations', initial, undefined).rolledBack
+    ).toEqual([...later].reverse());
+    expect(
+      storage.sql
+        .exec('SELECT id, status, next_attempt_at FROM durability_calls')
+        .toArray()
+    ).toEqual([{ id: 'invoice', status: 'pending', next_attempt_at: 123 }]);
+    expect(Durability.migrate(context).applied).toEqual(later);
   });
 
   it('applies a batch of migrations atomically', () => {
@@ -658,6 +668,30 @@ describe('migrate', () => {
         .toArray()
         .map(({ name }) => name)
     ).toEqual(['id']);
+  });
+
+  it('refuses to revert more than two unknown application migrations', () => {
+    const storage = new FakeStorage();
+
+    const migrations = [
+      ...jobsMigrations,
+      {
+        name: '0003_index_status',
+        up: 'CREATE INDEX jobs_status ON jobs(status);',
+        down: 'DROP INDEX jobs_status;',
+      },
+    ];
+
+    migrate(storage, migrations);
+
+    expect(() => migrate(storage, [])).toThrow(
+      'refusing to revert more than 2'
+    );
+    expect(indexNames(storage, 'jobs')).toEqual(['jobs_status']);
+    expect(migrate(storage, migrations.slice(0, 1)).rolledBack).toEqual([
+      '0003_index_status',
+      '0002_add_jobs_status',
+    ]);
   });
 
   it('leaves the schema unchanged when a batch after a downgrade fails', () => {
