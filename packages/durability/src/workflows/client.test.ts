@@ -59,6 +59,56 @@ it('infers only projected event names and the fields of each message', () => {
   })();
 });
 
+it('narrows a union-valued type field without losing the shared payload', () => {
+  const progress = workflowEvents(({ eventId }) => ({
+    type: eventId === 0 ? 'first' : 'later',
+    id: eventId,
+  }));
+
+  const ids: number[] = [];
+
+  const stop = progress.subscribe('/feed', {
+    first(message) {
+      expectTypeOf(message.type).toEqualTypeOf<'first'>();
+      ids.push(message.id);
+    },
+    later(message) {
+      expectTypeOf(message.type).toEqualTypeOf<'later'>();
+      ids.push(message.id);
+    },
+  });
+
+  const source = MockEventSource.current;
+  source.send('{"type":"first","id":0}', '0');
+  source.send('{"type":"later","id":1}', '1');
+  expect(ids).toEqual([0, 1]);
+  stop();
+});
+
+it('preserves projected fields named prototype and constructor', () => {
+  const parts = workflowEvents(() => ({
+    type: 'part',
+    prototype: 'v2',
+    constructor: 'builder',
+  }));
+
+  const part = vi.fn();
+  const stop = parts.subscribe('/feed', { part });
+  const payload = { type: 'part', prototype: 'v2', constructor: 'builder' };
+  MockEventSource.current.send(JSON.stringify(payload));
+  expect(part).toHaveBeenCalledWith(payload, { eventId: 7 });
+  stop();
+});
+
+it('resolves a relative cursor URL against the document base', () => {
+  vi.stubGlobal('document', { baseURI: 'https://example.com/videos/' });
+  const stop = videos.subscribe('feed', {}, { cursor: 3 });
+  expect(MockEventSource.current.url).toBe(
+    'https://example.com/videos/feed?cursor=3'
+  );
+  stop();
+});
+
 it('dispatches matching messages and resumes without losing route parameters', () => {
   const finished = vi.fn();
   const onError = vi.fn();

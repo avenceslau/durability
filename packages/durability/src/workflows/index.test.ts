@@ -342,6 +342,26 @@ it('disposes without projecting when next() fails', async () => {
   expect(instance.dispose).toHaveBeenCalledOnce();
 });
 
+it.each([NaN, Infinity, -Infinity])(
+  'rejects nested %s instead of sending null',
+  async (value) => {
+    const instance = mockInstance();
+    instance.next.mockResolvedValueOnce({ done: false, value: retained });
+
+    const progress = workflowEvents(() => ({
+      type: 'progress',
+      samples: [{ value }],
+    }));
+
+    const response = progress.stream(new Request(endpoint), instance);
+
+    await expect(response.text()).rejects.toThrow(
+      'Workflow observation failed'
+    );
+    expect(instance.dispose).toHaveBeenCalledOnce();
+  }
+);
+
 it('disposes when projecting a retained event fails', async () => {
   const instance = mockInstance();
   instance.next.mockResolvedValueOnce({ done: false, value: retained });

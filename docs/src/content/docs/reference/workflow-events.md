@@ -51,7 +51,7 @@ export const videoProgress = workflowEvents((event) => {
 });
 ```
 
-Return a JSON object with a nonempty `type` or `null` to omit the event. The function is synchronous. Two native events can produce the same public message, as with `failed` above.
+Return a JSON object with a nonempty `type` or `null` to omit the event. The function is synchronous. A non-finite number anywhere in the message interrupts the stream instead of silently becoming `null` in JSON. Two native events can produce the same public message, as with `failed` above.
 
 Only return fields the viewer may see. A step name can itself contain customer data. Map private names to public labels before returning them. Never forward the whole native event: inputs, outputs and errors can contain sensitive data.
 

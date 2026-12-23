@@ -1,11 +1,11 @@
 import * as v from 'valibot';
 import { isEventId } from './events.js';
 
-const message = v.looseObject({ type: v.pipe(v.string(), v.nonEmpty()) });
+const message = v.object({ type: v.pipe(v.string(), v.nonEmpty()) });
 
 type Handlers<Message extends { type: string }> = {
   [Name in Message['type']]?: (
-    message: Extract<Message, { type: Name }>,
+    message: Message & { type: Name },
     info: { eventId: number }
   ) => void;
 };
@@ -25,7 +25,7 @@ function eventUrl(url: string, cursor?: number) {
     throw new TypeError('Invalid workflow cursor');
   }
 
-  const endpoint = new URL(url, location.href);
+  const endpoint = new URL(url, globalThis.document?.baseURI ?? location.href);
   endpoint.searchParams.set('cursor', String(cursor));
 
   return endpoint.href;
@@ -58,7 +58,7 @@ export function subscribe<Message extends { type: string }>(
       return;
     }
 
-    let data: v.InferOutput<typeof message>;
+    let data: unknown;
     const eventId = Number(event.lastEventId);
 
     try {
@@ -66,7 +66,11 @@ export function subscribe<Message extends { type: string }>(
         throw new Error('Invalid workflow event ID');
       }
 
-      data = v.parse(message, JSON.parse(event.data));
+      data = JSON.parse(event.data);
+
+      if (!v.is(message, data)) {
+        throw new TypeError('Invalid workflow message');
+      }
     } catch {
       close();
       options.onError?.(new Event('error'));
@@ -78,7 +82,7 @@ export function subscribe<Message extends { type: string }>(
       // SAFETY: the paired Worker supplies the projected union; the tag selects its matching handler.
       const type = data.type as Message['type'];
       // SAFETY: the response is from the matching projection, not an arbitrary JSON endpoint.
-      const received = data as Extract<Message, { type: typeof type }>;
+      const received = data as Message;
 
       handlers[type]?.(received, { eventId });
     }

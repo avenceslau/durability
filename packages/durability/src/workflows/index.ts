@@ -1,6 +1,6 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
-import { isNonEmptyString } from '../shared/predicates.js';
+import { isNonEmptyString, isNumber } from '../shared/predicates.js';
 import { subscribe } from './client.js';
 import { isEventId, type NativeEvent } from './events.js';
 
@@ -137,7 +137,15 @@ function stream(
         throw new TypeError('Expected a public event type');
       }
 
-      const message = JSON.stringify(projected);
+      const message = JSON.stringify(projected, (_key, field: PublicData) => {
+        if (isNumber(field) && !Number.isFinite(field)) {
+          throw new TypeError(
+            'Expected a finite number in the projected event'
+          );
+        }
+
+        return field;
+      });
 
       return encoder.encode(`id: ${eventId}\ndata: ${message}\n\n`);
     }
