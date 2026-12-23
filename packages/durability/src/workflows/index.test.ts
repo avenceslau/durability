@@ -1,10 +1,14 @@
 import { setImmediate } from 'node:timers/promises';
 import { workflowEvents } from 'durability/experimental/workflows';
+import type { NativeEvent } from './events.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const endpoint = 'https://example.com/videos/123/events';
 
+const metadata = { instanceId: 'video', timestamp: 0 };
+
 const retained = {
+  ...metadata,
   type: 'step_completed',
   eventId: 7,
   stepName: 'encode',
@@ -13,17 +17,8 @@ const retained = {
 
 const done = { done: true, value: undefined } as const;
 const endFrame = 'event: end\ndata: {}\n\n';
-const project = () => 'public';
-
-type NativeEvent = {
-  eventId: number;
-  type:
-    | 'step_completed'
-    | 'workflow_completed'
-    | 'workflow_errored'
-    | 'workflow_terminated';
-  stepName?: string;
-};
+const project = () => ({ type: 'public' }) as const;
+const events = workflowEvents(project);
 
 type SubscriptionRead = IteratorResult<NativeEvent, void>;
 
@@ -72,51 +67,47 @@ it('pulls retained then live events on demand, framing only projected data', asy
     .mockResolvedValueOnce({ done: false, value: retained })
     .mockReturnValueOnce(live.promise);
 
-  const request = new Request(
-    `${endpoint}?cursor=1&filter=step_completed&filter=workflow_completed`,
-    {
-      headers: { 'Last-Event-ID': '6' },
-    }
+  const request = new Request(`${endpoint}?cursor=1&filter=step_completed`, {
+    headers: { 'Last-Event-ID': '6' },
+  });
+
+  const video = workflowEvents((event) =>
+    event.type === 'step_completed'
+      ? { type: 'finished', step: event.stepName }
+      : { type: 'ready', title: 'done\r\n\nid: 9' }
   );
 
-  const response = workflowEvents(request, instance, {
-    project: (event) => event.stepName ?? 'done\r\n\nid: 9',
-  });
+  const response = video.stream(request, instance);
 
   expect(response.headers.get('Content-Type')).toContain('text/event-stream');
   expect(response.headers.get('Cache-Control')).toContain('no-store');
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   expect(decoder.decode((await reader.read()).value)).toBe(
-    'id: 7\ndata: {"eventId":7,"type":"step_completed","data":"encode"}\n\n'
+    'id: 7\ndata: {"type":"finished","step":"encode"}\n\n'
   );
   expect(instance.subscribe).toHaveBeenCalledWith({
     cursor: 6,
-    filter: ['step_completed', 'workflow_completed'],
   });
   expect(instance.next).toHaveBeenCalledTimes(1);
   const pending = reader.read();
   live.resolve({
     done: false,
-    value: { eventId: 8, type: 'workflow_completed' },
+    value: { ...metadata, eventId: 8, type: 'workflow_completed' },
   });
   expect(decoder.decode((await pending).value)).toBe(
-    'id: 8\ndata: {"eventId":8,"type":"workflow_completed","data":"done\\r\\n\\nid: 9"}\n\n'
+    'id: 8\ndata: {"type":"ready","title":"done\\r\\n\\nid: 9"}\n\n'
   );
   expect(decoder.decode((await reader.read()).value)).toBe(endFrame);
   expect((await reader.read()).done).toBe(true);
   expect(instance.dispose).toHaveBeenCalledTimes(1);
 });
 
-it('signals completion even if the native filter excludes the terminal event', async () => {
+it('resumes after cursor zero and signals completion', async () => {
   const instance = mockInstance();
-  const request = new Request(`${endpoint}?cursor=0&filter=step_completed`);
-  const response = workflowEvents(request, instance, { project });
+  const response = events.stream(new Request(`${endpoint}?cursor=0`), instance);
   expect(await response.text()).toBe(endFrame);
-  expect(instance.subscribe).toHaveBeenCalledWith({
-    cursor: 0,
-    filter: ['step_completed'],
-  });
+  expect(instance.subscribe).toHaveBeenCalledWith({ cursor: 0 });
   expect(instance.dispose).toHaveBeenCalledTimes(1);
 });
 
@@ -126,12 +117,16 @@ it.each(['workflow_errored', 'workflow_terminated'] as const)(
     const instance = mockInstance();
     instance.next.mockResolvedValueOnce({
       done: false,
-      value: { eventId: 10, type },
+      value: {
+        ...metadata,
+        eventId: 10,
+        type,
+        error: { name: 'Error', message: 'private' },
+      },
     });
 
-    const response = workflowEvents(new Request(endpoint), instance, {
-      project: () => null,
-    });
+    const hidden = workflowEvents(() => null);
+    const response = hidden.stream(new Request(endpoint), instance);
 
     expect(await response.text()).toBe(endFrame);
     expect(instance.dispose).toHaveBeenCalledTimes(1);
@@ -145,17 +140,9 @@ it.each([
   'cursor=1e2',
   'cursor=9007199254740992',
   'cursor=1&cursor=2',
-  'filter=',
-  'filter=bad',
-  'filter=step_started&filter=step_started',
 ])('rejects %s before subscribing', (query) => {
   const instance = mockInstance();
-
-  const response = workflowEvents(
-    new Request(`${endpoint}?${query}`),
-    instance,
-    { project }
-  );
+  const response = events.stream(new Request(`${endpoint}?${query}`), instance);
 
   expect(response.status).toBe(400);
   expect(instance.subscribe).not.toHaveBeenCalled();
@@ -166,7 +153,7 @@ it('never falls back to the initial cursor on a malformed Last-Event-ID', () => 
     headers: { 'Last-Event-ID': 'bad' },
   });
 
-  expect(workflowEvents(request, mockInstance(), { project }).status).toBe(400);
+  expect(events.stream(request, mockInstance()).status).toBe(400);
 });
 
 describe.each([
@@ -189,9 +176,9 @@ describe.each([
     const projection = vi.fn(project);
     const request = new Request(endpoint, { signal: abort.signal });
 
-    const reader = workflowEvents(request, instance, {
-      project: projection,
-    }).body!.getReader();
+    const reader = workflowEvents(projection)
+      .stream(request, instance)
+      .body!.getReader();
 
     const read = reader.read();
     await setImmediate();
@@ -285,7 +272,7 @@ it('does not close the stream again when the request aborts after completion', a
   const instance = mockInstance();
   const abort = new AbortController();
   const request = new Request(endpoint, { signal: abort.signal });
-  const response = workflowEvents(request, instance, { project });
+  const response = events.stream(request, instance);
   expect(await response.text()).toBe(endFrame);
 
   const close = vi.spyOn(ReadableStreamDefaultController.prototype, 'close');
@@ -300,9 +287,7 @@ it('writes idle comments only on demand without overlapping RPC reads', async ()
   const pending = deferred<SubscriptionRead>();
   instance.next.mockReturnValue(pending.promise);
 
-  const response = workflowEvents(new Request(endpoint), instance, {
-    project,
-  });
+  const response = events.stream(new Request(endpoint), instance);
 
   const reader = response.body!.getReader();
   const read = reader.read();
@@ -327,7 +312,7 @@ it('does not open a subscription for a disconnected request', async () => {
   abort.abort();
   const request = new Request(endpoint, { signal: abort.signal });
 
-  expect(await workflowEvents(request, instance, { project }).text()).toBe('');
+  expect(await events.stream(request, instance).text()).toBe('');
   expect(instance.subscribe).not.toHaveBeenCalled();
 });
 
@@ -335,9 +320,7 @@ it('does not expose subscription failures as public events', async () => {
   const instance = mockInstance();
   instance.subscribe.mockRejectedValue(new Error('private'));
 
-  const response = workflowEvents(new Request(endpoint), instance, {
-    project,
-  });
+  const response = events.stream(new Request(endpoint), instance);
 
   await expect(response.text()).rejects.toThrow('Workflow observation failed');
   expect(instance.next).not.toHaveBeenCalled();
@@ -348,9 +331,10 @@ it('disposes without projecting when next() fails', async () => {
   instance.next.mockRejectedValue(new Error('private'));
   const projection = vi.fn(project);
 
-  const response = workflowEvents(new Request(endpoint), instance, {
-    project: projection,
-  });
+  const response = workflowEvents(projection).stream(
+    new Request(endpoint),
+    instance
+  );
 
   await expect(response.text()).rejects.toThrow('Workflow observation failed');
   expect(instance.next).toHaveBeenCalledOnce();
@@ -366,9 +350,10 @@ it('disposes when projecting a retained event fails', async () => {
     throw new Error('private');
   });
 
-  const response = workflowEvents(new Request(endpoint), instance, {
-    project: projection,
-  });
+  const response = workflowEvents(projection).stream(
+    new Request(endpoint),
+    instance
+  );
 
   await expect(response.text()).rejects.toThrow('Workflow observation failed');
   expect(projection).toHaveBeenCalledWith(retained);
@@ -381,8 +366,7 @@ it('still ends the body when disposing the subscription fails', async () => {
     throw new Error('private');
   });
 
-  const observe = () =>
-    workflowEvents(new Request(endpoint), instance, { project }).text();
+  const observe = () => events.stream(new Request(endpoint), instance).text();
 
   expect(await observe()).toBe(endFrame);
 

@@ -1,10 +1,18 @@
-import {
-  workflow,
-  type WorkflowEvent,
-} from 'durability/experimental/workflows/client';
-import { afterEach, expect, it, vi } from 'vitest';
+import { workflowEvents } from 'durability/experimental/workflows';
+import { afterEach, beforeEach, expect, expectTypeOf, it, vi } from 'vitest';
 
-const videos = workflow<{ videoId: string }>('/videos/');
+const videos = workflowEvents((event) => {
+  switch (event.type) {
+    case 'step_completed':
+      return { type: 'finished', step: event.stepName };
+    case 'sleep_started':
+      return { type: 'waiting', seconds: event.durationMs / 1000 };
+    case 'workflow_completed':
+      return { type: 'ready' };
+    default:
+      return null;
+  }
+});
 
 class MockEventSource extends EventTarget {
   static current: MockEventSource;
@@ -16,127 +24,108 @@ class MockEventSource extends EventTarget {
     super();
     MockEventSource.current = this;
   }
+
+  send(data: string, lastEventId = '7') {
+    this.onmessage?.(new MessageEvent('message', { data, lastEventId }));
+  }
 }
+
+beforeEach(() => {
+  vi.stubGlobal('EventSource', MockEventSource);
+  vi.stubGlobal('location', new URL('https://example.com/app'));
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('posts params to the application, then opens a resumable EventSource', async () => {
-  const fetch = vi.fn(async () => Response.json({ id: 'run-1' }));
-  vi.stubGlobal('fetch', fetch);
-  vi.stubGlobal('EventSource', MockEventSource);
-  const params = { videoId: 'v42' };
-  const instance = await videos.create({ params });
-  expect(fetch).toHaveBeenCalledWith('/videos', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ params }),
-  });
-  expect(instance.id).toBe('run-1');
-  const listener = vi.fn<(event: WorkflowEvent) => void>();
+it('infers only projected event names and the fields of each message', () => {
+  type Handlers = Parameters<typeof videos.subscribe>[1];
+
+  expectTypeOf<keyof Handlers>().toEqualTypeOf<
+    'finished' | 'waiting' | 'ready'
+  >();
+
+  videos.subscribe('/feed', {
+    finished(message, { eventId }) {
+      expectTypeOf(message.step).toEqualTypeOf<string>();
+      expectTypeOf(eventId).toEqualTypeOf<number>();
+      // @ts-expect-error The projection does not expose the native output.
+      void message.output;
+    },
+    waiting({ seconds }) {
+      expectTypeOf(seconds).toEqualTypeOf<number>();
+    },
+  })();
+});
+
+it('dispatches matching messages and resumes without losing route parameters', () => {
+  const finished = vi.fn();
   const onError = vi.fn();
-  instance.subscribe(listener, {
-    cursor: 0,
-    filter: ['step_completed', 'workflow_completed'],
-    onError,
-  });
-  const source = MockEventSource.current;
-  expect(source.url).toBe(
-    '/videos/run-1/events?cursor=0&filter=step_completed&filter=workflow_completed'
+  const onEnd = vi.fn();
+
+  const stop = videos.subscribe(
+    '/feed?lang=en&cursor=4',
+    { finished },
+    { cursor: 0, onError, onEnd }
   );
+
+  const source = MockEventSource.current;
+  expect(source.url).toBe('https://example.com/feed?lang=en&cursor=0');
   source.onerror?.(new Event('error'));
   expect(onError).toHaveBeenCalledOnce();
   expect(source.close).not.toHaveBeenCalled();
-
-  const event = {
-    type: 'step_completed',
-    eventId: 7,
-    data: 'encoding',
-  };
-
-  source.onmessage?.(
-    new MessageEvent('message', { data: JSON.stringify(event) })
+  source.send('{"type":"waiting","seconds":2}');
+  source.send('{"type":"constructor"}');
+  expect(finished).not.toHaveBeenCalled();
+  source.send('{"type":"finished","step":"encode"}');
+  expect(finished).toHaveBeenCalledWith(
+    { type: 'finished', step: 'encode' },
+    { eventId: 7 }
   );
-  expect(listener).toHaveBeenCalledWith(event);
+
   source.dispatchEvent(new Event('end'));
+  expect(onEnd).toHaveBeenCalledOnce();
+  stop();
   expect(source.close).toHaveBeenCalledOnce();
 });
 
-it('creates at the root and opens a same-origin instance path', async () => {
-  const fetch = vi.fn(async () => Response.json({ id: 'run-1' }));
-  vi.stubGlobal('fetch', fetch);
-  vi.stubGlobal('EventSource', MockEventSource);
-
-  const instance = await workflow('/').create({ params: {} });
-  const stop = instance.subscribe(vi.fn());
-
-  expect(fetch).toHaveBeenCalledWith(
-    '/',
-    expect.objectContaining({ method: 'POST' })
-  );
-  expect(MockEventSource.current.url).toBe('/run-1/events');
+it('unsubscribes without signaling workflow completion', () => {
+  const ready = vi.fn();
+  const onEnd = vi.fn();
+  const stop = videos.subscribe('/feed', { ready }, { onEnd });
+  const source = MockEventSource.current;
+  expect(source.url).toBe('/feed');
   stop();
-});
-
-it('stops observing an existing instance without another request', () => {
-  const fetch = vi.fn();
-  vi.stubGlobal('fetch', fetch);
-  vi.stubGlobal('EventSource', MockEventSource);
-  const stop = videos.get('existing').subscribe(vi.fn());
-  expect(MockEventSource.current.url).toBe('/videos/existing/events');
-  stop();
-  expect(MockEventSource.current.close).toHaveBeenCalledOnce();
-  expect(fetch).not.toHaveBeenCalled();
-});
-
-it.each(['{', '{}', '{"eventId":-1,"type":"step_started","data":false}'])(
-  'closes on invalid data %s',
-  (data) => {
-    vi.stubGlobal('EventSource', MockEventSource);
-    const listener = vi.fn();
-    const onError = vi.fn();
-    videos.get('existing').subscribe(listener, { onError });
-    const source = MockEventSource.current;
-    source.onmessage?.(new MessageEvent('message', { data }));
-    expect(listener).not.toHaveBeenCalled();
-    expect(onError).toHaveBeenCalledOnce();
-    expect(source.close).toHaveBeenCalledOnce();
-  }
-);
-
-it('rejects invalid IDs, cursors and filters before connecting', () => {
-  const source = vi.fn();
-  vi.stubGlobal('EventSource', source);
-  expect(() => videos.get('..')).toThrow('Invalid workflow instance ID');
-  expect(() => videos.get('one/two')).toThrow('Invalid workflow instance ID');
-  const instance = videos.get('video');
-  expect(() => instance.subscribe(vi.fn(), { cursor: -1 })).toThrow(
-    'Invalid workflow cursor'
-  );
-  expect(() => instance.subscribe(vi.fn(), { filter: [] })).toThrow(
-    'Invalid workflow filter'
-  );
-  // @ts-expect-error Only native event types may be requested.
-  expect(() => instance.subscribe(vi.fn(), { filter: ['all'] })).toThrow(
-    'Invalid workflow filter'
-  );
-  expect(source).not.toHaveBeenCalled();
+  source.send('{"type":"ready"}');
+  source.dispatchEvent(new Event('end'));
+  expect(source.close).toHaveBeenCalledOnce();
+  expect(onEnd).not.toHaveBeenCalled();
+  expect(ready).not.toHaveBeenCalled();
 });
 
 it.each([
-  {
-    response: Response.json({ id: '../other' }),
-    message: 'Invalid workflow instance ID',
-  },
-  {
-    response: new Response(null, { status: 403 }),
-    message: 'Workflow creation failed (403)',
-  },
-])('rejects creation with $message', async ({ response, message }) => {
-  vi.stubGlobal('fetch', async () => response);
+  ['{', '1'],
+  ['{}', '1'],
+  ['{"type":""}', '1'],
+  ['{"type":"ready"}', '-1'],
+  ['{"type":"ready"}', ''],
+])('closes on malformed data or ID: %s %s', (data, id) => {
+  const ready = vi.fn();
+  const onError = vi.fn();
+  videos.subscribe('/feed', { ready }, { onError });
+  const source = MockEventSource.current;
+  source.send(data, id);
+  expect(ready).not.toHaveBeenCalled();
+  expect(onError).toHaveBeenCalledOnce();
+  expect(source.close).toHaveBeenCalledOnce();
+});
 
-  await expect(videos.create({ params: { videoId: 'v42' } })).rejects.toThrow(
-    message
+it('rejects a bad cursor before connecting', () => {
+  const source = vi.fn();
+  vi.stubGlobal('EventSource', source);
+  expect(() => videos.subscribe('/feed', {}, { cursor: -1 })).toThrow(
+    'Invalid workflow cursor'
   );
+  expect(source).not.toHaveBeenCalled();
 });

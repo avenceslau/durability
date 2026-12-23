@@ -22,6 +22,7 @@
     "src/socket/index.ts",
     "src/workflows/index.ts",
     "src/workflows/client.ts",
+    "src/workflows/vite.ts",
     "src/utils.ts"
   ],
   "exclude": ["dist", "node_modules", "src/**/*.test.ts"]

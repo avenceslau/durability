@@ -7,6 +7,7 @@
   "include": [
     "src/socket/client.ts",
     "src/r2-multipart/client.ts",
+    "src/workflows/index.ts",
     "src/workflows/client.ts"
   ]
 }

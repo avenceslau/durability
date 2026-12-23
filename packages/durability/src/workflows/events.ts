@@ -1,41 +1,57 @@
-const eventTypes = [
-  'workflow_queued',
-  'workflow_started',
-  'workflow_running',
-  'workflow_paused',
-  'workflow_waiting_for_pause',
-  'workflow_waiting',
-  'workflow_completed',
-  'workflow_errored',
-  'workflow_terminated',
-  'step_started',
-  'step_completed',
-  'step_errored',
-  'attempt_started',
-  'attempt_completed',
-  'attempt_errored',
-  'sleep_started',
-  'sleep_completed',
-  'wait_started',
-  'wait_completed',
-  'wait_timed_out',
-  'rollback_started',
-  'rollback_step_started',
-  'rollback_step_completed',
-  'rollback_step_errored',
-  'rollback_attempt_started',
-  'rollback_attempt_completed',
-  'rollback_attempt_errored',
-  'rollback_completed',
-  'rollback_errored',
-] as const;
+type Failure = { error: { name: string; message: string } };
 
-export type WorkflowEventType = (typeof eventTypes)[number];
+type Step = { stepName: string };
 
-export function isEventType(value: unknown): value is WorkflowEventType {
-  return eventTypes.some((type) => type === value);
-}
+type Attempt = Step & { attempt: number };
 
-export function isEventId(value: unknown): value is number {
-  return Number.isSafeInteger(value) && Number(value) >= 0;
+export type NativeEvent = {
+  instanceId: string;
+  eventId: number;
+  timestamp: number;
+} & (
+  | {
+      type:
+        | 'workflow_queued'
+        | 'workflow_running'
+        | 'workflow_paused'
+        | 'workflow_waiting_for_pause'
+        | 'workflow_waiting'
+        | 'workflow_terminated';
+    }
+  | { type: 'workflow_started'; params?: unknown }
+  | { type: 'workflow_completed'; output?: unknown }
+  | ({ type: 'workflow_errored' } & Failure)
+  | ({
+      type: 'step_started' | 'rollback_step_started';
+      config?: unknown;
+    } & Step)
+  | ({ type: 'step_completed'; output?: unknown } & Step)
+  | ({
+      type:
+        | 'step_errored'
+        | 'rollback_step_completed'
+        | 'sleep_completed'
+        | 'wait_completed'
+        | 'wait_timed_out';
+    } & Step)
+  | ({
+      type:
+        | 'attempt_started'
+        | 'attempt_completed'
+        | 'rollback_attempt_started'
+        | 'rollback_attempt_completed';
+    } & Attempt)
+  | ({
+      type: 'attempt_errored' | 'rollback_attempt_errored';
+      retryDelayMs?: number;
+    } & Attempt &
+      Failure)
+  | ({ type: 'sleep_started'; durationMs: number } & Step)
+  | ({ type: 'wait_started'; eventType: string } & Step)
+  | { type: 'rollback_started' | 'rollback_completed' | 'rollback_errored' }
+  | ({ type: 'rollback_step_errored' } & Step & Failure)
+);
+
+export function isEventId(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
 }

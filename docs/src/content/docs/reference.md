@@ -5,25 +5,25 @@ description: Package entry points, core defaults, and links to the complete API 
 
 ## Entry points
 
-| Import                                     | Purpose                                                                                                   |
-| ------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| `durability`                               | Operations, named alarms, scheduler, fanout, retained log, migration helpers, lifecycle types, and errors |
-| `durability/utils`                         | Retry and timing utilities, including `exponential` and `jitter`                                          |
-| `durability/routing`                       | Object-side load observation and client-side shard selection                                              |
-| `durability/socket`                        | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
-| `durability/client`                        | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
-| `durability/experimental`                  | Outbox, schedule, topology, and work tracking                                                             |
-| `durability/experimental/xstate`           | Durable XState machines; XState is an optional peer dependency                                            |
-| `durability/experimental/semaphore`        | Shared concurrency holder, client, and admission queue                                                    |
-| `durability/experimental/workflows`        | Cloudflare Workflow events streamed from a Worker over Server-Sent Events                                 |
-| `durability/experimental/workflows/client` | Browser-safe client for those events; no Workers runtime imports                                          |
-| `@durability/storage`                      | Shared storage migration types                                                                            |
-| `@durability/transforms`                   | Typed caller/callee transforms for Cloudflare RPC                                                         |
-| `@durability/transforms/vite`              | Build-time RPC and Durable Object wiring                                                                  |
-| `@durability/lint`                         | Oxlint rules for migration and alarm delegation safety                                                    |
-| `@durability/tanstack-db`                  | TanStack DB collections over Durability socket snapshots and events                                       |
+| Import                                   | Purpose                                                                                                   |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `durability`                             | Operations, named alarms, scheduler, fanout, retained log, migration helpers, lifecycle types, and errors |
+| `durability/utils`                       | Retry and timing utilities, including `exponential` and `jitter`                                          |
+| `durability/routing`                     | Object-side load observation and client-side shard selection                                              |
+| `durability/socket`                      | Durable Object WebSocket server, typed events, and schema-validated inbound RPC                           |
+| `durability/client`                      | Browser-safe WebSocket client and client transforms; no Workers runtime imports                           |
+| `durability/experimental`                | Outbox, schedule, topology, and work tracking                                                             |
+| `durability/experimental/xstate`         | Durable XState machines; XState is an optional peer dependency                                            |
+| `durability/experimental/semaphore`      | Shared concurrency holder, client, and admission queue                                                    |
+| `durability/experimental/workflows`      | Cloudflare Workflow events streamed from a Worker over Server-Sent Events                                 |
+| `durability/experimental/workflows/vite` | Replace shared event definitions with typed subscribers in the browser                                    |
+| `@durability/storage`                    | Shared storage migration types                                                                            |
+| `@durability/transforms`                 | Typed caller/callee transforms for Cloudflare RPC                                                         |
+| `@durability/transforms/vite`            | Build-time RPC and Durable Object wiring                                                                  |
+| `@durability/lint`                       | Oxlint rules for migration and alarm delegation safety                                                    |
+| `@durability/tanstack-db`                | TanStack DB collections over Durability socket snapshots and events                                       |
 
-Import browser code from `durability/client` or `durability/experimental/workflows/client`, and use type-only imports for Worker-side types in browser modules. Experimental APIs do not carry the stable root package's semver guarantee.
+Use `durability/client` for sockets. For [Workflow events](/reference/workflow-events/), import the same `*.workflow-events.ts` definition in the Worker and browser with the Vite plugin. Experimental APIs do not carry the stable root package's semver guarantee.
 
 ## Core configuration defaults
 

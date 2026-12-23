@@ -1,114 +1,90 @@
 import * as v from 'valibot';
-import { isEventId, isEventType, type WorkflowEventType } from './events.js';
+import { isEventId } from './events.js';
 
-const instanceId = v.pipe(
-  v.string(),
-  v.regex(/^[a-zA-Z0-9_][a-zA-Z0-9_-]{0,99}$/, 'Invalid workflow instance ID')
-);
+const message = v.looseObject({ type: v.pipe(v.string(), v.nonEmpty()) });
 
-const workflowEvent = v.object({
-  eventId: v.custom<number>(isEventId),
-  type: v.custom<WorkflowEventType>(isEventType),
-  data: v.unknown(),
-});
-
-export type WorkflowEvent = v.InferOutput<typeof workflowEvent>;
+type Handlers<Message extends { type: string }> = {
+  [Name in Message['type']]?: (
+    message: Extract<Message, { type: Name }>,
+    info: { eventId: number }
+  ) => void;
+};
 
 interface SubscribeOptions {
   cursor?: number;
-  filter?: readonly WorkflowEventType[];
   onError?: (error: Event) => void;
+  onEnd?: () => void;
 }
 
-function eventQuery({ cursor, filter }: SubscribeOptions) {
-  const query = new URLSearchParams();
-
-  if (cursor !== undefined) {
-    if (!isEventId(cursor)) {
-      throw new TypeError('Invalid workflow cursor');
-    }
-
-    query.set('cursor', String(cursor));
+function eventUrl(url: string, cursor?: number) {
+  if (cursor === undefined) {
+    return url;
   }
 
-  if (filter !== undefined) {
-    if (!filter.length || !filter.every(isEventType)) {
-      throw new TypeError('Invalid workflow filter');
-    }
-
-    for (const type of new Set(filter)) {
-      query.append('filter', type);
-    }
+  if (!isEventId(cursor)) {
+    throw new TypeError('Invalid workflow cursor');
   }
 
-  const suffix = query.toString();
+  const endpoint = new URL(url, location.href);
+  endpoint.searchParams.set('cursor', String(cursor));
 
-  return suffix ? `?${suffix}` : '';
+  return endpoint.href;
 }
 
-function subscribe(
+export function subscribe<Message extends { type: string }>(
   url: string,
-  listener: (event: WorkflowEvent) => void,
-  options: SubscribeOptions
+  handlers: Handlers<Message>,
+  options: SubscribeOptions = {}
 ) {
-  const source = new EventSource(url + eventQuery(options));
-  const stop = () => source.close();
-  source.addEventListener('end', stop);
+  const source = new EventSource(eventUrl(url, options.cursor));
+  let closed = false;
+
+  function close() {
+    if (!closed) {
+      closed = true;
+      source.close();
+    }
+  }
+
+  source.addEventListener('end', () => {
+    if (!closed) {
+      close();
+      options.onEnd?.();
+    }
+  });
   source.onerror = options.onError ?? null;
-  source.onmessage = (message: MessageEvent<string>) => {
-    let event: WorkflowEvent;
+  source.onmessage = (event: MessageEvent<string>) => {
+    if (closed) {
+      return;
+    }
+
+    let data: v.InferOutput<typeof message>;
+    const eventId = Number(event.lastEventId);
 
     try {
-      event = v.parse(workflowEvent, JSON.parse(message.data));
+      if (!/^(0|[1-9]\d*)$/.test(event.lastEventId) || !isEventId(eventId)) {
+        throw new Error('Invalid workflow event ID');
+      }
+
+      data = v.parse(message, JSON.parse(event.data));
     } catch {
-      stop();
+      close();
       options.onError?.(new Event('error'));
 
       return;
     }
 
-    listener(event);
+    if (Object.prototype.hasOwnProperty.call(handlers, data.type)) {
+      // SAFETY: the paired Worker supplies the projected union; the tag selects its matching handler.
+      const type = data.type as Message['type'];
+      // SAFETY: the response is from the matching projection, not an arbitrary JSON endpoint.
+      const received = data as Extract<Message, { type: typeof type }>;
+
+      handlers[type]?.(received, { eventId });
+    }
   };
 
-  return stop;
+  return close;
 }
 
-export function workflow<Params>(baseUrl: string) {
-  const base = baseUrl.replace(/\/$/, '');
-
-  function get(id: string) {
-    v.parse(instanceId, id);
-
-    return {
-      id,
-      subscribe(
-        listener: (event: WorkflowEvent) => void,
-        options: SubscribeOptions = {}
-      ) {
-        return subscribe(`${base}/${id}/events`, listener, options);
-      },
-    };
-  }
-
-  return {
-    get,
-    async create({ params }: { params: Params }) {
-      const response = await fetch(base || '/', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ params }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Workflow creation failed (${response.status})`);
-      }
-
-      const { id } = v.parse(
-        v.object({ id: v.string() }),
-        await response.json()
-      );
-
-      return get(id);
-    },
-  };
-}
+export const workflowEventClient = Object.freeze({ subscribe });

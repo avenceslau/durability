@@ -1,20 +1,21 @@
-import { isEventId, isEventType, type WorkflowEventType } from './events.js';
+/// <reference lib="esnext.disposable" preserve="true" />
+
+import { isNonEmptyString } from '../shared/predicates.js';
+import { subscribe } from './client.js';
+import { isEventId, type NativeEvent } from './events.js';
 
 const heartbeatIntervalMs = 15_000;
 
-interface NativeEvent {
-  eventId: number;
-  type: WorkflowEventType;
-  stepName?: string;
-}
-
-interface Subscription<Event> extends Disposable {
-  next(): Promise<IteratorResult<Event, void>>;
+interface Subscription extends Disposable {
+  next(): Promise<IteratorResult<NativeEvent, void>>;
 }
 
 interface SubscribeOptions {
   cursor?: number;
-  filter?: WorkflowEventType[];
+}
+
+interface Instance {
+  subscribe(options?: SubscribeOptions): Promise<Subscription>;
 }
 
 type PublicData =
@@ -23,7 +24,7 @@ type PublicData =
   | boolean
   | null
   | readonly PublicData[]
-  | { [key: string]: PublicData };
+  | { [key: string]: PublicData | undefined };
 
 function subscribeOptions(request: Request): SubscribeOptions | null {
   const query = new URL(request.url).searchParams;
@@ -45,35 +46,40 @@ function subscribeOptions(request: Request): SubscribeOptions | null {
     options.cursor = Number(cursor);
   }
 
-  const filter = query.getAll('filter');
-
-  if (filter.length > 0) {
-    if (!filter.every(isEventType) || new Set(filter).size !== filter.length) {
-      return null;
-    }
-
-    options.filter = filter;
-  }
-
   return options;
 }
 
-export function workflowEvents<Event extends NativeEvent>(
+type PublicMessage = { type: string; [key: string]: PublicData | undefined };
+
+export interface WorkflowEvents<Message extends PublicMessage> {
+  stream(request: Request, instance: Instance): Response;
+  subscribe: typeof subscribe<Message>;
+}
+
+export function workflowEvents<const Message extends PublicMessage>(
+  project: (event: NativeEvent) => Message | null
+): WorkflowEvents<Message> {
+  return {
+    stream: (request: Request, instance: Instance) =>
+      stream(request, instance, project),
+    subscribe: subscribe<Message>,
+  };
+}
+
+function stream(
   request: Request,
-  instance: {
-    subscribe(options?: SubscribeOptions): Promise<Subscription<Event>>;
-  },
-  { project }: { project(event: Event): PublicData }
+  instance: Instance,
+  project: (event: NativeEvent) => PublicMessage | null
 ): Response {
   const options = subscribeOptions(request);
 
   if (!options) {
-    return new Response('Invalid workflow cursor or filter', { status: 400 });
+    return new Response('Invalid workflow cursor', { status: 400 });
   }
 
   const encoder = new TextEncoder();
   const { signal } = request;
-  let subscription: Subscription<Event> | null = null;
+  let subscription: Subscription | null = null;
   let stopped = false;
   let reading = false;
   let heartbeat: ReturnType<typeof setTimeout> | null = null;
@@ -106,7 +112,7 @@ export function workflowEvents<Event extends NativeEvent>(
     stop();
   }
 
-  async function nextMessage(active: Subscription<Event>) {
+  async function nextMessage(active: Subscription) {
     while (true) {
       // eslint-disable-next-line no-await-in-loop -- Only one RPC read may be pending.
       const { done, value } = await active.next();
@@ -115,9 +121,9 @@ export function workflowEvents<Event extends NativeEvent>(
         return null;
       }
 
-      const { eventId, type } = value;
+      const { eventId } = value;
 
-      if (!isEventId(eventId) || !isEventType(type)) {
+      if (!isEventId(eventId)) {
         throw new Error('Invalid workflow event');
       }
 
@@ -127,11 +133,11 @@ export function workflowEvents<Event extends NativeEvent>(
         continue;
       }
 
-      const message = JSON.stringify({
-        eventId,
-        type,
-        data: projected,
-      });
+      if (!isNonEmptyString(projected.type)) {
+        throw new TypeError('Expected a public event type');
+      }
+
+      const message = JSON.stringify(projected);
 
       return encoder.encode(`id: ${eventId}\ndata: ${message}\n\n`);
     }
@@ -173,8 +179,8 @@ export function workflowEvents<Event extends NativeEvent>(
 
   const body = new ReadableStream<Uint8Array>(
     {
-      start(stream) {
-        controller = stream;
+      start(streamController) {
+        controller = streamController;
 
         if (signal.aborted) {
           close();

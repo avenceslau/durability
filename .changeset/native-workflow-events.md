@@ -2,6 +2,6 @@
 'durability': patch
 ---
 
-Add experimental `durability/experimental/workflows` and `durability/experimental/workflows/client` entry points for streaming explicitly projected Cloudflare Workflow events over SSE. The app owns creation and authorization, and stopping observation does not terminate the instance. Local development needs `WorkflowInstance.subscribe()`, available from Wrangler 4.132.0.
+Add experimental `workflowEvents()` for streaming selected Cloudflare Workflow events over SSE. Define public messages once, serve them with `.stream()`, and use `.subscribe()` with inferred browser handlers. The Vite plugin keeps the projection and its imports in the Worker build.
 
-**Nothing breaks:** both entry points are new.
+**Nothing breaks:** the entry points are new.
