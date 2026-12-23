@@ -135,14 +135,14 @@ fn should_ignore(path: &Path, base_dir: &Path, patterns: &[Pattern]) -> bool {
 }
 
 /// Checks if a path is a TypeScript file.
-fn is_typescript_file(path: &Path) -> bool {
+pub(crate) fn is_typescript_file(path: &Path) -> bool {
     path.extension()
         .map(|ext| ext == "ts" || ext == "tsx")
         .unwrap_or(false)
 }
 
 /// Checks if a path is a declaration file (.d.ts).
-fn is_declaration_file(path: &Path) -> bool {
+pub(crate) fn is_declaration_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .map(|n| n.ends_with(".d.ts"))

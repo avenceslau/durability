@@ -1194,7 +1194,16 @@ fn paired_workers<'a>(
         if filter.is_some_and(|names| !names.contains(&package.name)) {
             continue;
         }
-        let reason = "no main entry point in the Wrangler config";
+        if head
+            .get_package(&package.name)
+            .is_some_and(|new| new.is_worker)
+        {
+            miette::bail!(
+                "Cannot compare {}: TypeScript worker not present in both versions",
+                package.name
+            );
+        }
+        let reason = "static assets without a Worker script";
         coverage
             .skipped_packages
             .insert(package.name.clone(), reason.into());

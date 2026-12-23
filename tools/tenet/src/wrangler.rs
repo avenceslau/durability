@@ -6,6 +6,8 @@
 //! - Service bindings
 //! - Environment-specific configurations
 
+mod vite;
+
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -229,42 +231,46 @@ impl WranglerConfig {
         Self::from_json(json, path)
     }
 
-    fn without_main(
+    fn entrypoint(
         path: &Path,
+        main: Option<String>,
         assets: Option<Assets>,
         has_environment_main: bool,
-    ) -> Result<Option<Self>> {
+    ) -> Result<Option<String>> {
+        if main.is_some() {
+            return Ok(main);
+        }
         if has_environment_main {
             return Err(TenetError::parse_error(
                 path,
                 "'main' is only set for named environments; set it at the top level too",
             ));
         }
-        if assets
-            .and_then(|assets| assets.directory)
-            .is_some_and(|dir| !dir.trim().is_empty())
-        {
-            return Ok(None);
+        let directory = assets.and_then(|assets| assets.directory);
+        if directory.as_ref().is_some_and(|dir| dir.trim().is_empty()) {
+            return Err(TenetError::parse_error(
+                path,
+                "Missing required 'main' field or nonempty assets.directory",
+            ));
         }
-        Err(TenetError::parse_error(
-            path,
-            "Missing required 'main' field",
-        ))
+        vite::entrypoint(path, directory.is_some())
     }
 
     /// Convert parsed TOML to WranglerConfig.
     fn from_toml(toml: WranglerToml, path: &Path) -> Result<Option<Self>> {
         let name = toml.name;
 
-        let Some(main) = toml.main else {
-            return Self::without_main(
-                path,
-                toml.assets,
-                toml.environments
-                    .iter()
-                    .flat_map(HashMap::values)
-                    .any(|env| env.main.is_some()),
-            );
+        let Some(main) = Self::entrypoint(
+            path,
+            toml.main,
+            toml.assets,
+            toml.environments
+                .iter()
+                .flat_map(HashMap::values)
+                .any(|env| env.main.is_some()),
+        )?
+        else {
+            return Ok(None);
         };
 
         let default_env = EnvironmentConfig {
@@ -348,15 +354,17 @@ impl WranglerConfig {
     fn from_json(json: WranglerJson, path: &Path) -> Result<Option<Self>> {
         let name = json.name;
 
-        let Some(main) = json.main else {
-            return Self::without_main(
-                path,
-                json.assets,
-                json.environments
-                    .iter()
-                    .flat_map(HashMap::values)
-                    .any(|env| env.main.is_some()),
-            );
+        let Some(main) = Self::entrypoint(
+            path,
+            json.main,
+            json.assets,
+            json.environments
+                .iter()
+                .flat_map(HashMap::values)
+                .any(|env| env.main.is_some()),
+        )?
+        else {
+            return Ok(None);
         };
 
         let default_env = EnvironmentConfig {

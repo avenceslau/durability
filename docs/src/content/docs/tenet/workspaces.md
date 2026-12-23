@@ -12,7 +12,11 @@ npx tenet --base ./previous --head ./current --packages gateway,catalog --format
 
 ## Which Workers are checked?
 
-Tenet reads `pnpm-workspace.yaml` or the npm/Yarn `workspaces` field in `package.json`. It applies workspace globs and exclusions to named packages. A Worker has a `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` in its package directory. Tenet skips a Worker with an `assets.directory` and no `main` entry point, and lists it in `coverage.skipped_packages`. If both fields are missing, Tenet stops the check rather than risk skipping an RPC implementation. Shared packages can supply imported types without becoming Workers.
+Tenet reads `pnpm-workspace.yaml` or the npm/Yarn `workspaces` field in `package.json`. It applies workspace globs and exclusions to named packages. A Worker has a `wrangler.toml`, `wrangler.json` or `wrangler.jsonc` in its package directory. Shared packages can supply imported types without becoming Workers.
+
+Tenet lists static sites without a Worker script in `coverage.skipped_packages`. It recognizes Wrangler's `assets.directory` and the [Cloudflare Vite plugin](https://developers.cloudflare.com/workers/vite-plugin/reference/static-assets/) with an `index.html` or nonempty `public/` directory. Vite supplies the assets directory at build time, so a static site using `cloudflare()` doesn't need an `assets` field.
+
+If Wrangler omits `main`, Tenet also recognizes a literal TypeScript entry point in `cloudflare({ config: { main: './worker.ts' } })`. It checks that Worker for RPC changes even if it serves assets. Use a direct plugin call in the default export or in `defineConfig({ plugins: [...] })`. Tenet doesn't execute Vite config or rely on build output. For computed options or an entry point it can't resolve, set `main` in Wrangler so the check can run.
 
 Use **package names**, not paths or Wrangler script names, in `--packages`. Tenet pairs Workers by name even if a directory moved. A base TypeScript Worker missing from head can stop the comparison. A new caller can have no RPC classes of its own.
 
