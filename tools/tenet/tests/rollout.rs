@@ -1131,6 +1131,45 @@ fn linked_worktrees_share_the_baseline_and_leave_no_branch() {
 }
 
 #[test]
+fn concurrent_checks_do_not_remove_a_baseline_in_use() {
+    let dir = committed_service();
+    // Outside the checkout, whose own scan would otherwise read the cache.
+    let home = tempfile::tempdir().unwrap();
+    let repo = git2::Repository::open(dir.path()).unwrap();
+    let author = git2::Signature::now("test", "test@example.org").unwrap();
+    let mut commits = vec![repo.head().unwrap().peel_to_commit().unwrap()];
+    // More than the number of baselines a check keeps.
+    for _ in 0..7 {
+        let parent = commits.last().unwrap();
+        let tree = parent.tree().unwrap();
+        let id = repo
+            .commit(Some("HEAD"), &author, &author, "next", &tree, &[parent])
+            .unwrap();
+        commits.push(repo.find_commit(id).unwrap());
+    }
+
+    for _ in 0..3 {
+        let checks: Vec<_> = commits
+            .iter()
+            .chain(&commits)
+            .map(|commit| {
+                tenet(home.path())
+                    .current_dir(dir.path())
+                    .args(["check", &commit.id().to_string(), "--no-install"])
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        for check in checks {
+            let output = check.wait_with_output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+        }
+    }
+}
+
+#[test]
 fn cached_missing_dependencies_are_not_treated_as_installed() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("api.ts"), SERVICE).unwrap();
