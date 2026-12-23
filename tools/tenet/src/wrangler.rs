@@ -91,11 +91,17 @@ pub struct ServiceBinding {
     pub entrypoint: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct Assets {
+    directory: Option<String>,
+}
+
 // TOML deserialization structures
 
 #[derive(Debug, Deserialize)]
 struct WranglerToml {
     name: Option<String>,
+    assets: Option<Assets>,
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsToml>,
@@ -139,6 +145,7 @@ struct ServiceToml {
 #[derive(Debug, Deserialize)]
 struct WranglerJson {
     name: Option<String>,
+    assets: Option<Assets>,
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsJson>,
@@ -186,7 +193,7 @@ impl WranglerConfig {
             .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))
     }
 
-    /// Like `parse`, but `None` without a script, as for static assets.
+    /// Like `parse`, but returns `None` for an assets-only Worker.
     pub fn parse_worker(path: &Path) -> Result<Option<Self>> {
         let content = fs::read_to_string(path)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to read: {}", e)))?;
@@ -222,19 +229,42 @@ impl WranglerConfig {
         Self::from_json(json, path)
     }
 
+    fn without_main(
+        path: &Path,
+        assets: Option<Assets>,
+        has_environment_main: bool,
+    ) -> Result<Option<Self>> {
+        if has_environment_main {
+            return Err(TenetError::parse_error(
+                path,
+                "'main' is only set for named environments; set it at the top level too",
+            ));
+        }
+        if assets
+            .and_then(|assets| assets.directory)
+            .is_some_and(|dir| !dir.trim().is_empty())
+        {
+            return Ok(None);
+        }
+        Err(TenetError::parse_error(
+            path,
+            "Missing required 'main' field",
+        ))
+    }
+
     /// Convert parsed TOML to WranglerConfig.
     fn from_toml(toml: WranglerToml, path: &Path) -> Result<Option<Self>> {
         let name = toml.name;
 
         let Some(main) = toml.main else {
-            let mut environments = toml.environments.iter().flat_map(HashMap::values);
-            if environments.any(|env| env.main.is_some()) {
-                return Err(TenetError::parse_error(
-                    path,
-                    "'main' is only set for named environments; set it at the top level too",
-                ));
-            }
-            return Ok(None);
+            return Self::without_main(
+                path,
+                toml.assets,
+                toml.environments
+                    .iter()
+                    .flat_map(HashMap::values)
+                    .any(|env| env.main.is_some()),
+            );
         };
 
         let default_env = EnvironmentConfig {
@@ -319,14 +349,14 @@ impl WranglerConfig {
         let name = json.name;
 
         let Some(main) = json.main else {
-            let mut environments = json.environments.iter().flat_map(HashMap::values);
-            if environments.any(|env| env.main.is_some()) {
-                return Err(TenetError::parse_error(
-                    path,
-                    "'main' is only set for named environments; set it at the top level too",
-                ));
-            }
-            return Ok(None);
+            return Self::without_main(
+                path,
+                json.assets,
+                json.environments
+                    .iter()
+                    .flat_map(HashMap::values)
+                    .any(|env| env.main.is_some()),
+            );
         };
 
         let default_env = EnvironmentConfig {

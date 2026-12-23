@@ -142,11 +142,32 @@ fn workers_with_only_assets_are_reported_as_skipped() {
     // This Worker has a script, so skipping it would hide its changes.
     fs::write(
         &config,
-        "name = 'site'\n[env.production]\nmain = 'index.ts'\n",
+        "name = 'site'\n[assets]\ndirectory = 'public'\n[env.production]\nmain = 'index.ts'\n",
     )
     .unwrap();
     let output = compare(dir, dir, &["--format=json"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
+}
+
+#[test]
+fn a_missing_entrypoint_is_not_evidence_of_static_assets() {
+    for (file, config) in [
+        ("wrangler.toml", "name = 'api'"),
+        ("wrangler.json", r#"{"name":"api"}"#),
+        ("wrangler.jsonc", r#"{"assets":{"directory":"  "}}"#),
+    ] {
+        let root = workspace();
+        let dir = root.path();
+        worker(dir, "other", "", SERVICE);
+        worker(dir, "api", "", SERVICE);
+        let api = dir.join("workers/api");
+        fs::remove_file(api.join("wrangler.toml")).unwrap();
+        fs::write(api.join(file), config).unwrap();
+
+        let output = compare(dir, dir, &["--format=json"]);
+        assert_eq!(output.status.code(), Some(2), "{file}: {output:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Missing required 'main'"));
+    }
 }
 
 #[test]
