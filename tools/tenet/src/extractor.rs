@@ -358,7 +358,7 @@ fn extract_classes_in_two_passes(
 /// pass (and its type checker hovers) everywhere else leaves the result as is.
 fn files_reachable_from_classes(registry: &TypeRegistry, keys: &[&str]) -> Vec<String> {
     let mut roots = keys.to_vec();
-    roots.retain(|key| registry.classes.contains_key(*key));
+    roots.retain(|key| registry.classes.contains_key(*key) || registry.has_class_sources(key));
     dependencies_first(registry, keys, roots)
 }
 

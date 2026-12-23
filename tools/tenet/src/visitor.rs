@@ -11,6 +11,7 @@ use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
 use oxc::ast_visit::Visit;
 use oxc::span::{GetSpan, Span};
+use oxc::syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use tracing::{debug, trace};
@@ -1316,7 +1317,12 @@ impl<'a> TypeExtractor<'a> {
 
                 None
             }
-            _ => None,
+            extends => {
+                let (base_class, _) = class_sources(extends)
+                    .iter()
+                    .find_map(|name| self.registry.resolves_to_base_class(name, &self.file_path))?;
+                ClassKind::from_base_class(&base_class)
+            }
         }
     }
 
@@ -1472,9 +1478,151 @@ impl<'a> TypeExtractor<'a> {
                 // Handle cases like cloudflare.DurableObject
                 Some(member.property.name.to_string())
             }
-            _ => None,
+            // A class a function returns has no name here, only its base class does.
+            extends => self.class_argument(extends).map(|(_, name)| name),
         }
     }
+
+    /// The RPC class a call takes as an argument, by the name it is declared under.
+    fn class_argument(&self, expression: &Expression) -> Option<(ClassKind, String)> {
+        let Expression::CallExpression(call) = unwrap_casts(expression) else {
+            return None;
+        };
+        call.arguments.iter().find_map(|argument| {
+            let Expression::Identifier(id) = unwrap_casts(argument.as_expression()?) else {
+                return None;
+            };
+            let (base_class, _) = self
+                .registry
+                .resolves_to_base_class(&id.name, &self.file_path)?;
+            Some((
+                ClassKind::from_base_class(&base_class)?,
+                self.registry.imported_name(&id.name, &self.file_path),
+            ))
+        })
+    }
+
+    /// `export const Room = instrument(RoomBase)` deploys `RoomBase`'s methods
+    /// under the name bindings refer to, so report it as a subclass.
+    fn collect_wrapped_classes(&mut self, program: &Program) {
+        let mut exports = FxHashMap::default();
+        for statement in &program.body {
+            if let Statement::ExportNamedDeclaration(export) = statement {
+                if export.source.is_none() && !export.export_kind.is_type() {
+                    for specifier in &export.specifiers {
+                        exports.insert(specifier.local.name(), specifier.exported.name());
+                    }
+                }
+            }
+        }
+
+        for statement in &program.body {
+            let (declaration, exported) = match statement {
+                Statement::VariableDeclaration(declaration) => (declaration, false),
+                Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                    Some(Declaration::VariableDeclaration(declaration)) => (declaration, true),
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            for declarator in &declaration.declarations {
+                let (BindingPattern::BindingIdentifier(id), Some(init)) =
+                    (&declarator.id, &declarator.init)
+                else {
+                    continue;
+                };
+                let name = if exported {
+                    Some(id.name)
+                } else {
+                    exports.get(&id.name).copied()
+                };
+                if let Some(name) = name {
+                    self.push_wrapped_class(&name, id.span, init);
+                }
+            }
+        }
+    }
+
+    fn push_wrapped_class(&mut self, name: &str, span: Span, init: &Expression) {
+        let Some((kind, extends_name)) = self.class_argument(init) else {
+            return;
+        };
+        // `const Room = instrument(RoomClass)`, with `Room as RoomClass` imported:
+        // the declaration already has the exported name.
+        if extends_name == name {
+            return;
+        }
+        self.classes.push(ClassDefinition {
+            name: name.to_string(),
+            file_path: self.file_path.clone(),
+            extends: kind,
+            extends_name,
+            methods: Vec::new(),
+            span: self.span_to_source_span(span),
+        });
+    }
+}
+
+fn unwrap_casts<'b, 'a>(expression: &'b Expression<'a>) -> &'b Expression<'a> {
+    match expression.without_parentheses() {
+        Expression::TSAsExpression(cast) => unwrap_casts(&cast.expression),
+        Expression::TSSatisfiesExpression(cast) => unwrap_casts(&cast.expression),
+        Expression::TSNonNullExpression(cast) => unwrap_casts(&cast.expression),
+        Expression::TSInstantiationExpression(cast) => unwrap_casts(&cast.expression),
+        expression => expression,
+    }
+}
+
+/// Names whose class an expression can evaluate to. A call can return a class
+/// its callee declares, or extend or wrap one of its arguments.
+fn class_sources(expression: &Expression) -> Vec<String> {
+    match unwrap_casts(expression) {
+        Expression::Identifier(id) => vec![id.name.to_string()],
+        Expression::ClassExpression(class) => class
+            .super_class
+            .as_ref()
+            .map_or_else(Vec::new, class_sources),
+        Expression::CallExpression(call) => std::iter::once(&call.callee)
+            .chain(
+                call.arguments
+                    .iter()
+                    .filter_map(|argument| argument.as_expression()),
+            )
+            .filter_map(|expression| match unwrap_casts(expression) {
+                Expression::Identifier(id) => Some(id.name.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Expression::ArrowFunctionExpression(function) => returned_classes(&function.body),
+        Expression::FunctionExpression(function) => function
+            .body
+            .as_ref()
+            .map_or_else(Vec::new, |body| returned_classes(body)),
+        _ => Vec::new(),
+    }
+}
+
+fn returned_classes(body: &FunctionBody) -> Vec<String> {
+    #[derive(Default)]
+    struct Returns(Vec<String>);
+
+    impl<'a> Visit<'a> for Returns {
+        fn visit_return_statement(&mut self, statement: &ReturnStatement<'a>) {
+            if let Some(argument) = &statement.argument {
+                self.0.extend(class_sources(argument));
+            }
+        }
+        fn visit_function(&mut self, _: &Function<'a>, _: ScopeFlags) {}
+        fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
+        fn visit_class(&mut self, _: &Class<'a>) {}
+    }
+
+    if let [Statement::ExpressionStatement(statement)] = body.statements.as_slice() {
+        return class_sources(&statement.expression);
+    }
+    let mut returns = Returns::default();
+    returns.visit_function_body(body);
+    returns.0
 }
 
 /// Hovering the start of `Rpc.Serializable` would describe the namespace.
@@ -1486,8 +1634,27 @@ fn rightmost_name(name: &TSTypeName) -> Span {
 }
 
 impl<'a> Visit<'a> for TypeExtractor<'a> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if let (Some(id), Some(body)) = (&function.id, &function.body) {
+            self.registry
+                .register_class_sources(&self.file_path, &id.name, returned_classes(body));
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let (BindingPattern::BindingIdentifier(id), Some(init)) =
+            (&declarator.id, &declarator.init)
+        {
+            self.registry
+                .register_class_sources(&self.file_path, &id.name, class_sources(init));
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
     fn visit_program(&mut self, program: &Program<'a>) {
         walk::walk_program(self, program);
+        self.collect_wrapped_classes(program);
     }
 
     fn visit_import_declaration(&mut self, decl: &ImportDeclaration<'a>) {
@@ -1784,6 +1951,19 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
         };
 
         trace!(class = %class_name, file = %self.file_path, "Visiting class");
+
+        if let Some(extends) = &class.super_class {
+            if !matches!(
+                extends,
+                Expression::Identifier(_) | Expression::StaticMemberExpression(_)
+            ) {
+                self.registry.register_class_sources(
+                    &self.file_path,
+                    &class_name,
+                    class_sources(extends),
+                );
+            }
+        }
 
         // Always register the class declaration for transitive inheritance tracking
         let superclass_name = self.get_superclass_name(class);

@@ -28,6 +28,9 @@ pub struct TypeRegistry {
     pub exports: FxHashMap<String, Vec<ExportInfo>>,
     /// Class declarations by file path and name (for tracking inheritance chains).
     pub classes: FxHashMap<String, FxHashMap<String, ClassDeclaration>>,
+    /// Functions, constants and classes that get their class from other names:
+    /// file path -> name -> the names to look at, in order.
+    class_sources: FxHashMap<String, FxHashMap<String, Vec<String>>>,
     /// Maps local names to their resolved types (for each file).
     pub resolved_types: FxHashMap<String, FxHashMap<String, ResolvedType>>,
     /// Tracks which types are being resolved (for circular reference detection).
@@ -115,6 +118,7 @@ impl TypeRegistry {
             external_enums: RefCell::new(FxHashMap::default()),
             external_exports: RefCell::new(FxHashMap::default()),
             external_classes: RefCell::new(FxHashMap::default()),
+            class_sources: FxHashMap::default(),
             external_imports: RefCell::new(FxHashMap::default()),
             external_renamed_exports: RefCell::new(FxHashMap::default()),
             path_to_import_source: RefCell::new(FxHashMap::default()),
@@ -227,6 +231,7 @@ impl TypeRegistry {
         self.imports.remove(file_path);
         self.exports.remove(file_path);
         self.classes.remove(file_path);
+        self.class_sources.remove(file_path);
         self.resolved_types.remove(file_path);
         // Don't remove from file_contents - needed for change detection in register_file_content
     }
@@ -1088,6 +1093,39 @@ impl TypeRegistry {
             .insert(class.name.clone(), class);
     }
 
+    pub fn register_class_sources(&mut self, file_path: &str, name: &str, sources: Vec<String>) {
+        if !sources.is_empty() {
+            self.class_sources
+                .entry(file_path.to_string())
+                .or_default()
+                .insert(name.to_string(), sources);
+        }
+    }
+
+    /// Whether the file has a constant or function that evaluates to an RPC class.
+    pub fn has_class_sources(&self, file_path: &str) -> bool {
+        self.class_sources.get(file_path).is_some_and(|sources| {
+            sources
+                .keys()
+                .any(|name| self.resolves_to_base_class(name, file_path).is_some())
+        })
+    }
+
+    /// The name a local name has in the module that declares it.
+    pub fn imported_name(&self, local_name: &str, file_path: &str) -> String {
+        self.imports
+            .get(file_path)
+            .into_iter()
+            .flatten()
+            .find_map(|import| match &import.kind {
+                ImportKind::Named { imported, local } if local == local_name => {
+                    Some(imported.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| local_name.to_string())
+    }
+
     /// Resolve a type reference by name within a file context.
     #[instrument(level = "debug", skip(self, type_arguments), fields(type_name = %name, file = %file_path))]
     pub fn resolve_type_reference(
@@ -1923,6 +1961,20 @@ impl TypeRegistry {
                     {
                         return Some(result);
                     }
+                }
+            }
+        }
+
+        if let Some(sources) = self
+            .class_sources
+            .get(file_path)
+            .and_then(|names| names.get(name))
+        {
+            for source in sources {
+                if let Some(result) =
+                    self.resolves_to_base_class_with_visited(source, file_path, visited)
+                {
+                    return Some(result);
                 }
             }
         }
