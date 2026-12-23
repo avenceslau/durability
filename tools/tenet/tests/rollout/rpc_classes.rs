@@ -125,6 +125,70 @@ fn inherited_method_called_through_the_subclass() {
 }
 
 #[test]
+fn removing_a_parent_method_does_not_affect_an_override() {
+    let base = workspace();
+    let head = workspace();
+    let source = r#"
+        import { WorkerEntrypoint } from "cloudflare:workers";
+        class Base extends WorkerEntrypoint { read() { return "parent"; } }
+        class Middle extends Base { read() { return "child"; } }
+        export class Api extends Middle {}
+    "#;
+    for root in [&base, &head] {
+        worker(root.path(), "gateway", BINDING, CALLER);
+    }
+    worker(base.path(), "api", "", source);
+    worker(
+        head.path(),
+        "api",
+        "",
+        &source.replacen("read()", "renamed()", 1),
+    );
+    fs::write(head.path().join("tenet.json"), r#"{"callsitesOnly":true}"#).unwrap();
+
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["service_binding_impacts"], serde_json::json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_base_class_through_symlinked_workspace_roots() {
+    let base = workspace();
+    let head = workspace();
+    let links = tempfile::tempdir().unwrap();
+    for (root, name) in [(base.path(), "base"), (head.path(), "head")] {
+        std::os::unix::fs::symlink(root, links.path().join(name)).unwrap();
+        shared_package(
+            root,
+            "export * from './module';",
+            r#"import { WorkerEntrypoint } from "cloudflare:workers";
+               export class Service extends WorkerEntrypoint {}"#,
+        );
+        worker(root, "gateway", BINDING, CALLER);
+    }
+    let source = r#"import { Service } from "shared";
+                    export class Api extends Service { read() { return "ok"; } }"#;
+    worker(base.path(), "api", "", source);
+    worker(
+        head.path(),
+        "api",
+        "",
+        &source.replace("read()", "renamed()"),
+    );
+
+    let output = compare(
+        &links.path().join("base"),
+        &links.path().join("head"),
+        &["--format=json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["service_binding_impacts"][0]["binding_name"], "API");
+}
+
+#[test]
 fn class_returned_by_a_shared_function() {
     for index in [
         "export * from './module';",
