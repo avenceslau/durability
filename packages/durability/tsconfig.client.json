@@ -4,5 +4,10 @@
     "lib": ["ES2020", "DOM"],
     "types": []
   },
-  "include": ["src/socket/client.ts", "src/r2-multipart/client.ts"]
+  "include": [
+    "src/socket/client.ts",
+    "src/r2-multipart/client.ts",
+    "src/workflows/index.ts",
+    "src/workflows/client.ts"
+  ]
 }
