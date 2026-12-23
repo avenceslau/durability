@@ -148,3 +148,25 @@ fn workers_with_only_assets_are_reported_as_skipped() {
     let output = compare(dir, dir, &["--format=json"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
+
+#[test]
+fn fetch_does_not_need_an_entrypoint_class() {
+    let root = workspace();
+    let dir = root.path();
+    let site = "export default { fetch: () => new Response() };";
+    worker(dir, "site", "", site);
+    worker(
+        dir,
+        "gateway",
+        "[[services]]\nbinding = 'SITE'\nservice = 'site'\n",
+        r#"
+            import { WorkerEntrypoint } from "cloudflare:workers";
+            export class Gateway extends WorkerEntrypoint {
+                load() { return this.env.SITE.fetch("https://site/"); }
+            }
+        "#,
+    );
+
+    let output = compare(dir, dir, &["--format=json"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+}
