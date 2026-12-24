@@ -11,7 +11,7 @@ default = ["bundled-tsrs"]
 bundled-tsrs = ["dep:tsrs_project", "dep:tsrs_ls", "dep:tsrs_lsproto", "dep:tsrs_vfs", "dep:tsrs_core"]
 
 [dependencies]
-oxc = { version = "0.107", features = ["full"] }
+oxc = { version = "0.107", features = ["ast_visit", "semantic"] }
 oxc_resolver = "11"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
