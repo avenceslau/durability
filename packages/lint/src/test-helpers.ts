@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect } from 'vitest';
+import { expect, inject } from 'vitest';
 
 export const pluginPath = fileURLToPath(new URL('./index.ts', import.meta.url));
 
@@ -54,7 +54,7 @@ export const lintWorkspace = (
   const configPath = join(directory, '.oxlintrc.json');
 
   const config: TestOxlintConfig = {
-    jsPlugins: [{ name: 'durability', specifier: pluginPath }],
+    jsPlugins: [{ name: 'durability', specifier: inject('lintPlugin') }],
     rules: {
       'no-unused-vars': 'off',
       ...rules,

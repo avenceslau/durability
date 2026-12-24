@@ -1,11 +1,10 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, inject, it } from 'vitest';
 
-const pluginPath = fileURLToPath(new URL('./index.ts', import.meta.url));
+const pluginPath = inject('lintPlugin');
 const oxlintPath = resolve(process.cwd(), 'node_modules/.bin/oxlint');
 
 const lint = (source: string, rule: string) => {
