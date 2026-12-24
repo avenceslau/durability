@@ -2,6 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "rollout/vite.rs"]
+mod vite;
+
 #[path = "rollout/workspace_selection.rs"]
 mod workspace_selection;
 

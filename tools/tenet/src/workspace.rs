@@ -62,6 +62,8 @@ pub struct WorkspacePackage {
     pub is_worker: bool,
     /// Parsed wrangler config (if worker package)
     pub wrangler_config: Option<WranglerConfig>,
+    /// Whether the wrangler config has no script, only static assets
+    pub assets_only: bool,
 }
 
 /// Discovered worker package with its configuration.
@@ -110,6 +112,7 @@ impl WorkspaceInfo {
             dependencies: HashMap::new(),
             is_worker: true,
             wrangler_config: config,
+            assets_only: false,
         };
         Self {
             root: root.to_owned(),
@@ -207,6 +210,7 @@ impl WorkspaceInfo {
         let mut packages = HashMap::new();
 
         let mut includes = Vec::new();
+        let mut include_dirs = Vec::new();
         let mut excludes = Vec::new();
         for pattern in patterns {
             let (list, path) = match pattern.strip_prefix('!') {
@@ -221,7 +225,27 @@ impl WorkspaceInfo {
                 )
             })?;
             list.push(glob);
+            if !pattern.starts_with('!') {
+                include_dirs.push(path.split('/').collect::<Vec<_>>());
+            }
         }
+
+        // Only descend where a pattern can match: the root can hold large or
+        // unreadable directories, such as a package manager's store.
+        let can_contain_packages = |dir: &Path| {
+            include_dirs.iter().any(|components| {
+                for (depth, name) in dir.iter().enumerate() {
+                    match components.get(depth) {
+                        Some(&"**") => return true,
+                        Some(component)
+                            if Pattern::new(component)
+                                .is_ok_and(|glob| glob.matches(&name.to_string_lossy())) => {}
+                        _ => return false,
+                    }
+                }
+                true
+            })
+        };
 
         let options = MatchOptions {
             require_literal_separator: true,
@@ -230,7 +254,11 @@ impl WorkspaceInfo {
         let entries = walkdir::WalkDir::new(root)
             .into_iter()
             .filter_entry(|entry| {
-                entry.file_name() != "node_modules" && entry.file_name() != ".git"
+                if entry.file_name() == "node_modules" || entry.file_name() == ".git" {
+                    return false;
+                }
+                !entry.file_type().is_dir()
+                    || can_contain_packages(entry.path().strip_prefix(root).unwrap_or(entry.path()))
             });
         for entry in entries {
             let entry = entry.map_err(|error| TenetError::read_dir(root, error.into()))?;
@@ -289,19 +317,19 @@ impl WorkspaceInfo {
         }
 
         // Check for wrangler config
-        let (is_worker, wrangler_config) =
-            if let Some(config_path) = find_wrangler_config(package_dir) {
-                (true, Some(WranglerConfig::parse(&config_path)?))
-            } else {
-                (false, None)
-            };
+        let config_path = find_wrangler_config(package_dir);
+        let wrangler_config = match &config_path {
+            Some(config_path) => WranglerConfig::parse_worker(config_path)?,
+            None => None,
+        };
 
         Ok(Some(WorkspacePackage {
             name,
             path,
             entry_point,
             dependencies,
-            is_worker,
+            is_worker: wrangler_config.is_some(),
+            assets_only: config_path.is_some() && wrangler_config.is_none(),
             wrangler_config,
         }))
     }

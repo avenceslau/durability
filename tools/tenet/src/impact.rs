@@ -472,6 +472,10 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
             let Some(&(script, target_class)) = targets.get(binding) else {
                 continue;
             };
+            // Every Worker answers fetch(), including ones without an entrypoint class.
+            if target_class.is_none() && method == "fetch" {
+                continue;
+            }
             let target = script.unwrap_or(caller_package);
             let unresolved = || crate::TenetError::UnresolvedBinding {
                 caller: caller_package.clone(),
@@ -929,6 +933,7 @@ mod tests {
                     entry_point: Some(PathBuf::from("src/index.ts")),
                     dependencies: HashMap::new(),
                     is_worker: true,
+                    assets_only: false,
                     wrangler_config,
                 },
             );
