@@ -22,6 +22,7 @@
 //! ```
 
 pub mod caller_detector;
+pub mod cloudflare_config;
 pub mod config;
 pub mod differ;
 pub mod dts_generator;
