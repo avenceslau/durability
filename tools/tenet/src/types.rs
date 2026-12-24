@@ -459,6 +459,16 @@ pub enum ClassKind {
     WorkerEntrypoint,
 }
 
+impl ClassKind {
+    pub fn from_base_class(name: &str) -> Option<Self> {
+        match name {
+            "DurableObject" => Some(Self::DurableObject),
+            "WorkerEntrypoint" => Some(Self::WorkerEntrypoint),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for ClassKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

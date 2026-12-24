@@ -89,8 +89,9 @@ pub fn analyze_service_binding_impacts_with_coverage(
                     default_entrypoint(workspace, &callee.package_name, classes?)
                         .map(|class| class.name.as_str())
                 });
+                let by_name = class_index(classes.into_iter().flatten());
                 for change in &callee.breaking_changes {
-                    if target.is_some_and(|name| name != change.class_name()) {
+                    if target.is_some_and(|name| !affects_class(name, change, &by_name)) {
                         continue;
                     }
                     if let (None, Some(classes)) = (target, classes) {
@@ -193,6 +194,33 @@ fn worker_names<'a>(
         }
     }
     Ok(names)
+}
+
+fn affects_class(
+    target: &str,
+    change: &BreakingChange,
+    classes: &FxHashMap<&str, &ClassDefinition>,
+) -> bool {
+    let mut name = target;
+    let mut seen = FxHashSet::default();
+    while name != change.class_name() {
+        let Some(class) = classes.get(name) else {
+            return false;
+        };
+        if !seen.insert(name) {
+            return false;
+        }
+        // A nearer override shields the bound class from changes to the ancestor's method.
+        if class
+            .methods
+            .iter()
+            .any(|method| Some(method.name.as_str()) == change.method_name())
+        {
+            return false;
+        }
+        name = &class.extends_name;
+    }
+    true
 }
 
 fn find_affected_call_sites(

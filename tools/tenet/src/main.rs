@@ -810,7 +810,10 @@ fn run_comparison(
     timer.reset();
     if base_is_monorepo || head_is_monorepo {
         info!("Running in monorepo mode");
-        let result = run_monorepo_analysis(base, head, options, extraction, trace);
+        // Import resolution follows symlinks. Use the same roots for workspace-relative keys.
+        let base = base.canonicalize().into_diagnostic()?;
+        let head = head.canonicalize().into_diagnostic()?;
+        let result = run_monorepo_analysis(&base, &head, options, extraction, trace);
         timer.trace("run_monorepo_analysis");
         return result;
     }

@@ -28,6 +28,9 @@ pub struct TypeRegistry {
     pub exports: FxHashMap<String, Vec<ExportInfo>>,
     /// Class declarations by file path and name (for tracking inheritance chains).
     pub classes: FxHashMap<String, FxHashMap<String, ClassDeclaration>>,
+    /// Functions, constants and classes that get their class from other names:
+    /// file path -> name -> the names to look at, in order.
+    class_sources: FxHashMap<String, FxHashMap<String, Vec<String>>>,
     /// Maps local names to their resolved types (for each file).
     pub resolved_types: FxHashMap<String, FxHashMap<String, ResolvedType>>,
     /// Tracks which types are being resolved (for circular reference detection).
@@ -53,6 +56,8 @@ pub struct TypeRegistry {
     external_classes: RefCell<FxHashMap<String, FxHashMap<String, ClassDeclaration>>>,
     /// External imports from .d.ts files (keyed by absolute path).
     external_imports: RefCell<FxHashMap<String, Vec<ImportInfo>>>,
+    /// Exported name -> local name, for renamed exports of external files.
+    external_renamed_exports: RefCell<FxHashMap<String, FxHashMap<String, String>>>,
     /// Maps resolved file paths to their original import specifiers.
     /// Used to determine the package name for external types.
     path_to_import_source: RefCell<FxHashMap<String, String>>,
@@ -113,7 +118,9 @@ impl TypeRegistry {
             external_enums: RefCell::new(FxHashMap::default()),
             external_exports: RefCell::new(FxHashMap::default()),
             external_classes: RefCell::new(FxHashMap::default()),
+            class_sources: FxHashMap::default(),
             external_imports: RefCell::new(FxHashMap::default()),
+            external_renamed_exports: RefCell::new(FxHashMap::default()),
             path_to_import_source: RefCell::new(FxHashMap::default()),
             checker_client: RefCell::new(checker_client),
             file_contents: RefCell::new(FxHashMap::default()),
@@ -224,6 +231,7 @@ impl TypeRegistry {
         self.imports.remove(file_path);
         self.exports.remove(file_path);
         self.classes.remove(file_path);
+        self.class_sources.remove(file_path);
         self.resolved_types.remove(file_path);
         // Don't remove from file_contents - needed for change detection in register_file_content
     }
@@ -1002,6 +1010,9 @@ impl TypeRegistry {
             self.external_classes
                 .borrow_mut()
                 .insert(file_path.to_string(), result.classes);
+            self.external_renamed_exports
+                .borrow_mut()
+                .insert(file_path.to_string(), result.renamed_exports);
             self.external_imports
                 .borrow_mut()
                 .insert(file_path.to_string(), result.imports);
@@ -1080,6 +1091,39 @@ impl TypeRegistry {
             .entry(file_path.to_string())
             .or_default()
             .insert(class.name.clone(), class);
+    }
+
+    pub fn register_class_sources(&mut self, file_path: &str, name: &str, sources: Vec<String>) {
+        if !sources.is_empty() {
+            self.class_sources
+                .entry(file_path.to_string())
+                .or_default()
+                .insert(name.to_string(), sources);
+        }
+    }
+
+    /// Whether the file has a constant or function that evaluates to an RPC class.
+    pub fn has_class_sources(&self, file_path: &str) -> bool {
+        self.class_sources.get(file_path).is_some_and(|sources| {
+            sources
+                .keys()
+                .any(|name| self.resolves_to_base_class(name, file_path).is_some())
+        })
+    }
+
+    /// The name a local name has in the module that declares it.
+    pub fn imported_name(&self, local_name: &str, file_path: &str) -> String {
+        self.imports
+            .get(file_path)
+            .into_iter()
+            .flatten()
+            .find_map(|import| match &import.kind {
+                ImportKind::Named { imported, local } if local == local_name => {
+                    Some(imported.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| local_name.to_string())
     }
 
     /// Resolve a type reference by name within a file context.
@@ -1921,6 +1965,20 @@ impl TypeRegistry {
             }
         }
 
+        if let Some(sources) = self
+            .class_sources
+            .get(file_path)
+            .and_then(|names| names.get(name))
+        {
+            for source in sources {
+                if let Some(result) =
+                    self.resolves_to_base_class_with_visited(source, file_path, visited)
+                {
+                    return Some(result);
+                }
+            }
+        }
+
         // Check imports for:
         // 1. Direct import of DurableObject/WorkerEntrypoint from valid source
         // 2. Import of a class that transitively inherits from them
@@ -1978,26 +2036,45 @@ impl TypeRegistry {
             self.ensure_external_file_parsed(file_path);
         }
 
-        if let Some(external_classes) = self.external_classes.borrow().get(file_path) {
-            if let Some(class_decl) = external_classes.get(name) {
-                if let Some(superclass) = &class_decl.superclass {
-                    // Check if superclass is a base class - need to trace the import in the external file
-                    if superclass == "DurableObject" || superclass == "WorkerEntrypoint" {
-                        // Check if the external file imports from a valid source
-                        if let Some(result) =
-                            self.check_external_import_source(superclass, file_path)
-                        {
-                            return Some(result);
-                        }
-                    }
-                    // Recursive check for transitive inheritance in external files
-                    if let Some(result) =
-                        self.resolves_to_base_class_with_visited(superclass, file_path, visited)
-                    {
-                        return Some(result);
-                    }
+        // Resolving a name can parse more external files, so no borrow may outlive these lookups.
+        let superclass = self
+            .external_classes
+            .borrow()
+            .get(file_path)
+            .and_then(|classes| classes.get(name)?.superclass.clone());
+        if let Some(superclass) = superclass {
+            if superclass == "DurableObject" || superclass == "WorkerEntrypoint" {
+                if let Some(result) = self.check_external_import_source(&superclass, file_path) {
+                    return Some(result);
                 }
             }
+            return self.resolves_to_base_class_with_visited(&superclass, file_path, visited);
+        }
+
+        let local_name = self
+            .external_renamed_exports
+            .borrow()
+            .get(file_path)
+            .and_then(|names| names.get(name).cloned());
+        if let Some(local_name) = local_name {
+            return self.resolves_to_base_class_with_visited(&local_name, file_path, visited);
+        }
+
+        let import = self
+            .external_imports
+            .borrow()
+            .get(file_path)
+            .and_then(|imports| {
+                imports.iter().find_map(|import| match &import.kind {
+                    ImportKind::Named { imported, local } if local == name => {
+                        Some((imported.clone(), import.source.clone()))
+                    }
+                    _ => None,
+                })
+            });
+        if let Some((imported, source)) = import {
+            let resolved_path = self.resolve_import_path(&source, file_path);
+            return self.resolves_to_base_class_with_visited(&imported, &resolved_path, visited);
         }
 
         None
@@ -2013,27 +2090,43 @@ impl TypeRegistry {
         file_path: &str,
         visited: &mut FxHashSet<String>,
     ) -> Option<(String, String)> {
+        if !visited.insert(format!("export {file_path}:{name}")) {
+            return None;
+        }
+
         // Check exports for re-exports
         if let Some(exports) = self.exports.get(file_path) {
             for export in exports {
-                if export.name == name {
+                if export.name == name || export.name == "*" {
                     if let ExportKind::ReExport {
                         source,
                         original_name,
                     } = &export.kind
                     {
+                        let original_name = if original_name == "*" {
+                            name
+                        } else {
+                            original_name
+                        };
                         // Check if re-exporting from a valid source
                         if Self::is_valid_base_class_source(source)
                             && (original_name == "DurableObject"
                                 || original_name == "WorkerEntrypoint")
                         {
-                            return Some((original_name.clone(), source.clone()));
+                            return Some((original_name.to_string(), source.clone()));
                         }
 
                         // Follow the re-export chain
                         let resolved_path = self.resolve_import_path(source, file_path);
-                        if let Some(result) =
-                            self.check_reexport_source(original_name, &resolved_path, visited)
+                        if let Some(result) = self
+                            .check_reexport_source(original_name, &resolved_path, visited)
+                            .or_else(|| {
+                                self.resolves_to_base_class_with_visited(
+                                    original_name,
+                                    &resolved_path,
+                                    visited,
+                                )
+                            })
                         {
                             return Some(result);
                         }
