@@ -3,6 +3,7 @@
 //! This module handles git worktree management with caching for comparing
 //! the current working directory against a specific commit (default: main/master).
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -19,7 +20,15 @@ fn get_cache_dir() -> PathBuf {
         .join("worktrees")
 }
 
-/// Get a hash of the repository root path for cache isolation.
+fn is_in_cache(path: &Path) -> bool {
+    let cache = get_cache_dir();
+    path.starts_with(&cache)
+        || cache
+            .canonicalize()
+            .is_ok_and(|cache| path.starts_with(cache))
+}
+
+/// Get a hash of the repository path for cache isolation.
 fn repo_hash(repo_root: &Path) -> String {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -149,6 +158,8 @@ pub struct WorktreeResult {
     /// The worktree name (for cleanup).
     pub worktree_name: Option<String>,
     _temp_root: Option<tempfile::TempDir>,
+    /// Held while a cached worktree is in use, so other checks don't remove it.
+    _lock: Option<File>,
 }
 
 /// Detect the package manager used in a directory.
@@ -306,6 +317,19 @@ fn worktree_name(commit_hash: &str) -> String {
     format!("tenet-{}", &commit_hash[..12.min(commit_hash.len())])
 }
 
+/// Linked worktrees of a repository share its worktree names, so they share a cache too.
+fn repo_cache_dir(repo: &Repository) -> PathBuf {
+    get_cache_dir().join(repo_hash(repo.commondir()))
+}
+
+fn delete_branch(repo: &Repository, name: &str) -> Result<(), git2::Error> {
+    match repo.find_reference(&format!("refs/heads/{name}")) {
+        Ok(mut reference) => reference.delete(),
+        Err(error) if error.code() == git2::ErrorCode::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn prune_worktree(repo: &Repository, name: &str, path: &Path) -> Result<(), TenetError> {
     let failure = |error: git2::Error| {
         TenetError::internal(format!("Failed to clean up worktree {name}: {error}"))
@@ -328,11 +352,28 @@ fn prune_worktree(repo: &Repository, name: &str, path: &Path) -> Result<(), Tene
         Err(error) => return Err(failure(error)),
     }
 
-    // libgit2 leaves the branch behind when pruning a detached worktree.
-    match repo.find_reference(&format!("refs/heads/{name}")) {
-        Ok(mut reference) => reference.delete().map_err(failure)?,
-        Err(error) if error.code() == git2::ErrorCode::NotFound => {}
-        Err(error) => return Err(failure(error)),
+    delete_branch(repo, name).map_err(failure)
+}
+
+/// Versions up to 0.0.2 cached baselines per checkout, under other paths. Nothing
+/// would reuse them or clean them up anymore.
+fn remove_previous_baselines(repo: &Repository) -> Result<(), TenetError> {
+    let names = repo
+        .worktrees()
+        .map_err(|e| TenetError::internal(format!("Failed to list worktrees: {e}")))?;
+    let current = repo_cache_dir(repo);
+    for name in names.iter().flatten() {
+        let Ok(worktree) = repo.find_worktree(name) else {
+            continue;
+        };
+        let path = worktree.path();
+        let is_baseline = path
+            .file_name()
+            .is_some_and(|commit| worktree_name(&commit.to_string_lossy()) == name);
+        let is_current = path.parent().and_then(Path::file_name) == current.file_name();
+        if is_baseline && !is_current && is_in_cache(path) {
+            prune_worktree(repo, name, path)?;
+        }
     }
     Ok(())
 }
@@ -379,6 +420,32 @@ fn verify_cached_worktree(repo: &Repository, path: &Path, commit: &str) -> Resul
     Ok(())
 }
 
+/// Lock files live outside the cache directory, so removing a worktree doesn't
+/// remove the lock others are waiting for.
+fn open_lock(name: &str) -> Result<File, TenetError> {
+    let locks = get_cache_dir().with_file_name("locks");
+    std::fs::create_dir_all(&locks)
+        .and_then(|()| File::create(locks.join(name)))
+        .map_err(lock_error)
+}
+
+/// Held shared while a cached worktree is in use and exclusively to change it.
+fn open_worktree_lock(repo: &Repository, commit: &str) -> Result<File, TenetError> {
+    open_lock(&format!("{}-{commit}", repo_hash(repo.commondir())))
+}
+
+/// libgit2 can't add or remove worktrees of one repository concurrently.
+/// Take this after a worktree's own lock, or only try that one while holding it.
+fn lock_worktree_changes(repo: &Repository) -> Result<File, TenetError> {
+    let lock = open_lock(&repo_hash(repo.commondir()))?;
+    lock.lock().map_err(lock_error)?;
+    Ok(lock)
+}
+
+fn lock_error(error: std::io::Error) -> TenetError {
+    TenetError::internal(format!("Failed to lock cached worktree: {error}"))
+}
+
 /// Prepare a cached worktree for a specific commit.
 ///
 /// This will:
@@ -391,36 +458,62 @@ pub fn prepare_worktree(
     skip_install: bool,
     trace: bool,
 ) -> Result<WorktreeResult, TenetError> {
-    let mut start = std::time::Instant::now();
     let repo_root = get_repo_root(repo_dir)?;
     let commit_hash = resolve_commit(&repo_root, commit_ref)?;
-    if trace {
-        tracing::trace!(duration_ms = %start.elapsed().as_millis(), "resolve_commit completed");
-        start = std::time::Instant::now();
-    }
+    let repo = open_repo(&repo_root)?;
+    let cache_dir = repo_cache_dir(&repo).join(&commit_hash);
+    let lock = open_worktree_lock(&repo, &commit_hash)?;
+    let prepare = || prepare_cached_worktree(&repo, &cache_dir, &commit_hash, skip_install, trace);
 
-    // Create cache directory structure
-    let cache_dir = get_cache_dir()
-        .join(repo_hash(&repo_root))
-        .join(&commit_hash);
+    loop {
+        lock.lock_shared().map_err(lock_error)?;
+        let ready = cache_dir.join("node_modules").is_dir() || (skip_install && cache_dir.exists());
+        let mut worktree = if ready {
+            prepare()?
+        } else {
+            lock.unlock().map_err(lock_error)?;
+            lock.lock().map_err(lock_error)?;
+            let worktree = prepare()?;
+            lock.unlock().map_err(lock_error)?;
+            lock.lock_shared().map_err(lock_error)?;
+            worktree
+        };
+        // Another check can remove it between the two locks.
+        if cache_dir.exists() {
+            worktree._lock = Some(lock);
+            return Ok(worktree);
+        }
+        lock.unlock().map_err(lock_error)?;
+    }
+}
+
+fn prepare_cached_worktree(
+    repo: &Repository,
+    cache_dir: &Path,
+    commit_hash: &str,
+    skip_install: bool,
+    trace: bool,
+) -> Result<WorktreeResult, TenetError> {
+    let mut start = std::time::Instant::now();
 
     if cache_dir.exists() {
-        verify_cached_worktree(&open_repo(&repo_root)?, &cache_dir, &commit_hash)?;
+        verify_cached_worktree(repo, cache_dir, commit_hash)?;
         let deps_result = if cache_dir.join("node_modules").is_dir() {
             DepsInstallResult::AlreadyPresent
         } else if skip_install {
             DepsInstallResult::Skipped
         } else {
-            install_dependencies(&cache_dir)?
+            install_dependencies(cache_dir)?
         };
         return Ok(WorktreeResult {
-            path: cache_dir,
-            commit_hash,
+            path: cache_dir.to_owned(),
+            commit_hash: commit_hash.to_owned(),
             deps_result,
             cached: true,
             temporary: false,
             worktree_name: None,
             _temp_root: None,
+            _lock: None,
         });
     }
 
@@ -438,25 +531,26 @@ pub fn prepare_worktree(
         "Creating new worktree"
     );
 
-    let repo = open_repo(&repo_root)?;
+    let changes = lock_worktree_changes(repo)?;
 
     // Find the commit
-    let oid = git2::Oid::from_str(&commit_hash)
+    let oid = git2::Oid::from_str(commit_hash)
         .map_err(|e| TenetError::internal(format!("Invalid commit hash: {}", e)))?;
     let _commit = repo
         .find_commit(oid)
         .map_err(|e| TenetError::internal(format!("Commit not found: {}", e)))?;
 
     // Create the worktree
-    let wt_name = worktree_name(&commit_hash);
+    let wt_name = worktree_name(commit_hash);
 
-    if repo.path().join("worktrees").join(&wt_name).exists() {
-        prune_worktree(&repo, &wt_name, &cache_dir)?;
+    remove_previous_baselines(repo)?;
+    if repo.commondir().join("worktrees").join(&wt_name).exists() {
+        prune_worktree(repo, &wt_name, cache_dir)?;
     }
 
     // Create worktree (will be at HEAD initially)
     let worktree = repo
-        .worktree(&wt_name, &cache_dir, None)
+        .worktree(&wt_name, cache_dir, None)
         .map_err(|e| TenetError::internal(format!("Failed to create worktree: {}", e)))?;
 
     // Open the worktree as a repository
@@ -467,6 +561,9 @@ pub fn prepare_worktree(
     wt_repo
         .set_head_detached(oid)
         .map_err(|e| TenetError::internal(format!("Failed to detach HEAD: {}", e)))?;
+    // libgit2 creates a branch for the worktree, which nothing uses once HEAD is detached.
+    delete_branch(repo, &wt_name)
+        .map_err(|e| TenetError::internal(format!("Failed to delete branch: {}", e)))?;
 
     // Checkout the commit
     wt_repo
@@ -478,9 +575,11 @@ pub fn prepare_worktree(
         start = std::time::Instant::now();
     }
 
+    drop(changes);
+
     // Install dependencies if not skipped
     let deps_result = if !skip_install {
-        let result = install_dependencies(&cache_dir)?;
+        let result = install_dependencies(cache_dir)?;
         if trace {
             tracing::trace!(duration_ms = %start.elapsed().as_millis(), "install_dependencies completed");
         }
@@ -490,13 +589,14 @@ pub fn prepare_worktree(
     };
 
     Ok(WorktreeResult {
-        path: cache_dir,
-        commit_hash,
+        path: cache_dir.to_owned(),
+        commit_hash: commit_hash.to_owned(),
         deps_result,
         cached: false,
         temporary: false,
         worktree_name: Some(wt_name),
         _temp_root: None,
+        _lock: None,
     })
 }
 
@@ -542,6 +642,7 @@ pub fn prepare_worktree_temp(
     );
 
     let repo = open_repo(&repo_root)?;
+    let changes = lock_worktree_changes(&repo)?;
 
     // Find the commit
     let oid = git2::Oid::from_str(&commit_hash)
@@ -574,6 +675,8 @@ pub fn prepare_worktree_temp(
         start = std::time::Instant::now();
     }
 
+    drop(changes);
+
     // Install dependencies if not skipped
     let deps_result = if !skip_install {
         let result = install_dependencies(&temp_dir)?;
@@ -593,6 +696,7 @@ pub fn prepare_worktree_temp(
         temporary: true,
         worktree_name: Some(wt_name),
         _temp_root: Some(temp_root),
+        _lock: None,
     })
 }
 
@@ -605,6 +709,7 @@ pub fn cleanup_worktree(repo_dir: &Path, worktree: &WorktreeResult) -> Result<()
     let repo_root = get_repo_root(repo_dir)?;
     let repo = open_repo(&repo_root)?;
 
+    let _changes = lock_worktree_changes(&repo)?;
     if let Some(name) = &worktree.worktree_name {
         prune_worktree(&repo, name, &worktree.path)?;
     }
@@ -623,14 +728,14 @@ pub fn cleanup_worktree(repo_dir: &Path, worktree: &WorktreeResult) -> Result<()
 /// Clean up old cached worktrees for a repository.
 /// Keeps the most recent N worktrees.
 pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), TenetError> {
-    let repo_root = get_repo_root(repo_dir)?;
-    let repo_cache_dir = get_cache_dir().join(repo_hash(&repo_root));
+    let repo = open_repo(&get_repo_root(repo_dir)?)?;
+    let repo_cache_dir = repo_cache_dir(&repo);
 
+    let _changes = lock_worktree_changes(&repo)?;
+    remove_previous_baselines(&repo)?;
     if !repo_cache_dir.exists() {
         return Ok(());
     }
-
-    let repo = open_repo(&repo_root)?;
 
     let read_error = |error| TenetError::read_dir(&repo_cache_dir, error);
     let mut entries = Vec::new();
@@ -657,6 +762,12 @@ pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), T
             .ok_or_else(|| {
                 TenetError::internal(format!("Unexpected cache entry {}", path.display()))
             })?;
+        let lock = open_worktree_lock(&repo, hash)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => continue,
+            Err(TryLockError::Error(error)) => return Err(lock_error(error)),
+        }
         prune_worktree(&repo, &worktree_name(hash), path)?;
         if path.exists() {
             std::fs::remove_dir_all(path).map_err(|error| TenetError::read_dir(path, error))?;
@@ -668,11 +779,10 @@ pub fn cleanup_old_worktrees(repo_dir: &Path, keep_count: usize) -> Result<(), T
 
 /// Remove all cached worktrees for a repository.
 pub fn clear_cache(repo_dir: &Path) -> Result<(), TenetError> {
-    let repo_root = get_repo_root(repo_dir)?;
-    let repo_cache_dir = get_cache_dir().join(repo_hash(&repo_root));
+    let repo_cache_dir = repo_cache_dir(&open_repo(&get_repo_root(repo_dir)?)?);
 
+    cleanup_old_worktrees(repo_dir, 0)?;
     if repo_cache_dir.exists() {
-        cleanup_old_worktrees(repo_dir, 0)?;
         std::fs::remove_dir(&repo_cache_dir)
             .map_err(|error| TenetError::read_dir(&repo_cache_dir, error))?;
     }

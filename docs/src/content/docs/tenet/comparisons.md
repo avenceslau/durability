@@ -12,7 +12,7 @@ npx tenet check origin/main
 npx tenet check origin/main --ignore '**/*.test.ts' --trace
 ```
 
-Tenet reuses local Git worktrees. It can invoke pnpm, Yarn or npm with `--ignore-scripts` to install dependencies for the base and the current checkout. A failed frozen install can fall back to a regular install. Only run this on trusted projects.
+Tenet reuses local Git worktrees and shares them between linked worktrees of the same repository. It can invoke pnpm, Yarn or npm with `--ignore-scripts` to install dependencies for the base and the current checkout. A failed frozen install can fall back to a regular install. Only run this on trusted projects.
 
 | Option          | Effect                                                                         |
 | --------------- | ------------------------------------------------------------------------------ |
