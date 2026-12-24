@@ -175,10 +175,11 @@ jobs:
       - *install
       - *download-docs
       - name: Install docs browser
-        run: pnpm --filter durability-docs exec playwright install --with-deps --only-shell chromium
+        # The hosted Ubuntu image already includes the headless shell's shared libraries.
+        run: pnpm --filter durability-docs exec playwright install --only-shell chromium
       - run: >-
           pnpm --filter durability-docs test:browser
-          ${{ matrix.group.filter }}='architecture\.spec\.ts'
+          ${{ matrix.group.filter }}=@walkthrough
           --shard=${{ matrix.shard }}
 
   docs-browser:
