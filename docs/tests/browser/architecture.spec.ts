@@ -19,12 +19,12 @@ const pages = [
   'internals/scheduler',
   'internals/fanout',
   'internals/log',
+  'internals/machine',
   'internals/routing',
   'internals/socket',
   'internals/client',
   'internals/outbox',
   'internals/schedule',
-  'internals/machine',
   'internals/tracker',
   'internals/topology',
   'internals/semaphore',
@@ -42,7 +42,7 @@ async function openExplorer(page: Page) {
 }
 
 for (const slug of pages) {
-  test(`${slug}: complete source, graph, and scroll stay synchronized`, async ({
+  test(`@walkthrough ${slug}: complete source, graph, and scroll stay synchronized`, async ({
     page,
   }) => {
     test.slow(
