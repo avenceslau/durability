@@ -66,6 +66,10 @@ pub enum TenetError {
         location: String,
     },
 
+    #[error("Incomplete migration analysis. {count} items could not be checked; see the report")]
+    #[diagnostic(code(tenet::analysis::incomplete_migrations))]
+    IncompleteMigrations { count: usize },
+
     #[error("Type comparison exceeded the depth limit; compatibility is unknown")]
     #[diagnostic(code(tenet::analysis::depth_limit))]
     ComparisonDepthExceeded,
