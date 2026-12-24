@@ -1,5 +1,14 @@
 import { env } from 'cloudflare:test';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  assert,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { defineTransform } from '../src/index';
 import { cachePlan, memoryTier, workerCacheTier } from '../src/cache/index';
 import { CacheEntry, encodeCacheEntry } from '../src/cache/entry';
 import type { CacheDO } from './worker';
@@ -61,23 +70,62 @@ describe('memoryTier', () => {
     ]);
   });
 
-  it('answers stale entries while one call refreshes them', async () => {
-    const stub = env.CACHE_DO.getByName('memory-stale').with(
-      memoryTier(memoryPlan)
-    );
+  it.each([1, 3])(
+    'answers stale entries while one call refreshes them (callers: %i)',
+    async (callers) => {
+      const uncachedStub = env.CACHE_DO.getByName(`memory-stale-${callers}`);
+      const stub = uncachedStub.with(memoryTier(memoryPlan));
 
-    await stub.countRead('a');
-    advance(2_000);
+      await stub.countRead('a');
+      advance(2_000);
 
-    await expect(stub.countRead('a')).resolves.toEqual({ key: 'a', reads: 1 });
-    // Calls during the refresh answer the stale entry and join the same load.
-    await vi.waitFor(() =>
-      expect(stub.countRead('a')).resolves.toEqual({ key: 'a', reads: 2 })
-    );
-    await expect(
-      env.CACHE_DO.getByName('memory-stale').countRead('b')
-    ).resolves.toEqual({ key: 'b', reads: 3 });
-  });
+      let resumeRefresh: (() => void) | undefined;
+      let refreshes = 0;
+
+      const refreshBlocked = new Promise<void>((resolve) => {
+        resumeRefresh = resolve;
+      });
+
+      const holdRefresh = defineTransform<CacheDO>().caller(
+        () =>
+          async ({ next }) => {
+            refreshes += 1;
+            await refreshBlocked;
+
+            return next();
+          }
+      );
+
+      const refreshing = stub.with(holdRefresh);
+
+      const stale = await Promise.all(
+        Array.from({ length: callers }, () => refreshing.countRead('a'))
+      );
+
+      expect(stale).toEqual(
+        Array.from({ length: callers }, () => ({ key: 'a', reads: 1 }))
+      );
+      expect(refreshes).toBe(1);
+
+      advance(memoryWindows.staleMs);
+
+      const joined = stub.countRead('a');
+
+      assert.isDefined(resumeRefresh);
+      resumeRefresh();
+
+      await expect(joined).resolves.toEqual({ key: 'a', reads: 2 });
+
+      await expect(stub.countRead('a')).resolves.toEqual({
+        key: 'a',
+        reads: 2,
+      });
+      await expect(uncachedStub.countRead('b')).resolves.toEqual({
+        key: 'b',
+        reads: 3,
+      });
+    }
+  );
 
   it('loads again once entries are older than the stale window', async () => {
     const stub = env.CACHE_DO.getByName('memory-expired').with(
