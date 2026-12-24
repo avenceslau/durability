@@ -71,6 +71,7 @@ export const lintWorkspace = (
     const spawnOutput = spawnSync(
       oxlintPath,
       [
+        '--threads=1',
         '--config',
         configPath,
         '--format',
