@@ -33,8 +33,10 @@ jobs:
           node-version: 22
           cache: pnpm
 
+      # Vite can resolve tsconfig extends in workspaces imported via ?raw.
+      # A docs-only install leaves their shared TypeScript config unlinked.
       - name: Install dependencies
-        run: pnpm --filter durability-docs install --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build and test the site
         working-directory: docs
