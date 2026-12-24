@@ -1,7 +1,18 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { arrowHead, type Curve, curveLength, type Point, pointOnCurve, subCurve, tangentAt } from "./geometry.ts"
+import {
+  arrowHead,
+  type Curve,
+  curveLength,
+  lineCurve,
+  type Point,
+  pointOnCurve,
+  pointOnPath,
+  samplePath,
+  subCurve,
+  tangentAt,
+} from "./geometry.ts"
 
 function assertNear(actual: Point, expected: Point, tolerance = 0.01): void {
   assert.ok(
@@ -28,6 +39,13 @@ test("a straight cubic runs along its chord", () => {
   assertNear(pointOnCurve(straight, 0.5), [150, 0])
   assertNear(tangentAt(straight, 0.3), [1, 0])
   assert.ok(Math.abs(curveLength(straight) - 300) < 0.01)
+})
+
+test("sampling a path preserves both endpoints and every intermediate point", () => {
+  const path = [bowed, lineCurve(bowed.to, [300, 0])]
+  const expected = Array.from({ length: 81 }, (_, index) => pointOnPath(path, index / 80))
+
+  assert.deepEqual(samplePath(path, 80), expected)
 })
 
 test("a sub-curve keeps the points of the original curve", () => {

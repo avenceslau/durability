@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { controlPlane, engineVersions, fanOut } from "./fixtures.ts"
-import { isStraight, type Path, pointOnPath, type Rect, tangentAt } from "./geometry.ts"
+import { isStraight, type Path, samplePath, type Rect, tangentAt } from "./geometry.ts"
 import { crossings, edgeGeometry, labelSize, nodeRect } from "./layout.ts"
 import {
   type ArchitectureDiagram,
@@ -51,7 +51,7 @@ function crossingPairs(diagram: ArchitectureDiagram, state: StageState): Readonl
 
       return {
         id: edge.id,
-        points: Array.from({ length: 81 }, (_, index) => pointOnPath(path, index / 80)),
+        points: samplePath(path, 80),
       }
     })
 
@@ -223,7 +223,7 @@ test("orthogonal edges run in straight lines through the gaps between nodes, nev
         continue
       }
 
-      const inside = Array.from({ length: 101 }, (_, index) => pointOnPath(path, index / 100)).some(
+      const inside = samplePath(path, 100).some(
         ([x, y]) => x > rect.x && x < rect.x + rect.width && y > rect.y && y < rect.y + rect.height,
       )
 
@@ -386,7 +386,7 @@ test("the three edges between the client and the controller run level on ports o
     for (const line of ids.filter((other) => other !== id)) {
       const path = pathOf(controlPlane, state, line)
 
-      const hidden = Array.from({ length: 101 }, (_, step) => pointOnPath(path, step / 100)).some((point) =>
+      const hidden = samplePath(path, 100).some((point) =>
         contains(knockout, point),
       )
 
@@ -495,7 +495,7 @@ test("every build keeps labels clear of each other, of nodes and notes, and of o
         .filter((edge) => state.visible.has(edge.id))
         .map((edge) => ({
           id: edge.id,
-          points: Array.from({ length: 121 }, (_, step) => pointOnPath(pathOf(diagram, state, edge.id), step / 120)),
+          points: samplePath(pathOf(diagram, state, edge.id), 120),
         }))
 
       for (const [position, label] of labels.entries()) {
