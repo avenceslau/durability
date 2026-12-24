@@ -1,7 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runInDurableObject } from 'cloudflare:test';
-import { expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { Engine } from '../../src/scheduler/index';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 function setupJobsEngine(
   storage: DurableObjectStorage,
@@ -87,6 +91,7 @@ it('preserves an existing minimum-delay fallback across overlapping rolled-back 
       nextTimerAt: () => null,
     });
 
+    vi.useFakeTimers({ toFake: ['Date'] });
     const origin = Date.now();
     const initialDue = origin + 12_000;
     engine.commit((sql) => {
@@ -94,6 +99,10 @@ it('preserves an existing minimum-delay fallback across overlapping rolled-back 
     });
     await Promise.all(checks);
     const alarmBefore = await storage.getAlarm();
+    expect(alarmBefore).toBe(origin + 15_000);
+
+    // At an unchanged time, a recomputed fallback would equal the preserved one.
+    vi.setSystemTime(origin + 1_000);
 
     await engine.transaction((sql) => {
       sql.exec('INSERT INTO jobs VALUES (?)', origin + 200_000);
@@ -115,8 +124,6 @@ it('preserves an existing minimum-delay fallback across overlapping rolled-back 
       });
     });
     await Promise.all(checks);
-
-    expect(alarmBefore).toBe(origin + 15_000);
 
     return { alarmBefore, initialDue };
   });
