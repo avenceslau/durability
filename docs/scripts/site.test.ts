@@ -76,7 +76,18 @@ test('includes the search index and a real 404 page', async () => {
   assert.match(html, /404/u);
 });
 
+async function readLinkTarget(file: string) {
+  const info = await stat(file);
+
+  return readFile(
+    info.isDirectory() ? resolve(file, 'index.html') : file,
+    'utf8'
+  );
+}
+
 test('internal page links and anchors resolve in the built site', async () => {
+  const targets = new Map<string, Promise<string>>();
+
   await Promise.all(
     routes.map(async (route) => {
       const html = await readFile(resolve(output, route, 'index.html'), 'utf8');
@@ -98,16 +109,19 @@ test('internal page links and anchors resolve in the built site', async () => {
             return;
           }
 
-          let file =
+          const file =
             path.endsWith('/') || path === ''
               ? resolve(output, path, 'index.html')
               : resolve(output, path);
 
-          if ((await stat(file)).isDirectory()) {
-            file = resolve(file, 'index.html');
+          let contents = targets.get(file);
+
+          if (!contents) {
+            contents = readLinkTarget(file);
+            targets.set(file, contents);
           }
 
-          const body = await readFile(file, 'utf8');
+          const body = await contents;
 
           if (target.hash) {
             const id = decodeURIComponent(target.hash.slice(1));
