@@ -92,6 +92,15 @@ test.each([
   expect(affectedAreas([file], root)).toEqual(expected);
 });
 
+test('selects workspace package consumers through a symlinked root', () => {
+  const linkedRoot = join(root, 'linked-root');
+  symlinkSync(root, linkedRoot, 'junction');
+
+  expect(affectedAreas(['packages/storage/src/index.ts'], linkedRoot)).toEqual([
+    'fanout',
+  ]);
+});
+
 const rootManifest = { scripts: { spec: 'node check.ts' } };
 
 test.each([
