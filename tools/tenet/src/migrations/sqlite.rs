@@ -232,11 +232,11 @@ fn authorize(action: AuthAction<'_>, access: &mut ScriptAccess) -> Authorization
     let denied = match action {
         AuthAction::CreateTable { table_name } => {
             access.created_tables.insert(table_name.to_string());
-            return Authorization::Allow;
+            None
         }
         AuthAction::DropTable { table_name } => {
             access.dropped_tables.insert(table_name.to_string());
-            return Authorization::Allow;
+            None
         }
         AuthAction::AlterTable { .. }
         | AuthAction::CreateIndex { .. }
@@ -256,25 +256,30 @@ fn authorize(action: AuthAction<'_>, access: &mut ScriptAccess) -> Authorization
             // SQLite itself runs quick_check when ADD COLUMN has a constraint.
             pragma_name: "defer_foreign_keys" | "quick_check",
             ..
-        } => return Authorization::Allow,
+        } => None,
         AuthAction::Function { function_name }
             if !function_name.eq_ignore_ascii_case("load_extension") =>
         {
-            return Authorization::Allow;
+            None
         }
-        AuthAction::Function { function_name } => format!("{function_name}()"),
-        AuthAction::Pragma { pragma_name, .. } => format!("PRAGMA {pragma_name}"),
-        AuthAction::Attach { .. } | AuthAction::Detach { .. } => "ATTACH or DETACH".to_string(),
+        AuthAction::Function { function_name } => Some(format!("{function_name}()")),
+        AuthAction::Pragma { pragma_name, .. } => Some(format!("PRAGMA {pragma_name}")),
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => {
+            Some("ATTACH or DETACH".to_string())
+        }
         AuthAction::Transaction { .. } | AuthAction::Savepoint { .. } => {
-            "a transaction statement".to_string()
+            Some("a transaction statement".to_string())
         }
         AuthAction::CreateVtable { module_name, .. }
         | AuthAction::DropVtable { module_name, .. } => {
-            format!("virtual table module {module_name}")
+            Some(format!("virtual table module {module_name}"))
         }
-        _ => "a statement other than a table, index, view, trigger or row change".to_string(),
+        _ => Some("a statement other than a table, index, view, trigger or row change".to_string()),
     };
 
+    let Some(denied) = denied else {
+        return Authorization::Allow;
+    };
     access.denied.get_or_insert(denied);
     Authorization::Deny
 }
@@ -338,8 +343,9 @@ fn tokenize(sql: &str) -> Vec<String> {
             }
             '"' | '`' | '[' => {
                 let close = if first == '[' { ']' } else { first };
-                let (identifier, rest) = split_at(quoted_length(unread, close));
-                (Some(unquoted(identifier).to_lowercase()), rest)
+                let (quoted, rest) = split_at(quoted_length(unread, close));
+                let identifier = quoted.get(1..quoted.len() - 1).unwrap_or(quoted);
+                (Some(identifier.to_lowercase()), rest)
             }
             _ => {
                 let end = if is_word(first) {
@@ -355,10 +361,6 @@ fn tokenize(sql: &str) -> Vec<String> {
         unread = rest.trim_start();
     }
     tokens
-}
-
-fn unquoted(token: &str) -> &str {
-    token.get(1..token.len() - 1).unwrap_or(token)
 }
 
 fn is_word(character: char) -> bool {

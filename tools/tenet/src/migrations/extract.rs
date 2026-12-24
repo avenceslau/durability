@@ -209,38 +209,63 @@ impl<'a> Search<'_, 'a> {
         specifier: &str,
         name: &str,
     ) {
-        if name != "migrate" {
-            self.add_built_in(module, import, importer, specifier, name);
-            self.reject_explicit_targets(module, uses, name);
-        }
-
-        for reference in uses {
-            let Some(call) = migration_callee(module, *reference, name) else {
-                continue;
-            };
-            let Some(call) = call_with_callee(module, call) else {
-                let span = module.semantic.nodes().kind(*reference).span();
-                let api = if name == "migrate" {
-                    "migrate"
-                } else {
-                    "DurabilityScheduler.define"
-                };
-                let reason = format!("`{api}` is not called directly");
-                self.leave_unchecked(module, span, &reason);
-                continue;
-            };
-            let schema = if name == "migrate" {
-                let caller = enclosing_declaration(module, *reference);
-                self.application_schema(module, call, caller, importer)
-                    .map(Some)
-            } else {
-                self.custom_primitive_schema(module, call, importer)
-            };
-            match schema {
-                Ok(Some((identity, version))) => self.found.add(identity, version),
-                Ok(None) => {}
-                Err(reason) => self.leave_unchecked(module, call.span, &reason),
+        match name {
+            "migrate" => {
+                for reference in uses {
+                    let Some(call) = self.require_direct_call(module, *reference, "migrate") else {
+                        continue;
+                    };
+                    let caller = enclosing_declaration(module, *reference);
+                    let schema = self.application_schema(module, call, caller, importer);
+                    self.add_schema(module, call, schema.map(Some));
+                }
             }
+            "DurabilityScheduler" => {
+                self.add_built_in(module, import, importer, specifier, name);
+                for reference in uses {
+                    let Some(define) = scheduler_define(module, *reference) else {
+                        continue;
+                    };
+                    let Some(call) =
+                        self.require_direct_call(module, define, "DurabilityScheduler.define")
+                    else {
+                        continue;
+                    };
+                    let schema = self.custom_primitive_schema(module, call, importer);
+                    self.add_schema(module, call, schema);
+                }
+            }
+            _ => {
+                self.add_built_in(module, import, importer, specifier, name);
+                self.reject_explicit_targets(module, uses, name);
+            }
+        }
+    }
+
+    fn require_direct_call(
+        &mut self,
+        module: &Module<'a>,
+        callee: NodeId,
+        api: &str,
+    ) -> Option<&'a CallExpression<'a>> {
+        let call = call_with_callee(module, callee);
+        if call.is_none() {
+            let span = module.semantic.nodes().kind(callee).span();
+            self.leave_unchecked(module, span, &format!("`{api}` is not called directly"));
+        }
+        call
+    }
+
+    fn add_schema(
+        &mut self,
+        module: &Module<'a>,
+        call: &CallExpression<'a>,
+        schema: Result<Option<(SchemaIdentity, SchemaVersion)>, String>,
+    ) {
+        match schema {
+            Ok(Some((identity, version))) => self.found.add(identity, version),
+            Ok(None) => {}
+            Err(reason) => self.leave_unchecked(module, call.span, &reason),
         }
     }
 
@@ -641,16 +666,9 @@ fn call_with_callee<'a>(module: &Module<'a>, node: NodeId) -> Option<&'a CallExp
     }
 }
 
-/// The node that must be called for a use of a Durability export to migrate a
-/// schema: `migrate`, or `DurabilityScheduler.define`. An alias or a
-/// destructured scheduler is returned as is, so it is reported as not called.
-fn migration_callee(module: &Module<'_>, reference: NodeId, name: &str) -> Option<NodeId> {
-    if name == "migrate" {
-        return Some(reference);
-    }
-    if name != "DurabilityScheduler" {
-        return None;
-    }
+/// The `DurabilityScheduler.define` member. An alias or a destructured scheduler
+/// is returned as is, so it is reported as not called directly.
+fn scheduler_define(module: &Module<'_>, reference: NodeId) -> Option<NodeId> {
     let parent = module.semantic.nodes().parent_node(reference);
     match parent.kind() {
         AstKind::StaticMemberExpression(member) if member.property.name == "define" => {
@@ -709,8 +727,11 @@ fn string_and_identifier_arguments_in<'a>(
             continue;
         };
         for pair in call.arguments.windows(2) {
+            let [name, list] = pair else {
+                continue;
+            };
             let (Some(Expression::StringLiteral(name)), Some(list @ Expression::Identifier(_))) =
-                (pair[0].as_expression(), pair[1].as_expression())
+                (name.as_expression(), list.as_expression())
             else {
                 continue;
             };
@@ -750,15 +771,18 @@ fn is_migration_list(module: &Module<'_>, symbol: SymbolId) -> bool {
 
 fn changes_schema(text: &str) -> bool {
     let words: Vec<_> = text.split_whitespace().collect();
+    let is_one_of = |word: &str, options: &[&str]| {
+        options
+            .iter()
+            .any(|option| word.eq_ignore_ascii_case(option))
+    };
     words.windows(2).any(|pair| {
-        let is_one_of = |word: &str, options: &[&str]| {
-            options
-                .iter()
-                .any(|option| word.eq_ignore_ascii_case(option))
+        let [action, object_type] = pair else {
+            return false;
         };
-        is_one_of(pair[0], &["CREATE", "ALTER", "DROP"])
+        is_one_of(action, &["CREATE", "ALTER", "DROP"])
             && is_one_of(
-                pair[1],
+                object_type,
                 &["TABLE", "INDEX", "UNIQUE", "VIEW", "TRIGGER", "VIRTUAL"],
             )
     })

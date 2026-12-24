@@ -841,7 +841,6 @@ fn run_comparison(
     result
 }
 
-/// Combine both checks into the exit status, after the report is printed.
 fn has_incompatibilities(
     rpc_is_incompatible: bool,
     migrations: Option<&MigrationReport>,

@@ -291,7 +291,7 @@ impl<'m, 'a> StaticValues<'m, 'a> {
                 AstKind::CallExpression(call) => Some(call),
                 _ => None,
             })
-            .is_some_and(|call| self.modules.migration_call(module, call).is_some())
+            .is_some_and(|call| self.modules.is_migration_call(module, call))
     }
 
     fn count_expression(&self, depth: usize) -> Evaluated<()> {

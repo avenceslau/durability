@@ -26,7 +26,11 @@ pub(super) struct Module<'a> {
 
 impl<'a> Module<'a> {
     pub fn line(&self, span: Span) -> usize {
-        let before = &self.program.source_text[..span.start as usize];
+        let before = self
+            .program
+            .source_text
+            .get(..span.start as usize)
+            .unwrap_or_default();
         before.matches('\n').count() + 1
     }
 
@@ -61,13 +65,6 @@ pub(super) enum Definition<'a> {
         specifier: String,
         name: String,
     },
-}
-
-#[derive(PartialEq, Eq)]
-pub(super) enum MigrationCall {
-    Migrate,
-    /// `DurabilityScheduler.define()`
-    DefinePrimitive,
 }
 
 pub(super) fn is_durability(specifier: &str) -> bool {
@@ -124,23 +121,17 @@ impl<'a> Modules<'a> {
         self.follow(module, symbol, MAX_EXPORT_HOPS)
     }
 
-    pub fn migration_call(
-        &self,
-        module: &Rc<Module<'a>>,
-        call: &CallExpression<'a>,
-    ) -> Option<MigrationCall> {
-        let (callee, export, migration_call) = match &call.callee {
-            Expression::StaticMemberExpression(member) if member.property.name == "define" => (
-                &member.object,
-                "DurabilityScheduler",
-                MigrationCall::DefinePrimitive,
-            ),
-            callee => (callee, "migrate", MigrationCall::Migrate),
+    pub fn is_migration_call(&self, module: &Rc<Module<'a>>, call: &CallExpression<'a>) -> bool {
+        let (callee, export) = match &call.callee {
+            Expression::StaticMemberExpression(member) if member.property.name == "define" => {
+                (&member.object, "DurabilityScheduler")
+            }
+            callee => (callee, "migrate"),
         };
-        match self.definition(module, module.symbol_of(callee)?)? {
-            Definition::Durability { name, .. } if name == export => Some(migration_call),
-            _ => None,
-        }
+        let definition = module
+            .symbol_of(callee)
+            .and_then(|symbol| self.definition(module, symbol));
+        matches!(definition, Some(Definition::Durability { name, .. }) if name == export)
     }
 
     pub fn exported(&self, path: &Path, name: &str) -> Option<Definition<'a>> {
