@@ -1007,6 +1007,59 @@ fn mixed_comparison_rejects_an_incomplete_source_snapshot() {
 }
 
 #[test]
+fn malformed_unreferenced_worker_source_still_stops_the_check() {
+    let base = api_workspace();
+    let head = api_workspace();
+    fs::write(head.path().join("workers/api/invalid.ts"), "export class {").unwrap();
+    assert_incomplete(compare(base.path(), head.path(), &[]), "invalid.ts");
+}
+
+#[test]
+fn directory_comparisons_resolve_path_aliases_per_package() {
+    let base = workspace();
+    let head = workspace();
+    for root in [base.path(), head.path()] {
+        for name in ["orders", "accounts"] {
+            let api = SERVICE.replace("read()", "read(input: Payload)");
+            worker(
+                root,
+                name,
+                "",
+                &format!("import {{ Payload }} from '@contract';\n{api}"),
+            );
+            let dir = root.join("workers").join(name);
+            fs::write(
+                dir.join("tsconfig.json"),
+                r#"{"compilerOptions":{"paths":{"@contract":["./input.ts"]}}}"#,
+            )
+            .unwrap();
+            fs::write(
+                dir.join("input.ts"),
+                "export interface Payload { id: string }",
+            )
+            .unwrap();
+        }
+    }
+    fs::write(
+        head.path().join("workers/orders/input.ts"),
+        "export interface Payload { id: string; tag: string }",
+    )
+    .unwrap();
+
+    let output = compare(base.path(), head.path(), &["--format=json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["summary"]["breaking_changes_count"], 1);
+    let change = report["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["package_name"] == "orders")
+        .unwrap();
+    assert_eq!(change["breaking_changes"][0]["file_path"], "index.ts");
+}
+
+#[test]
 fn workspace_tsconfig_is_relative_to_each_revision() {
     let base = workspace();
     let head = workspace();

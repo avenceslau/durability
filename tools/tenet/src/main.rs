@@ -328,7 +328,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                     check_forwards,
                     no_callsite_analysis,
                 };
-                run_comparison(&base, &head, options, Extraction::PerPackage, false)
+                run_comparison(&base, &head, options, ComparisonSource::Directories, false)
             } else {
                 // No subcommand and no --base/--head: show help
                 eprintln!("Error: Provide --base and --head flags to compare versions, or use a subcommand.");
@@ -543,7 +543,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         &worktree.path,
         &current_dir,
         options,
-        Extraction::Shared,
+        ComparisonSource::Git,
         trace,
     );
 
@@ -791,16 +791,16 @@ struct ComparisonOptions<'a> {
     no_callsite_analysis: bool,
 }
 
-enum Extraction {
-    PerPackage,
-    Shared,
+enum ComparisonSource {
+    Directories,
+    Git,
 }
 
 fn run_comparison(
     base: &Path,
     head: &Path,
     options: ComparisonOptions<'_>,
-    extraction: Extraction,
+    source: ComparisonSource,
     trace: bool,
 ) -> Result<bool> {
     let mut timer = Timer::new(trace);
@@ -813,7 +813,7 @@ fn run_comparison(
         // Import resolution follows symlinks. Use the same roots for workspace-relative keys.
         let base = base.canonicalize().into_diagnostic()?;
         let head = head.canonicalize().into_diagnostic()?;
-        let result = run_monorepo_analysis(&base, &head, options, extraction, trace);
+        let result = run_monorepo_analysis(&base, &head, options, source, trace);
         timer.trace("run_monorepo_analysis");
         return result;
     }
@@ -1349,12 +1349,27 @@ fn extract_per_package(
     Ok(classes)
 }
 
-#[instrument(level = "debug", skip(options, extraction))]
+// Shared extraction keys files from the workspace root; directory reports use package paths.
+fn make_paths_package_relative(
+    workspace: &WorkspaceInfo,
+    packages: &mut rustc_hash::FxHashMap<String, Vec<ClassDefinition>>,
+) {
+    for (name, classes) in packages {
+        let package = &workspace.packages[name];
+        for class in classes {
+            if let Ok(path) = Path::new(&class.file_path).strip_prefix(&package.path) {
+                class.file_path = path.to_string_lossy().into_owned();
+            }
+        }
+    }
+}
+
+#[instrument(level = "debug", skip(options, source))]
 fn run_monorepo_analysis(
     base: &Path,
     head: &Path,
     options: ComparisonOptions<'_>,
-    extraction: Extraction,
+    source: ComparisonSource,
     trace: bool,
 ) -> Result<bool> {
     let ComparisonOptions {
@@ -1444,37 +1459,40 @@ fn run_monorepo_analysis(
         tsconfig,
     )?;
     timer.reset();
-    let (base_classes_by_package, head_classes_by_package, base_client, head_client) =
-        match extraction {
-            Extraction::PerPackage => (
-                extract_per_package(base_input, checker, ignore_patterns)?,
-                extract_per_package(head_input, checker, ignore_patterns)?,
-                None,
-                None,
-            ),
-            Extraction::Shared => {
-                if trace {
-                    eprintln!("[TRACE] Extracting classes from base and head in parallel...");
-                }
-                let (old, new) = rayon::join(
-                    || extract_all_packages_for_side(base_input, checker, ignore_patterns),
-                    || extract_all_packages_for_side(head_input, checker, ignore_patterns),
-                );
-                let old = old?;
-                let new = new?;
-                timer.trace("  extract_all_packages (parallel base + head)");
-                (
-                    old.classes_by_package,
-                    new.classes_by_package,
-                    Some(old.checker_client),
-                    Some(new.checker_client),
-                )
+    let (base_classes_by_package, head_classes_by_package, base_client, head_client) = match source
+    {
+        // External servers may require initialization at each package root.
+        ComparisonSource::Directories if !checker.is_in_process() => (
+            extract_per_package(base_input, checker, ignore_patterns)?,
+            extract_per_package(head_input, checker, ignore_patterns)?,
+            None,
+            None,
+        ),
+        ComparisonSource::Directories | ComparisonSource::Git => {
+            if trace {
+                eprintln!("[TRACE] Extracting classes from base and head in parallel...");
             }
-        };
+            let (old, new) = rayon::join(
+                || extract_all_packages_for_side(base_input, checker, ignore_patterns),
+                || extract_all_packages_for_side(head_input, checker, ignore_patterns),
+            );
+            let mut old = old?;
+            let mut new = new?;
+            if matches!(source, ComparisonSource::Directories) {
+                make_paths_package_relative(&base_workspace, &mut old.classes_by_package);
+                make_paths_package_relative(&head_workspace, &mut new.classes_by_package);
+            }
+            timer.trace("  extract_all_packages (parallel base + head)");
+            (
+                old.classes_by_package,
+                new.classes_by_package,
+                Some(old.checker_client),
+                Some(new.checker_client),
+            )
+        }
+    };
 
     let mut package_results = Vec::new();
-    let mut caller_results: rustc_hash::FxHashMap<String, CallerDetectionResult> =
-        rustc_hash::FxHashMap::default();
     let type_tracker = TypeOriginTracker::new();
 
     for (_, pkg) in &worker_packages {
@@ -1519,9 +1537,9 @@ fn run_monorepo_analysis(
         });
     }
 
-    if !no_callsite_analysis {
-        timer.reset();
-        caller_results = detect_workspace_callers(
+    timer.reset();
+    let head_calls = || {
+        detect_workspace_callers(
             &head_workspace,
             packages_filter,
             env,
@@ -1529,22 +1547,9 @@ fn run_monorepo_analysis(
             &caller_checker(checker, &head_workspace.root, head_client)?,
             &collect_rpc_method_names(&head_classes_by_package),
             callsites_only,
-        )?;
-        timer.trace("  detect_callers");
-    }
-
-    let has_calls = if check_forwards {
-        include_caller_packages(&mut package_results, &head_workspace, &caller_results)
-    } else {
-        false
+        )
     };
-    validate_workspace_coverage(&package_results, packages_filter, has_calls)?;
-
-    let base_callers = if !no_callsite_analysis
-        && package_results
-            .iter()
-            .any(|pkg| !pkg.breaking_changes.is_empty())
-    {
+    let base_calls = || {
         detect_workspace_callers(
             &base_workspace,
             None,
@@ -1553,10 +1558,31 @@ fn run_monorepo_analysis(
             &caller_checker(checker, &base_workspace.root, base_client)?,
             &collect_rpc_method_names(&base_classes_by_package),
             callsites_only,
-        )?
-    } else {
-        Default::default()
+        )
     };
+    let (caller_results, base_callers) = if no_callsite_analysis {
+        (Default::default(), Ok(Default::default()))
+    } else if package_results
+        .iter()
+        .all(|pkg| pkg.breaking_changes.is_empty())
+    {
+        (head_calls()?, Ok(Default::default()))
+    } else if checker.is_in_process() {
+        let (head, base) = rayon::join(head_calls, base_calls);
+        (head?, base)
+    } else {
+        (head_calls()?, base_calls())
+    };
+    timer.trace("  detect_callers");
+
+    let has_calls = if check_forwards {
+        include_caller_packages(&mut package_results, &head_workspace, &caller_results)
+    } else {
+        false
+    };
+    validate_workspace_coverage(&package_results, packages_filter, has_calls)?;
+
+    let base_callers = base_callers?;
 
     timer.reset();
     let mut service_binding_impacts = analyze_service_binding_impacts_with_coverage(
