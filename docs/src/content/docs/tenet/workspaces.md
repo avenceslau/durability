@@ -16,7 +16,7 @@ Tenet reads `pnpm-workspace.yaml` or the npm/Yarn `workspaces` field in `package
 
 Tenet lists static sites without a Worker script in `coverage.skipped_packages`. It recognizes Wrangler's `assets.directory` and the [Cloudflare Vite plugin](https://developers.cloudflare.com/workers/vite-plugin/reference/static-assets/) with an `index.html` or nonempty `public/` directory. Vite supplies the assets directory at build time, so a static site using `cloudflare()` doesn't need an `assets` field.
 
-Tenet runs `cloudflare.config.ts` with Node.js and the `@cloudflare/config` package your project already installs, so only check projects you trust. It uses the production configuration without a mode, and `--env` doesn't apply.
+Tenet runs `cloudflare.config.ts` with Node.js and the `@cloudflare/config` package your project already installs, so only check projects you trust. It loads the production configuration without a mode. Tenet checks these Workers when you omit `--env` or use `--env production`. They don't match other environments.
 
 If the Worker config omits the entry point, Tenet checks for a literal TypeScript path in the Cloudflare Vite plugin options before skipping the site:
 

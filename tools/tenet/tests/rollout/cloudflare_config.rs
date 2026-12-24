@@ -1,6 +1,7 @@
 use super::{assert_incomplete, compare, worker, workspace, CALLER, SERVICE};
 use std::fs;
 use std::path::Path;
+use std::process::Output;
 
 /// Stands in for `@cloudflare/config`, installed the way pnpm does: only `cf` can
 /// reach it.
@@ -99,19 +100,87 @@ fn rooms(method: &str) -> tempfile::TempDir {
     root
 }
 
+fn assert_removed_join(output: Output, environment: Option<&str>) {
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let impacts = report["service_binding_impacts"].as_array().unwrap();
+    assert_eq!(impacts.len(), 1, "{report:#}");
+    let impact = &impacts[0];
+    assert_eq!(impact["environment"].as_str(), environment, "{report:#}");
+    assert_eq!(impact["caller_package"], "gateway", "{report:#}");
+    assert_eq!(impact["callee_package"], "rooms", "{report:#}");
+    assert_eq!(impact["binding_name"], "ROOMS", "{report:#}");
+    assert_eq!(
+        impact["breaking_change"]["method_name"], "join",
+        "{report:#}"
+    );
+    let sites = impact["affected_call_sites"].as_array().unwrap();
+    assert_eq!(sites.len(), 1, "{report:#}");
+    assert_eq!(sites[0]["callee_method"], "join", "{report:#}");
+}
+
+const PRODUCTION: &[&str] = &["--env", "production", "--format=json"];
+
 #[test]
 fn follows_bindings_between_workers() {
     let base = rooms("join");
     let head = rooms("enter");
+    let run = |args: &[&str]| compare(base.path(), head.path(), args);
 
-    let output = compare(base.path(), head.path(), &["--format=json"]);
-    assert_eq!(output.status.code(), Some(1), "{output:?}");
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let impact = &report["service_binding_impacts"][0];
-    assert_eq!(impact["caller_package"], "gateway", "{report:#}");
-    assert_eq!(impact["binding_name"], "ROOMS", "{report:#}");
-    let sites = impact["affected_call_sites"].as_array().unwrap();
-    assert_eq!(sites.len(), 1, "{report:#}");
+    assert_removed_join(run(&["--format=json"]), None);
+    assert_removed_join(run(PRODUCTION), Some("production"));
+    assert_incomplete(
+        run(&["--env", "staging"]),
+        "Unknown Wrangler environment 'staging'",
+    );
+}
+
+#[test]
+fn production_keeps_cloudflare_bindings_alongside_wrangler_workers() {
+    let base = rooms("join");
+    let head = rooms("enter");
+    for root in [base.path(), head.path()] {
+        worker(root, "unrelated", "[env.production]", SERVICE);
+    }
+    let run = |args: &[&str]| compare(base.path(), head.path(), args);
+
+    assert_removed_join(run(&["--format=json"]), None);
+    assert_removed_join(run(PRODUCTION), Some("production"));
+
+    let rooms_only = ["--env=production", "--packages=rooms", "--format=json"];
+    assert_removed_join(run(&rooms_only), Some("production"));
+
+    let gateway_only = ["--env=production", "--packages=gateway"];
+    let unchanged = compare(base.path(), base.path(), &gateway_only);
+    assert!(unchanged.status.success(), "{unchanged:?}");
+
+    let unrelated = run(&["--env=production", "--packages=unrelated"]);
+    assert!(unrelated.status.success(), "{unrelated:?}");
+}
+
+#[test]
+fn production_is_not_a_fallback_for_other_environments() {
+    let base = rooms("join");
+    let head = rooms("enter");
+    for root in [base.path(), head.path()] {
+        worker(root, "preview", "[env.staging]", SERVICE);
+    }
+    let run = |args: &[&str]| compare(base.path(), head.path(), args);
+
+    let staging = run(&["--env", "staging", "--format=json"]);
+    assert!(staging.status.success(), "{staging:?}");
+    let report: serde_json::Value = serde_json::from_slice(&staging.stdout).unwrap();
+    let skipped = &report["coverage"]["skipped_packages"];
+    assert!(skipped["gateway"].is_string(), "{report:#}");
+    assert!(skipped["rooms"].is_string(), "{report:#}");
+    assert_incomplete(
+        run(&["--env", "staging", "--packages", "gateway"]),
+        "Unknown Wrangler environment 'staging' for gateway",
+    );
+    assert_incomplete(
+        run(&["--env", "production", "--packages", "preview"]),
+        "Unknown Wrangler environment 'production' for preview",
+    );
 }
 
 #[test]
@@ -130,24 +199,26 @@ fn a_vite_entrypoint_keeps_the_api_in_the_rpc_check() {
         worker(
             root,
             "gateway",
-            "[[services]]\nbinding = 'API'\nservice = 'api'",
+            "[[env.production.services]]\nbinding = 'API'\nservice = 'api'",
             caller,
         );
     }
 
-    let output = compare(base.path(), head.path(), &["--format=json"]);
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["coverage"]["skipped_packages"].get("api").is_none(),
-        "{report:#}"
-    );
-    let impact = &report["service_binding_impacts"][0];
-    assert_eq!(impact["caller_package"], "gateway", "{report:#}");
-    assert_eq!(
-        impact["affected_call_sites"][0]["callee_method"], "read",
-        "{report:#}"
-    );
-    assert_eq!(output.status.code(), Some(1), "{report:#}");
+    for args in [&["--format=json"][..], PRODUCTION] {
+        let output = compare(base.path(), head.path(), args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report["coverage"]["skipped_packages"].get("api").is_none(),
+            "{report:#}"
+        );
+        let impact = &report["service_binding_impacts"][0];
+        assert_eq!(impact["caller_package"], "gateway", "{report:#}");
+        assert_eq!(
+            impact["affected_call_sites"][0]["callee_method"], "read",
+            "{report:#}"
+        );
+        assert_eq!(output.status.code(), Some(1), "{report:#}");
+    }
 }
 
 #[test]

@@ -28,6 +28,8 @@ pub struct WranglerConfig {
     pub main: PathBuf,
     /// Default (top-level) environment configuration
     pub default_env: EnvironmentConfig,
+    /// `cloudflare.config.ts` is evaluated for production, not a Wrangler default.
+    pub is_cloudflare_config: bool,
     /// Named environments (staging, production, etc.)
     pub environments: HashMap<String, EnvironmentConfig>,
 }
@@ -362,6 +364,7 @@ impl WranglerConfig {
             name,
             main: PathBuf::from(main),
             default_env,
+            is_cloudflare_config: false,
             environments,
         }))
     }
@@ -456,8 +459,17 @@ impl WranglerConfig {
             name,
             main: PathBuf::from(main),
             default_env,
+            is_cloudflare_config: is_cloudflare_config(path),
             environments,
         }))
+    }
+
+    /// Resolve an explicit `--env` without falling back to top-level Wrangler bindings.
+    pub fn named_environment(&self, name: &str) -> Option<&EnvironmentConfig> {
+        if self.is_cloudflare_config {
+            return (name == "production").then_some(&self.default_env);
+        }
+        self.environments.get(name)
     }
 
     pub fn selected_environments<'a>(
@@ -470,7 +482,7 @@ impl WranglerConfig {
             .filter(move |_| env.is_none())
             .map(|(name, config)| (Some(name.as_str()), config));
         let selected = match env {
-            Some(name) => self.environments.get(name),
+            Some(name) => self.named_environment(name),
             None => Some(&self.default_env),
         };
         selected
@@ -482,7 +494,7 @@ impl WranglerConfig {
     /// Get configuration for a specific environment, falling back to default.
     pub fn get_env_config(&self, env_name: Option<&str>) -> &EnvironmentConfig {
         match env_name {
-            Some(name) => self.environments.get(name).unwrap_or(&self.default_env),
+            Some(name) => self.named_environment(name).unwrap_or(&self.default_env),
             None => &self.default_env,
         }
     }
@@ -500,7 +512,7 @@ impl WranglerConfig {
         match env_name {
             Some(name) => {
                 // Try environment-specific name first
-                if let Some(env_config) = self.environments.get(name) {
+                if let Some(env_config) = self.named_environment(name) {
                     if !env_config.effective_name.is_empty() {
                         return Some(&env_config.effective_name);
                     }
