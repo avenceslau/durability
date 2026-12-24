@@ -81,8 +81,9 @@ jobs:
       - *checkout
       - *pnpm
       - *node
-      - *install
-      - run: pnpm build
+      # Package validation already runs repo:build for every library.
+      - run: pnpm --filter durability-docs install --frozen-lockfile
+      - run: pnpm --filter durability-docs build
       - name: Upload the built site
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
