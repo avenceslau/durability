@@ -23,6 +23,22 @@ const pages = [
   'internals/semaphore-queue',
 ];
 
+test('the preview loops through its flows unless motion is reduced', async ({
+  page,
+}) => {
+  await page.goto('/internals/operations/');
+  const preview = page.locator('.aw-preview svg.architecture');
+  await preview.scrollIntoViewIfNeeded();
+  await expect(preview).toHaveAttribute('data-spotlight', 'flow', {
+    timeout: 8_000,
+  });
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await page.waitForTimeout(4_000);
+  await expect(preview).not.toHaveAttribute('data-spotlight', /.+/u);
+});
+
 for (const slug of pages) {
   test(`${slug} draws its diagram in both themes without errors`, async ({
     page,
@@ -46,22 +62,6 @@ for (const slug of pages) {
     expect(errors).toEqual([]);
   });
 }
-
-test('the preview loops through its flows unless motion is reduced', async ({
-  page,
-}) => {
-  await page.goto('/internals/operations/');
-  const preview = page.locator('.aw-preview svg.architecture');
-  await preview.scrollIntoViewIfNeeded();
-  await expect(preview).toHaveAttribute('data-spotlight', 'flow', {
-    timeout: 8_000,
-  });
-
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.reload();
-  await page.waitForTimeout(4_000);
-  await expect(preview).not.toHaveAttribute('data-spotlight', /.+/u);
-});
 
 test('primitive guides and internals pages cross-link cleanly', async ({
   page,

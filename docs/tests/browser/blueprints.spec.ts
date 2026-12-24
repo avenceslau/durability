@@ -702,6 +702,23 @@ test.describe('striking clock', () => {
     await page.goto('/blueprints/alarms/');
   });
 
+  test('a selection during a wake runs next without replacing the ongoing handlers', async ({
+    page,
+  }) => {
+    await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 12:00');
+    await expect(page.locator('.next [data-time]')).toHaveText([
+      '15:00',
+      '15:00',
+    ]);
+    await page.getByRole('button', { name: 'Replace while running' }).click();
+    await expect(page.locator('[data-result]')).toContainText(
+      'replacement kept'
+    );
+    await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 18:00');
+    await expect(page.locator('[data-key]')).toHaveText(['KEY K3', '—', '—']);
+    await expectAutoplayPaused(page);
+  });
+
   test.describe('reduced motion', () => {
     test.use({ reducedMotion: 'reduce' });
 
@@ -906,23 +923,6 @@ test.describe('striking clock', () => {
     await expect(marker).toHaveCSS('--angle', '-60deg');
     await move.click();
     await expect(marker).toHaveCSS('--angle', '-330deg');
-  });
-
-  test('a selection during a wake runs next without replacing the ongoing handlers', async ({
-    page,
-  }) => {
-    await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 12:00');
-    await expect(page.locator('.next [data-time]')).toHaveText([
-      '15:00',
-      '15:00',
-    ]);
-    await page.getByRole('button', { name: 'Replace while running' }).click();
-    await expect(page.locator('[data-result]')).toContainText(
-      'replacement kept'
-    );
-    await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 18:00');
-    await expect(page.locator('[data-key]')).toHaveText(['KEY K3', '—', '—']);
-    await expectAutoplayPaused(page);
   });
 
   test('a finishing alarm cannot remove its replacement', async ({ page }) => {
