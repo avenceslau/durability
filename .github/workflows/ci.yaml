@@ -145,13 +145,19 @@ jobs:
       - run: pnpm --filter durability-docs test
 
   docs-browser-shards:
-    name: Docs browser (${{ matrix.shard }})
+    name: Docs browser (${{ matrix.group.name }} ${{ matrix.shard }})
     needs: build
     runs-on: ubuntu-latest
     permissions: *docs-permissions
     strategy:
       fail-fast: false
       matrix:
+        # Playwright shards by test count, so split the long walkthroughs separately.
+        group:
+          - name: architecture
+            filter: --grep
+          - name: other
+            filter: --grep-invert
         shard: [1/2, 2/2]
     steps:
       - *checkout
@@ -161,7 +167,10 @@ jobs:
       - *download-docs
       - name: Install docs browser
         run: pnpm --filter durability-docs exec playwright install --with-deps --only-shell chromium
-      - run: pnpm --filter durability-docs test:browser --shard=${{ matrix.shard }}
+      - run: >-
+          pnpm --filter durability-docs test:browser
+          ${{ matrix.group.filter }}='architecture\.spec\.ts'
+          --shard=${{ matrix.shard }}
 
   docs-browser:
     name: Docs browser checks
