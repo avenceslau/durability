@@ -10,7 +10,7 @@ use crate::types::{
 use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
 use oxc::ast_visit::Visit;
-use oxc::span::Span;
+use oxc::span::{GetSpan, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use tracing::{debug, trace};
@@ -540,9 +540,11 @@ impl<'a> TypeExtractor<'a> {
                             }
                         }
                         // Try regular type checker resolution for complex types
-                        if let Some(resolved) =
-                            self.try_checker_resolution(&name, &type_arguments, type_ref.span)
-                        {
+                        if let Some(resolved) = self.try_checker_resolution(
+                            &name,
+                            &type_arguments,
+                            rightmost_name(&type_ref.type_name),
+                        ) {
                             resolved
                         } else {
                             ResolvedType::TypeReference {
@@ -1472,6 +1474,14 @@ impl<'a> TypeExtractor<'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// Hovering the start of `Rpc.Serializable` would describe the namespace.
+fn rightmost_name(name: &TSTypeName) -> Span {
+    match name {
+        TSTypeName::QualifiedName(name) => name.right.span,
+        name => name.span(),
     }
 }
 

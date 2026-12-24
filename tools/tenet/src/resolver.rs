@@ -687,6 +687,11 @@ impl TypeRegistry {
             match client.get_type_at_position(&file_uri, line, character) {
                 Ok(Some(type_str)) => {
                     trace!(hover_response = %type_str, "Got type checker hover response");
+                    // The declaration is missing, for example a generated global in a
+                    // checkout that hasn't been built. The name says more than `any`.
+                    if type_str.trim_end().ends_with("= /*unresolved*/ any") {
+                        return resolved;
+                    }
                     // Extract just the type part from hover response
                     // If extraction fails (e.g., just an interface name without body),
                     // fall back to oxc resolution
