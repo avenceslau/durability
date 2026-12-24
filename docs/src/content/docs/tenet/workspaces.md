@@ -18,7 +18,7 @@ Tenet lists static sites without a Worker script in `coverage.skipped_packages`.
 
 If Wrangler omits `main`, Tenet also recognizes a literal TypeScript entry point in `cloudflare({ config: { main: './worker.ts' } })`. It checks that Worker for RPC changes even if it serves assets. Use a direct plugin call in the default export or in `defineConfig({ plugins: [...] })`. Tenet doesn't execute Vite config or rely on build output. For computed options or an entry point it can't resolve, set `main` in Wrangler so the check can run.
 
-Tenet runs `cloudflare.config.ts` with Node.js and the `@cloudflare/config` package your project already installs, so only check projects you trust. It uses the production configuration without a mode, and `--env` doesn't apply. A Worker without an entrypoint there is skipped as a static site. Tenet doesn't see changes made by the Vite plugin's `config` option.
+Tenet runs `cloudflare.config.ts` with Node.js and the `@cloudflare/config` package your project already installs, so only check projects you trust. It loads the production configuration without a mode. Tenet checks these Workers when you omit `--env` or use `--env production`. They don't match other environments. A Worker without an entrypoint there is skipped as a static site. Tenet doesn't see changes made by the Vite plugin's `config` option.
 
 Use **package names**, not paths or Wrangler script names, in `--packages`. Tenet pairs Workers by name even if a directory moved. A base TypeScript Worker missing from head can stop the comparison. A new caller can have no RPC classes of its own.
 

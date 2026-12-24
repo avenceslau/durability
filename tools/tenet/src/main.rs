@@ -1089,10 +1089,11 @@ fn run_single_directory_analysis(
         let new = WorkspaceInfo::single_worker(head, &name, Some(config));
         if let Some(environment) = env {
             for workspace in [&old, &new] {
-                if !workspace
+                if workspace
                     .get_package(&name)
                     .and_then(|worker| worker.wrangler_config.as_ref())
-                    .is_some_and(|config| config.environments.contains_key(environment))
+                    .and_then(|config| config.named_environment(environment))
+                    .is_none()
                 {
                     miette::bail!("Unknown Wrangler environment '{environment}' for {name}");
                 }
@@ -1226,7 +1227,8 @@ fn select_environment(
         workspace
             .get_package(name)
             .and_then(|pkg| pkg.wrangler_config.as_ref())
-            .is_some_and(|config| config.environments.contains_key(env))
+            .and_then(|config| config.named_environment(env))
+            .is_some()
     };
 
     let mut callees = callee_packages(base, base, filter, Some(env));
