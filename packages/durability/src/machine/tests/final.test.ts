@@ -4,7 +4,7 @@ import { DurabilityDestroyedError } from '../../shared/errors';
 import { DurabilityOutbox } from '../../outbox/index';
 import { DurabilityScheduler } from '../../scheduler/index';
 import { contextFor, FakeStorage } from '../../test-fakes';
-import { DurabilityMachine, type DurabilityMachineConfig } from '../index';
+import { DurabilityMachine, type DurabilityMachineConfig } from '../public';
 import {
   advance,
   deferred,

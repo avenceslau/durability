@@ -6,7 +6,11 @@ import {
   type DurabilityLifecycleEvent,
 } from '../../src';
 import { DurabilityTracker } from '../../src/experimental';
-import { DurabilitySocket, event, type SocketCall } from '../../src/socket';
+import {
+  DurabilitySocket,
+  event,
+  type SocketCall,
+} from '../../src/socket/public';
 
 export type Todo = { id: string; title: string; done: boolean };
 

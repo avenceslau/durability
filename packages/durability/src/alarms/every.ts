@@ -1,6 +1,5 @@
-import * as v from 'valibot';
 import type { DurabilityAlarmMethodOptions } from '../shared/policy.js';
-import { isFunction, isNumber, isObject } from '../shared/predicates.js';
+import { isFunction, isNumber } from '../shared/predicates.js';
 import type { DurableAlarmInfo } from './types.js';
 
 /** Positive finite milliseconds, rounded up before adding to the clock, or a function returning them. */
@@ -53,18 +52,6 @@ const assertPeriod = (period: number): void => {
     throw new RangeError('every() periods must be positive numbers');
   }
 };
-
-const alarmPeriodSchema = v.custom<AlarmPeriod>(isAlarmPeriod);
-
-export const recurringAlarmSchema = v.object({
-  periods: v.union([
-    alarmPeriodSchema,
-    v.record(v.string(), alarmPeriodSchema),
-  ]),
-  run: v.custom<RecurringAlarm['run']>(isFunction),
-  // Parsed with the other method policies by createPolicyResolver.
-  options: v.optional(v.custom<DurabilityAlarmMethodOptions>(isObject)),
-});
 
 /**
  * Makes a named alarm recur: after each run it schedules its next occurrence

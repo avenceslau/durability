@@ -50,14 +50,6 @@ import {
 import { trackedAlarms } from './tracking.js';
 import { AlarmOccurrences } from './occurrences.js';
 
-export {
-  every,
-  type AlarmPeriod,
-  type AlarmPeriods,
-  type RecurringAlarm,
-  type RecurringAlarmInfo,
-} from './every.js';
-
 const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   entityKind: 'named_alarm',
   alarm: row.name,

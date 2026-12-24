@@ -1,4 +1,5 @@
 import type { Engine } from '../scheduler/index.js';
+import { maxLogBytes } from '../shared/limits.js';
 import { assertPositiveInteger } from '../shared/policy.js';
 import { isNonEmptyString } from '../shared/predicates.js';
 import { decodeRecord } from './reader.js';
@@ -29,12 +30,6 @@ export type ResolvedLogRetention = {
 };
 
 const maxSegmentPayloadBytes = 64 * 1024 * 1024;
-
-/**
- * A single object holds a hot window, not an unbounded log, so the byte
- * budget is capped well below the platform's per-object limit.
- */
-export const maxLogBytes = 1_073_741_824;
 
 export const resolveRetention = (
   config: Pick<DurabilityLogConfig, 'retention'>

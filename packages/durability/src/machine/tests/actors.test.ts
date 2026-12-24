@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MachineUnsupportedError } from '../errors';
 import { serializeError } from '../../shared/errors';
 import { contextFor, FakeStorage } from '../../test-fakes';
-import { DurabilityMachine, type DurabilityMachineEvent } from '../index';
+import { DurabilityMachine, type DurabilityMachineEvent } from '../public';
 import {
   advance,
   countWrites,

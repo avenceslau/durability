@@ -69,8 +69,6 @@ export type {
   LogSegment,
 } from './types.js';
 
-export { maxLogBytes } from './retention.js';
-
 export class DurabilityLog<Body = unknown> {
   readonly #engine: Engine;
   readonly #channel: string;

@@ -4,6 +4,7 @@ import {
   DurableMemoLimitError,
   DurableMemoSerializationError,
 } from './errors.js';
+import { maxMemoBytes, maxMemosPerRecord } from '../shared/limits.js';
 import { isNonEmptyString } from '../shared/predicates.js';
 import { deserialize, serialize } from '../shared/serialization.js';
 import {
@@ -30,12 +31,6 @@ export type DurableMemoize = <T>(
   key: string,
   callback: () => T | Promise<T>
 ) => Promise<T>;
-
-/** The most keys one operation, alarm occurrence, or fanout delivery may memoize. */
-export const maxMemosPerRecord = 1_000;
-
-/** The largest serialized memoized result, in UTF-8 bytes. */
-export const maxMemoBytes = 1_048_576;
 
 const memoLookupSchema = v.object({
   result: v.nullable(v.string()),

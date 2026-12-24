@@ -36,6 +36,7 @@ import {
 } from './protocol.js';
 import { type Attachment, sendFrame, readAttachment } from './frames.js';
 import { SocketEvents } from './events.js';
+import { SocketInputError } from './errors.js';
 
 /** The Durable Object state a socket needs: SQLite storage and hibernatable WebSockets. */
 export type DurabilitySocketContext = Pick<
@@ -81,19 +82,6 @@ type SocketMetadataConfig<Metadata> = {
 type SocketMetadataOption<Metadata> = undefined extends Metadata
   ? Partial<SocketMetadataConfig<Metadata>>
   : SocketMetadataConfig<Metadata>;
-
-/** Thrown to the caller when an inbound payload fails its schema. */
-export class SocketInputError extends Error {
-  readonly issues: readonly StandardSchemaV1.Issue[];
-
-  constructor(method: string, issues: readonly StandardSchemaV1.Issue[]) {
-    super(
-      `Invalid input for "${method}": ${issues.map((issue) => issue.message).join('; ')}`
-    );
-    this.name = 'SocketInputError';
-    this.issues = issues;
-  }
-}
 
 type FrameHandler = (ws: WebSocket, frame: SocketClientFrame) => Promise<void>;
 
@@ -447,14 +435,3 @@ traceMethods(DurabilitySocketCore.prototype, 'DurabilitySocket');
 // instance, members TypeScript cannot declare from a generic event map.
 export const DurabilitySocket =
   DurabilitySocketCore as DurabilitySocketConstructor;
-
-export { durabilitySocketMigrations } from './migrations.js';
-
-export {
-  event,
-  type SocketCall,
-  type SocketInboundHandler,
-  type SocketInboundMap,
-  type SocketOutboundEvent,
-  type SocketOutboundMap,
-} from './protocol.js';

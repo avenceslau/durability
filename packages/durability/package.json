@@ -29,7 +29,7 @@
     "./r2/upload": "./src/r2-multipart/binding.ts",
     "./r2/upload/client": "./src/r2-multipart/client.ts",
     "./r2/upload/vite": "./src/r2-multipart/vite/index.ts",
-    "./socket": "./src/socket/index.ts",
+    "./socket": "./src/socket/public.ts",
     "./experimental/semaphore": "./src/semaphore/index.ts",
     "./utils": "./src/utils.ts",
     "./experimental/workflows": {
@@ -39,7 +39,7 @@
     },
     "./experimental/workflows/vite": "./src/workflows/vite.ts",
     "./experimental/workflows/client": "./src/workflows/client.ts",
-    "./experimental/xstate": "./src/machine/index.ts"
+    "./experimental/xstate": "./src/machine/public.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -74,8 +74,8 @@
         "import": "./dist/r2-multipart/vite/index.js"
       },
       "./socket": {
-        "types": "./dist/socket/index.d.ts",
-        "import": "./dist/socket/index.js"
+        "types": "./dist/socket/public.d.ts",
+        "import": "./dist/socket/public.js"
       },
       "./experimental/semaphore": {
         "types": "./dist/semaphore/index.d.ts",
@@ -99,8 +99,8 @@
         "import": "./dist/workflows/client.js"
       },
       "./experimental/xstate": {
-        "types": "./dist/machine/index.d.ts",
-        "import": "./dist/machine/index.js"
+        "types": "./dist/machine/public.d.ts",
+        "import": "./dist/machine/public.js"
       }
     }
   },
