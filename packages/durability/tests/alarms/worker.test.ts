@@ -177,10 +177,14 @@ describe('durability in workerd', () => {
       expect(await stub.getCrashAttempts()).toEqual([1]);
     });
 
-    await stub.armNow();
     await evictDurableObject(stub);
-    await scheduler.wait(10);
     const second = env.ALARM_TEST.get(id);
+    await expect(second.getCrashResult()).resolves.toMatchObject({
+      status: 'pending',
+      attempt: 1,
+    });
+    await second.resetCrash();
+    await scheduler.wait(10);
     await runDurableObjectAlarm(second);
     await waitFor(async () => {
       expect(await second.getCrashAttempts()).toEqual([1, 2]);

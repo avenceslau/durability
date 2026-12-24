@@ -92,7 +92,8 @@ export class NamedAlarmTestObject extends DurableObject {
     methods: {
       crash: {
         attemptTimeoutMs: 50,
-        retries: { delay: () => 0, maxAttempts: 2 },
+        // Keep the retry out of reach until the test makes it due after eviction.
+        retries: { delay: () => 60_000, maxAttempts: 2 },
       },
       timeout: {
         attemptTimeoutMs: 50,
