@@ -115,7 +115,9 @@ jobs:
           - name: XState Workers
             command: pnpm --filter durability test:machine
           - name: '@durability/lint'
-            command: pnpm --filter @durability/lint test
+            command: >-
+              NODE_COMPILE_CACHE="$RUNNER_TEMP/oxlint-cache"
+              pnpm --filter @durability/lint test --maxWorkers=100%
           - name: '@durability/transforms'
             command: pnpm --filter @durability/transforms test
           - name: '@durability/tanstack-db'
