@@ -34,12 +34,16 @@ jobs:
           cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+        run: pnpm --filter durability-docs install --frozen-lockfile
 
       - name: Build and test the site
+        working-directory: docs
         run: |
-          pnpm --filter durability-docs build
-          pnpm --filter durability-docs test
+          node --import ./scripts/raw-imports.ts --test 'scripts/!(site).test.ts' 'src/kit/architecture/*.test.ts' &
+          source_tests=$!
+          pnpm build
+          node --import ./scripts/raw-imports.ts --test scripts/site.test.ts
+          wait "$source_tests"
 
       # Uploading a version does not send it traffic, so its bindings can be
       # checked before it is deployed.
