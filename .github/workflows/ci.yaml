@@ -60,7 +60,8 @@ jobs:
           - name: Lint
             command: pnpm lint
           - name: Typecheck
-            command: pnpm typecheck
+            # Typechecks read workspace sources, not other packages' build outputs.
+            command: pnpm exec vp run -r --parallel --no-cache repo:typecheck
           - name: Package validation
             command: pnpm exec vp run --fail-if-no-match --filter='./packages/*' repo:build && pnpm pack:check
     steps:
