@@ -31,6 +31,8 @@ serde_yaml = "0.9"     # Parse pnpm-workspace.yaml
 glob = "0.3"           # Expand workspace glob patterns
 tracing = "0.1"        # Structured logging and diagnostics
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }  # RUST_LOG support
+# Runs migration SQL in memory. The authorizer hook and limits contain untrusted SQL.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "hooks", "limits"] }
 chrono = { version = "0.4", features = ["serde"] }  # Timestamps for snapshots
 tokio = { version = "1", features = ["full"] }  # Async runtime for LSP
 tower-lsp = "0.20"     # LSP server implementation

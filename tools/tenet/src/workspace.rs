@@ -7,6 +7,7 @@
 //! - Discovering worker and shared packages
 
 use glob::{MatchOptions, Pattern};
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -369,6 +370,13 @@ impl WorkspaceInfo {
     /// Get the absolute path for a package.
     pub fn package_path(&self, package: &WorkspacePackage) -> PathBuf {
         self.root.join(&package.path)
+    }
+
+    pub fn package_paths_by_name(&self) -> FxHashMap<String, PathBuf> {
+        self.packages
+            .values()
+            .map(|package| (package.name.clone(), self.package_path(package)))
+            .collect()
     }
 
     /// Resolve a workspace package import to its source path.

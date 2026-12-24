@@ -32,6 +32,7 @@ use tenet::impact::{
     analyze_forwards_compat_without_callsites, analyze_service_binding_impacts_with_coverage,
     attribute_breaking_change, TypeOriginTracker,
 };
+use tenet::migrations::{check_migrations, MigrationReport, MigrationSource};
 use tenet::parser::{discover_typescript_files_with_ignore, has_typescript_files, read_file};
 use tenet::reporter::{
     create_monorepo_result, report, report_monorepo, report_with_forwards_compat, OutputFormat,
@@ -89,6 +90,11 @@ struct Cli {
     /// without needing to detect actual RPC call sites.
     #[arg(long, global = false)]
     no_callsite_analysis: bool,
+
+    /// Also check that SQLite schemas migrated by Durability survive an upgrade
+    /// and a rollback. Needs source directories with installed dependencies.
+    #[arg(long, global = false)]
+    migrations: bool,
 }
 
 #[derive(Subcommand, Debug)]
@@ -162,6 +168,11 @@ struct CheckArgs {
     /// without needing to detect actual RPC call sites.
     #[arg(long)]
     no_callsite_analysis: bool,
+
+    /// Also check that SQLite schemas migrated by Durability survive an upgrade
+    /// and a rollback. Needs installed dependencies in both versions.
+    #[arg(long)]
+    migrations: bool,
 
     /// Glob patterns to ignore files (e.g., "**/*.test.ts").
     #[arg(long = "ignore")]
@@ -327,6 +338,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                     callsites_only,
                     check_forwards,
                     no_callsite_analysis,
+                    migrations: cli.migrations,
                 };
                 run_comparison(&base, &head, options, ComparisonSource::Directories, false)
             } else {
@@ -538,6 +550,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         callsites_only,
         check_forwards,
         no_callsite_analysis,
+        migrations: args.migrations,
     };
     let result = run_comparison(
         &worktree.path,
@@ -779,6 +792,7 @@ fn load_snapshot_data_from_path(
     }
 }
 
+#[derive(Clone, Copy)]
 struct ComparisonOptions<'a> {
     checker: &'a Checker,
     tsconfig: Option<&'a Path>,
@@ -789,6 +803,7 @@ struct ComparisonOptions<'a> {
     callsites_only: bool,
     check_forwards: bool,
     no_callsite_analysis: bool,
+    migrations: bool,
 }
 
 enum ComparisonSource {
@@ -826,6 +841,109 @@ fn run_comparison(
     result
 }
 
+/// Combine both checks into the exit status, after the report is printed.
+fn has_incompatibilities(
+    rpc_is_incompatible: bool,
+    migrations: Option<&MigrationReport>,
+) -> Result<bool> {
+    let Some(migrations) = migrations else {
+        return Ok(rpc_is_incompatible);
+    };
+    if !migrations.unchecked.is_empty() {
+        return Err(TenetError::IncompleteMigrations {
+            count: migrations.unchecked.len(),
+        }
+        .into());
+    }
+    Ok(rpc_is_incompatible || migrations.incompatibilities() > 0)
+}
+
+fn run_migration_check(
+    base: &Path,
+    head: &Path,
+    workspaces: Option<(&WorkspaceInfo, &WorkspaceInfo)>,
+    options: &ComparisonOptions<'_>,
+) -> Result<Option<MigrationReport>> {
+    if !options.migrations {
+        return Ok(None);
+    }
+    if !base.is_dir() || !head.is_dir() {
+        miette::bail!("--migrations needs a source directory for both versions, not a snapshot");
+    }
+    let (base_workspace, head_workspace) = workspaces.unzip();
+    let base = absolute_root(base)?;
+    let head = absolute_root(head)?;
+    let base = migration_source(&base, base_workspace, options)?;
+    let head = migration_source(&head, head_workspace, options)?;
+    Ok(Some(check_migrations(
+        &base,
+        &head,
+        options.ignore_patterns,
+    )?))
+}
+
+/// The absolute path of a root, spelled like the paths imports resolve to.
+fn absolute_root(root: &Path) -> Result<PathBuf> {
+    let absolute = root.canonicalize().into_diagnostic()?;
+    // On Windows the resolver drops this prefix from paths with a drive letter.
+    let without_prefix = absolute
+        .to_str()
+        .and_then(|path| path.strip_prefix(r"\\?\"))
+        .filter(|path| !path.starts_with("UNC"))
+        .map(PathBuf::from);
+    Ok(without_prefix.unwrap_or(absolute))
+}
+
+fn migration_source<'a>(
+    root: &'a Path,
+    workspace: Option<&WorkspaceInfo>,
+    options: &ComparisonOptions<'_>,
+) -> Result<MigrationSource<'a>> {
+    let workspace = workspace.map(|workspace| WorkspaceInfo {
+        root: root.to_path_buf(),
+        ..workspace.clone()
+    });
+    let directories = match (&workspace, options.packages_filter) {
+        // A selected worker can call `migrate()` through a shared package.
+        (Some(workspace), Some(names)) => workspace
+            .packages
+            .values()
+            .filter(|package| names.contains(&package.name) || !package.is_worker)
+            .map(|package| workspace.package_path(package))
+            .filter(|directory| has_typescript_files(directory, options.ignore_patterns))
+            .collect(),
+        _ => vec![root.to_path_buf()],
+    };
+    Ok(MigrationSource {
+        root,
+        migration_directories: directories,
+        tsconfig: workspace_config(root, options.tsconfig)?,
+        workspace_packages: workspace
+            .as_ref()
+            .map(WorkspaceInfo::package_paths_by_name)
+            .unwrap_or_default(),
+    })
+}
+
+fn print_report(
+    migrations: Option<&MigrationReport>,
+    format: OutputFormat,
+    write_rpc_report: impl FnOnce(&mut dyn std::io::Write) -> std::io::Result<()>,
+) -> Result<()> {
+    let mut stdout = std::io::stdout();
+    match (migrations, format) {
+        (None, _) => write_rpc_report(&mut stdout),
+        (Some(migrations), OutputFormat::Human) => write_rpc_report(&mut stdout)
+            .and_then(|()| tenet::migrations::write_human(&mut stdout, migrations)),
+        (Some(migrations), OutputFormat::Json) => {
+            let mut rpc_report = Vec::new();
+            write_rpc_report(&mut rpc_report)
+                .and_then(|()| tenet::migrations::write_json(&mut stdout, &rpc_report, migrations))
+        }
+    }
+    .into_diagnostic()
+}
+
 #[instrument(level = "debug", skip(options))]
 fn run_single_directory_analysis(
     base: &Path,
@@ -842,6 +960,7 @@ fn run_single_directory_analysis(
         no_callsite_analysis,
         ..
     } = options;
+    let migrations = run_migration_check(base, head, None, &options)?;
     // Check if inputs are snapshot files
     let base_is_snapshot = base.is_file() && is_snapshot_file(base);
     let head_is_snapshot = head.is_file() && is_snapshot_file(head);
@@ -999,22 +1118,23 @@ fn run_single_directory_analysis(
     };
     check_comparison_depth()?;
 
-    let mut stdout = std::io::stdout();
-    if let Some(impacts) = &forwards_compat_impacts {
-        report_with_forwards_compat(
-            &mut stdout,
-            &breaking_changes,
-            impacts,
-            classes_checked,
-            format,
-        )
-        .into_diagnostic()?;
-    } else {
-        report(&mut stdout, &breaking_changes, classes_checked, format).into_diagnostic()?;
-    }
+    print_report(migrations.as_ref(), format, |mut output| {
+        if let Some(impacts) = &forwards_compat_impacts {
+            report_with_forwards_compat(
+                &mut output,
+                &breaking_changes,
+                impacts,
+                classes_checked,
+                format,
+            )
+        } else {
+            report(&mut output, &breaking_changes, classes_checked, format)
+        }
+    })?;
 
-    Ok(!breaking_changes.is_empty()
-        || forwards_compat_impacts.is_some_and(|impacts| !impacts.is_empty()))
+    let rpc_is_incompatible = !breaking_changes.is_empty()
+        || forwards_compat_impacts.is_some_and(|impacts| !impacts.is_empty());
+    has_incompatibilities(rpc_is_incompatible, migrations.as_ref())
 }
 
 fn retain_called_changes(
@@ -1310,11 +1430,6 @@ fn extraction_input<'a>(
     packages: impl Iterator<Item = &'a WorkspacePackage>,
     tsconfig: Option<&Path>,
 ) -> Result<SideExtractionInput> {
-    let workspace_packages = workspace
-        .packages
-        .values()
-        .map(|pkg| (pkg.name.clone(), workspace.package_path(pkg)))
-        .collect();
     let package_paths = packages
         .map(|pkg| {
             let path = workspace.package_path(pkg);
@@ -1325,7 +1440,7 @@ fn extraction_input<'a>(
     Ok(SideExtractionInput {
         tsconfig: workspace_config(&workspace.root, tsconfig)?,
         workspace: workspace.clone(),
-        workspace_packages,
+        workspace_packages: workspace.package_paths_by_name(),
         package_paths,
     })
 }
@@ -1382,6 +1497,7 @@ fn run_monorepo_analysis(
         no_callsite_analysis,
         ignore_patterns,
         format,
+        ..
     } = options;
     let mut timer = Timer::new(trace);
 
@@ -1397,6 +1513,15 @@ fn run_monorepo_analysis(
         .into_diagnostic()?
         .ok_or_else(|| TenetError::internal("Head directory is not a valid workspace"))?;
     timer.trace("  WorkspaceInfo::detect(head)");
+
+    timer.reset();
+    let migrations = run_migration_check(
+        base,
+        head,
+        Some((&base_workspace, &head_workspace)),
+        &options,
+    )?;
+    timer.trace("  check_migrations");
 
     info!(
         manager = %base_workspace.manager,
@@ -1647,18 +1772,25 @@ fn run_monorepo_analysis(
     result.coverage = Some(coverage);
     timer.trace("  create_monorepo_result");
 
-    report_workspace(&result, format)
+    report_workspace(&result, migrations.as_ref(), format)
 }
 
-fn report_workspace(report: &tenet::MonorepoResult, format: OutputFormat) -> Result<bool> {
-    report_monorepo(&mut std::io::stdout(), report, format).into_diagnostic()?;
+fn report_workspace(
+    report: &tenet::MonorepoResult,
+    migrations: Option<&MigrationReport>,
+    format: OutputFormat,
+) -> Result<bool> {
+    print_report(migrations, format, |mut output| {
+        report_monorepo(&mut output, report, format)
+    })?;
     if let Some(coverage) = &report.coverage {
         coverage.ensure_complete()?;
     }
 
-    Ok(report.summary.breaking_changes_count > 0
+    let rpc_is_incompatible = report.summary.breaking_changes_count > 0
         || report.summary.service_binding_impacts_count > 0
-        || report.summary.forwards_compat_impacts_count > 0)
+        || report.summary.forwards_compat_impacts_count > 0;
+    has_incompatibilities(rpc_is_incompatible, migrations)
 }
 
 fn workspace_config(root: &Path, config: Option<&Path>) -> Result<Option<PathBuf>> {
