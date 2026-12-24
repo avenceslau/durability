@@ -26,12 +26,14 @@ pub(super) struct Module<'a> {
 
 impl<'a> Module<'a> {
     pub fn line(&self, span: Span) -> usize {
-        let before = self
+        let newlines = self
             .program
             .source_text
-            .get(..span.start as usize)
-            .unwrap_or_default();
-        before.matches('\n').count() + 1
+            .bytes()
+            .take(span.start as usize)
+            .filter(|byte| *byte == b'\n')
+            .count();
+        newlines + 1
     }
 
     /// The initializer of a variable, unless it is destructured.
