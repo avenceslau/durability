@@ -181,11 +181,12 @@ jobs:
       - &reject-cancellation
         if: cancelled()
         run: exit 1
-      - run: test "${{ needs.docs-browser-shards.result }}" = success
+      - &check-browser-shards
+        run: test "${{ needs.docs-browser-shards.result }}" = success
 
   test:
     name: Test
-    needs: [suite, docs-node, docs-browser]
+    needs: [suite, docs-node, docs-browser-shards]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -193,7 +194,7 @@ jobs:
       - run: |
           test "${{ needs.suite.result }}" = success
           test "${{ needs.docs-node.result }}" = success
-          test "${{ needs.docs-browser.result }}" = success
+      - *check-browser-shards
 
   spec:
     name: Formal specifications (${{ matrix.area }})
