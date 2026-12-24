@@ -1,4 +1,5 @@
-//! Parse Wrangler configuration files (wrangler.toml, wrangler.json, wrangler.jsonc).
+//! Parse Wrangler configuration files (wrangler.toml, wrangler.json, wrangler.jsonc)
+//! and `cloudflare.config.ts`.
 //!
 //! This module extracts worker configuration including:
 //! - Worker name and entry point
@@ -6,11 +7,16 @@
 //! - Service bindings
 //! - Environment-specific configurations
 
+mod vite;
+
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::cloudflare_config::{
+    is_cloudflare_config, load_cloudflare_configs, CLOUDFLARE_CONFIG_FILE,
+};
 use crate::error::{Result, TenetError};
 
 /// Parsed wrangler configuration.
@@ -91,11 +97,17 @@ pub struct ServiceBinding {
     pub entrypoint: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct Assets {
+    directory: Option<String>,
+}
+
 // TOML deserialization structures
 
 #[derive(Debug, Deserialize)]
 struct WranglerToml {
     name: Option<String>,
+    assets: Option<Assets>,
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsToml>,
@@ -108,7 +120,6 @@ struct WranglerToml {
 #[derive(Debug, Deserialize, Default)]
 struct EnvironmentToml {
     name: Option<String>,
-    #[allow(dead_code)]
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsToml>,
@@ -140,6 +151,7 @@ struct ServiceToml {
 #[derive(Debug, Deserialize)]
 struct WranglerJson {
     name: Option<String>,
+    assets: Option<Assets>,
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsJson>,
@@ -152,7 +164,6 @@ struct WranglerJson {
 #[derive(Debug, Deserialize, Default)]
 struct EnvironmentJson {
     name: Option<String>,
-    #[allow(dead_code)]
     main: Option<String>,
     #[serde(default)]
     durable_objects: Option<DurableObjectsJson>,
@@ -182,8 +193,19 @@ struct ServiceJson {
 impl WranglerConfig {
     /// Parse a wrangler configuration file.
     ///
-    /// Supports wrangler.toml, wrangler.json, and wrangler.jsonc formats.
+    /// Supports wrangler.toml, wrangler.json, wrangler.jsonc and cloudflare.config.ts.
     pub fn parse(path: &Path) -> Result<Self> {
+        Self::parse_worker(path)?
+            .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))
+    }
+
+    /// Like `parse`, but returns `None` for an assets-only Worker.
+    pub fn parse_worker(path: &Path) -> Result<Option<Self>> {
+        if is_cloudflare_config(path) {
+            let configs = load_cloudflare_configs(&[path.to_owned()])?;
+            return Self::parse_cloudflare_json(&configs[path], path);
+        }
+
         let content = fs::read_to_string(path)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to read: {}", e)))?;
 
@@ -202,15 +224,26 @@ impl WranglerConfig {
     }
 
     /// Parse TOML format wrangler config.
-    fn parse_toml(content: &str, path: &Path) -> Result<Self> {
+    fn parse_toml(content: &str, path: &Path) -> Result<Option<Self>> {
         let toml: WranglerToml = toml::from_str(content)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to parse TOML: {}", e)))?;
 
         Self::from_toml(toml, path)
     }
 
+    /// Parse a converted `cloudflare.config.ts`. Its entrypoint is always part of the
+    /// config, so unlike in Wrangler's, a missing one means there is no script.
+    pub(crate) fn parse_cloudflare_json(content: &str, path: &Path) -> Result<Option<Self>> {
+        let json: WranglerJson = serde_json::from_str(content)
+            .map_err(|e| TenetError::parse_error(path, format!("Failed to parse JSON: {}", e)))?;
+        if json.main.is_none() {
+            return Ok(None);
+        }
+        Self::from_json(json, path)
+    }
+
     /// Parse JSON/JSONC format wrangler config.
-    fn parse_json(content: &str, path: &Path) -> Result<Self> {
+    fn parse_json(content: &str, path: &Path) -> Result<Option<Self>> {
         // Use json5 for JSONC support (comments and trailing commas)
         let json: WranglerJson = json5::from_str(content)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to parse JSON: {}", e)))?;
@@ -218,13 +251,47 @@ impl WranglerConfig {
         Self::from_json(json, path)
     }
 
+    fn entrypoint(
+        path: &Path,
+        main: Option<String>,
+        assets: Option<Assets>,
+        has_environment_main: bool,
+    ) -> Result<Option<String>> {
+        if main.is_some() {
+            return Ok(main);
+        }
+        if has_environment_main {
+            return Err(TenetError::parse_error(
+                path,
+                "'main' is only set for named environments; set it at the top level too",
+            ));
+        }
+        let directory = assets.and_then(|assets| assets.directory);
+        if directory.as_ref().is_some_and(|dir| dir.trim().is_empty()) {
+            return Err(TenetError::parse_error(
+                path,
+                "Missing required 'main' field or nonempty assets.directory",
+            ));
+        }
+        vite::entrypoint(path, directory.is_some())
+    }
+
     /// Convert parsed TOML to WranglerConfig.
-    fn from_toml(toml: WranglerToml, path: &Path) -> Result<Self> {
+    fn from_toml(toml: WranglerToml, path: &Path) -> Result<Option<Self>> {
         let name = toml.name;
 
-        let main = toml
-            .main
-            .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))?;
+        let Some(main) = Self::entrypoint(
+            path,
+            toml.main,
+            toml.assets,
+            toml.environments
+                .iter()
+                .flat_map(HashMap::values)
+                .any(|env| env.main.is_some()),
+        )?
+        else {
+            return Ok(None);
+        };
 
         let default_env = EnvironmentConfig {
             effective_name: name.clone().unwrap_or_default(),
@@ -295,21 +362,30 @@ impl WranglerConfig {
             })
             .collect();
 
-        Ok(WranglerConfig {
+        Ok(Some(WranglerConfig {
             name,
             main: PathBuf::from(main),
             default_env,
             environments,
-        })
+        }))
     }
 
     /// Convert parsed JSON to WranglerConfig.
-    fn from_json(json: WranglerJson, path: &Path) -> Result<Self> {
+    fn from_json(json: WranglerJson, path: &Path) -> Result<Option<Self>> {
         let name = json.name;
 
-        let main = json
-            .main
-            .ok_or_else(|| TenetError::parse_error(path, "Missing required 'main' field"))?;
+        let Some(main) = Self::entrypoint(
+            path,
+            json.main,
+            json.assets,
+            json.environments
+                .iter()
+                .flat_map(HashMap::values)
+                .any(|env| env.main.is_some()),
+        )?
+        else {
+            return Ok(None);
+        };
 
         let default_env = EnvironmentConfig {
             effective_name: name.clone().unwrap_or_default(),
@@ -380,12 +456,12 @@ impl WranglerConfig {
             })
             .collect();
 
-        Ok(WranglerConfig {
+        Ok(Some(WranglerConfig {
             name,
             main: PathBuf::from(main),
             default_env,
             environments,
-        })
+        }))
     }
 
     pub fn selected_environments<'a>(
@@ -451,7 +527,12 @@ impl WranglerConfig {
 }
 
 /// Valid wrangler config file names.
-pub const WRANGLER_CONFIG_FILES: [&str; 3] = ["wrangler.toml", "wrangler.json", "wrangler.jsonc"];
+pub const WRANGLER_CONFIG_FILES: [&str; 4] = [
+    "wrangler.toml",
+    "wrangler.json",
+    "wrangler.jsonc",
+    CLOUDFLARE_CONFIG_FILE,
+];
 
 /// Find a wrangler config file in a directory (not recursive).
 /// Returns the path to the first found config file, or None if not found.

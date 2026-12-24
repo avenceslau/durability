@@ -810,7 +810,10 @@ fn run_comparison(
     timer.reset();
     if base_is_monorepo || head_is_monorepo {
         info!("Running in monorepo mode");
-        let result = run_monorepo_analysis(base, head, options, extraction, trace);
+        // Import resolution follows symlinks. Use the same roots for workspace-relative keys.
+        let base = base.canonicalize().into_diagnostic()?;
+        let head = head.canonicalize().into_diagnostic()?;
+        let result = run_monorepo_analysis(&base, &head, options, extraction, trace);
         timer.trace("run_monorepo_analysis");
         return result;
     }
@@ -1187,6 +1190,27 @@ fn paired_workers<'a>(
     format: OutputFormat,
 ) -> Result<Vec<(&'a WorkspacePackage, &'a WorkspacePackage)>> {
     let mut pairs = Vec::new();
+    for package in base.packages.values().filter(|package| package.assets_only) {
+        if filter.is_some_and(|names| !names.contains(&package.name)) {
+            continue;
+        }
+        if head
+            .get_package(&package.name)
+            .is_some_and(|new| new.is_worker)
+        {
+            miette::bail!(
+                "Cannot compare {}: TypeScript worker not present in both versions",
+                package.name
+            );
+        }
+        let reason = "static assets without a Worker script";
+        coverage
+            .skipped_packages
+            .insert(package.name.clone(), reason.into());
+        if format == OutputFormat::Human {
+            eprintln!("Skipping {} ({reason})", package.name);
+        }
+    }
     let callees = callee_packages(head, base, filter, env);
     for old in base.worker_packages() {
         if filter.is_some_and(|names| !names.contains(&old.name)) && !callees.contains(&old.name) {

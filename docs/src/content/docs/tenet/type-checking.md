@@ -7,7 +7,7 @@ Tenet parses TypeScript with Oxc and uses [tsrs](https://github.com/oxc-project/
 
 ## What gets compared?
 
-Tenet scans `.ts` and `.tsx` source files, skipping `node_modules` and declaration files as implementations. It looks for named classes extending `DurableObject` or `WorkerEntrypoint`, including resolvable subclasses, and compares public methods, including inherited methods it can resolve. It skips anonymous classes, constructors, accessors and private or protected methods. Making a public method private therefore removes it from the contract.
+Tenet scans `.ts` and `.tsx` source files, skipping `node_modules` and declaration files as implementations. It looks for named classes extending `DurableObject` or `WorkerEntrypoint`, including resolvable subclasses, and compares public methods, including inherited methods it can resolve. A class can extend the result of a call, such as `extends withLogs(Room)`, or be exported as a wrapped constant, such as `export const Room = instrument(RoomBase)`. Tenet follows both by name, so an exported constant that passes an RPC class to any other function also counts as that class. It skips anonymous classes, constructors, accessors and private or protected methods. Making a public method private therefore removes it from the contract.
 
 Keep imports, dependency types and generated declarations available in **both** versions. Explicit parameter and return types make the contract easier to review. If aliases aren't resolving, pass `--tsconfig` to `check`, a directory comparison or `snapshot`. For workspace comparisons, a relative path is resolved from each revision's root.
 

@@ -44,7 +44,7 @@ impl ModuleResolver {
             extension_alias: vec![
                 (
                     ".js".into(),
-                    vec![".ts".into(), ".tsx".into(), ".js".into()],
+                    vec![".ts".into(), ".tsx".into(), ".d.ts".into(), ".js".into()],
                 ),
                 (".jsx".into(), vec![".tsx".into(), ".jsx".into()]),
             ],

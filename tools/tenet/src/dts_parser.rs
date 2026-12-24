@@ -32,6 +32,8 @@ pub struct DtsParseResult {
     pub imports: Vec<ImportInfo>,
     /// Exports from the file.
     pub exports: Vec<ExportInfo>,
+    /// Local names behind renamed exports, as in `export { Agent as t }`.
+    pub renamed_exports: FxHashMap<String, String>,
 }
 
 /// Parse a .d.ts file and extract type definitions.
@@ -65,6 +67,7 @@ pub fn parse_dts_source(source: &str, path: &Path) -> Option<DtsParseResult> {
         classes: extractor.classes,
         imports: extractor.imports,
         exports: extractor.exports,
+        renamed_exports: extractor.renamed_exports,
     })
 }
 
@@ -78,6 +81,7 @@ struct DtsExtractor {
     classes: FxHashMap<String, ClassDeclaration>,
     imports: Vec<ImportInfo>,
     exports: Vec<ExportInfo>,
+    renamed_exports: FxHashMap<String, String>,
 }
 
 impl DtsExtractor {
@@ -90,6 +94,7 @@ impl DtsExtractor {
             classes: FxHashMap::default(),
             imports: Vec::new(),
             exports: Vec::new(),
+            renamed_exports: FxHashMap::default(),
         }
     }
 
@@ -740,6 +745,10 @@ impl<'a> Visit<'a> for DtsExtractor {
             // Regular named exports
             for specifier in &decl.specifiers {
                 let name = specifier.exported.name().to_string();
+                let local = specifier.local.name().to_string();
+                if local != name {
+                    self.renamed_exports.insert(name.clone(), local);
+                }
                 self.exports.push(ExportInfo {
                     name,
                     kind: ExportKind::Named,

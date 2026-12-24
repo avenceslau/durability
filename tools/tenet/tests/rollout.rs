@@ -2,6 +2,9 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "rollout/vite.rs"]
+mod vite;
+
 #[path = "rollout/workspace_selection.rs"]
 mod workspace_selection;
 
@@ -10,6 +13,12 @@ mod workspace_environments;
 
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
+
+#[path = "rollout/cloudflare_config.rs"]
+mod cloudflare_config;
+
+#[path = "rollout/rpc_classes.rs"]
+mod rpc_classes;
 
 #[path = "rollout/unchanged_types.rs"]
 mod unchanged_types;

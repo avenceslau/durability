@@ -139,7 +139,7 @@ fn extract_classes_with_registry_internal(
                                 .to_string_lossy()
                                 .to_string();
                             let mut extractor =
-                                TypeExtractor::new(relative_to_workspace, &mut registry);
+                                TypeExtractor::names_only(relative_to_workspace, &mut registry);
                             extractor.visit_program(&parse_result.program);
                             ws_files_parsed += 1;
                         }
@@ -200,7 +200,7 @@ pub fn extract_all_classes_with_existing_registry(
         let parse_result =
             parse_typescript(&parsed_file.source, file_path, &allocator).into_diagnostic()?;
 
-        let mut extractor = TypeExtractor::new(parsed_file.relative_path.clone(), registry);
+        let mut extractor = TypeExtractor::names_only(parsed_file.relative_path.clone(), registry);
         extractor.visit_program(&parse_result.program);
     }
     debug!(
@@ -305,7 +305,7 @@ fn extract_classes_in_two_passes(
         let parse_result =
             parse_typescript(&parsed_file.source, file_path, &allocator).into_diagnostic()?;
 
-        let mut extractor = TypeExtractor::new(key.clone(), registry);
+        let mut extractor = TypeExtractor::names_only(key.clone(), registry);
         extractor.visit_program(&parse_result.program);
 
         parsed_files.push((file_path, parsed_file.source, key));
@@ -358,7 +358,7 @@ fn extract_classes_in_two_passes(
 /// pass (and its type checker hovers) everywhere else leaves the result as is.
 fn files_reachable_from_classes(registry: &TypeRegistry, keys: &[&str]) -> Vec<String> {
     let mut roots = keys.to_vec();
-    roots.retain(|key| registry.classes.contains_key(*key));
+    roots.retain(|key| registry.classes.contains_key(*key) || registry.has_class_sources(key));
     dependencies_first(registry, keys, roots)
 }
 
@@ -431,7 +431,7 @@ pub fn extract_classes_from_source(
     };
 
     // First pass: collect type definitions and imports
-    let mut extractor = TypeExtractor::new(file_path.to_string(), registry);
+    let mut extractor = TypeExtractor::names_only(file_path.to_string(), registry);
     extractor.visit_program(&parse_result.program);
 
     // Second pass: extract class definitions with resolved types
@@ -470,7 +470,7 @@ pub fn register_file_types(source: &str, file_path: &str, registry: &mut TypeReg
     };
 
     // First pass only: collect type definitions and imports
-    let mut extractor = TypeExtractor::new(file_path.to_string(), registry);
+    let mut extractor = TypeExtractor::names_only(file_path.to_string(), registry);
     extractor.visit_program(&parse_result.program);
 }
 
@@ -522,12 +522,15 @@ pub fn extract_all_packages_for_side(
                     if let Ok(parse_result) =
                         parse_typescript(&parsed_file.source, file_path, &allocator)
                     {
+                        // Import resolution looks files up relative to the workspace root.
                         let relative_to_workspace = pkg_path
+                            .strip_prefix(&input.workspace.root)
+                            .unwrap_or(pkg_path)
                             .join(&parsed_file.relative_path)
                             .to_string_lossy()
                             .to_string();
                         let mut extractor =
-                            TypeExtractor::new(relative_to_workspace, &mut registry);
+                            TypeExtractor::names_only(relative_to_workspace, &mut registry);
                         extractor.visit_program(&parse_result.program);
                     }
                 }

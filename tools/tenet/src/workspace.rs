@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tracing::{debug, info, trace};
 
+use crate::cloudflare_config::{is_cloudflare_config, load_cloudflare_configs};
 use crate::error::{Result, TenetError};
 use crate::wrangler::{find_wrangler_config, find_wrangler_configs, WranglerConfig};
 
@@ -62,6 +63,8 @@ pub struct WorkspacePackage {
     pub is_worker: bool,
     /// Parsed wrangler config (if worker package)
     pub wrangler_config: Option<WranglerConfig>,
+    /// Whether the wrangler config has no script, only static assets
+    pub assets_only: bool,
 }
 
 /// Discovered worker package with its configuration.
@@ -110,6 +113,7 @@ impl WorkspaceInfo {
             dependencies: HashMap::new(),
             is_worker: true,
             wrangler_config: config,
+            assets_only: false,
         };
         Self {
             root: root.to_owned(),
@@ -204,9 +208,10 @@ impl WorkspaceInfo {
         patterns: &[String],
     ) -> Result<HashMap<String, WorkspacePackage>> {
         debug!(pattern_count = patterns.len(), "Discovering packages");
-        let mut packages = HashMap::new();
+        let mut package_jsons = Vec::new();
 
         let mut includes = Vec::new();
+        let mut include_dirs = Vec::new();
         let mut excludes = Vec::new();
         for pattern in patterns {
             let (list, path) = match pattern.strip_prefix('!') {
@@ -221,7 +226,27 @@ impl WorkspaceInfo {
                 )
             })?;
             list.push(glob);
+            if !pattern.starts_with('!') {
+                include_dirs.push(path.split('/').collect::<Vec<_>>());
+            }
         }
+
+        // Only descend where a pattern can match: the root can hold large or
+        // unreadable directories, such as a package manager's store.
+        let can_contain_packages = |dir: &Path| {
+            include_dirs.iter().any(|components| {
+                for (depth, name) in dir.iter().enumerate() {
+                    match components.get(depth) {
+                        Some(&"**") => return true,
+                        Some(component)
+                            if Pattern::new(component)
+                                .is_ok_and(|glob| glob.matches(&name.to_string_lossy())) => {}
+                        _ => return false,
+                    }
+                }
+                true
+            })
+        };
 
         let options = MatchOptions {
             require_literal_separator: true,
@@ -230,7 +255,11 @@ impl WorkspaceInfo {
         let entries = walkdir::WalkDir::new(root)
             .into_iter()
             .filter_entry(|entry| {
-                entry.file_name() != "node_modules" && entry.file_name() != ".git"
+                if entry.file_name() == "node_modules" || entry.file_name() == ".git" {
+                    return false;
+                }
+                !entry.file_type().is_dir()
+                    || can_contain_packages(entry.path().strip_prefix(root).unwrap_or(entry.path()))
             });
         for entry in entries {
             let entry = entry.map_err(|error| TenetError::read_dir(root, error.into()))?;
@@ -242,7 +271,19 @@ impl WorkspaceInfo {
             if !includes.iter().any(matches) || excludes.iter().any(matches) {
                 continue;
             }
-            if let Some(pkg) = Self::parse_package(entry.path(), root)? {
+            package_jsons.push(entry.into_path());
+        }
+
+        let cloudflare_configs: Vec<_> = package_jsons
+            .iter()
+            .filter_map(|path| find_wrangler_config(path.parent()?))
+            .filter(|path| is_cloudflare_config(path))
+            .collect();
+        let cloudflare_configs = load_cloudflare_configs(&cloudflare_configs)?;
+
+        let mut packages = HashMap::new();
+        for package_json in package_jsons {
+            if let Some(pkg) = Self::parse_package(&package_json, root, &cloudflare_configs)? {
                 packages.insert(pkg.name.clone(), pkg);
             }
         }
@@ -255,6 +296,7 @@ impl WorkspaceInfo {
     fn parse_package(
         package_json_path: &Path,
         workspace_root: &Path,
+        cloudflare_configs: &HashMap<PathBuf, String>,
     ) -> Result<Option<WorkspacePackage>> {
         let content = fs::read_to_string(package_json_path).map_err(|e| {
             TenetError::parse_error(package_json_path, format!("Failed to read: {}", e))
@@ -289,19 +331,22 @@ impl WorkspaceInfo {
         }
 
         // Check for wrangler config
-        let (is_worker, wrangler_config) =
-            if let Some(config_path) = find_wrangler_config(package_dir) {
-                (true, Some(WranglerConfig::parse(&config_path)?))
-            } else {
-                (false, None)
-            };
+        let config_path = find_wrangler_config(package_dir);
+        let wrangler_config = match &config_path {
+            Some(config_path) => match cloudflare_configs.get(config_path) {
+                Some(json) => WranglerConfig::parse_cloudflare_json(json, config_path)?,
+                None => WranglerConfig::parse_worker(config_path)?,
+            },
+            None => None,
+        };
 
         Ok(Some(WorkspacePackage {
             name,
             path,
             entry_point,
             dependencies,
-            is_worker,
+            is_worker: wrangler_config.is_some(),
+            assets_only: config_path.is_some() && wrangler_config.is_none(),
             wrangler_config,
         }))
     }
