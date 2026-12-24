@@ -9,7 +9,7 @@ export {
   type DurableOperationResult,
   type DurabilityOperationEvent,
   type HandlerMap,
-} from './operations/index.js';
+} from './operations/index.ts';
 
 export {
   DurabilityAlarms,
@@ -20,7 +20,7 @@ export {
   type DurableAlarmHandler,
   type DurableAlarmInfo,
   type DurableNamedAlarm,
-} from './alarms/index.js';
+} from './alarms/index.ts';
 
 export {
   every,
@@ -28,15 +28,15 @@ export {
   type AlarmPeriods,
   type RecurringAlarm,
   type RecurringAlarmInfo,
-} from './alarms/every.js';
+} from './alarms/every.ts';
 
 export {
   maxLogBytes,
   maxMemoBytes,
   maxMemosPerRecord,
-} from './shared/limits.js';
+} from './shared/limits.ts';
 
-export type { DurableMemoize } from './memoize/index.js';
+export type { DurableMemoize } from './memoize/index.ts';
 
 export {
   DurabilityFanout,
@@ -46,7 +46,7 @@ export {
   type FanoutInput,
   type FanoutTarget,
   type FanoutEnqueueOptions,
-} from './fanout/index.js';
+} from './fanout/index.ts';
 
 export {
   DurabilityLog,
@@ -62,16 +62,16 @@ export {
   type LogRetention,
   type LogSegment,
   type LogBounds,
-} from './log/index.js';
+} from './log/index.ts';
 
 export {
   RoutingLoad,
   type EnqueueResult,
   type LoadSnapshot,
   type ProcessingLoad,
-} from './routing/load.js';
+} from './routing/load.ts';
 
-export type { MessageWrite, StoredMessage } from './fanout/stored-message.js';
+export type { MessageWrite, StoredMessage } from './fanout/stored-message.ts';
 
 export {
   DurabilityScheduler,
@@ -80,7 +80,7 @@ export {
   type DurabilitySchedulerConfig,
   type DurabilitySchedulerOptions,
   type SchedulerAttachment,
-} from './scheduler/index.js';
+} from './scheduler/index.ts';
 
 export {
   DurabilityDestroyedError,
@@ -88,60 +88,60 @@ export {
   DurableRetryPolicyError,
   NonRetryableError,
   RetryAfterError,
-} from './shared/errors.js';
+} from './shared/errors.ts';
 
 export {
   DuplicateDurableCallError,
   DuplicateDurablePayloadError,
   DurableAttemptTimeoutError,
   DurableResultSerializationError,
-} from './operations/errors.js';
+} from './operations/errors.ts';
 
-export { DurableAlarmTimeoutError } from './alarms/errors.js';
+export { DurableAlarmTimeoutError } from './alarms/errors.ts';
 
 export {
   DurableMemoLimitError,
   DurableMemoSerializationError,
-} from './memoize/errors.js';
+} from './memoize/errors.ts';
 
-export { RoutingError } from './routing/errors.js';
+export { RoutingError } from './routing/errors.ts';
 
 export {
   FanoutTimeoutError,
   FanoutSettlementError,
   FanoutEnqueueError,
-} from './fanout/errors.js';
+} from './fanout/errors.ts';
 
 export {
   LogAppendError,
   LogLeaseError,
   LogTruncatedError,
-} from './log/errors.js';
+} from './log/errors.ts';
 
 export type {
   DurabilityLifecycleEvent,
   LifecycleHook,
-} from './shared/lifecycle.js';
+} from './shared/lifecycle.ts';
 
-export { durabilityNamedAlarmMigrations } from './alarms/migrations.js';
+export { durabilityNamedAlarmMigrations } from './alarms/migrations.ts';
 
-export { durabilityOperationMigrations } from './operations/migrations.js';
+export { durabilityOperationMigrations } from './operations/migrations.ts';
 
-export { durabilityFanoutMigrations } from './fanout/migrations.js';
+export { durabilityFanoutMigrations } from './fanout/migrations.ts';
 
 export {
   durabilityLogLeaseMigrations,
   durabilityLogMigrations,
-} from './log/migrations.js';
+} from './log/migrations.ts';
 
-export { durabilityMemoMigrations } from './memoize/migrations.js';
+export { durabilityMemoMigrations } from './memoize/migrations.ts';
 
 export {
   migrate,
   type DurabilityMigrationResult,
   type MigrateOptions,
   type MigrationCapability,
-} from './shared/migrations.js';
+} from './shared/migrations.ts';
 
 export type { DurableMigrations } from '@durability/storage';
 
@@ -149,4 +149,4 @@ export type {
   DurabilityAlarmMethodOptions,
   DurabilityMethodOptions,
   DurabilityRetryOptions,
-} from './shared/policy.js';
+} from './shared/policy.ts';

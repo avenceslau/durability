@@ -1,14 +1,14 @@
 import * as v from 'valibot';
-import { deleteStaleMemos } from '../memoize/index.js';
+import { deleteStaleMemos } from '../memoize/index.ts';
 import {
   channelBindings,
   channelClause,
   tableOwner,
   type DurableTable,
-} from '../shared/storage.js';
-import type { ActiveExecution, ExecutionRow } from './attempts.js';
+} from '../shared/storage.ts';
+import type { ActiveExecution, ExecutionRow } from './attempts.ts';
 
-import type { Engine } from './engine.js';
+import type { Engine } from './engine.ts';
 
 const countRowSchema = v.object({
   count: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),

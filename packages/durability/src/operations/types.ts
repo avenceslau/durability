@@ -1,13 +1,13 @@
 import type {
   DurabilityLifecycleEvent,
   LifecycleHook,
-} from '../shared/lifecycle.js';
+} from '../shared/lifecycle.ts';
 import type {
   DurabilityMethodOptions,
   ExecutionPolicyOptions,
-} from '../shared/policy.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
-import type { DurableMemoize } from '../memoize/index.js';
+} from '../shared/policy.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
+import type { DurableMemoize } from '../memoize/index.ts';
 
 export type DurableCall<Payload> = {
   /**

@@ -1,16 +1,16 @@
-import type { Engine } from '../scheduler/index.js';
-import { deserialize, serialize } from '../shared/serialization.js';
-import { LogTruncatedError } from './errors.js';
-import type { LogLeaseRow } from './leases/store.js';
+import type { Engine } from '../scheduler/index.ts';
+import { deserialize, serialize } from '../shared/serialization.ts';
+import { LogTruncatedError } from './errors.ts';
+import type { LogLeaseRow } from './leases/store.ts';
 import {
   readBounds,
   readRecords,
   takeWithinBytesIncludingFirst,
   utf8Bytes,
   type LogRecordRow,
-} from './records.js';
-import { findSegment } from './segments.js';
-import type { LogBounds, LogColdStorage, LogRecord } from './types.js';
+} from './records.ts';
+import { findSegment } from './segments.ts';
+import type { LogBounds, LogColdStorage, LogRecord } from './types.ts';
 
 export type LeaseGap = { requestedOffset: number; oldestOffset: number };
 

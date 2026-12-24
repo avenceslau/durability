@@ -1,6 +1,6 @@
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isNumber } from '../shared/predicates.js';
-import type { PermitBudget } from './capacity.js';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isNumber } from '../shared/predicates.ts';
+import type { PermitBudget } from './capacity.ts';
 
 /**
  * Where lease capacity comes from.

@@ -1,9 +1,9 @@
 import { Hono } from 'hono';
-import type { Env } from './shared';
+import type { Env } from './shared.ts';
 
-export { Dashboard } from './dashboard';
+export { Dashboard } from './dashboard.ts';
 
-export { Pipeline } from './pipeline';
+export { Pipeline } from './pipeline.ts';
 
 const app = new Hono<{ Bindings: Env }>();
 

@@ -1,14 +1,14 @@
 import * as v from 'valibot';
-import type { Engine } from '../scheduler/index.js';
-import { memoizedKeys } from '../memoize/index.js';
-import { listCreated, type DurableTable } from '../shared/storage.js';
-import type { UntypedRecord, UntypedSource } from '../tracker/source.js';
+import type { Engine } from '../scheduler/index.ts';
+import { memoizedKeys } from '../memoize/index.ts';
+import { listCreated, type DurableTable } from '../shared/storage.ts';
+import type { UntypedRecord, UntypedSource } from '../tracker/source.ts';
 import {
   alarmRowSchema,
   type AlarmRow,
   alarmsTable,
   readAlarm,
-} from './store.js';
+} from './store.ts';
 
 const alarmRecord = (sql: SqlStorage, row: AlarmRow): UntypedRecord => ({
   id: row.name,

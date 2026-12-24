@@ -1,5 +1,5 @@
 import { exports as workerExports } from 'cloudflare:workers';
-import { isFunction, isObjectOrFunction } from './predicates.js';
+import { isFunction, isObjectOrFunction } from './predicates.ts';
 
 /** An application-owned Durable Object class a client-side helper routes to. */
 export type DurableObjectTarget<Target extends Rpc.DurableObjectBranded> = {

@@ -1,39 +1,39 @@
-import { traceLifecycle, traceMethods } from '../../shared/dev.js';
-import { durabilitySemaphoreQueueMigrations } from '../migrations.js';
+import { traceLifecycle, traceMethods } from '../../shared/dev.ts';
+import { durabilitySemaphoreQueueMigrations } from '../migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../../shared/migrations.js';
-import { DurabilityOutbox } from '../../outbox/index.js';
-import { assertPositiveInteger } from '../../shared/policy.js';
+} from '../../shared/migrations.ts';
+import { DurabilityOutbox } from '../../outbox/index.ts';
+import { assertPositiveInteger } from '../../shared/policy.ts';
 import {
   isFunction,
   isNonEmptyString,
   isString,
-} from '../../shared/predicates.js';
+} from '../../shared/predicates.ts';
 import {
   DurabilityScheduler,
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
-} from '../../scheduler/index.js';
-import type { PermitRequest } from '../protocol.js';
-import { serialize } from '../../shared/serialization.js';
-import { QueueStore, type QueueItemRow } from './store.js';
-import type { DurableTable } from '../../shared/storage.js';
-import { exponential, jitter } from '../../utils.js';
-import { QueueAdmission } from './admission.js';
-import { QueueAttempts, maxDelayMs } from './attempts.js';
-import { QueueClaims } from './claims.js';
-import { outboxChannelFor, QueueReports, type Report } from './reports.js';
-import { QueueRequests } from './requests.js';
+} from '../../scheduler/index.ts';
+import type { PermitRequest } from '../protocol.ts';
+import { serialize } from '../../shared/serialization.ts';
+import { QueueStore, type QueueItemRow } from './store.ts';
+import type { DurableTable } from '../../shared/storage.ts';
+import { exponential, jitter } from '../../utils.ts';
+import { QueueAdmission } from './admission.ts';
+import { QueueAttempts, maxDelayMs } from './attempts.ts';
+import { QueueClaims } from './claims.ts';
+import { outboxChannelFor, QueueReports, type Report } from './reports.ts';
+import { QueueRequests } from './requests.ts';
 import type {
   DurabilitySemaphoreQueueConfig,
   DurabilitySemaphoreQueueEvent,
   SemaphoreInput,
   SemaphoreItemStatus,
-} from './types.js';
+} from './types.ts';
 
 export type {
   AdmittedItem,
@@ -42,7 +42,7 @@ export type {
   SemaphoreHolder,
   SemaphoreInput,
   SemaphoreItemStatus,
-} from './types.js';
+} from './types.ts';
 
 const defaultFinishedCheckMs = 60_000;
 const defaultMaxAdmitBatch = 100;

@@ -1,11 +1,11 @@
-import { isFunction } from '../predicates.js';
+import { isFunction } from '../predicates.ts';
 import {
   nonDurableObjectInstance,
   parseCachedCall,
   type CachedCall,
-} from './call.js';
-import { encodeCacheEntry, toCacheEntry } from './entry.js';
-import { cacheControl, methodPolicy, type CachePlan } from './plan.js';
+} from './call.ts';
+import { encodeCacheEntry, toCacheEntry } from './entry.ts';
+import { cacheControl, methodPolicy, type CachePlan } from './plan.ts';
 
 type ServeCachedReporting = {
   /** Called when the target throws; the response is `503` either way and is not cached. */

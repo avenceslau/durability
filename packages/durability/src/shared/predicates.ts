@@ -1,4 +1,4 @@
-import type { Json, JsonObject } from './serialization.js';
+import type { Json, JsonObject } from './serialization.ts';
 
 // Runtime checks for values JavaScript callers, storage, and peers hand in
 // without a TypeScript contract.

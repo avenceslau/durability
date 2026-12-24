@@ -1,8 +1,8 @@
-import type { SchedulerOptions } from './options.js';
-import { reportFailure } from '../shared/errors.js';
-import type { ChannelParticipants } from './participants.js';
-import type { AlarmRuns } from './alarm-run.js';
-import type { Engine } from './engine.js';
+import type { SchedulerOptions } from './options.ts';
+import { reportFailure } from '../shared/errors.ts';
+import type { ChannelParticipants } from './participants.ts';
+import type { AlarmRuns } from './alarm-run.ts';
+import type { Engine } from './engine.ts';
 
 type PhysicalAlarm = Pick<
   DurableObjectTransaction,

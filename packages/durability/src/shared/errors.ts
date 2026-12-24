@@ -2,8 +2,8 @@ import {
   isNonEmptyString,
   isNumber,
   isObjectOrFunction,
-} from './predicates.js';
-import type { Json } from './serialization.js';
+} from './predicates.ts';
+import type { Json } from './serialization.ts';
 
 export const defineCause = (error: Error, cause: unknown): void => {
   if (cause !== undefined) {

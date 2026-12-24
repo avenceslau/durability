@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "lint": "oxlint",
-    "test": "node --import ./scripts/cloudflare-shim.mjs --test */worker.test.mjs",
+    "test": "node --import ./scripts/cloudflare-shim.ts --test */worker.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260702.1",
     "@durability/typescript-config": "workspace:*",
+    "@types/node": "^24.12.0",
     "typescript": "6.0.3",
     "vite": "^8.0.0"
   }

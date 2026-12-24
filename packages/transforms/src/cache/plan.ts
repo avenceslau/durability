@@ -1,4 +1,4 @@
-import type { IsJson } from './json.js';
+import type { IsJson } from './json.ts';
 
 /** Ages of a cached result, measured from when the target returned it. */
 export type CacheWindows = {

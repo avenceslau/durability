@@ -1,4 +1,4 @@
-import { defineCause } from '../shared/errors.js';
+import { defineCause } from '../shared/errors.ts';
 
 export class MachineSnapshotError extends Error {
   constructor(message: string, cause?: unknown) {

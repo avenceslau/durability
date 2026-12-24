@@ -1,13 +1,13 @@
-import type { Engine } from '../../scheduler/index.js';
-import { reportFailure, serializeError } from '../../shared/errors.js';
-import { deserialize } from '../../shared/serialization.js';
-import type { QueueAttempts } from './attempts.js';
-import type { QueueItemRow, QueueStore } from './store.js';
+import type { Engine } from '../../scheduler/index.ts';
+import { reportFailure, serializeError } from '../../shared/errors.ts';
+import { deserialize } from '../../shared/serialization.ts';
+import type { QueueAttempts } from './attempts.ts';
+import type { QueueItemRow, QueueStore } from './store.ts';
 import type {
   AdmittedItem,
   DurabilitySemaphoreQueueConfig,
   DurabilitySemaphoreQueueEvent,
-} from './types.js';
+} from './types.ts';
 
 type AdmissionOptions<Body> = {
   admit: DurabilitySemaphoreQueueConfig<Body>['admit'];

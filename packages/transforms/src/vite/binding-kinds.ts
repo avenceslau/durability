@@ -3,7 +3,7 @@ import {
   type Binding,
   type Scope,
   type ScopeIndex,
-} from './scopes.js';
+} from './scopes.ts';
 import {
   bindingIdentifiers,
   identifierName,
@@ -14,8 +14,8 @@ import {
   syntaxNode,
   unwrapExpression,
   type SyntaxNode,
-} from './syntax.js';
-import type { WranglerBindings } from './wrangler.js';
+} from './syntax.ts';
+import type { WranglerBindings } from './wrangler.ts';
 
 type ConfiguredBindingKind = 'namespace' | 'stub';
 

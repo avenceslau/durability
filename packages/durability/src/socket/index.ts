@@ -4,20 +4,20 @@ import {
   traceFunction,
   traceMethods,
   traceStorage,
-} from '../shared/dev.js';
-import { reportFailure, serializeError } from '../shared/errors.js';
-import { durabilitySocketMigrations } from './migrations.js';
+} from '../shared/dev.ts';
+import { reportFailure, serializeError } from '../shared/errors.ts';
+import { durabilitySocketMigrations } from './migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
+} from '../shared/migrations.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
-} from '../scheduler/index.js';
-import { isString } from '../shared/predicates.js';
+} from '../scheduler/index.ts';
+import { isString } from '../shared/predicates.ts';
 import {
   parseClientFrame,
   socketProtocolErrorCode,
@@ -33,10 +33,10 @@ import {
   type SocketMessageMaps,
   type SocketValidatedInbound,
   socketMessageMaps,
-} from './protocol.js';
-import { type Attachment, sendFrame, readAttachment } from './frames.js';
-import { SocketEvents } from './events.js';
-import { SocketInputError } from './errors.js';
+} from './protocol.ts';
+import { type Attachment, sendFrame, readAttachment } from './frames.ts';
+import { SocketEvents } from './events.ts';
+import { SocketInputError } from './errors.ts';
 
 /** The Durable Object state a socket needs: SQLite storage and hibernatable WebSockets. */
 export type DurabilitySocketContext = Pick<

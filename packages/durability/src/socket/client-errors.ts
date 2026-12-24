@@ -1,4 +1,4 @@
-import type { SerializedError } from '../shared/errors.js';
+import type { SerializedError } from '../shared/errors.ts';
 
 /** Rejection for calls still waiting when `close()` was called. */
 export class SocketClosedError extends Error {

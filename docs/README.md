@@ -102,7 +102,7 @@ The `durability.build` and `shirei.dev` zones must be active in the deploying Cl
 - End-to-end guides live in [`src/content/docs/compositions/`](./src/content/docs/compositions/) with interactive code-linked walkthroughs authored as MDX.
 - Navigation and metadata live in [`astro.config.ts`](./astro.config.ts). Nimbus's layouts and UI are source-owned under `src/layouts/` and `src/components/`; `nimbus.json` records their scaffold provenance.
 - Theme tokens live in [`src/styles/globals.css`](./src/styles/globals.css); Durability overrides live in [`src/styles/custom.css`](./src/styles/custom.css).
-- Companion package references for storage types, transforms, lint, and TanStack DB are generated from their package READMEs by [`scripts/sync-reference.mjs`](./scripts/sync-reference.mjs) before development, build, and typecheck. Edit those READMEs, not their four ignored generated Markdown files. Cross-cutting references such as retries and migrations are authored separately. There is no monolithic Durability API page.
+- Companion package references for storage types, transforms, lint, and TanStack DB are generated from their package READMEs by [`scripts/sync-reference.ts`](./scripts/sync-reference.ts) before development, build, and typecheck. Edit those READMEs, not their four ignored generated Markdown files. Cross-cutting references such as retries and migrations are authored separately. There is no monolithic Durability API page.
 
 After editing a package README, restart the dev server or rerun the build to refresh its reference page. The self-contained quickstart source lives in [`examples/getting-started/`](../examples/getting-started/) and is typechecked by the examples workspace.
 

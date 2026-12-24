@@ -6,19 +6,19 @@ import {
 import {
   resolveNamespace,
   type DurableObjectTarget,
-} from '../shared/durable-object-target.js';
-import { RoutingError } from './errors.js';
-import { isObject } from '../shared/predicates.js';
-import { RoutingLoad, type EnqueueResult } from './load.js';
+} from '../shared/durable-object-target.ts';
+import { RoutingError } from './errors.ts';
+import { isObject } from '../shared/predicates.ts';
+import { RoutingLoad, type EnqueueResult } from './load.ts';
 import {
   RoutingClient,
   type RoutingClientConfig,
   type Sharding,
-} from './client.js';
+} from './client.ts';
 
-export type { EnqueueResult, LoadSnapshot, ProcessingLoad } from './load.js';
+export type { EnqueueResult, LoadSnapshot, ProcessingLoad } from './load.ts';
 
-export type { RoutingAddress, RoutingTarget, Sharding } from './client.js';
+export type { RoutingAddress, RoutingTarget, Sharding } from './client.ts';
 
 export type RoutingSession<Input, Value, Context = unknown> = {
   push(input: Input, context?: Context): Promise<EnqueueResult<Value>>;

@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { isNumber } from '../../shared/predicates.js';
+import { isNumber } from '../../shared/predicates.ts';
 
 export const queueItemRowSchema = v.object({
   id: v.string(),

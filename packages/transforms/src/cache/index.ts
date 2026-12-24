@@ -7,13 +7,13 @@
  *
  * @packageDocumentation
  */
-export type { CachedCall } from './call.js';
+export type { CachedCall } from './call.ts';
 
-export type { IsJson, Json } from './json.js';
+export type { IsJson, Json } from './json.ts';
 
-export { durableTier } from './durable-tier.js';
+export { durableTier } from './durable-tier.ts';
 
-export { memoryTier, type MemoryTierOptions } from './memory-tier.js';
+export { memoryTier, type MemoryTierOptions } from './memory-tier.ts';
 
 export {
   cachePlan,
@@ -23,9 +23,9 @@ export {
   type CachePlanOptions,
   type CacheWindows,
   type MethodCachePolicy,
-} from './plan.js';
+} from './plan.ts';
 
-export { serveCached, type ServeCachedOptions } from './serve.js';
+export { serveCached, type ServeCachedOptions } from './serve.ts';
 
 export {
   CachedCallError,
@@ -33,4 +33,4 @@ export {
   type WorkerCacheCallOptions,
   type WorkerCacheRead,
   type WorkerCacheTierOptions,
-} from './worker-cache-tier.js';
+} from './worker-cache-tier.ts';

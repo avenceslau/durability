@@ -1,4 +1,4 @@
-import { defineCause } from '../shared/errors.js';
+import { defineCause } from '../shared/errors.ts';
 
 /**
  * Error recorded when a handler attempt exceeds its configured timeout.

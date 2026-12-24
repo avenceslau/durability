@@ -7,14 +7,14 @@
     "node": ">=22.23.4"
   },
   "scripts": {
-    "dev": "node scripts/sync-reference.mjs && astro dev",
-    "build": "node scripts/sync-reference.mjs && astro build",
+    "dev": "node scripts/sync-reference.ts && astro dev",
+    "build": "node scripts/sync-reference.ts && astro build",
     "preview": "wrangler dev --infer-origin-from-routes=false",
     "deploy": "pnpm build && wrangler deploy",
     "deploy:check": "wrangler deploy --dry-run",
     "lint": "oxlint",
-    "typecheck": "node scripts/sync-reference.mjs && astro check",
-    "test": "node --import ./scripts/raw-imports.mjs --test scripts/*.test.mjs scripts/*.test.ts src/kit/architecture/*.test.ts",
+    "typecheck": "node scripts/sync-reference.ts && astro check",
+    "test": "node --import ./scripts/raw-imports.ts --test scripts/*.test.ts src/kit/architecture/*.test.ts",
     "test:browser": "playwright test"
   },
   "dependencies": {

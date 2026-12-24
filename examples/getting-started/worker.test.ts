@@ -6,13 +6,13 @@ import gettingStarted, { Jobs } from './worker.ts';
 test('getting-started routes POST, GET, 400, 405, 409, and 404', async () => {
   assert.equal(Jobs.name, 'Jobs');
 
-  const submitted = [];
+  const submitted: { name: string; id: string; text: string }[] = [];
 
   const env = {
     JOBS: {
-      getByName(name) {
+      getByName(name: string) {
         return {
-          async submit(id, text) {
+          async submit(id: string, text: string) {
             if (id === 'dup') {
               const error = new Error('Payload mismatch');
               error.name = 'DuplicateDurablePayloadError';
@@ -21,7 +21,7 @@ test('getting-started routes POST, GET, 400, 405, 409, and 404', async () => {
 
             submitted.push({ name, id, text });
           },
-          async result(id) {
+          async result(id: string) {
             return {
               status: 'completed',
               id,

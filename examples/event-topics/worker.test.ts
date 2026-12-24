@@ -7,13 +7,13 @@ test('event-topics routes GET polling and 405 fallback', async () => {
   assert.equal(Partition.name, 'Partition');
 
   const polled = [];
-  const committed = [];
+  const committed: { name: string; group: string; offset: number }[] = [];
 
   const env = {
     PARTITIONS: {
-      getByName(name) {
+      getByName(name: string) {
         return {
-          async consume(group, limit) {
+          async consume(group: string, limit: number) {
             polled.push({ name, group, limit });
 
             if (name.endsWith(':0')) {
@@ -39,7 +39,7 @@ test('event-topics routes GET polling and 405 fallback', async () => {
               lag: 0,
             };
           },
-          async commit(group, offset) {
+          async commit(group: string, offset: number) {
             committed.push({ name, group, offset });
           },
         };
@@ -55,6 +55,7 @@ test('event-topics routes GET polling and 405 fallback', async () => {
   assert.equal(response.status, 200);
 
   const pages = await response.json();
+  assert.ok(Array.isArray(pages));
   assert.equal(pages.length, 8);
   assert.deepEqual(pages[0], {
     nextOffset: 2,

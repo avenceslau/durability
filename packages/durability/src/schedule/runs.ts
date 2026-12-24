@@ -1,26 +1,26 @@
 import * as v from 'valibot';
-import { reportFailure, serializeError } from '../shared/errors.js';
+import { reportFailure, serializeError } from '../shared/errors.ts';
 import {
   ScheduledRunInterruptedError,
   ScheduledRunTimeoutError,
-} from './errors.js';
-import { nextTick } from './cursor.js';
-import type { Engine } from '../scheduler/index.js';
+} from './errors.ts';
+import { nextTick } from './cursor.ts';
+import type { Engine } from '../scheduler/index.ts';
 import type {
   ScheduledRun,
   ScheduledRunOutcome,
   DurabilityScheduleEvent,
   DurabilityScheduleConfig,
-} from './types.js';
+} from './types.ts';
 import {
   dueRowSchema,
   readSchedule,
   firesAt,
   scheduledTimes,
-} from './store.js';
-import type { ScheduleOptions } from './options.js';
-import type { RunEvents } from './events.js';
-import type { OutcomeDelivery } from './outcomes.js';
+} from './store.ts';
+import type { ScheduleOptions } from './options.ts';
+import type { RunEvents } from './events.ts';
+import type { OutcomeDelivery } from './outcomes.ts';
 
 export class ScheduleRuns {
   readonly #engine: Engine;

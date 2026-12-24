@@ -8,8 +8,8 @@ import {
   type TransformContext,
   type TransformContextOf,
   type TransformTargetOf,
-} from './define.js';
-import { isFunction, isObject } from './predicates.js';
+} from './define.ts';
+import { isFunction, isObject } from './predicates.ts';
 
 const platformPrototypeNames = new Set([
   'DurableObject',

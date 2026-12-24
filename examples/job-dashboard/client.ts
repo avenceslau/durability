@@ -5,8 +5,8 @@
  */
 import { DurabilitySocketClient } from 'durability/client';
 import type { TrackedRecord } from 'durability/experimental';
-import type { Dashboard } from './dashboard';
-import type { Jobs } from './shared';
+import type { Dashboard } from './dashboard.ts';
+import type { Jobs } from './shared.ts';
 
 const client = new DurabilitySocketClient<Dashboard['socket']>({
   url: (tenant) => `wss://jobs.example.com/tenants/${tenant}/ws`,

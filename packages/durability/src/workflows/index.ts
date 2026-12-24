@@ -1,9 +1,9 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
-import { reportFailure } from '../shared/errors.js';
-import { isNonEmptyString, isNumber } from '../shared/predicates.js';
-import { subscribe } from './client.js';
-import { isEventId, parseEventId, type NativeEvent } from './events.js';
+import { reportFailure } from '../shared/errors.ts';
+import { isNonEmptyString, isNumber } from '../shared/predicates.ts';
+import { subscribe } from './client.ts';
+import { isEventId, parseEventId, type NativeEvent } from './events.ts';
 
 const heartbeatIntervalMs = 15_000;
 

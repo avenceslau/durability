@@ -1,5 +1,5 @@
-import { serializeError } from './errors.js';
-import { isFunction } from './predicates.js';
+import { serializeError } from './errors.ts';
+import { isFunction } from './predicates.ts';
 
 // Replaced by the consumer's bundler (`define`); see the README's "Dev mode" section.
 declare const __DURABILITY_DEV__: boolean | undefined;

@@ -1,13 +1,13 @@
-import { FanoutEnqueueError } from './errors.js';
+import { FanoutEnqueueError } from './errors.ts';
 import * as v from 'valibot';
-import { deleteMemos } from '../memoize/index.js';
-import type { Engine } from '../scheduler/index.js';
+import { deleteMemos } from '../memoize/index.ts';
+import type { Engine } from '../scheduler/index.ts';
 import {
   deleteAttempt,
   type AttemptRef,
   type DurableTable,
-} from '../shared/storage.js';
-import { type Registration, firstAttemptAt } from './registration.js';
+} from '../shared/storage.ts';
+import { type Registration, firstAttemptAt } from './registration.ts';
 
 const fanoutMessageRowSchema = v.object({
   key: v.string(),

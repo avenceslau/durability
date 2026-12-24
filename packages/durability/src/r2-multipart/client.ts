@@ -3,7 +3,7 @@ import type {
   R2MultipartResult,
   R2MultipartStatus,
   R2MultipartTransport,
-} from './types.js';
+} from './types.ts';
 
 export type {
   R2MultipartTransport as UploadTransport,
@@ -14,7 +14,7 @@ export type {
   R2MultipartPart as UploadPart,
   R2MultipartPartReceipt as UploadPartReceipt,
   R2MultipartSetup as UploadSetup,
-} from './types.js';
+} from './types.ts';
 
 const maxAttempts = 3;
 const retryDelayMs = 250;

@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { jsonSchema, type Json } from '../shared/serialization.js';
+import { jsonSchema, type Json } from '../shared/serialization.ts';
 
 /** `active` members are in the write and read sets; `draining` members only in the read set. */
 export type TopologyMemberState = 'active' | 'draining';

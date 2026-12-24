@@ -5,15 +5,15 @@ import {
   type StartExecutableEffect,
 } from 'xstate';
 import type { DurableEffect } from 'xstate/durable';
-import { reportFailure } from '../../shared/errors.js';
+import { reportFailure } from '../../shared/errors.ts';
 import type {
   ActorEffect,
   LoadedInstance,
   MachineModules,
-} from './concepts.js';
-import { interruptedEvent } from './events.js';
-import { keysWithDueTimers } from '../persistence/store.js';
-import { failedDeliveryRetryMs } from './timers.js';
+} from './concepts.ts';
+import { interruptedEvent } from './events.ts';
+import { keysWithDueTimers } from '../persistence/store.ts';
+import { failedDeliveryRetryMs } from './timers.ts';
 
 const childActors = (
   snapshot: AnyMachineSnapshot | undefined

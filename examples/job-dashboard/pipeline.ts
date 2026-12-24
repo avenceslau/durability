@@ -12,7 +12,7 @@ import {
   type DurableCall,
 } from 'durability';
 import { DurabilityTracker } from 'durability/experimental';
-import type { Env, JobEvent, OrderSummary } from './shared';
+import type { Env, JobEvent, OrderSummary } from './shared.ts';
 
 export class Pipeline extends DurableObject<Env> {
   private readonly scheduler = new DurabilityScheduler({ context: this.ctx });

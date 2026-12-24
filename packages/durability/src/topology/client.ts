@@ -1,14 +1,14 @@
 import {
   TopologyUnavailableError,
   type TopologyFallbackReason,
-} from './errors.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isFunction } from '../shared/predicates.js';
+} from './errors.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isFunction } from '../shared/predicates.ts';
 import {
   decodeSnapshot,
   type TopologyMemberInput,
   type TopologySnapshot,
-} from './snapshot.js';
+} from './snapshot.ts';
 
 export type TopologySource = 'published' | 'stale' | 'seed' | 'fallback';
 

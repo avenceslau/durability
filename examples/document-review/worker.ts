@@ -13,7 +13,7 @@ import {
   type Outcome,
   type ReviewInput,
   type Verdict,
-} from './machine';
+} from './machine.ts';
 
 type Env = {
   REVIEWS: DurableObjectNamespace<Review>;

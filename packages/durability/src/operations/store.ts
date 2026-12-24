@@ -2,9 +2,9 @@ import * as v from 'valibot';
 import {
   DuplicateDurableCallError,
   DuplicateDurablePayloadError,
-} from './errors.js';
-import { canonical } from '../shared/serialization.js';
-import { updateAttempt, type DurableTable } from '../shared/storage.js';
+} from './errors.ts';
+import { canonical } from '../shared/serialization.ts';
+import { updateAttempt, type DurableTable } from '../shared/storage.ts';
 
 export const callRowSchema = v.object({
   id: v.string(),

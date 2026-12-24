@@ -1,15 +1,15 @@
-import { Engine } from './engine.js';
-import { traceMethods } from '../shared/dev.js';
-import type { DurabilitySchedulerConfig } from './options.js';
-import { isFunction } from '../shared/predicates.js';
-import { definePrimitive } from './define.js';
+import { Engine } from './engine.ts';
+import { traceMethods } from '../shared/dev.ts';
+import type { DurabilitySchedulerConfig } from './options.ts';
+import { isFunction } from '../shared/predicates.ts';
+import { definePrimitive } from './define.ts';
 
 export type {
   DurabilityContext,
   DurabilitySchedulerConfig,
   DurabilitySchedulerOptions,
   AlarmRetryInfo,
-} from './options.js';
+} from './options.ts';
 
 /**
  * How a helper attaches to the object's scheduler: through a
@@ -167,15 +167,15 @@ export const engineFor = (attachment: SchedulerAttachment): Engine => {
   return engine;
 };
 
-export { Engine } from './engine.js';
+export { Engine } from './engine.ts';
 
-export type { SettlementListener } from './watchers.js';
+export type { SettlementListener } from './watchers.ts';
 
 export {
   assertChannel,
   defaultChannel,
   type ChannelParticipant,
   type Participant,
-} from './participants.js';
+} from './participants.ts';
 
-export type { ActiveExecution, ExecutionSpec } from './attempts.js';
+export type { ActiveExecution, ExecutionSpec } from './attempts.ts';

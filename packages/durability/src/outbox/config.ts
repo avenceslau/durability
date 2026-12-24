@@ -1,17 +1,17 @@
-import { reportFailure, type SerializedError } from '../shared/errors.js';
-import type { LifecycleHook, OutboxMode } from '../shared/lifecycle.js';
+import { reportFailure, type SerializedError } from '../shared/errors.ts';
+import type { LifecycleHook, OutboxMode } from '../shared/lifecycle.ts';
 import {
   assertPositiveInteger,
   type DurabilityRetryOptions,
-} from '../shared/policy.js';
-import { isFunction } from '../shared/predicates.js';
+} from '../shared/policy.ts';
+import { isFunction } from '../shared/predicates.ts';
 import {
   assertChannel,
   defaultChannel,
   type SchedulerAttachment,
-} from '../scheduler/index.js';
-import { exponential, jitter } from '../utils.js';
-import type { OutboxEntry, QueuedOutboxEntry } from './entries.js';
+} from '../scheduler/index.ts';
+import { exponential, jitter } from '../utils.ts';
+import type { OutboxEntry, QueuedOutboxEntry } from './entries.ts';
 
 type ReplaceModeOptions<Value> = {
   /**

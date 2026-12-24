@@ -1,6 +1,6 @@
-import type { SerializedError } from '../../shared/errors.js';
-import type { DurableTable } from '../../shared/storage.js';
-import type { Staging } from '../entries.js';
+import type { SerializedError } from '../../shared/errors.ts';
+import type { DurableTable } from '../../shared/storage.ts';
+import type { Staging } from '../entries.ts';
 import * as v from 'valibot';
 
 export const queueTable: DurableTable = {

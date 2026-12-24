@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { isEventId, parseEventId } from './events.js';
+import { isEventId, parseEventId } from './events.ts';
 
 const messageTag = v.object({ type: v.pipe(v.string(), v.nonEmpty()) });
 

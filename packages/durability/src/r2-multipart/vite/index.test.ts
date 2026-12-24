@@ -7,7 +7,7 @@ import {
   doTransforms,
   type BindingTransformsPluginOptions,
 } from '@durability/transforms/vite';
-import { r2Uploads } from './index.js';
+import { r2Uploads } from './index.ts';
 import ts from 'typescript';
 
 const fixtures: string[] = [];
@@ -168,6 +168,7 @@ describe('R2 upload binding transform', () => {
       [consumer, join(root, 'do-transforms.generated.d.ts')],
       {
         noEmit: true,
+        rewriteRelativeImportExtensions: true,
         strict: true,
         skipLibCheck: true,
         target: ts.ScriptTarget.ES2022,

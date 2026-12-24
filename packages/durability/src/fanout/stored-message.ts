@@ -1,4 +1,4 @@
-import type { SerializedError } from '../shared/errors.js';
+import type { SerializedError } from '../shared/errors.ts';
 
 /**
  * One message as handed to a storage destination. Archive and dead-letter

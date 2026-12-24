@@ -1,5 +1,5 @@
-import { createTransformStub, type TransformStub } from '../caller.js';
-import { isFunction } from '../predicates.js';
+import { createTransformStub, type TransformStub } from '../caller.ts';
+import { isFunction } from '../predicates.ts';
 
 /** Adds capabilities without copying away native methods or changing their receiver. */
 export function extendBinding<

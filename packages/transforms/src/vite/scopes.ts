@@ -6,7 +6,7 @@ import {
   isStringLiteral,
   syntaxNode,
   type SyntaxNode,
-} from './syntax.js';
+} from './syntax.ts';
 
 export type BindingKind = 'client' | 'env' | 'namespace' | 'other' | 'stub';
 

@@ -1,16 +1,16 @@
-import type { OutboxEntry } from '../../outbox/index.js';
-import { defaultChannel, type Engine } from '../../scheduler/index.js';
-import { SemaphoreProtocolError } from '../errors.js';
-import { reportFailure } from '../../shared/errors.js';
-import { maxDemandEntries, maxGrantReports } from '../protocol.js';
+import type { OutboxEntry } from '../../outbox/index.ts';
+import { defaultChannel, type Engine } from '../../scheduler/index.ts';
+import { SemaphoreProtocolError } from '../errors.ts';
+import { reportFailure } from '../../shared/errors.ts';
+import { maxDemandEntries, maxGrantReports } from '../protocol.ts';
 import type {
   PermitGrant,
   PermitRequest,
   PermitSyncResult,
   SemaphoreBlockedReason,
-} from '../protocol.js';
-import type { QueueAttempts } from './attempts.js';
-import { maxDemandItemsPerKey, type QueueClaims } from './claims.js';
+} from '../protocol.ts';
+import type { QueueAttempts } from './attempts.ts';
+import { maxDemandItemsPerKey, type QueueClaims } from './claims.ts';
 import {
   grantReport,
   leaseReport,
@@ -18,12 +18,12 @@ import {
   reportsByKey,
   reportsForSync,
   type Report,
-} from './reports.js';
-import type { QueueStore } from './store.js';
+} from './reports.ts';
+import type { QueueStore } from './store.ts';
 import type {
   DurabilitySemaphoreQueueEvent,
   SemaphoreHolder,
-} from './types.js';
+} from './types.ts';
 
 const requestPage = <Entry>(entries: Entry[], page: number, limit: number) => {
   if (entries.length <= limit) {

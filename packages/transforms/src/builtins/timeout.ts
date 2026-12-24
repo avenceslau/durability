@@ -1,4 +1,4 @@
-import { defineTransform, type EmptyTransformContext } from '../define.js';
+import { defineTransform, type EmptyTransformContext } from '../define.ts';
 
 /**
  * Error thrown when a caller-side timeout expires.

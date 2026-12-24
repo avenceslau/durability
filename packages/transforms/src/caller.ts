@@ -9,9 +9,9 @@ import type {
   TransformIdentity,
   TransformOptionsArguments,
   TransformTargetOf,
-} from './define.js';
-import { unwrapCacheEntry } from './cache/entry.js';
-import { isFunction, isObjectOrFunction, isString } from './predicates.js';
+} from './define.ts';
+import { unwrapCacheEntry } from './cache/entry.ts';
+import { isFunction, isObjectOrFunction, isString } from './predicates.ts';
 
 // A transform typed for a Durable Object reads `actorId`, so it may only be
 // attached to a stub that carries one. The tuple keeps a union target from

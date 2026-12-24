@@ -2,10 +2,10 @@ import {
   stageWithin,
   type DurabilityOutbox,
   type OutboxEntry,
-} from '../../outbox/index.js';
-import { defaultChannel, type Engine } from '../../scheduler/index.js';
-import type { GrantReport, LeaseReport } from '../protocol.js';
-import type { QueueGrantRow, QueueLeaseRow } from './store.js';
+} from '../../outbox/index.ts';
+import { defaultChannel, type Engine } from '../../scheduler/index.ts';
+import type { GrantReport, LeaseReport } from '../protocol.ts';
+import type { QueueGrantRow, QueueLeaseRow } from './store.ts';
 
 export type Report =
   | { kind: 'grant'; claimed: number; released: number }

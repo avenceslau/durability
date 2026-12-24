@@ -20,7 +20,7 @@ import {
 } from 'durability/experimental';
 import { DurabilitySocket, event } from 'durability/socket';
 import * as v from 'valibot';
-import type { Env, JobEvent, Jobs } from './shared';
+import type { Env, JobEvent, Jobs } from './shared.ts';
 
 type JobRow = {
   id: string;

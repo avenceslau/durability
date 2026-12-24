@@ -1,11 +1,11 @@
-import { FanoutEnqueueError } from './errors.js';
-import { isNonEmptyString } from '../shared/predicates.js';
-import { serialize } from '../shared/serialization.js';
+import { FanoutEnqueueError } from './errors.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
+import { serialize } from '../shared/serialization.ts';
 import type {
   FanoutInput,
   FanoutTarget,
   FanoutEnqueueOptions,
-} from './types.js';
+} from './types.ts';
 
 export function prepareRegistration<Body>(
   messages: FanoutInput<Body> | FanoutInput<Body>[],

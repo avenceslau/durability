@@ -1,4 +1,4 @@
-import { canonicalJson, toJson, type Json } from './json.js';
+import { canonicalJson, toJson, type Json } from './json.ts';
 
 // The Workers cache keys entries by URL, so the host only has to be stable.
 const cacheOrigin = 'https://cache.invalid';

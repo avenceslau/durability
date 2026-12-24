@@ -9,7 +9,10 @@ registerHooks({
       return nextLoad(url, context);
     }
 
-    const text = readFileSync(fileURLToPath(url.slice(0, -'?raw'.length)), 'utf8');
+    const text = readFileSync(
+      fileURLToPath(url.slice(0, -'?raw'.length)),
+      'utf8'
+    );
 
     return {
       format: 'module',

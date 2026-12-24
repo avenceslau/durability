@@ -4,14 +4,14 @@ import {
   reportFailure,
   retryAfterMsOf,
   serializeError,
-} from '../../shared/errors.js';
-import { OutboxTimeoutError } from '../errors.js';
-import type { Emit } from '../../shared/lifecycle.js';
-import { isNonEmptyString, isThenable } from '../../shared/predicates.js';
-import type { Engine } from '../../scheduler/index.js';
-import { deserialize, serialize } from '../../shared/serialization.js';
-import type { QueueSettings } from '../config.js';
-import { entityOf, type QueuedOutboxEntry, type Staging } from '../entries.js';
+} from '../../shared/errors.ts';
+import { OutboxTimeoutError } from '../errors.ts';
+import type { Emit } from '../../shared/lifecycle.ts';
+import { isNonEmptyString, isThenable } from '../../shared/predicates.ts';
+import type { Engine } from '../../scheduler/index.ts';
+import { deserialize, serialize } from '../../shared/serialization.ts';
+import type { QueueSettings } from '../config.ts';
+import { entityOf, type QueuedOutboxEntry, type Staging } from '../entries.ts';
 import {
   queueTable,
   readQueued,
@@ -22,7 +22,7 @@ import {
   insertEntry,
   type EntryRow,
   type HeadTime,
-} from './store.js';
+} from './store.ts';
 
 type Delivery<Reply> =
   | { status: 'delivered'; reply: Reply }

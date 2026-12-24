@@ -1,13 +1,13 @@
 import * as v from 'valibot';
-import { NonRetryableError, reportFailure } from '../shared/errors.js';
+import { NonRetryableError, reportFailure } from '../shared/errors.ts';
 import {
   alarmMethodOptionsSchema,
   createPolicyResolver,
   type AlarmMethodPolicy,
   type DurabilityAlarmMethodOptions,
   type PolicyResolver,
-} from '../shared/policy.js';
-import { isFunction, isObject } from '../shared/predicates.js';
+} from '../shared/policy.ts';
+import { isFunction, isObject } from '../shared/predicates.ts';
 import {
   isAlarmPeriod,
   nextRunAt,
@@ -15,22 +15,22 @@ import {
   type AlarmPeriod,
   type RecurringAlarm,
   type RecurringAlarmEntry,
-} from './every.js';
-import type { Engine } from '../scheduler/index.js';
-import { createMemoize } from '../memoize/index.js';
-import type { DurableTable } from '../shared/storage.js';
+} from './every.ts';
+import type { Engine } from '../scheduler/index.ts';
+import { createMemoize } from '../memoize/index.ts';
+import type { DurableTable } from '../shared/storage.ts';
 import type {
   DurableAlarmInfo,
   DurableAlarmHandler,
   DurabilityAlarmsOptions,
   DurabilityAlarmsConfig,
-} from './types.js';
+} from './types.ts';
 import {
   type AlarmRow,
   type OccurrenceChange,
   type ScheduledOccurrence,
   scheduleNoLaterThan,
-} from './store.js';
+} from './store.ts';
 
 const alarmPeriodSchema = v.custom<AlarmPeriod>(isAlarmPeriod);
 

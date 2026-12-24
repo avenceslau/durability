@@ -1,13 +1,13 @@
-import type { Engine } from '../scheduler/index.js';
-import { maxLogBytes } from '../shared/limits.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isNonEmptyString } from '../shared/predicates.js';
-import { decodeRecord } from './reader.js';
+import type { Engine } from '../scheduler/index.ts';
+import { maxLogBytes } from '../shared/limits.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
+import { decodeRecord } from './reader.ts';
 import {
   readRecords,
   takeWhile,
   takeWithinBytesIncludingFirst,
-} from './records.js';
+} from './records.ts';
 import {
   clearPendingFlush,
   countRecords,
@@ -20,8 +20,8 @@ import {
   trimOldestBelowInTransaction,
   type LogRecordMetadata,
   type PendingFlushRow,
-} from './segments.js';
-import type { DurabilityLogConfig, LogColdStorage } from './types.js';
+} from './segments.ts';
+import type { DurabilityLogConfig, LogColdStorage } from './types.ts';
 
 export type ResolvedLogRetention = {
   maxAgeMs: number | null;

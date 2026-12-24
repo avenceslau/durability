@@ -1,4 +1,4 @@
-export { DurabilityMachine } from './index.js';
+export { DurabilityMachine } from './index.ts';
 
 export type {
   DurabilityMachineConfig,
@@ -7,7 +7,7 @@ export type {
   MachineInstance,
   MachineInterruptedEvent,
   MachineSendResult,
-} from './types.js';
+} from './types.ts';
 
 export {
   MachineActionError,
@@ -15,6 +15,6 @@ export {
   MachineSnapshotError,
   MachineTransitionInProgressError,
   MachineUnsupportedError,
-} from './errors.js';
+} from './errors.ts';
 
-export { durabilityMachineMigrations } from './persistence/migrations.js';
+export { durabilityMachineMigrations } from './persistence/migrations.ts';

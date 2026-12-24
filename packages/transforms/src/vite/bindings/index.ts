@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { normalizePath, type Plugin } from 'vite';
-import type { DoTransformsPluginOptions } from '../index.js';
-import { bindingProject } from '../wrangler.js';
-import { configureBindings } from './config.js';
+import type { DoTransformsPluginOptions } from '../index.ts';
+import { bindingProject } from '../wrangler.ts';
+import { configureBindings } from './config.ts';
 import type {
   BindingTransformsPluginOptions,
   GeneratedBindingConfig,
-} from './types.js';
+} from './types.ts';
 
 export async function bindingPlugins(
   options: BindingTransformsPluginOptions,

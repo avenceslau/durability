@@ -1,7 +1,7 @@
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isFunction, isNumber, isObject } from '../shared/predicates.js';
-import { exponential, jitter } from '../utils.js';
-import type { ScheduleDefinition, DurabilityScheduleConfig } from './types.js';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isFunction, isNumber, isObject } from '../shared/predicates.ts';
+import { exponential, jitter } from '../utils.ts';
+import type { ScheduleDefinition, DurabilityScheduleConfig } from './types.ts';
 
 // setTimeout overflows past 2^31 - 1 ms.
 export const maxDelayMs = 2 ** 31 - 1;

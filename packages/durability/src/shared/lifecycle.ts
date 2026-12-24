@@ -1,5 +1,5 @@
-import { traceLifecycle } from './dev.js';
-import { reportFailure, type SerializedError } from './errors.js';
+import { traceLifecycle } from './dev.ts';
+import { reportFailure, type SerializedError } from './errors.ts';
 
 export type OperationLifecycleEntity = {
   entityKind: 'operation';

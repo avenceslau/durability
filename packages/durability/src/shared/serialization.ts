@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { isJsonObject } from './predicates.js';
+import { isJsonObject } from './predicates.ts';
 
 export type Json = string | number | boolean | null | Json[] | JsonObject;
 

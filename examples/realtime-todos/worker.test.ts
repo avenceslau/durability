@@ -6,13 +6,18 @@ import realtimeTodos, { TodoList } from './worker.ts';
 test('realtime-todos authenticates and forwards WebSocket upgrades with x-user-id', async () => {
   assert.equal(TodoList.name, 'TodoList');
 
-  const forwarded = [];
+  const forwarded: {
+    name: string;
+    url: string;
+    userId: string | null;
+    upgrade: string | null;
+  }[] = [];
 
   const env = {
     TODO_LISTS: {
-      getByName(name) {
+      getByName(name: string) {
         return {
-          async fetch(request) {
+          async fetch(request: Request) {
             forwarded.push({
               name,
               url: request.url,
@@ -27,10 +32,14 @@ test('realtime-todos authenticates and forwards WebSocket upgrades with x-user-i
     },
   };
 
-  const previousAuthenticate = globalThis.authenticate;
+  const globals: typeof globalThis & {
+    authenticate?: () => Promise<string | undefined>;
+  } = globalThis;
+
+  const previousAuthenticate = globals.authenticate;
 
   try {
-    globalThis.authenticate = async () => undefined;
+    globals.authenticate = async () => undefined;
 
     const unauthorized = await realtimeTodos.fetch(
       new Request('https://example.test/lists/work/ws'),
@@ -40,7 +49,7 @@ test('realtime-todos authenticates and forwards WebSocket upgrades with x-user-i
     assert.equal(unauthorized.status, 401);
     assert.equal(await unauthorized.text(), 'Unauthorized');
 
-    globalThis.authenticate = async () => 'user-7';
+    globals.authenticate = async () => 'user-7';
 
     const ok = await realtimeTodos.fetch(
       new Request('https://example.test/lists/work/ws', {
@@ -68,9 +77,9 @@ test('realtime-todos authenticates and forwards WebSocket upgrades with x-user-i
     assert.equal(await missing.text(), 'Not found');
   } finally {
     if (previousAuthenticate === undefined) {
-      delete globalThis.authenticate;
+      delete globals.authenticate;
     } else {
-      globalThis.authenticate = previousAuthenticate;
+      globals.authenticate = previousAuthenticate;
     }
   }
 });

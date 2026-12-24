@@ -3,13 +3,13 @@ import {
   isFunction,
   isNonEmptyString,
   isThenable,
-} from '../shared/predicates.js';
+} from '../shared/predicates.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type DurabilityScheduler,
-} from './index.js';
+} from './index.ts';
 
 type PrimitiveContext<Options> = {
   sql: SqlStorage;

@@ -1,31 +1,31 @@
-import { TopologyError } from './errors.js';
-import type { LifecycleHook } from '../shared/lifecycle.js';
-import { durabilityTopologyMigrations } from './migrations.js';
-import { migrateCapability } from '../shared/migrations.js';
+import { TopologyError } from './errors.ts';
+import type { LifecycleHook } from '../shared/lifecycle.ts';
+import { durabilityTopologyMigrations } from './migrations.ts';
+import { migrateCapability } from '../shared/migrations.ts';
 import {
   DurabilityOutbox,
   discardWithin,
   publishNow,
   stageWithin,
-} from '../outbox/index.js';
-import { isFunction } from '../shared/predicates.js';
+} from '../outbox/index.ts';
+import { isFunction } from '../shared/predicates.ts';
 import {
   assertChannel,
   defaultChannel,
   DurabilityScheduler,
   engineFor,
   type Engine,
-} from '../scheduler/index.js';
-import { canonical, deserialize } from '../shared/serialization.js';
-import { TopologyClient, type TopologyClientConfig } from './client.js';
-import type { TopologyMember, TopologySnapshot } from './snapshot.js';
+} from '../scheduler/index.ts';
+import { canonical, deserialize } from '../shared/serialization.ts';
+import { TopologyClient, type TopologyClientConfig } from './client.ts';
+import type { TopologyMember, TopologySnapshot } from './snapshot.ts';
 import type {
   TopologyRole,
   TopologyChannel,
   DurabilityTopologyConfig,
   TopologyCurrent,
   TopologyDraft,
-} from './types.js';
+} from './types.ts';
 import {
   readGroup,
   assertGroup,
@@ -34,7 +34,7 @@ import {
   parseDraft,
   normalizeMembers,
   writeStates,
-} from './groups.js';
+} from './groups.ts';
 import {
   type Publication,
   type Delivery,
@@ -43,7 +43,7 @@ import {
   timeoutOf,
   outboxOptions,
   TopologyPublication,
-} from './publication.js';
+} from './publication.ts';
 
 type Channel<Meta> = {
   outbox: DurabilityOutbox<Delivery<Meta>>;
@@ -486,4 +486,4 @@ export type {
   DurabilityTopologyConfig,
   TopologyCurrent,
   TopologyDraft,
-} from './types.js';
+} from './types.ts';

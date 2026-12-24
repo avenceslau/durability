@@ -1,6 +1,6 @@
-import type { DurabilityAlarmMethodOptions } from '../shared/policy.js';
-import { isFunction, isNumber } from '../shared/predicates.js';
-import type { DurableAlarmInfo } from './types.js';
+import type { DurabilityAlarmMethodOptions } from '../shared/policy.ts';
+import { isFunction, isNumber } from '../shared/predicates.ts';
+import type { DurableAlarmInfo } from './types.ts';
 
 /** Positive finite milliseconds, rounded up before adding to the clock, or a function returning them. */
 export type AlarmPeriod = number | (() => number);

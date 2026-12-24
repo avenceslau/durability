@@ -1,23 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import type { ReviewInput } from './machine.ts';
 import documentReview, { Review } from './worker.ts';
 
 test('invitation retries deduplicate per sending object', async () => {
-  const keys = [];
+  const keys: string[] = [];
 
   const REVIEWERS = {
-    async fetch(_url, { headers }) {
-      keys.push(headers['Idempotency-Key']);
+    async fetch(_url: string, { headers }: RequestInit) {
+      const key = new Headers(headers).get('Idempotency-Key');
+      assert.ok(key);
+      keys.push(key);
 
       return new Response(null, { status: 204 });
     },
   };
 
-  const invite = (id) => {
+  const invite = (id: string) => {
     const sender = { ctx: { id }, env: { REVIEWERS } };
 
-    return Review.prototype.deliver.call(sender, {
+    return Review.prototype['deliver'].call(sender, {
+      attempt: 1,
+      stagedAt: 0,
+      signal: new AbortController().signal,
       key: 'review:1:0',
       value: { kind: 'invite', documentId: id, reviewers: ['ana'] },
     });
@@ -34,14 +40,19 @@ test('invitation retries deduplicate per sending object', async () => {
 test('document-review routes open, withdraw, status, and 404 fallback', async () => {
   assert.equal(Review.name, 'Review');
 
-  const actions = [];
+  const actions: {
+    op: 'open' | 'withdraw' | 'status';
+    name: string;
+    input?: ReviewInput;
+  }[] = [];
+
   let withdrawable = true;
 
   const env = {
     REVIEWS: {
-      getByName(name) {
+      getByName(name: string) {
         return {
-          async open(input) {
+          async open(input: ReviewInput) {
             actions.push({ op: 'open', name, input });
 
             return 'inviting';

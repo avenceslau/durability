@@ -1,9 +1,9 @@
-import { defaultKey } from './persistence/instances.js';
+import { defaultKey } from './persistence/instances.ts';
 import type {
   DurabilityMachineEvent,
   MachineEventBase,
   MachineEventDetail,
-} from './types.js';
+} from './types.ts';
 
 export type EmitEvent = (key: string, detail: MachineEventDetail) => void;
 

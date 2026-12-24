@@ -1,12 +1,12 @@
 import * as v from 'valibot';
-import { traceMethods } from '../shared/dev.js';
-import { SharedTimer } from '../shared/timer.js';
-import type { AnyDurabilityAlarms, DurabilityAlarms } from '../alarms/index.js';
+import { traceMethods } from '../shared/dev.ts';
+import { SharedTimer } from '../shared/timer.ts';
+import type { AnyDurabilityAlarms, DurabilityAlarms } from '../alarms/index.ts';
 import type {
   AnyDurability,
   Durability,
   OperationResults,
-} from '../operations/index.js';
+} from '../operations/index.ts';
 import {
   trackedSourceOf,
   type Names,
@@ -17,7 +17,7 @@ import {
   type TrackedStatus,
   type UntypedRecord,
   type UntypedSource,
-} from './source.js';
+} from './source.ts';
 
 /** A tracked state, or `not_found` when the record or its generation is gone. */
 export type TrackedResult<Result> =

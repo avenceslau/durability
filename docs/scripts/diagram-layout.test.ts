@@ -1,15 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pointOnPath } from '../src/kit/architecture/geometry.ts';
+import type {
+  ArchitectureDiagram,
+  StageState,
+} from '../src/kit/architecture/model.ts';
+import { type Rect, pointOnPath } from '../src/kit/architecture/geometry.ts';
 import {
   crossings,
   edgeGeometry,
   nodeRect,
 } from '../src/kit/architecture/layout.ts';
 import { readdirSync } from 'node:fs';
-import { overviewDiagram, scenarioDiagram } from '../src/lib/architecture.ts';
+import {
+  type ArchitectureWalkthrough,
+  overviewDiagram,
+  scenarioDiagram,
+} from '../src/lib/architecture.ts';
 
-function shownRects(state) {
+function shownRects(state: StageState): [string, Rect][] {
   return [...state.layout.nodes].flatMap(([id, center]) => {
     const view = state.nodes.get(id);
 
@@ -19,7 +27,7 @@ function shownRects(state) {
   });
 }
 
-function overlaps(a, b) {
+function overlaps(a: Rect, b: Rect) {
   return (
     a.x < b.x + b.width &&
     b.x < a.x + a.width &&
@@ -28,7 +36,7 @@ function overlaps(a, b) {
   );
 }
 
-function overlappingNodes(state) {
+function overlappingNodes(state: StageState) {
   const rects = shownRects(state);
 
   return rects.flatMap(([a, rectA], index) =>
@@ -39,7 +47,7 @@ function overlappingNodes(state) {
   );
 }
 
-function edgeLines(diagram, state) {
+function edgeLines(diagram: ArchitectureDiagram, state: StageState) {
   const rects = new Map(shownRects(state));
 
   return diagram.edges
@@ -47,12 +55,12 @@ function edgeLines(diagram, state) {
     .map((edge) => {
       const [from, to] = state.ends.get(edge.id) ?? [edge.from, edge.to];
 
-      const { path } = edgeGeometry(
-        edge,
-        state.layout.edges.get(edge.id),
-        rects.get(from),
-        rects.get(to)
-      );
+      const route = state.layout.edges.get(edge.id);
+      const start = rects.get(from);
+      const end = rects.get(to);
+
+      assert.ok(route && start && end, edge.id);
+      const { path } = edgeGeometry(edge, route, start, end);
 
       return {
         id: edge.id,
@@ -64,7 +72,7 @@ function edgeLines(diagram, state) {
     });
 }
 
-function crossingEdges(lines) {
+function crossingEdges(lines: ReturnType<typeof edgeLines>) {
   return lines.flatMap((a, index) =>
     lines
       .slice(index + 1)
@@ -73,7 +81,10 @@ function crossingEdges(lines) {
   );
 }
 
-function edgesThroughNodes(lines, state) {
+function edgesThroughNodes(
+  lines: ReturnType<typeof edgeLines>,
+  state: StageState
+) {
   const rects = shownRects(state);
 
   return lines.flatMap((line) =>
@@ -99,16 +110,16 @@ const files = readdirSync(directory).filter(
   (file) => file.endsWith('.ts') && file !== 'index.ts'
 );
 
-const models = await Promise.all(
+const models: ArchitectureWalkthrough[] = await Promise.all(
   files.map(
     async (file) => (await import(new URL(file, directory).href)).walkthrough
   )
 );
 
 for (const model of models) {
-  const diagrams = [
+  const diagrams: [string, ArchitectureDiagram][] = [
     ['overview', overviewDiagram(model)],
-    ...model.scenarios.map((scenario) => [
+    ...model.scenarios.map((scenario): [string, ArchitectureDiagram] => [
       scenario.id,
       scenarioDiagram(model, scenario),
     ]),

@@ -1,4 +1,4 @@
-import { isString } from '../shared/predicates.js';
+import { isString } from '../shared/predicates.ts';
 import type {
   AnyDurabilitySocket,
   InboundOf,
@@ -6,21 +6,21 @@ import type {
   SocketInboundInput,
   SocketInboundOutput,
   SocketOutboundPayload,
-} from './protocol.js';
+} from './protocol.ts';
 import {
   Connection,
   type SocketStatus,
   type SocketTransform,
   type SocketResync,
   type DurabilitySocketClientConfig,
-} from './connection.js';
+} from './connection.ts';
 
 export type {
   SocketStatus,
   SocketTransform,
   SocketResync,
   DurabilitySocketClientConfig,
-} from './connection.js';
+} from './connection.ts';
 
 type RpcMethod<Input, Output> = [Input] extends [void]
   ? () => Promise<Output>
@@ -192,7 +192,7 @@ export {
   type SocketInboundOutput,
   type SocketMessageMaps,
   type SocketOutboundPayload,
-} from './protocol.js';
+} from './protocol.ts';
 
 export {
   SocketClosedError,
@@ -200,4 +200,4 @@ export {
   SocketTimeoutError,
   SocketProtocolError,
   SocketRemoteError,
-} from './client-errors.js';
+} from './client-errors.ts';

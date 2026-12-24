@@ -6,13 +6,17 @@ import subscriptionRenewals, { Subscription } from './worker.ts';
 test('subscription-renewals routes subscribe, cancel, and 404 fallback', async () => {
   assert.equal(Subscription.name, 'Subscription');
 
-  const actions = [];
+  const actions: {
+    op: 'subscribe' | 'cancel';
+    name: string;
+    customerId?: string;
+  }[] = [];
 
   const env = {
     SUBSCRIPTIONS: {
-      getByName(name) {
+      getByName(name: string) {
         return {
-          async subscribe(customerId) {
+          async subscribe(customerId: string) {
             actions.push({
               op: 'subscribe',
               name,

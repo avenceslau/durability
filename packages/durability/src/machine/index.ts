@@ -6,44 +6,44 @@ import type {
   SnapshotFrom,
 } from 'xstate';
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../shared/dev.js';
-import { MachineNotStartedError } from './errors.js';
-import { reportFailure } from '../shared/errors.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.ts';
+import { MachineNotStartedError } from './errors.ts';
+import { reportFailure } from '../shared/errors.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
-import { isFunction, isNonEmptyString } from '../shared/predicates.js';
-import { engineFor } from '../scheduler/index.js';
-import type { DurableTable } from '../shared/storage.js';
-import { ActorRunner } from './runtime/actors.js';
-import { Committer } from './runtime/commit.js';
+} from '../shared/migrations.ts';
+import { isFunction, isNonEmptyString } from '../shared/predicates.ts';
+import { engineFor } from '../scheduler/index.ts';
+import type { DurableTable } from '../shared/storage.ts';
+import { ActorRunner } from './runtime/actors.ts';
+import { Committer } from './runtime/commit.ts';
 import type {
   ActorEvent,
   AfterCommitTask,
   LoadedInstance,
   MachineModules,
-} from './runtime/concepts.js';
-import { eventSchema, reservedEventPrefixes } from './runtime/events.js';
+} from './runtime/concepts.ts';
+import { eventSchema, reservedEventPrefixes } from './runtime/events.ts';
 import {
   alreadyDue,
   defaultKey,
   Instances,
   publicKey,
-} from './persistence/instances.js';
-import { lifecycleEmitter } from './lifecycle.js';
-import { durabilityMachineMigrations } from './persistence/migrations.js';
-import { parseOptions } from './options.js';
-import { earliestTimer, machineKeys } from './persistence/store.js';
-import { failedDeliveryRetryMs, fireDueTimers } from './runtime/timers.js';
-import { Transitions } from './runtime/transitions.js';
+} from './persistence/instances.ts';
+import { lifecycleEmitter } from './lifecycle.ts';
+import { durabilityMachineMigrations } from './persistence/migrations.ts';
+import { parseOptions } from './options.ts';
+import { earliestTimer, machineKeys } from './persistence/store.ts';
+import { failedDeliveryRetryMs, fireDueTimers } from './runtime/timers.ts';
+import { Transitions } from './runtime/transitions.ts';
 import type {
   DurabilityMachineConfig,
   DurabilityMachineEvent,
   MachineChange,
   MachineInstance,
   MachineSendResult,
-} from './types.js';
+} from './types.ts';
 
 const machinesTable: DurableTable = { name: 'durability_machines', key: 'key' };
 

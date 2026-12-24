@@ -1,10 +1,10 @@
-import { grantRoom, leaseCapacity } from './capacity.js';
+import { grantRoom, leaseCapacity } from './capacity.ts';
 import {
   applyGrantReports,
   outstanding,
   reclaimGrants,
   type GrantReclaimedEvent,
-} from './grants.js';
+} from './grants.ts';
 import {
   allocateLeases,
   applyLeaseReports,
@@ -14,16 +14,16 @@ import {
   type LeaseCandidate,
   type LeaseEvent,
   type SemaphoreClientIdentity,
-} from './leases.js';
+} from './leases.ts';
 import type {
   GrantResult,
   LeaseGrant,
   PermitGrant,
   PermitRequest,
   SemaphoreBlockedReason,
-} from './protocol.js';
-import { budgets, type LeasePolicy } from './provisioning.js';
-import type { HolderStore, GrantRow, LeaseRow } from './store.js';
+} from './protocol.ts';
+import { budgets, type LeasePolicy } from './provisioning.ts';
+import type { HolderStore, GrantRow, LeaseRow } from './store.ts';
 
 export type DurabilitySemaphoreEvent =
   | {

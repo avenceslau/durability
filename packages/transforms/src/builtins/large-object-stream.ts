@@ -1,6 +1,6 @@
 import type { StandardSchemaV1 } from '@standard-schema/spec';
-import { defineTransform, type EmptyTransformContext } from '../define.js';
-import { isObject } from '../predicates.js';
+import { defineTransform, type EmptyTransformContext } from '../define.ts';
+import { isObject } from '../predicates.ts';
 
 /** Callee configuration for {@link largeObjectStream}. */
 export type LargeObjectStreamOptions = {

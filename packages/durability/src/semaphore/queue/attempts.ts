@@ -1,5 +1,5 @@
-import type { Engine } from '../../scheduler/index.js';
-import { reportFailure } from '../../shared/errors.js';
+import type { Engine } from '../../scheduler/index.ts';
+import { reportFailure } from '../../shared/errors.ts';
 
 export const maxDelayMs = 2 ** 31 - 1;
 

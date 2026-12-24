@@ -6,13 +6,18 @@ import imageJobs, { ImageJobs } from './worker.ts';
 test('image-jobs routes resize, result, width query, and 404 fallback', async () => {
   assert.equal(ImageJobs.name, 'ImageJobs');
 
-  const calls = [];
+  const calls: {
+    op: 'resize' | 'result';
+    name: string;
+    imageId: string;
+    width: number;
+  }[] = [];
 
   const env = {
     IMAGE_JOBS: {
-      getByName(name) {
+      getByName(name: string) {
         return {
-          async resize(imageId, width) {
+          async resize(imageId: string, width: number) {
             calls.push({
               op: 'resize',
               name,
@@ -20,7 +25,7 @@ test('image-jobs routes resize, result, width query, and 404 fallback', async ()
               width,
             });
           },
-          async result(imageId, width) {
+          async result(imageId: string, width: number) {
             calls.push({
               op: 'result',
               name,

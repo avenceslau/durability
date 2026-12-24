@@ -1,17 +1,17 @@
-import { OutboxTimeoutError } from './errors.js';
-import { serializeError, type SerializedError } from '../shared/errors.js';
-import type { Emit } from '../shared/lifecycle.js';
-import { isNonEmptyString } from '../shared/predicates.js';
-import type { Engine } from '../scheduler/index.js';
-import { deserialize, serialize } from '../shared/serialization.js';
+import { OutboxTimeoutError } from './errors.ts';
+import { serializeError, type SerializedError } from '../shared/errors.ts';
+import type { Emit } from '../shared/lifecycle.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
+import type { Engine } from '../scheduler/index.ts';
+import { deserialize, serialize } from '../shared/serialization.ts';
 import {
   claimAttempt,
   deleteAttempt,
   updateAttempt,
   type DurableTable,
-} from '../shared/storage.js';
-import { maxDelayMs, type ReplaceSettings } from './config.js';
-import { entityOf, type OutboxEntry, type Staging } from './entries.js';
+} from '../shared/storage.ts';
+import { maxDelayMs, type ReplaceSettings } from './config.ts';
+import { entityOf, type OutboxEntry, type Staging } from './entries.ts';
 import * as v from 'valibot';
 
 const outboxTable: DurableTable = { name: 'durability_outbox', key: 'id' };

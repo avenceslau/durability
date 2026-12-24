@@ -1,10 +1,10 @@
-import { deserialize, serialize } from '../shared/serialization.js';
+import { deserialize, serialize } from '../shared/serialization.ts';
 import {
   socketProtocolVersion,
   type SocketClientFrame,
   type SocketServerFrame,
-} from './protocol.js';
-import { type Attachment, sendFrame, readAttachment } from './frames.js';
+} from './protocol.ts';
+import { type Attachment, sendFrame, readAttachment } from './frames.ts';
 
 type EventRow = {
   seq: number;

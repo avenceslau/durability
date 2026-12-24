@@ -1,7 +1,7 @@
-import { defineTransform } from '../define.js';
-import { callerCacheUrl } from './call.js';
-import { decodeCacheEntry, toCacheEntry, type CacheEntry } from './entry.js';
-import { methodPolicy, type CachePlan } from './plan.js';
+import { defineTransform } from '../define.ts';
+import { callerCacheUrl } from './call.ts';
+import { decodeCacheEntry, toCacheEntry, type CacheEntry } from './entry.ts';
+import { methodPolicy, type CachePlan } from './plan.ts';
 
 const defaultTimeoutMs = 5_000;
 

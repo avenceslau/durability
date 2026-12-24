@@ -1,5 +1,5 @@
-import type { RoutingLoad } from '../routing/load.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
+import type { RoutingLoad } from '../routing/load.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
 
 export type LogBounds = {
   /**

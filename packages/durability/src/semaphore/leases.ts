@@ -1,10 +1,10 @@
-import type { LeasePolicy } from './provisioning.js';
+import type { LeasePolicy } from './provisioning.ts';
 import type {
   LeaseGrant,
   LeaseReport,
   SemaphoreBlockedReason,
-} from './protocol.js';
-import type { HolderStore, LeaseRow } from './store.js';
+} from './protocol.ts';
+import type { HolderStore, LeaseRow } from './store.ts';
 
 export type LeaseEvent = {
   entityKind: 'semaphore';

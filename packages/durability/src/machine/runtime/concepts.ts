@@ -11,14 +11,14 @@ import type {
   TimerKey,
 } from 'xstate';
 import type { DurableEffect, DurableExecution } from 'xstate/durable';
-import type { Engine } from '../../scheduler/index.js';
-import type { Committer } from './commit.js';
-import type { Instances } from '../persistence/instances.js';
-import type { EmitEvent } from '../lifecycle.js';
-import type { MachineOptions } from '../options.js';
-import type { TimerRow } from '../persistence/store.js';
-import type { Transitions } from './transitions.js';
-import type { MachineEventDetail } from '../types.js';
+import type { Engine } from '../../scheduler/index.ts';
+import type { Committer } from './commit.ts';
+import type { Instances } from '../persistence/instances.ts';
+import type { EmitEvent } from '../lifecycle.ts';
+import type { MachineOptions } from '../options.ts';
+import type { TimerRow } from '../persistence/store.ts';
+import type { Transitions } from './transitions.ts';
+import type { MachineEventDetail } from '../types.ts';
 
 export type MachineExecution = DurableExecution<AnyStateMachine>;
 

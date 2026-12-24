@@ -1,43 +1,43 @@
-import { traceFunction, traceMethods } from '../shared/dev.js';
+import { traceFunction, traceMethods } from '../shared/dev.ts';
 import {
   DurableAttemptsExhaustedError,
   isErrorInstance,
   NonRetryableError,
   reportFailure,
-} from '../shared/errors.js';
+} from '../shared/errors.ts';
 import {
   DurableAttemptTimeoutError,
   DurableResultSerializationError,
-} from './errors.js';
+} from './errors.ts';
 import {
   createLifecycleHooks,
   type LifecycleHook,
   type LifecycleHooks,
   type OperationLifecycleEntity,
-} from '../shared/lifecycle.js';
-import { durabilityOperationMigrations } from './migrations.js';
-import { durabilityMemoMigrations } from '../memoize/migrations.js';
+} from '../shared/lifecycle.ts';
+import { durabilityOperationMigrations } from './migrations.ts';
+import { durabilityMemoMigrations } from '../memoize/migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
+} from '../shared/migrations.ts';
 import {
   createPolicyResolver,
   methodOptionsSchema,
   type MethodPolicy,
   type PolicyResolver,
-} from '../shared/policy.js';
+} from '../shared/policy.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type ActiveExecution,
   type Engine,
-} from '../scheduler/index.js';
-import { deserialize, serialize } from '../shared/serialization.js';
-import { createMemoize, deleteMemosOfDroppedTable } from '../memoize/index.js';
-import type { DurableTable } from '../shared/storage.js';
-import { registerTrackedSource } from '../tracker/source.js';
+} from '../scheduler/index.ts';
+import { deserialize, serialize } from '../shared/serialization.ts';
+import { createMemoize, deleteMemosOfDroppedTable } from '../memoize/index.ts';
+import type { DurableTable } from '../shared/storage.ts';
+import { registerTrackedSource } from '../tracker/source.ts';
 import type {
   DurableCall,
   HandlerMap,
@@ -45,7 +45,7 @@ import type {
   DurabilityOperationEvent,
   DurableOperation,
   DurabilityConfig,
-} from './types.js';
+} from './types.ts';
 import {
   type CallRow,
   callsTable,
@@ -54,8 +54,8 @@ import {
   registerCall,
   dueCalls,
   completeCall,
-} from './store.js';
-import { callState, trackedCalls } from './tracking.js';
+} from './store.ts';
+import { callState, trackedCalls } from './tracking.ts';
 
 const operationEntity = (call: CallRow): OperationLifecycleEntity => ({
   entityKind: 'operation',
@@ -466,4 +466,4 @@ export type {
   DurableOperation,
   DurabilityOptions,
   DurabilityConfig,
-} from './types.js';
+} from './types.ts';

@@ -1,37 +1,37 @@
 import * as v from 'valibot';
-import { traceMethods } from '../shared/dev.js';
-import { reportFailure } from '../shared/errors.js';
-import { nextTick } from './cursor.js';
-import { isHeld } from './holds.js';
-import { durabilityScheduleMigrations } from './migrations.js';
+import { traceMethods } from '../shared/dev.ts';
+import { reportFailure } from '../shared/errors.ts';
+import { nextTick } from './cursor.ts';
+import { isHeld } from './holds.ts';
+import { durabilityScheduleMigrations } from './migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
-import { isNonEmptyString } from '../shared/predicates.js';
+} from '../shared/migrations.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
-} from '../scheduler/index.js';
-import type { DurableTable } from '../shared/storage.js';
+} from '../scheduler/index.ts';
+import type { DurableTable } from '../shared/storage.ts';
 import type {
   ScheduleDefinition,
   ScheduleState,
   DurabilityScheduleConfig,
-} from './types.js';
+} from './types.ts';
 import {
   runRowSchema,
   timedRowSchema,
   readSchedule,
   writeSchedule,
   firesAt,
-} from './store.js';
-import { assertNonNegative, pickJitter, scheduleOptions } from './options.js';
-import { RunEvents } from './events.js';
-import { ScheduleRuns } from './runs.js';
-import { OutcomeDelivery } from './outcomes.js';
+} from './store.ts';
+import { assertNonNegative, pickJitter, scheduleOptions } from './options.ts';
+import { RunEvents } from './events.ts';
+import { ScheduleRuns } from './runs.ts';
+import { OutcomeDelivery } from './outcomes.ts';
 
 const runsTable: DurableTable = {
   name: 'durability_schedule_runs',
@@ -448,4 +448,4 @@ export type {
   ScheduledOutcomeDelivery,
   DurabilityScheduleEvent,
   DurabilityScheduleConfig,
-} from './types.js';
+} from './types.ts';

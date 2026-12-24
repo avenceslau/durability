@@ -1,8 +1,8 @@
-import { hashedCacheKey } from './call.js';
-import { CacheEntry } from './entry.js';
-import type { Json } from './json.js';
-import type { CachePlan } from './plan.js';
-import { storageTier, type CacheStore } from './storage-tier.js';
+import { hashedCacheKey } from './call.ts';
+import { CacheEntry } from './entry.ts';
+import type { Json } from './json.ts';
+import type { CachePlan } from './plan.ts';
+import { storageTier, type CacheStore } from './storage-tier.ts';
 
 type StoredEntry = {
   value?: Json;

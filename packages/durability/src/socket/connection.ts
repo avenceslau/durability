@@ -1,21 +1,21 @@
-import { reportFailure } from '../shared/errors.js';
-import { isString } from '../shared/predicates.js';
+import { reportFailure } from '../shared/errors.ts';
+import { isString } from '../shared/predicates.ts';
 import {
   parseServerFrame,
   socketProtocolErrorCode,
   socketProtocolVersion,
   type SocketClientFrame,
   type SocketServerFrame,
-} from './protocol.js';
-import { SharedTimer } from '../shared/timer.js';
-import { exponential, jitter } from '../utils.js';
+} from './protocol.ts';
+import { SharedTimer } from '../shared/timer.ts';
+import { exponential, jitter } from '../utils.ts';
 import {
   SocketClosedError,
   SocketConnectionLostError,
   SocketTimeoutError,
   SocketProtocolError,
   SocketRemoteError,
-} from './client-errors.js';
+} from './client-errors.ts';
 
 export type SocketStatus =
   | 'connecting'

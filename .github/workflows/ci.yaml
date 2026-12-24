@@ -141,7 +141,7 @@ jobs:
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "${ARTIFACT:?}" --dir docs/dist
           test -s docs/dist/.well-known/ard.json
-      - run: node docs/scripts/sync-reference.mjs
+      - run: node docs/scripts/sync-reference.ts
       - run: pnpm --filter durability-docs test
 
   docs-browser-shards:

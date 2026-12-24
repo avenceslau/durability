@@ -1,5 +1,5 @@
-import type { AnyDurabilityAlarms } from '../alarms/index.js';
-import type { AnyDurability } from '../operations/index.js';
+import type { AnyDurabilityAlarms } from '../alarms/index.ts';
+import type { AnyDurability } from '../operations/index.ts';
 
 /** Result types keyed by record name: operation, alarm name, or custom names. */
 export type TrackedResults = Record<string, unknown>;
