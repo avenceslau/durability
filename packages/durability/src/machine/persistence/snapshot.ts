@@ -1,11 +1,11 @@
 import type { Snapshot } from 'xstate';
 import * as v from 'valibot';
-import { MachineSnapshotError } from '../errors.js';
-import { serializeError } from '../../shared/errors.js';
-import type { MachineOptions } from '../options.js';
-import type { LoadedInstance, MachineExecution } from '../runtime/concepts.js';
-import type { MachineRow } from './store.js';
-import { isPlainObject, toJson } from '../../shared/serialization.js';
+import { MachineSnapshotError } from '../errors.ts';
+import { serializeError } from '../../shared/errors.ts';
+import type { MachineOptions } from '../options.ts';
+import type { LoadedInstance, MachineExecution } from '../runtime/concepts.ts';
+import type { MachineRow } from './store.ts';
+import { isPlainObject, toJson } from '../../shared/serialization.ts';
 
 const persistedSnapshotSchema = v.looseObject({
   status: v.picklist(['active', 'done', 'error', 'stopped']),

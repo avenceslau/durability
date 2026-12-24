@@ -1,6 +1,6 @@
 import { Result } from 'better-result';
-import { defineTransform, type EmptyTransformContext } from '../define.js';
-import { isObject } from '../predicates.js';
+import { defineTransform, type EmptyTransformContext } from '../define.ts';
+import { isObject } from '../predicates.ts';
 
 /**
  * Converts Cloudflare Durable Object reset errors into successful undefined

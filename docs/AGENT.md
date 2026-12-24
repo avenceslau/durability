@@ -35,7 +35,7 @@ source file for every primitive.
 - Every diagram is an interactive walkthrough. Do not add Mermaid or static images of
   architecture.
 - `src/content/docs/reference/`: authored cross-cutting references and four ignored
-  companion references generated from package READMEs by `scripts/sync-reference.mjs`.
+  companion references generated from package READMEs by `scripts/sync-reference.ts`.
 - `src/content/partials/`: reusable prose rendered with `<Render file="..." />`.
 - `src/components.ts`: global MDX registry. Register custom components here; Nimbus
   validates component names during builds.
@@ -92,7 +92,7 @@ resync cannot invent a projection event that was never enqueued.
 
 After changing a diagram, run the layout test (no overlapping nodes, no crossing edges,
 in any stage), then screenshot every scenario and dark mode against a running dev server
-and look at the images: `node .shots/shoot.mjs <path> <name> <last step> [scenario] [dark]`
+and look at the images: `node .shots/shoot.ts <path> <name> <last step> [scenario] [dark]`
 (`.shots/` is ignored by git). Check that labels sit on their own edge, nothing is
 clipped, text stays inside its box, and the spotlight matches the step's text.
 

@@ -4,10 +4,10 @@ import {
   type InspectionEvent,
 } from 'xstate';
 import * as v from 'valibot';
-import { reportFailure } from '../shared/errors.js';
-import { isFunction, isThenable } from '../shared/predicates.js';
-import { assertChannel, defaultChannel } from '../scheduler/index.js';
-import type { DurabilityMachineConfig } from './types.js';
+import { reportFailure } from '../shared/errors.ts';
+import { isFunction, isThenable } from '../shared/predicates.ts';
+import { assertChannel, defaultChannel } from '../scheduler/index.ts';
+import type { DurabilityMachineConfig } from './types.ts';
 
 export type MachineOptions = {
   channel: string;

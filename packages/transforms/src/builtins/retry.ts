@@ -1,5 +1,5 @@
-import { defineTransform, type EmptyTransformContext } from '../define.js';
-import { isNumber } from '../predicates.js';
+import { defineTransform, type EmptyTransformContext } from '../define.ts';
+import { isNumber } from '../predicates.ts';
 
 /** Configuration for the caller-side {@link retry} transform. */
 export type RetryOptions = {

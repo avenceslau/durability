@@ -1,13 +1,13 @@
-import type { Engine } from '../../scheduler/index.js';
-import { reportFailure } from '../../shared/errors.js';
-import { assertPositiveInteger } from '../../shared/policy.js';
+import type { Engine } from '../../scheduler/index.ts';
+import { reportFailure } from '../../shared/errors.ts';
+import { assertPositiveInteger } from '../../shared/policy.ts';
 import {
   commitCursor,
   readAllocatedEndExclusive,
   readCursor,
   setAllocation,
-} from '../cursors.js';
-import { LogLeaseError, LogTruncatedError } from '../errors.js';
+} from '../cursors.ts';
+import { LogLeaseError, LogTruncatedError } from '../errors.ts';
 import {
   claimHotLease,
   claimOldestPendingOrExpiredLease,
@@ -20,11 +20,11 @@ import {
   renewLease,
   settleLease,
   type LogLeaseRow,
-} from './store.js';
-import { retainedRanges } from '../ranges.js';
-import type { LogReader, LeaseGap, LeaseRead } from '../reader.js';
-import { assertUnicode, readBounds } from '../records.js';
-import type { LogLease, LogLeaseOptions, LogRecord } from '../types.js';
+} from './store.ts';
+import { retainedRanges } from '../ranges.ts';
+import type { LogReader, LeaseGap, LeaseRead } from '../reader.ts';
+import { assertUnicode, readBounds } from '../records.ts';
+import type { LogLease, LogLeaseOptions, LogRecord } from '../types.ts';
 
 type FreshRange = {
   consumer: string;

@@ -1,5 +1,5 @@
 import { Result } from 'better-result';
-import { defineTransform, type EmptyTransformContext } from '../define.js';
+import { defineTransform, type EmptyTransformContext } from '../define.ts';
 
 /**
  * Converts caller-visible throws into `better-result` error values.

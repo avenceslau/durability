@@ -1,4 +1,4 @@
-import { isBoolean, isNumber, isObject, isString } from '../predicates.js';
+import { isBoolean, isNumber, isObject, isString } from '../predicates.ts';
 
 /** A value JSON text can represent. */
 export type Json =

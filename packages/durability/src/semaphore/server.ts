@@ -1,33 +1,33 @@
 import * as v from 'valibot';
-import { traceLifecycle, traceMethods } from '../shared/dev.js';
-import { SemaphoreProtocolError } from './errors.js';
-import { reportFailure } from '../shared/errors.js';
-import { durabilitySemaphoreMigrations } from './migrations.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.ts';
+import { SemaphoreProtocolError } from './errors.ts';
+import { reportFailure } from '../shared/errors.ts';
+import { durabilitySemaphoreMigrations } from './migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isFunction, isNumber } from '../shared/predicates.js';
-import { grantRoom } from './capacity.js';
+} from '../shared/migrations.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isFunction, isNumber } from '../shared/predicates.ts';
+import { grantRoom } from './capacity.ts';
 import {
   budgets,
   resolveLeasePolicy,
   type LeasePolicy,
   type SemaphoreLeaseOptions,
-} from './provisioning.js';
+} from './provisioning.ts';
 import {
   applyLeaseReports,
   type GroupPolicy,
   type SemaphoreClientIdentity,
-} from './leases.js';
+} from './leases.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
   type SchedulerAttachment,
-} from '../scheduler/index.js';
+} from '../scheduler/index.ts';
 import {
   semaphoreRequestSchema,
   type PermitGrant,
@@ -35,9 +35,9 @@ import {
   type PermitSyncResult,
   type SemaphoreRequest,
   type SemaphoreResponse,
-} from './protocol.js';
-import { HolderStore } from './store.js';
-import { applyGrantReports, reclaimGrants } from './grants.js';
+} from './protocol.ts';
+import { HolderStore } from './store.ts';
+import { applyGrantReports, reclaimGrants } from './grants.ts';
 import {
   allocate,
   blockedCounts,
@@ -46,8 +46,8 @@ import {
   type Pending,
   type RoundResult,
   type SemaphoreUsage,
-} from './round.js';
-import type { DurableTable } from '../shared/storage.js';
+} from './round.ts';
+import type { DurableTable } from '../shared/storage.ts';
 
 const grantsTable: DurableTable = {
   name: 'durability_semaphore_grants',

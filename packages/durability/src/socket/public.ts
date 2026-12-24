@@ -3,11 +3,11 @@ export {
   type DurabilitySocketConfig,
   type DurabilitySocketConstructor,
   type DurabilitySocketContext,
-} from './index.js';
+} from './index.ts';
 
-export { SocketInputError } from './errors.js';
+export { SocketInputError } from './errors.ts';
 
-export { durabilitySocketMigrations } from './migrations.js';
+export { durabilitySocketMigrations } from './migrations.ts';
 
 export {
   event,
@@ -16,4 +16,4 @@ export {
   type SocketInboundMap,
   type SocketOutboundEvent,
   type SocketOutboundMap,
-} from './protocol.js';
+} from './protocol.ts';

@@ -12,13 +12,13 @@ test('account-concurrency routes POST batches to shards and rejects non-POST', a
   assert.equal(JobShard.name, 'JobShard');
   assert.ok(limits.with);
 
-  const submitted = [];
+  const submitted: { shard: string; ids: string[] }[] = [];
 
   const env = {
     JOB_SHARDS: {
-      getByName(shard) {
+      getByName(shard: string) {
         return {
-          async submit(jobs) {
+          async submit(jobs: Parameters<JobShard['submit']>[0]) {
             submitted.push({ shard, ids: jobs.map((job) => job.id) });
 
             return { queued: jobs.map((job) => job.id) };

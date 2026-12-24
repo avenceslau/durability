@@ -7,14 +7,14 @@ test('job-dashboard routes WebSocket upgrades, POST imports, validation, and 404
   assert.equal(Dashboard.name, 'Dashboard');
   assert.equal(Pipeline.name, 'Pipeline');
 
-  const dashboardCalls = [];
-  const pipelineCalls = [];
+  const dashboardCalls: { tenant: string; url: string }[] = [];
+  const pipelineCalls: { tenant: string; orderId: string }[] = [];
 
   const env = {
     DASHBOARD: {
-      getByName(tenant) {
+      getByName(tenant: string) {
         return {
-          async fetch(request) {
+          async fetch(request: Request) {
             dashboardCalls.push({ tenant, url: request.url });
 
             return new Response('ws-ok');
@@ -23,12 +23,12 @@ test('job-dashboard routes WebSocket upgrades, POST imports, validation, and 404
       },
     },
     PIPELINE: {
-      getByName(tenant) {
+      getByName(tenant: string) {
         return {
-          async importOrder(orderId) {
+          async importOrder(orderId: string) {
             pipelineCalls.push({ tenant, orderId });
           },
-          track(orderId) {
+          track(orderId: string) {
             return {
               async wait() {
                 return orderId === 'slow'

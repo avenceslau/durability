@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { workflowEvents } from 'durability/experimental/workflows';
-import type { NativeEvent } from './events.js';
+import type { NativeEvent } from './events.ts';
 import {
   afterEach,
   assert,

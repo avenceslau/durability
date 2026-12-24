@@ -1,11 +1,11 @@
-import type { Engine } from '../../scheduler/index.js';
+import type { Engine } from '../../scheduler/index.ts';
 import type {
   GrantResult,
   PermitGrant,
   PermitSyncResult,
-} from '../protocol.js';
-import { retiredLocally, type QueueReports } from './reports.js';
-import type { QueueGrantRow, QueueLeaseRow, QueueStore } from './store.js';
+} from '../protocol.ts';
+import { retiredLocally, type QueueReports } from './reports.ts';
+import type { QueueGrantRow, QueueLeaseRow, QueueStore } from './store.ts';
 
 const minRenewalDelayMs = 1_000;
 const maxRenewalsPerPass = 100;

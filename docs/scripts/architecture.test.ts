@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  type ArchitectureWalkthrough,
   publicState,
   scenarioDiagram,
   sourceExcerpt,
@@ -25,7 +26,7 @@ const excerpt = sourceExcerpt(
 
 const focus = sourceFocus(excerpt, 'commit();');
 
-const model = {
+const model: ArchitectureWalkthrough = {
   id: 'test',
   title: 'Test',
   summary: 'Test',
@@ -126,8 +127,13 @@ test('every step shows the whole diagram and spotlights what it is about', () =>
     assert.ok(state.visible.has('worker->store'));
   }
 
-  assert.equal(diagram.stages[0].spotlight.id, 'worker');
-  assert.equal(diagram.stages[1].spotlight.id, 'store');
+  const spotlights = diagram.stages.map((stage) => stage.spotlight);
+  assert.deepEqual(
+    spotlights.map((spotlight) =>
+      spotlight?.kind === 'focus' ? spotlight.id : null
+    ),
+    ['worker', 'store']
+  );
 });
 
 test('complete source files are deduplicated and cannot silently disagree', () => {

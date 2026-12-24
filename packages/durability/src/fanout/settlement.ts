@@ -1,25 +1,25 @@
-import { FanoutSettlementError, FanoutTimeoutError } from './errors.js';
+import { FanoutSettlementError, FanoutTimeoutError } from './errors.ts';
 import {
   DurableRetryPolicyError,
   reportFailure,
   serializeError,
   type SerializedError,
-} from '../shared/errors.js';
+} from '../shared/errors.ts';
 import type {
   FanoutLifecycleEntity,
   LifecycleHooks,
-} from '../shared/lifecycle.js';
-import type { MessageWrite, StoredMessage } from './stored-message.js';
-import type { AttemptPolicy } from '../shared/policy.js';
-import type { Engine } from '../scheduler/index.js';
-import { deserialize } from '../shared/serialization.js';
-import { updateAttempt, type DurableTable } from '../shared/storage.js';
+} from '../shared/lifecycle.ts';
+import type { MessageWrite, StoredMessage } from './stored-message.ts';
+import type { AttemptPolicy } from '../shared/policy.ts';
+import type { Engine } from '../scheduler/index.ts';
+import { deserialize } from '../shared/serialization.ts';
+import { updateAttempt, type DurableTable } from '../shared/storage.ts';
 import {
   type DeliveryRow,
   attemptOf,
   type Claim,
   type FanoutStore,
-} from './store.js';
+} from './store.ts';
 
 type DeadLetterReason = NonNullable<StoredMessage['failure']>['reason'];
 

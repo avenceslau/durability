@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type { MachineInterruptedEvent } from '../types.js';
+import type { MachineInterruptedEvent } from '../types.ts';
 
 export const eventSchema = v.looseObject({
   type: v.pipe(v.string(), v.minLength(1)),

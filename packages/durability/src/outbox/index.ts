@@ -1,25 +1,25 @@
-import { traceLifecycle, traceMethods } from '../shared/dev.js';
-import { reportFailure } from '../shared/errors.js';
-import type { DurabilityLifecycleEvent, Emit } from '../shared/lifecycle.js';
-import { durabilityOutboxMigrations } from './migrations.js';
+import { traceLifecycle, traceMethods } from '../shared/dev.ts';
+import { reportFailure } from '../shared/errors.ts';
+import type { DurabilityLifecycleEvent, Emit } from '../shared/lifecycle.ts';
+import { durabilityOutboxMigrations } from './migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
-import { engineFor, type Engine } from '../scheduler/index.js';
+} from '../shared/migrations.ts';
+import { engineFor, type Engine } from '../scheduler/index.ts';
 import {
   parseConfig,
   type DurabilityOutboxConfig,
   type ReplaceSettings,
   type QueueSettings,
-} from './config.js';
-import { entityOf, type Staging } from './entries.js';
-import { ReplaceMode } from './replace.js';
-import { QueueMode } from './queue/index.js';
+} from './config.ts';
+import { entityOf, type Staging } from './entries.ts';
+import { ReplaceMode } from './replace.ts';
+import { QueueMode } from './queue/index.ts';
 
-export type { DurabilityOutboxConfig } from './config.js';
+export type { DurabilityOutboxConfig } from './config.ts';
 
-export type { OutboxEntry, QueuedOutboxEntry } from './entries.js';
+export type { OutboxEntry, QueuedOutboxEntry } from './entries.ts';
 
 /** A lifecycle event for one of this outbox's entries. */
 export type DurabilityOutboxEvent = Extract<

@@ -1,4 +1,4 @@
-import { defineCause } from '../shared/errors.js';
+import { defineCause } from '../shared/errors.ts';
 
 /** A definite rejection of a topology change or configuration. */
 export class TopologyError extends Error {

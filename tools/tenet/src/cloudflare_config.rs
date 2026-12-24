@@ -14,7 +14,7 @@ use crate::error::{Result, TenetError};
 
 pub const CLOUDFLARE_CONFIG_FILE: &str = "cloudflare.config.ts";
 
-const LOADER: &str = include_str!("load_cloudflare_configs.mjs");
+const LOADER: &str = include_str!("load_cloudflare_configs.ts");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -46,7 +46,11 @@ pub fn load_cloudflare_configs(paths: &[PathBuf]) -> Result<HashMap<PathBuf, Str
     let input = serde_json::to_vec(&absolute).map_err(|error| failed(error.to_string()))?;
 
     let mut node = Command::new("node")
-        .args(["--experimental-import-meta-resolve", "--input-type=module"])
+        .args([
+            "--experimental-import-meta-resolve",
+            "--experimental-strip-types",
+            "--input-type=module-typescript",
+        ])
         .args(["--eval", LOADER, "--"])
         .arg(output.path())
         .stdin(Stdio::piped())

@@ -1,4 +1,4 @@
-import { reportFailure } from './errors.js';
+import { reportFailure } from './errors.ts';
 
 // setTimeout overflows past 2^31 - 1 ms and fires at once. A longer wait is
 // set for this long, finds nothing due when it fires, and is set again.

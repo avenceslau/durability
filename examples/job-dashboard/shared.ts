@@ -1,5 +1,5 @@
-import type { Dashboard } from './dashboard';
-import type { Pipeline } from './pipeline';
+import type { Dashboard } from './dashboard.ts';
+import type { Pipeline } from './pipeline.ts';
 
 export type Env = {
   PIPELINE: DurableObjectNamespace<Pipeline>;

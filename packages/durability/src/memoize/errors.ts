@@ -1,4 +1,4 @@
-import { defineCause, NonRetryableError } from '../shared/errors.js';
+import { defineCause, NonRetryableError } from '../shared/errors.ts';
 
 export class DurableMemoSerializationError extends NonRetryableError {
   constructor(key: string, cause?: unknown) {

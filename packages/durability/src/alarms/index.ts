@@ -1,42 +1,42 @@
 import * as v from 'valibot';
-import { isFunction } from '../shared/predicates.js';
-import { traceFunction, traceMethods } from '../shared/dev.js';
-import { DurableAlarmTimeoutError } from './errors.js';
+import { isFunction } from '../shared/predicates.ts';
+import { traceFunction, traceMethods } from '../shared/dev.ts';
+import { DurableAlarmTimeoutError } from './errors.ts';
 import {
   DurableAttemptsExhaustedError,
   isErrorInstance,
-} from '../shared/errors.js';
+} from '../shared/errors.ts';
 import {
   createLifecycleHooks,
   type AlarmLifecycleEntity,
   type LifecycleHook,
   type LifecycleHooks,
-} from '../shared/lifecycle.js';
-import { durabilityNamedAlarmMigrations } from './migrations.js';
-import { durabilityMemoMigrations } from '../memoize/migrations.js';
+} from '../shared/lifecycle.ts';
+import { durabilityNamedAlarmMigrations } from './migrations.ts';
+import { durabilityMemoMigrations } from '../memoize/migrations.ts';
 import {
   migrateCapability,
   type DurabilityMigrationResult,
-} from '../shared/migrations.js';
+} from '../shared/migrations.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type ActiveExecution,
   type Engine,
-} from '../scheduler/index.js';
-import { deleteMemos, deleteMemosOfDroppedTable } from '../memoize/index.js';
+} from '../scheduler/index.ts';
+import { deleteMemos, deleteMemosOfDroppedTable } from '../memoize/index.ts';
 import {
   deleteAttempt,
   updateAttempt,
   type DurableTable,
-} from '../shared/storage.js';
-import { registerTrackedSource } from '../tracker/source.js';
+} from '../shared/storage.ts';
+import { registerTrackedSource } from '../tracker/source.ts';
 import type {
   DurabilityAlarmsConfig,
   DurabilityAlarmEvent,
   DurableNamedAlarm,
-} from './types.js';
+} from './types.ts';
 import {
   type AlarmRow,
   alarmsTable,
@@ -46,9 +46,9 @@ import {
   type ScheduledOccurrence,
   readAlarm,
   dueAlarms,
-} from './store.js';
-import { trackedAlarms } from './tracking.js';
-import { AlarmOccurrences } from './occurrences.js';
+} from './store.ts';
+import { trackedAlarms } from './tracking.ts';
+import { AlarmOccurrences } from './occurrences.ts';
 
 const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   entityKind: 'named_alarm',
@@ -467,4 +467,4 @@ export type {
   DurabilityAlarmsConfig,
   DurabilityAlarmEvent,
   DurableNamedAlarm,
-} from './types.js';
+} from './types.ts';

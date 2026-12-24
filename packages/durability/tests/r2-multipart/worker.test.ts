@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import {
   uploadFile as uploadR2Multipart,
   type UploadTransport as R2MultipartTransport,
-} from '../../src/r2-multipart/client.js';
+} from '../../src/r2-multipart/client.ts';
 
 declare global {
   namespace Cloudflare {

@@ -1,6 +1,6 @@
-import { cloneCacheEntry, type CacheEntry } from './entry.js';
-import type { CachePlan } from './plan.js';
-import { storageTier, type CacheStore } from './storage-tier.js';
+import { cloneCacheEntry, type CacheEntry } from './entry.ts';
+import type { CachePlan } from './plan.ts';
+import { storageTier, type CacheStore } from './storage-tier.ts';
 
 export type MemoryTierOptions = {
   /** Most entries kept; the least recently used are evicted first. Defaults to 1000. */

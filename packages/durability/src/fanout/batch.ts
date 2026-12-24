@@ -1,27 +1,27 @@
-import { FanoutSettlementError, FanoutTimeoutError } from './errors.js';
+import { FanoutSettlementError, FanoutTimeoutError } from './errors.ts';
 import * as v from 'valibot';
-import { traceFunction } from '../shared/dev.js';
-import { serializeError, type SerializedError } from '../shared/errors.js';
-import type { LifecycleHooks } from '../shared/lifecycle.js';
-import type { RoutingLoad } from '../routing/load.js';
-import { createMemoize } from '../memoize/index.js';
-import type { AttemptPolicy } from '../shared/policy.js';
-import type { Engine } from '../scheduler/index.js';
-import { deserialize } from '../shared/serialization.js';
-import type { DurableTable } from '../shared/storage.js';
-import type { DurabilityFanoutMessage, FanoutTarget } from './types.js';
+import { traceFunction } from '../shared/dev.ts';
+import { serializeError, type SerializedError } from '../shared/errors.ts';
+import type { LifecycleHooks } from '../shared/lifecycle.ts';
+import type { RoutingLoad } from '../routing/load.ts';
+import { createMemoize } from '../memoize/index.ts';
+import type { AttemptPolicy } from '../shared/policy.ts';
+import type { Engine } from '../scheduler/index.ts';
+import { deserialize } from '../shared/serialization.ts';
+import type { DurableTable } from '../shared/storage.ts';
+import type { DurabilityFanoutMessage, FanoutTarget } from './types.ts';
 import {
   deliveryRowSchema,
   attemptOf,
   type Claim,
   type FanoutStore,
-} from './store.js';
+} from './store.ts';
 import {
   infrastructureRetryMs,
   entity,
   deliveryIdentity,
   type DeliverySettlement,
-} from './settlement.js';
+} from './settlement.ts';
 
 type Settlement = {
   claim: Claim;

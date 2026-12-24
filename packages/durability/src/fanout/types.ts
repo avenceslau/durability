@@ -1,12 +1,12 @@
 import type {
   DurabilityLifecycleEvent,
   LifecycleHook,
-} from '../shared/lifecycle.js';
-import type { RoutingLoad } from '../routing/load.js';
-import type { MessageWrite } from './stored-message.js';
-import type { DurableMemoize } from '../memoize/index.js';
-import type { ExecutionPolicyOptions } from '../shared/policy.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
+} from '../shared/lifecycle.ts';
+import type { RoutingLoad } from '../routing/load.ts';
+import type { MessageWrite } from './stored-message.ts';
+import type { DurableMemoize } from '../memoize/index.ts';
+import type { ExecutionPolicyOptions } from '../shared/policy.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
 
 export type FanoutInput<Body = unknown> = {
   id?: string;

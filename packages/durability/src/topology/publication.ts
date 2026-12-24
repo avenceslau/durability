@@ -1,20 +1,20 @@
 import * as v from 'valibot';
-import { defaultChannel } from '../scheduler/index.js';
-import { reportFailure } from '../shared/errors.js';
-import type { DurabilityOutboxConfig, OutboxEntry } from '../outbox/index.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import type { Engine } from '../scheduler/index.js';
+import { defaultChannel } from '../scheduler/index.ts';
+import { reportFailure } from '../shared/errors.ts';
+import type { DurabilityOutboxConfig, OutboxEntry } from '../outbox/index.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import type { Engine } from '../scheduler/index.ts';
 import {
   encodeSnapshot,
   type TopologyMember,
   type TopologySnapshot,
-} from './snapshot.js';
+} from './snapshot.ts';
 import type {
   TopologyRetryOptions,
   TopologyStateUpdate,
   TopologyPublisher,
   TopologyChannel,
-} from './types.js';
+} from './types.ts';
 
 const outboxChannelPrefix = 'durability.topology';
 

@@ -1,8 +1,8 @@
 import { waitUntil } from 'cloudflare:workers';
-import { defineTransform } from '../define.js';
-import { callerCacheUrl } from './call.js';
-import { cloneCacheEntry, toCacheEntry, type CacheEntry } from './entry.js';
-import { methodPolicy, type CachePlan, type CacheTierName } from './plan.js';
+import { defineTransform } from '../define.ts';
+import { callerCacheUrl } from './call.ts';
+import { cloneCacheEntry, toCacheEntry, type CacheEntry } from './entry.ts';
+import { methodPolicy, type CachePlan, type CacheTierName } from './plan.ts';
 
 /** Where a storage tier keeps entries. */
 export type CacheStore = {

@@ -1,14 +1,14 @@
 import type {
   DurabilityLifecycleEvent,
   LifecycleHook,
-} from '../shared/lifecycle.js';
+} from '../shared/lifecycle.ts';
 import type {
   DurabilityAlarmMethodOptions,
   ExecutionPolicyOptions,
-} from '../shared/policy.js';
-import type { RecurringAlarm } from './every.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
-import type { DurableMemoize } from '../memoize/index.js';
+} from '../shared/policy.ts';
+import type { RecurringAlarm } from './every.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
+import type { DurableMemoize } from '../memoize/index.ts';
 
 export type DurableAlarmInfo = {
   name: string;

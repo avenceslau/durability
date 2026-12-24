@@ -1,10 +1,10 @@
-import type { DurabilityOutboxEvent } from '../outbox/index.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
+import type { DurabilityOutboxEvent } from '../outbox/index.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
 import type {
   TopologyMember,
   TopologyMemberInput,
   TopologySnapshot,
-} from './snapshot.js';
+} from './snapshot.ts';
 
 /** `write` channels reach active members; `read` channels reach draining members too. */
 export type TopologyRole = 'write' | 'read';

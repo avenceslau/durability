@@ -5,8 +5,8 @@ import type {
   BindingTransform,
   BindingTransformsPluginOptions,
   ConfiguredBindingTransform,
-} from './types.js';
-import { stubBindingNames } from '../wrangler.js';
+} from './types.ts';
+import { stubBindingNames } from '../wrangler.ts';
 
 const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
 

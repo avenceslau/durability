@@ -1,27 +1,27 @@
 import {
   DurabilityDestroyedError,
   reportFailure,
-} from '../../shared/errors.js';
-import { MachineSnapshotError } from '../errors.js';
-import type { Engine } from '../../scheduler/index.js';
+} from '../../shared/errors.ts';
+import { MachineSnapshotError } from '../errors.ts';
+import type { Engine } from '../../scheduler/index.ts';
 import type {
   AfterCommitTask,
   InstanceHooks,
   LoadedInstance,
   MachineExecution,
   UnconfirmedCommit,
-} from '../runtime/concepts.js';
-import { createExecution } from '../runtime/execution.js';
-import type { MachineOptions } from '../options.js';
-import { restoreInstance } from './snapshot.js';
-import { failedDeliveryRetryMs } from '../runtime/timers.js';
+} from '../runtime/concepts.ts';
+import { createExecution } from '../runtime/execution.ts';
+import type { MachineOptions } from '../options.ts';
+import { restoreInstance } from './snapshot.ts';
+import { failedDeliveryRetryMs } from '../runtime/timers.ts';
 import {
   keysWithLiveWork,
   readDeletionSequence,
   readMachine,
   readRevision,
   writeDeletionSequence,
-} from './store.js';
+} from './store.ts';
 
 export const defaultKey = '';
 

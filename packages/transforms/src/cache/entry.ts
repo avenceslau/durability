@@ -1,5 +1,5 @@
-import { isNumber, isObject } from '../predicates.js';
-import { toJson, type Json } from './json.js';
+import { isNumber, isObject } from '../predicates.ts';
+import { toJson, type Json } from './json.ts';
 
 /**
  * A result passed between cache tiers with the time the target returned it, so

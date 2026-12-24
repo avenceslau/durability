@@ -6,8 +6,8 @@ import type {
   TimerKey,
 } from 'xstate';
 import { createDurable } from 'xstate/durable';
-import { MachineUnsupportedError } from '../errors.js';
-import type { MachineExecution } from './concepts.js';
+import { MachineUnsupportedError } from '../errors.ts';
+import type { MachineExecution } from './concepts.ts';
 
 export type ExecutionHost = {
   initialTransitionIndex: number;

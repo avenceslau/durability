@@ -2,43 +2,43 @@ import {
   SchedulerOptions,
   type DurabilityContext,
   type DurabilitySchedulerOptions,
-} from './options.js';
-import { traceStorage } from '../shared/dev.js';
+} from './options.ts';
+import { traceStorage } from '../shared/dev.ts';
 import {
   DurabilityDestroyedError,
   isErrorInstance,
   reportFailure,
-} from '../shared/errors.js';
+} from '../shared/errors.ts';
 import {
   createEmitter,
   type DurabilityLifecycleEvent,
-} from '../shared/lifecycle.js';
+} from '../shared/lifecycle.ts';
 import {
   isSchemaCurrent,
   migrate,
   migrateCapability,
   type MigrationCapability,
-} from '../shared/migrations.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { SharedTimer } from '../shared/timer.js';
+} from '../shared/migrations.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { SharedTimer } from '../shared/timer.ts';
 import type { DurableMigrations } from '@durability/storage';
-import type { PrimitiveSchema, SourceSchedule } from './define.js';
+import type { PrimitiveSchema, SourceSchedule } from './define.ts';
 import {
   type Participant,
   type ChannelParticipant,
   type RegisteredSource,
   activeKey,
   ChannelParticipants,
-} from './participants.js';
+} from './participants.ts';
 import {
   type ActiveExecution,
   type ExecutionSpec,
   Attempts,
-} from './attempts.js';
-import { AlarmRuns } from './alarm-run.js';
-import { PhysicalAlarms } from './physical-alarm.js';
-import { createPermitPool } from './permits.js';
-import { createSettlementListeners } from './watchers.js';
+} from './attempts.ts';
+import { AlarmRuns } from './alarm-run.ts';
+import { PhysicalAlarms } from './physical-alarm.ts';
+import { createPermitPool } from './permits.ts';
+import { createSettlementListeners } from './watchers.ts';
 
 const defaultDestroyWaitMs = 30_000;
 

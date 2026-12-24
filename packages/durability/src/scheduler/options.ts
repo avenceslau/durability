@@ -1,6 +1,6 @@
-import type { SerializedError } from '../shared/errors.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isFunction } from '../shared/predicates.js';
+import type { SerializedError } from '../shared/errors.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isFunction } from '../shared/predicates.ts';
 
 /** The Durable Object state durability needs: storage plus optional `waitUntil`. */
 export type DurabilityContext = Pick<DurableObjectState, 'storage'> &

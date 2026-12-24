@@ -1,6 +1,6 @@
 import type { DurableMigrations } from '@durability/storage';
 import * as v from 'valibot';
-import { traceStorage } from './dev.js';
+import { traceStorage } from './dev.ts';
 
 export const migrationTableName = 'durability_migrations';
 

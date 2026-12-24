@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import { LogAppendError } from './errors.js';
-import type { LogBounds } from './types.js';
+import { LogAppendError } from './errors.ts';
+import type { LogBounds } from './types.ts';
 
 // SQLite text bindings cannot round-trip lone UTF-16 surrogates.
 export const assertUnicode = (key: string): void => {

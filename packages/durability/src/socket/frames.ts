@@ -1,12 +1,12 @@
-import { trace } from '../shared/dev.js';
-import { reportFailure } from '../shared/errors.js';
-import { defaultChannel } from '../scheduler/index.js';
-import { isObject, isString } from '../shared/predicates.js';
+import { trace } from '../shared/dev.ts';
+import { reportFailure } from '../shared/errors.ts';
+import { defaultChannel } from '../scheduler/index.ts';
+import { isObject, isString } from '../shared/predicates.ts';
 import {
   socketMaxFrameLength,
   socketProtocolVersion,
   type SocketServerFrame,
-} from './protocol.js';
+} from './protocol.ts';
 
 export type Attachment<Metadata> = {
   metadata: Metadata;

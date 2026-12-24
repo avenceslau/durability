@@ -1,6 +1,6 @@
 import type { PluginConfig } from '@cloudflare/vite-plugin';
-import type { DoTransformsPluginOptions } from '../index.js';
-import type { WranglerProject } from '../wrangler.js';
+import type { DoTransformsPluginOptions } from '../index.ts';
+import type { WranglerProject } from '../wrangler.ts';
 
 export type BindingTransform = {
   /** Wrangler binding type, such as r2_bucket or kv_namespace. */

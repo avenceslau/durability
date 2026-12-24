@@ -1,14 +1,14 @@
-import type { PhysicalAlarms } from './physical-alarm.js';
-import type { SchedulerOptions, AlarmRetryInfo } from './options.js';
-import { trace } from '../shared/dev.js';
+import type { PhysicalAlarms } from './physical-alarm.ts';
+import type { SchedulerOptions, AlarmRetryInfo } from './options.ts';
+import { trace } from '../shared/dev.ts';
 import {
   reportFailure,
   serializeError,
   type SerializedError,
-} from '../shared/errors.js';
-import type { Participant, RegisteredSource } from './participants.js';
+} from '../shared/errors.ts';
+import type { Participant, RegisteredSource } from './participants.ts';
 
-import type { Engine } from './engine.js';
+import type { Engine } from './engine.ts';
 
 const failedRunRetryMs = 1_000;
 

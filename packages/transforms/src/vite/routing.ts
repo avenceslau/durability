@@ -1,4 +1,4 @@
-import { resolveBinding, type Scope } from './scopes.js';
+import { resolveBinding, type Scope } from './scopes.ts';
 import {
   forEachChild,
   hasRange,
@@ -9,7 +9,7 @@ import {
   syntaxNode,
   unwrapExpression,
   type SyntaxNode,
-} from './syntax.js';
+} from './syntax.ts';
 
 export type RoutingInjection = { at: number; text: string };
 

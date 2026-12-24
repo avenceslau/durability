@@ -3,8 +3,8 @@ import {
   defineTransform,
   type EmptyTransformContext,
   type Members,
-} from '../define.js';
-import { isObject } from '../predicates.js';
+} from '../define.ts';
+import { isObject } from '../predicates.ts';
 
 const betterResultEnvelopeKey = '__durability_transforms_better_result_v1';
 

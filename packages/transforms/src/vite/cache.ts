@@ -1,5 +1,5 @@
-import type { Scope } from './scopes.js';
-import { durableObjectExportName } from './routing.js';
+import type { Scope } from './scopes.ts';
+import { durableObjectExportName } from './routing.ts';
 import {
   identifierName,
   isStringLiteral,
@@ -7,9 +7,9 @@ import {
   syntaxNode,
   unwrapExpression,
   type SyntaxNode,
-} from './syntax.js';
-import type { WranglerProject } from './wrangler.js';
-import { unusedName } from './wrap.js';
+} from './syntax.ts';
+import type { WranglerProject } from './wrangler.ts';
+import { unusedName } from './wrap.ts';
 
 const cacheModule = '@durability/transforms/cache';
 const identifierPattern = /^[A-Z_$][\w$]*$/i;

@@ -6,8 +6,8 @@ import type {
   SnapshotFrom,
   StateValue,
 } from 'xstate';
-import type { SerializedError } from '../shared/errors.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
+import type { SerializedError } from '../shared/errors.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
 
 export type MachineChange<TMachine extends AnyStateMachine> = {
   key: string | undefined;

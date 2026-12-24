@@ -3,29 +3,29 @@ import { parse as parseJavaScript } from '@babel/parser';
 import MagicString from 'magic-string';
 import type { Plugin, ResolvedConfig } from 'vite';
 import * as wrangler from 'wrangler';
-import { markConfiguredBindings } from './binding-kinds.js';
-import { bindingPlugins } from './bindings/index.js';
+import { markConfiguredBindings } from './binding-kinds.ts';
+import { bindingPlugins } from './bindings/index.ts';
 import type {
   BindingTransformsPluginOptions,
   ConfiguredBindingTransform,
   GeneratedBindingConfig,
-} from './bindings/types.js';
-import { cacheEntrypointCode, collectCacheEntrypoints } from './cache.js';
-import { writeBindingDeclarations } from './declarations.js';
-import { collectRoutingInjections } from './routing.js';
-import { clientFactories, indexScopes } from './scopes.js';
-import { syntaxNode } from './syntax.js';
+} from './bindings/types.ts';
+import { cacheEntrypointCode, collectCacheEntrypoints } from './cache.ts';
+import { writeBindingDeclarations } from './declarations.ts';
+import { collectRoutingInjections } from './routing.ts';
+import { clientFactories, indexScopes } from './scopes.ts';
+import { syntaxNode } from './syntax.ts';
 import {
   loadWranglerProject,
   type WranglerBindings,
   type WranglerProject,
-} from './wrangler.js';
-import { applyWrappers, findWrappers } from './wrap.js';
+} from './wrangler.ts';
+import { applyWrappers, findWrappers } from './wrap.ts';
 
 export type {
   BindingTransform,
   BindingTransformsPluginOptions,
-} from './bindings/types.js';
+} from './bindings/types.ts';
 
 /** Configuration for the durability transforms Vite plugin. */
 export type DoTransformsPluginOptions = {

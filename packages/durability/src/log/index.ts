@@ -2,28 +2,28 @@ import {
   RoutingLoad,
   type EnqueueResult,
   type LoadSnapshot,
-} from '../routing/load.js';
+} from '../routing/load.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
-} from '../scheduler/index.js';
-import { traceMethods } from '../shared/dev.js';
-import { serializeError } from '../shared/errors.js';
-import { migrateCapability } from '../shared/migrations.js';
-import { assertPositiveInteger } from '../shared/policy.js';
-import { isNonEmptyString } from '../shared/predicates.js';
-import { serialize } from '../shared/serialization.js';
-import { commitCursor, readCursor, readCursors } from './cursors.js';
-import { LogAppendError, LogLeaseError, LogTruncatedError } from './errors.js';
-import { listLeases, settleLease, type LogLeaseRow } from './leases/store.js';
-import { LogLeases } from './leases/index.js';
+} from '../scheduler/index.ts';
+import { traceMethods } from '../shared/dev.ts';
+import { serializeError } from '../shared/errors.ts';
+import { migrateCapability } from '../shared/migrations.ts';
+import { assertPositiveInteger } from '../shared/policy.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
+import { serialize } from '../shared/serialization.ts';
+import { commitCursor, readCursor, readCursors } from './cursors.ts';
+import { LogAppendError, LogLeaseError, LogTruncatedError } from './errors.ts';
+import { listLeases, settleLease, type LogLeaseRow } from './leases/store.ts';
+import { LogLeases } from './leases/index.ts';
 import {
   durabilityLogLeaseMigrations,
   durabilityLogMigrations,
-} from './migrations.js';
-import { LogReader } from './reader.js';
+} from './migrations.ts';
+import { LogReader } from './reader.ts';
 import {
   appendRecords,
   assertUnicode,
@@ -31,16 +31,16 @@ import {
   splitPayload,
   utf8Bytes,
   type LogAppendRow,
-} from './records.js';
+} from './records.ts';
 import {
   resolveRetention,
   RetentionPass,
   type ResolvedLogRetention,
-} from './retention.js';
+} from './retention.ts';
 import {
   discardOldestBelowInTransaction,
   forgetSegmentsBefore,
-} from './segments.js';
+} from './segments.ts';
 import type {
   DurabilityLogConfig,
   LogAppendInput,
@@ -50,9 +50,9 @@ import type {
   LogLeaseReadOptions,
   LogPage,
   LogReadOptions,
-} from './types.js';
+} from './types.ts';
 
-export type { LogLeaseRow } from './leases/store.js';
+export type { LogLeaseRow } from './leases/store.ts';
 
 export type {
   DurabilityLogConfig,
@@ -67,7 +67,7 @@ export type {
   LogRecord,
   LogRetention,
   LogSegment,
-} from './types.js';
+} from './types.ts';
 
 export class DurabilityLog<Body = unknown> {
   readonly #engine: Engine;

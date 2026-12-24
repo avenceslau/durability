@@ -1,9 +1,9 @@
 import * as v from 'valibot';
-import { reportFailure } from '../shared/errors.js';
-import { isNonEmptyString } from '../shared/predicates.js';
-import type { DurableTable } from '../shared/storage.js';
+import { reportFailure } from '../shared/errors.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
+import type { DurableTable } from '../shared/storage.ts';
 
-import type { Engine } from './engine.js';
+import type { Engine } from './engine.ts';
 
 const pendingHeadRowSchema = v.object({
   pk: v.string(),

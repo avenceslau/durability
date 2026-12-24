@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { WorkerConfig } from '@cloudflare/vite-plugin';
 import { unstable_defaultWranglerConfig } from 'wrangler';
-import { configureBindings } from '../../src/vite/bindings/config.js';
+import { configureBindings } from '../../src/vite/bindings/config.ts';
 import type { BindingTransform } from '../../src/vite';
 
 const uploads: BindingTransform = {

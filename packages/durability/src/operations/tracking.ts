@@ -1,11 +1,11 @@
 import * as v from 'valibot';
-import type { Engine } from '../scheduler/index.js';
-import { deserialize } from '../shared/serialization.js';
-import { memoizedKeys } from '../memoize/index.js';
-import { listCreated, type DurableTable } from '../shared/storage.js';
-import type { UntypedRecord, UntypedSource } from '../tracker/source.js';
-import type { DurableOperationResult } from './types.js';
-import { callRowSchema, type CallRow, callsTable, readCall } from './store.js';
+import type { Engine } from '../scheduler/index.ts';
+import { deserialize } from '../shared/serialization.ts';
+import { memoizedKeys } from '../memoize/index.ts';
+import { listCreated, type DurableTable } from '../shared/storage.ts';
+import type { UntypedRecord, UntypedSource } from '../tracker/source.ts';
+import type { DurableOperationResult } from './types.ts';
+import { callRowSchema, type CallRow, callsTable, readCall } from './store.ts';
 
 export const callState = (
   call: CallRow

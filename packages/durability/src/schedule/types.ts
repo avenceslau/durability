@@ -1,6 +1,6 @@
-import type { SerializedError } from '../shared/errors.js';
-import type { DurabilityRetryOptions } from '../shared/policy.js';
-import type { SchedulerAttachment } from '../scheduler/index.js';
+import type { SerializedError } from '../shared/errors.ts';
+import type { DurabilityRetryOptions } from '../shared/policy.ts';
+import type { SchedulerAttachment } from '../scheduler/index.ts';
 
 /** A schedule as passed to {@link DurabilitySchedule.set}. */
 export type ScheduleDefinition = {

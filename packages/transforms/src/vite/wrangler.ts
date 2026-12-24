@@ -3,8 +3,8 @@ import type {
   unstable_convertConfigBindingsToStartWorkerBindings,
   unstable_readConfig,
 } from 'wrangler';
-import type { Members } from '../define.js';
-import { isObjectOrFunction, isString } from '../predicates.js';
+import type { Members } from '../define.ts';
+import { isObjectOrFunction, isString } from '../predicates.ts';
 
 // Bindings whose runtime values are not RPC-capable objects. Proxying module
 // blobs would also break identity checks such as `WebAssembly.instantiate`.

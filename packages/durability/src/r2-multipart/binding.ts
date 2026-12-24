@@ -1,7 +1,7 @@
 import { extendBinding } from '@durability/transforms';
-import type { DurabilityR2MultipartUpload } from './index.js';
+import type { DurabilityR2MultipartUpload } from './index.ts';
 
-export { DurabilityR2MultipartUpload as R2Upload } from './index.js';
+export { DurabilityR2MultipartUpload as R2Upload } from './index.ts';
 
 export type R2UploadBucket = R2Bucket & {
   uploads: {

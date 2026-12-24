@@ -8,26 +8,26 @@ import {
   MachineActionError,
   MachineSnapshotError,
   MachineUnsupportedError,
-} from '../errors.js';
-import { isObject, isThenable } from '../../shared/predicates.js';
+} from '../errors.ts';
+import { isObject, isThenable } from '../../shared/predicates.ts';
 import type {
   AfterCommitTask,
   LoadedInstance,
   MachineEffect,
   MachineExecution,
   Step,
-} from './concepts.js';
-import { defaultKey, type Instances } from '../persistence/instances.js';
-import type { MachineOptions } from '../options.js';
-import { encodeSnapshot } from '../persistence/snapshot.js';
+} from './concepts.ts';
+import { defaultKey, type Instances } from '../persistence/instances.ts';
+import type { MachineOptions } from '../options.ts';
+import { encodeSnapshot } from '../persistence/snapshot.ts';
 import {
   deleteFiredTimer,
   deleteMachine,
   deleteTimer,
   writeMachine,
   writeTimer,
-} from '../persistence/store.js';
-import type { MachineEventDetail } from '../types.js';
+} from '../persistence/store.ts';
+import type { MachineEventDetail } from '../types.ts';
 
 const liveWorkKinds = ['async', 'callback'];
 

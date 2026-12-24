@@ -1,16 +1,16 @@
 import * as v from 'valibot';
-import { reportFailure, serializeError } from '../shared/errors.js';
-import { ScheduledOutcomeTimeoutError } from './errors.js';
-import { isHeld } from './holds.js';
-import type { Engine } from '../scheduler/index.js';
+import { reportFailure, serializeError } from '../shared/errors.ts';
+import { ScheduledOutcomeTimeoutError } from './errors.ts';
+import { isHeld } from './holds.ts';
+import type { Engine } from '../scheduler/index.ts';
 import type {
   ScheduledRun,
   ScheduledRunOutcome,
   DurabilityScheduleConfig,
-} from './types.js';
-import { runRowSchema, outcomeOf } from './store.js';
-import { maxDelayMs, type ScheduleOptions } from './options.js';
-import type { RunEvents } from './events.js';
+} from './types.ts';
+import { runRowSchema, outcomeOf } from './store.ts';
+import { maxDelayMs, type ScheduleOptions } from './options.ts';
+import type { RunEvents } from './events.ts';
 
 const fallbackRetryMs = 60_000;
 

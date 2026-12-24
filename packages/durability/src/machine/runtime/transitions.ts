@@ -4,20 +4,20 @@ import {
   MachineNotStartedError,
   MachineTransitionInProgressError,
   MachineUnsupportedError,
-} from '../errors.js';
-import { reportFailure, serializeError } from '../../shared/errors.js';
-import type { Engine } from '../../scheduler/index.js';
-import type { Committer } from './commit.js';
+} from '../errors.ts';
+import { reportFailure, serializeError } from '../../shared/errors.ts';
+import type { Engine } from '../../scheduler/index.ts';
+import type { Committer } from './commit.ts';
 import type {
   ActorEvent,
   AfterCommitTask,
   LoadedInstance,
-} from './concepts.js';
-import { publicKey, type Instances } from '../persistence/instances.js';
-import type { EmitEvent } from '../lifecycle.js';
-import type { MachineOptions } from '../options.js';
-import { isCurrentSender } from './sender.js';
-import type { TimerRow } from '../persistence/store.js';
+} from './concepts.ts';
+import { publicKey, type Instances } from '../persistence/instances.ts';
+import type { EmitEvent } from '../lifecycle.ts';
+import type { MachineOptions } from '../options.ts';
+import { isCurrentSender } from './sender.ts';
+import type { TimerRow } from '../persistence/store.ts';
 
 type Delivery =
   | ActorEvent

@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import { deleteMemos } from '../memoize/index.js';
-import type { DurableTable } from '../shared/storage.js';
+import { deleteMemos } from '../memoize/index.ts';
+import type { DurableTable } from '../shared/storage.ts';
 
 export const alarmRowSchema = v.object({
   name: v.string(),

@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import type { ScheduledRunOutcome } from './types.js';
+import type { ScheduledRunOutcome } from './types.ts';
 
 const scheduleRowSchema = v.object({
   version: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),

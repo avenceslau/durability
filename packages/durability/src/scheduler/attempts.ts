@@ -4,23 +4,23 @@ import {
   isNonRetryable,
   retryAfterMsOf,
   serializeError,
-} from '../shared/errors.js';
+} from '../shared/errors.ts';
 import type {
   DurabilityLifecycleEvent,
   Emit,
   LifecycleEntity,
-} from '../shared/lifecycle.js';
-import type { AttemptPolicy } from '../shared/policy.js';
-import { deleteMemos } from '../memoize/index.js';
+} from '../shared/lifecycle.ts';
+import type { AttemptPolicy } from '../shared/policy.ts';
+import { deleteMemos } from '../memoize/index.ts';
 import {
   claimAttempt,
   exhaustAttempts,
   isAttemptDue,
   updateAttempt,
   type DurableTable,
-} from '../shared/storage.js';
+} from '../shared/storage.ts';
 
-import type { Engine } from './engine.js';
+import type { Engine } from './engine.ts';
 
 export type ActiveExecution = {
   generation: string;

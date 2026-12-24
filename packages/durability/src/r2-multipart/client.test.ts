@@ -3,7 +3,7 @@ import {
   uploadFile as uploadR2Multipart,
   type UploadState as R2MultipartStatus,
   type UploadTransport as R2MultipartTransport,
-} from './client.js';
+} from './client.ts';
 
 function advanceRetryTimers() {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });

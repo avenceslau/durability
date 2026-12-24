@@ -7,11 +7,13 @@ import { pathToFileURL } from 'node:url';
 // that isolate dependencies only expose it to that tool.
 const providers = ['cf/config', '@cloudflare/vite-plugin', 'wrangler'];
 
-function findLoader(config) {
+function findLoader(config: string) {
   const parents = [() => config];
+
   for (const provider of providers) {
     parents.push(() => import.meta.resolve(provider, config));
   }
+
   for (const parent of parents) {
     try {
       return import.meta.resolve('@cloudflare/config', parent());
@@ -19,30 +21,44 @@ function findLoader(config) {
       // Try the next provider.
     }
   }
+
   throw new Error(
     'Cannot find @cloudflare/config. Are dependencies installed?'
   );
 }
 
-async function load(path) {
+async function load(path: string) {
   const { loadAndParseConfig, convertToWranglerConfig } = await import(
     findLoader(pathToFileURL(path).href)
   );
+
   const { config } = await loadAndParseConfig(path, {
     isPreview: false,
     mode: undefined,
   });
+
   return convertToWranglerConfig(config);
 }
 
 const results = [];
+
 for (const path of JSON.parse(readFileSync(0, 'utf8'))) {
   try {
     results.push({ config: await load(path) });
   } catch (error) {
-    results.push({ error: error?.message ?? String(error) });
+    results.push({
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
-writeFileSync(process.argv.at(-1), JSON.stringify(results));
-// A config can leave timers or connections open.
+
+const output = process.argv.at(-1);
+
+if (!output) {
+  throw new Error('Expected an output path');
+}
+
+writeFileSync(output, JSON.stringify(results));
+
+// Configs can leave timers or connections open.
 process.exit();

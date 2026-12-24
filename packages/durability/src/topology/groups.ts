@@ -1,14 +1,14 @@
 import * as v from 'valibot';
-import { TopologyError } from './errors.js';
-import { isObject, isNonEmptyString } from '../shared/predicates.js';
-import { canonical, serialize, type Json } from '../shared/serialization.js';
+import { TopologyError } from './errors.ts';
+import { isObject, isNonEmptyString } from '../shared/predicates.ts';
+import { canonical, serialize, type Json } from '../shared/serialization.ts';
 import {
   memberInputSchema,
   membersSchema,
   type TopologyMember,
   type TopologyMemberInput,
-} from './snapshot.js';
-import type { TopologyDraft } from './types.js';
+} from './snapshot.ts';
+import type { TopologyDraft } from './types.ts';
 
 export const assertGroup = (group: string): void => {
   if (!isNonEmptyString(group)) {

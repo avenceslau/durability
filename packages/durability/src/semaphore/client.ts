@@ -1,6 +1,6 @@
 import * as v from 'valibot';
-import { SemaphoreProtocolError } from './errors.js';
-import { isNonEmptyString } from '../shared/predicates.js';
+import { SemaphoreProtocolError } from './errors.ts';
+import { isNonEmptyString } from '../shared/predicates.ts';
 import {
   permitGrantSchema,
   permitSyncResultSchema,
@@ -10,7 +10,7 @@ import {
   type PermitSyncResult,
   type SemaphoreRequest,
   type SemaphoreResponse,
-} from './protocol.js';
+} from './protocol.ts';
 
 export type SemaphoreAddress = {
   /** The semaphore key: the name of the Durable Object holding the limit. */

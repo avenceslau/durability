@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { logRecordRowSchema, readBounds } from './records.js';
+import { logRecordRowSchema, readBounds } from './records.ts';
 
 const oldestRowSchema = v.pick(logRecordRowSchema, [
   'offset',

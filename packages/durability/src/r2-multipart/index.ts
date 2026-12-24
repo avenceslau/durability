@@ -1,14 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
 import * as v from 'valibot';
-import { partSizeBytes, readPart, reservePart } from './parts.js';
-import { isSchemaCurrent, migrateCapability } from '../shared/migrations.js';
-import { durabilityR2MultipartMigrations } from './migrations.js';
+import { partSizeBytes, readPart, reservePart } from './parts.ts';
+import { isSchemaCurrent, migrateCapability } from '../shared/migrations.ts';
+import { durabilityR2MultipartMigrations } from './migrations.ts';
 import type {
   R2MultipartSetup,
   R2MultipartStatus,
   R2MultipartResult,
   R2MultipartPart,
-} from './types.js';
+} from './types.ts';
 
 export type {
   R2MultipartSetup,
@@ -17,7 +17,7 @@ export type {
   R2MultipartPart,
   R2MultipartPartReceipt,
   R2MultipartTransport,
-} from './types.js';
+} from './types.ts';
 
 const maxKeyBytes = 1024;
 const maxParts = 10_000;

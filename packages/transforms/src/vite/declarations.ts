@@ -7,9 +7,9 @@ import {
   identifierName,
   syntaxNode,
   type SyntaxNode,
-} from './syntax.js';
-import { generateEnvTypes, type WranglerProject } from './wrangler.js';
-import type { ConfiguredBindingTransform } from './bindings/types.js';
+} from './syntax.ts';
+import { generateEnvTypes, type WranglerProject } from './wrangler.ts';
+import type { ConfiguredBindingTransform } from './bindings/types.ts';
 
 const identifierPattern = /^[A-Z_$][\w$]*$/i;
 

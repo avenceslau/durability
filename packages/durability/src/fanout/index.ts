@@ -1,47 +1,47 @@
-import { FanoutEnqueueError } from './errors.js';
+import { FanoutEnqueueError } from './errors.ts';
 import * as v from 'valibot';
-import { traceMethods } from '../shared/dev.js';
-import { reportFailure, serializeError } from '../shared/errors.js';
+import { traceMethods } from '../shared/dev.ts';
+import { reportFailure, serializeError } from '../shared/errors.ts';
 import {
   createLifecycleHooks,
   type LifecycleHook,
   type LifecycleHooks,
-} from '../shared/lifecycle.js';
+} from '../shared/lifecycle.ts';
 import {
   RoutingLoad,
   type EnqueueResult,
   type LoadSnapshot,
-} from '../routing/load.js';
-import { deleteMemosOfDroppedTable } from '../memoize/index.js';
-import { durabilityFanoutMigrations } from './migrations.js';
-import { durabilityMemoMigrations } from '../memoize/migrations.js';
-import { migrateCapability } from '../shared/migrations.js';
+} from '../routing/load.ts';
+import { deleteMemosOfDroppedTable } from '../memoize/index.ts';
+import { durabilityFanoutMigrations } from './migrations.ts';
+import { durabilityMemoMigrations } from '../memoize/migrations.ts';
+import { migrateCapability } from '../shared/migrations.ts';
 import {
   assertPositiveInteger,
   createPolicyResolver,
   methodOptionsSchema,
   type AttemptPolicy,
-} from '../shared/policy.js';
-import { isFunction } from '../shared/predicates.js';
+} from '../shared/policy.ts';
+import { isFunction } from '../shared/predicates.ts';
 import {
   assertChannel,
   defaultChannel,
   engineFor,
   type Engine,
-} from '../scheduler/index.js';
+} from '../scheduler/index.ts';
 import {
   claimAttempt,
   updateAttempt,
   type DurableTable,
-} from '../shared/storage.js';
+} from '../shared/storage.ts';
 import type {
   FanoutInput,
   FanoutTarget,
   FanoutEnqueueOptions,
   DurabilityFanoutConfig,
   DurabilityFanoutEvent,
-} from './types.js';
-import { prepareRegistration, type Registration } from './registration.js';
+} from './types.ts';
+import { prepareRegistration, type Registration } from './registration.ts';
 import {
   deliveriesTable,
   type DeliveryRow,
@@ -49,13 +49,13 @@ import {
   attemptOf,
   type Claim,
   FanoutStore,
-} from './store.js';
+} from './store.ts';
 import {
   infrastructureRetryMs,
   entity,
   DeliverySettlement,
-} from './settlement.js';
-import { BatchDelivery } from './batch.js';
+} from './settlement.ts';
+import { BatchDelivery } from './batch.ts';
 
 const defaultMaxBatchSize = 10;
 
@@ -393,4 +393,4 @@ export type {
   FanoutEnqueueOptions,
   DurabilityFanoutConfig,
   DurabilityFanoutEvent,
-} from './types.js';
+} from './types.ts';

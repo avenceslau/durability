@@ -1,12 +1,12 @@
-import type { SchedulerAttachment } from '../../scheduler/index.js';
-import type { DurabilityRetryOptions } from '../../shared/policy.js';
+import type { SchedulerAttachment } from '../../scheduler/index.ts';
+import type { DurabilityRetryOptions } from '../../shared/policy.ts';
 import type {
   PermitGrant,
   PermitRequest,
   PermitSync,
   PermitSyncResult,
   SemaphoreBlockedReason,
-} from '../protocol.js';
+} from '../protocol.ts';
 
 export type SemaphoreInput<Body> = {
   /** Stable job ID, unique within this queue even after release. Defaults to random. */

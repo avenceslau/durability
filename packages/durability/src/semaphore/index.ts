@@ -12,9 +12,9 @@ import {
 import {
   resolveNamespace,
   type DurableObjectTarget,
-} from '../shared/durable-object-target.js';
-import { SemaphoreProtocolError } from './errors.js';
-import { SemaphoreClient, type SemaphoreClientConfig } from './client.js';
+} from '../shared/durable-object-target.ts';
+import { SemaphoreProtocolError } from './errors.ts';
+import { SemaphoreClient, type SemaphoreClientConfig } from './client.ts';
 import {
   type PermitGrant,
   type PermitRequest,
@@ -22,15 +22,15 @@ import {
   type PermitSyncResult,
   type SemaphoreRequest,
   type SemaphoreResponse,
-} from './protocol.js';
-import { DurabilitySemaphoreServer } from './server.js';
+} from './protocol.ts';
+import { DurabilitySemaphoreServer } from './server.ts';
 
-export { SemaphoreProtocolError } from './errors.js';
+export { SemaphoreProtocolError } from './errors.ts';
 
 export {
   durabilitySemaphoreMigrations,
   durabilitySemaphoreQueueMigrations,
-} from './migrations.js';
+} from './migrations.ts';
 
 export type {
   GrantReport,
@@ -42,20 +42,20 @@ export type {
   SemaphoreBlockedReason,
   SemaphoreRequest,
   SemaphoreResponse,
-} from './protocol.js';
+} from './protocol.ts';
 
-export type { SemaphoreAddress, SemaphoreClientConfig } from './client.js';
+export type { SemaphoreAddress, SemaphoreClientConfig } from './client.ts';
 
-export { SemaphoreClient } from './client.js';
+export { SemaphoreClient } from './client.ts';
 
-export type { DurabilitySemaphoreConfig } from './server.js';
+export type { DurabilitySemaphoreConfig } from './server.ts';
 
-export type { DurabilitySemaphoreEvent, SemaphoreUsage } from './round.js';
+export type { DurabilitySemaphoreEvent, SemaphoreUsage } from './round.ts';
 
 export type {
   SemaphoreLeaseOptions,
   SemaphoreProvisioning,
-} from './provisioning.js';
+} from './provisioning.ts';
 
 export {
   DurabilitySemaphoreQueue,
@@ -65,7 +65,7 @@ export {
   type SemaphoreHolder,
   type SemaphoreInput,
   type SemaphoreItemStatus,
-} from './queue/index.js';
+} from './queue/index.ts';
 
 export type SemaphoreSession = {
   request(key: string, message: PermitRequest): Promise<PermitGrant>;

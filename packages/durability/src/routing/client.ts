@@ -1,6 +1,6 @@
-import { RoutingError } from './errors.js';
-import { isNonEmptyString, isString } from '../shared/predicates.js';
-import type { EnqueueResult, LoadSnapshot } from './load.js';
+import { RoutingError } from './errors.ts';
+import { isNonEmptyString, isString } from '../shared/predicates.ts';
+import type { EnqueueResult, LoadSnapshot } from './load.ts';
 
 export type RoutingTarget =
   | string

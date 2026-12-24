@@ -16,7 +16,7 @@ export {
   type TrackerQuery,
   type TrackerRecord,
   type TrackerRecordPage,
-} from './tracker/index.js';
+} from './tracker/index.ts';
 
 export type {
   TrackedEntry,
@@ -27,7 +27,7 @@ export type {
   TrackedSource,
   TrackedState,
   TrackedStatus,
-} from './tracker/source.js';
+} from './tracker/source.ts';
 
 export {
   DurabilityOutbox,
@@ -35,11 +35,11 @@ export {
   type DurabilityOutboxEvent,
   type OutboxEntry,
   type QueuedOutboxEntry,
-} from './outbox/index.js';
+} from './outbox/index.ts';
 
-export { OutboxTimeoutError } from './outbox/errors.js';
+export { OutboxTimeoutError } from './outbox/errors.ts';
 
-export { durabilityOutboxMigrations } from './outbox/migrations.js';
+export { durabilityOutboxMigrations } from './outbox/migrations.ts';
 
 export {
   DurabilityTopology,
@@ -52,29 +52,29 @@ export {
   type TopologyRetryOptions,
   type TopologyRole,
   type TopologyStateUpdate,
-} from './topology/index.js';
+} from './topology/index.ts';
 
 export type {
   TopologyClient,
   TopologyClientConfig,
   TopologySource,
   TopologyView,
-} from './topology/client.js';
+} from './topology/client.ts';
 
 export type {
   TopologyMember,
   TopologyMemberInput,
   TopologyMemberState,
   TopologySnapshot,
-} from './topology/snapshot.js';
+} from './topology/snapshot.ts';
 
 export {
   TopologyError,
   TopologyUnavailableError,
   type TopologyFallbackReason,
-} from './topology/errors.js';
+} from './topology/errors.ts';
 
-export { durabilityTopologyMigrations } from './topology/migrations.js';
+export { durabilityTopologyMigrations } from './topology/migrations.ts';
 
 export {
   DurabilitySchedule,
@@ -86,12 +86,12 @@ export {
   type ScheduledRunContext,
   type ScheduledRunOutcome,
   type ScheduleState,
-} from './schedule/index.js';
+} from './schedule/index.ts';
 
 export {
   ScheduledOutcomeTimeoutError,
   ScheduledRunInterruptedError,
   ScheduledRunTimeoutError,
-} from './schedule/errors.js';
+} from './schedule/errors.ts';
 
-export { durabilityScheduleMigrations } from './schedule/migrations.js';
+export { durabilityScheduleMigrations } from './schedule/migrations.ts';

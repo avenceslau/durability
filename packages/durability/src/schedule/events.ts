@@ -1,13 +1,13 @@
 import type * as v from 'valibot';
-import { traceLifecycle } from '../shared/dev.js';
-import { defaultChannel, type Engine } from '../scheduler/index.js';
+import { traceLifecycle } from '../shared/dev.ts';
+import { defaultChannel, type Engine } from '../scheduler/index.ts';
 import type {
   ScheduledRun,
   ScheduledRunEntity,
   DurabilityScheduleEvent,
   DurabilityScheduleConfig,
-} from './types.js';
-import type { dueRowSchema } from './store.js';
+} from './types.ts';
+import type { dueRowSchema } from './store.ts';
 
 export class RunEvents {
   readonly channel: string;

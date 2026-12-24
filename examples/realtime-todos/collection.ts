@@ -6,7 +6,7 @@
 import { createCollection } from '@tanstack/db';
 import { socketCollectionOptions } from '@durability/tanstack-db';
 import { DurabilitySocketClient } from 'durability/client';
-import type { Todo, TodoList } from './worker';
+import type { Todo, TodoList } from './worker.ts';
 
 const client = new DurabilitySocketClient<TodoList['socket']>({
   url: (listId) => `wss://todos.example.com/lists/${listId}/ws`,

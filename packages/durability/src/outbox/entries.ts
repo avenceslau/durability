@@ -1,4 +1,4 @@
-import type { OutboxLifecycleEntity, OutboxMode } from '../shared/lifecycle.js';
+import type { OutboxLifecycleEntity, OutboxMode } from '../shared/lifecycle.ts';
 
 /** The newest staged version of one key, handed to `publish`. */
 export type OutboxEntry<Value> = {

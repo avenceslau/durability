@@ -2,13 +2,13 @@ import type MagicString from 'magic-string';
 import {
   configuredBindingKind,
   configuredBindingName,
-} from './binding-kinds.js';
-import type { ConfiguredBindingTransform } from './bindings/types.js';
+} from './binding-kinds.ts';
+import type { ConfiguredBindingTransform } from './bindings/types.ts';
 import {
   resolveBinding,
   type NodeRelation,
   type ScopeIndex,
-} from './scopes.js';
+} from './scopes.ts';
 import {
   forEachChild,
   functionTypes,
@@ -19,8 +19,8 @@ import {
   syntaxNode,
   unwrapExpression,
   type SyntaxNode,
-} from './syntax.js';
-import type { WranglerBindings } from './wrangler.js';
+} from './syntax.ts';
+import type { WranglerBindings } from './wrangler.ts';
 
 type Wrapper = {
   start: number;

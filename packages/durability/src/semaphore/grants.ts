@@ -1,6 +1,6 @@
-import { ownedBy, type SemaphoreClientIdentity } from './leases.js';
-import type { GrantReport, GrantResult } from './protocol.js';
-import type { GrantRow, HolderStore } from './store.js';
+import { ownedBy, type SemaphoreClientIdentity } from './leases.ts';
+import type { GrantReport, GrantResult } from './protocol.ts';
+import type { GrantRow, HolderStore } from './store.ts';
 
 export type GrantReclaimedEvent = {
   entityKind: 'semaphore';
