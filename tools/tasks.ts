@@ -58,7 +58,11 @@ export const libraryTasks = {
         from: ['dependencies', 'devDependencies', 'peerDependencies'],
       },
     ],
-    input: typescript,
+    input: [
+      ...typescript,
+      // pnpm rewrites install timestamps and absolute paths even for an unchanged lockfile.
+      ...workspaceInputs('!node_modules/.pnpm-workspace-state-v1.json'),
+    ],
     output: ['dist/**'],
   },
 } satisfies NonNullable<UserConfig['run']>['tasks'];
