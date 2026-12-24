@@ -141,7 +141,7 @@ jobs:
       - *checkout
       - *pnpm
       - *node
-      - *install
+      - run: pnpm --filter durability-docs install --frozen-lockfile
       - &download-docs
         name: Download the built site
         env:

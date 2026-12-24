@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { pointOnPath, type Rect } from "./geometry.ts"
+import { samplePath, type Rect } from "./geometry.ts"
 import { crossings, edgeGeometry, nodeRect } from "./layout.ts"
 import {
   type ArchitectureDefinition,
@@ -234,7 +234,7 @@ test("both states lay out without overlaps or crossings, and the neighbours keep
         assert.ok(route !== undefined)
         const { path } = edgeGeometry(edge, route, rectOf(state, from), rectOf(state, to))
 
-        return Array.from({ length: 81 }, (_, step) => pointOnPath(path, step / 80))
+        return samplePath(path, 80)
       })
 
     for (const [position, line] of lines.entries()) {
