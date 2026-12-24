@@ -14,7 +14,9 @@ use oxc::ast_visit::Visit;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::{debug, trace};
 
-use crate::parser::{discover_typescript_files_with_ignore, parse_typescript, read_file};
+use crate::parser::{
+    discover_typescript_files_with_ignore, parse_typescript, read_file, ParsedFile,
+};
 use crate::resolver::TypeRegistry;
 use crate::type_checker::{Checker, TypeCheckerClient};
 use crate::type_collector::TypeLookup;
@@ -154,8 +156,7 @@ fn extract_classes_with_registry_internal(
         );
     }
 
-    let all_classes =
-        extract_classes_in_two_passes(&files, dir, Path::new(""), &mut registry, second_pass)?;
+    let all_classes = extract_classes_in_two_passes(&files, dir, &mut registry, second_pass)?;
 
     Ok((all_classes, registry))
 }
@@ -264,14 +265,9 @@ pub fn extract_classes_from_package_with_registry(
     let files =
         discover_typescript_files_with_ignore(pkg_path, ignore_patterns).into_diagnostic()?;
 
-    // Key files by their path relative to the workspace root so they stay unique
-    // across packages, e.g. "packages/api-a/src/index.ts" rather than "src/index.ts".
-    let pkg_relative_to_workspace = pkg_path.strip_prefix(workspace_root).unwrap_or(pkg_path);
-
     extract_classes_in_two_passes(
         &files,
-        pkg_path,
-        pkg_relative_to_workspace,
+        workspace_root,
         registry,
         SecondPass::ReachableFromClasses,
     )
@@ -283,61 +279,58 @@ enum SecondPass {
     ReachableFromClasses,
 }
 
+fn register_names(path: &Path, root: &Path, registry: &mut TypeRegistry) -> Result<ParsedFile> {
+    let file = read_file(path, root).into_diagnostic()?;
+    let allocator = Allocator::default();
+    let parsed = parse_typescript(&file.source, path, &allocator).into_diagnostic()?;
+    TypeExtractor::names_only(file.relative_path.clone(), registry).visit_program(&parsed.program);
+    Ok(file)
+}
+
 fn extract_classes_in_two_passes(
     files: &[PathBuf],
-    base_dir: &Path,
-    key_prefix: &Path,
+    root: &Path,
     registry: &mut TypeRegistry,
     second_pass: SecondPass,
 ) -> Result<Vec<ClassDefinition>> {
     let start = std::time::Instant::now();
-    let mut parsed_files = Vec::with_capacity(files.len());
-    for file_path in files {
-        let parsed_file = read_file(file_path, base_dir).into_diagnostic()?;
-        let allocator = Allocator::default();
-        let key = key_prefix
-            .join(&parsed_file.relative_path)
-            .to_string_lossy()
-            .to_string();
-
-        registry.register_file_content(&key, parsed_file.source.clone());
-
-        let parse_result =
-            parse_typescript(&parsed_file.source, file_path, &allocator).into_diagnostic()?;
-
-        let mut extractor = TypeExtractor::names_only(key.clone(), registry);
-        extractor.visit_program(&parse_result.program);
-
-        parsed_files.push((file_path, parsed_file.source, key));
-    }
+    let parsed_files = files
+        .iter()
+        .map(|path| register_names(path, root, registry))
+        .collect::<Result<Vec<_>>>()?;
     debug!(
         elapsed_ms = start.elapsed().as_millis(),
         file_count = files.len(),
         "First pass complete"
     );
 
-    let files_by_key: FxHashMap<&str, _> = parsed_files
-        .iter()
-        .map(|file| (file.2.as_str(), file))
-        .collect();
+    extract_registered_classes(parsed_files, registry, second_pass)
+}
+
+fn extract_registered_classes(
+    parsed_files: Vec<ParsedFile>,
+    registry: &mut TypeRegistry,
+    second_pass: SecondPass,
+) -> Result<Vec<ClassDefinition>> {
+    let mut files_by_key = FxHashMap::default();
+    for file in &parsed_files {
+        registry.register_file_content(&file.relative_path, file.source.clone());
+        files_by_key.insert(file.relative_path.as_str(), file);
+    }
     let keys: Vec<&str> = files_by_key.keys().copied().collect();
     let second_pass_keys = match second_pass {
         SecondPass::AllFiles => dependencies_first(registry, &keys, keys.clone()),
         SecondPass::ReachableFromClasses => files_reachable_from_classes(registry, &keys),
     };
-    let second_pass_files: Vec<_> = second_pass_keys
-        .iter()
-        .map(|key| files_by_key[key.as_str()])
-        .collect();
 
     let start = std::time::Instant::now();
     let mut all_classes = Vec::new();
-    for (file_path, source, key) in &second_pass_files {
+    for key in &second_pass_keys {
+        let file = files_by_key[key.as_str()];
         let allocator = Allocator::default();
-
-        let parse_result = parse_typescript(source, file_path, &allocator).into_diagnostic()?;
-
-        let mut extractor = TypeExtractor::with_source(key.clone(), registry, source);
+        let parse_result =
+            parse_typescript(&file.source, &file.path, &allocator).into_diagnostic()?;
+        let mut extractor = TypeExtractor::with_source(key.clone(), registry, &file.source);
         extractor.visit_program(&parse_result.program);
 
         all_classes.extend(extractor.classes);
@@ -345,7 +338,7 @@ fn extract_classes_in_two_passes(
     debug!(
         elapsed_ms = start.elapsed().as_millis(),
         class_count = all_classes.len(),
-        second_pass_files = second_pass_files.len(),
+        second_pass_files = second_pass_keys.len(),
         "Second pass complete"
     );
 
@@ -509,51 +502,50 @@ pub fn extract_all_packages_for_side(
     let mut registry =
         TypeRegistry::with_checker(&input.workspace.root, input.tsconfig.as_deref(), checker)?;
 
-    // Set workspace packages for cross-package import resolution
     registry.set_workspace_packages(input.workspace_packages.clone());
+    let root = &input.workspace.root;
+    let selected: FxHashSet<_> = input
+        .package_paths
+        .iter()
+        .map(|(_, path, _)| path)
+        .collect();
 
-    // Pre-parse all workspace packages once (shared across all package extractions)
-    for (pkg_name, pkg_path) in &input.workspace_packages {
-        trace!(package = %pkg_name, "Pre-parsing workspace package");
-        if let Ok(pkg_files) = discover_typescript_files_with_ignore(pkg_path, ignore_patterns) {
-            for file_path in &pkg_files {
-                if let Ok(parsed_file) = read_file(file_path, pkg_path) {
-                    let allocator = Allocator::default();
-                    if let Ok(parse_result) =
-                        parse_typescript(&parsed_file.source, file_path, &allocator)
-                    {
-                        // Import resolution looks files up relative to the workspace root.
-                        let relative_to_workspace = pkg_path
-                            .strip_prefix(&input.workspace.root)
-                            .unwrap_or(pkg_path)
-                            .join(&parsed_file.relative_path)
-                            .to_string_lossy()
-                            .to_string();
-                        let mut extractor =
-                            TypeExtractor::names_only(relative_to_workspace, &mut registry);
-                        extractor.visit_program(&parse_result.program);
-                    }
-                }
+    // Shared libraries contribute names even when they are not selected for comparison.
+    for path in input
+        .workspace_packages
+        .values()
+        .filter(|path| !selected.contains(path))
+    {
+        let Ok(files) = discover_typescript_files_with_ignore(path, ignore_patterns) else {
+            continue;
+        };
+        for file in files {
+            if let Err(error) = register_names(&file, root, &mut registry) {
+                debug!(%error, "Could not pre-parse shared file");
             }
         }
     }
 
-    // Extract classes from each package
-    let mut classes_by_package = FxHashMap::default();
-
-    for (pkg_name, pkg_path, _tsconfig) in &input.package_paths {
-        if !pkg_path.exists() {
+    // Cross-package imports need every worker's names before any signatures are resolved.
+    let mut workers = Vec::new();
+    for (name, path, _) in input.package_paths {
+        if !path.exists() {
             continue;
         }
+        let files =
+            discover_typescript_files_with_ignore(&path, ignore_patterns).into_diagnostic()?;
+        let sources = files
+            .iter()
+            .map(|file| register_names(file, root, &mut registry))
+            .collect::<Result<Vec<_>>>()?;
+        workers.push((name, sources));
+    }
 
-        let classes = extract_classes_from_package_with_registry(
-            pkg_path,
-            &input.workspace.root,
-            &mut registry,
-            ignore_patterns,
-        )?;
-
-        classes_by_package.insert(pkg_name.clone(), classes);
+    let mut classes_by_package = FxHashMap::default();
+    for (name, sources) in workers {
+        let classes =
+            extract_registered_classes(sources, &mut registry, SecondPass::ReachableFromClasses)?;
+        classes_by_package.insert(name, classes);
     }
 
     Ok(SideExtractionResult {

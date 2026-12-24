@@ -152,9 +152,7 @@ impl ModuleResolver {
             }
         }
 
-        // Fall back to standard resolution
-        let dir = from_file.parent().unwrap_or(from_file);
-        match self.resolver.resolve(dir, specifier) {
+        match self.resolve_with_info(from_file, specifier) {
             Ok(resolution) => {
                 let resolved = resolution.full_path().to_path_buf();
                 trace!(resolved = %resolved.display(), "Resolved via oxc_resolver");
@@ -244,8 +242,8 @@ impl ModuleResolver {
         from_file: &Path,
         specifier: &str,
     ) -> Result<Resolution, ResolveError> {
-        let dir = from_file.parent().unwrap_or(from_file);
-        self.resolver.resolve(dir, specifier)
+        // Automatic tsconfig discovery requires the importing file, not its directory.
+        self.resolver.resolve_file(from_file, specifier)
     }
 
     /// Check if a resolved path is inside node_modules.
