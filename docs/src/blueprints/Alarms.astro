@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from './script';
 import Clock from './Clock.astro';
 import alarms from './alarms.ts?raw';
 ---
@@ -39,7 +39,7 @@ import alarms from './alarms.ts?raw';
     <p>If renew was running, its old generation cannot release the replacement. After eviction, an unfinished occurrence can run again with the same idempotency key.</p>
   </noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(alarms)}></script>
+<script is:inline set:html={blueprintScript(alarms)}></script>
 <style>
   .btn:disabled { opacity: .55; cursor: default; }
   @media (max-width: 900px) {

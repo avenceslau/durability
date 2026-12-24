@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from './script';
 import tracker from './tracker.ts?raw';
 
 const stations = ['Source records', 'Handle in memory', 'Wait result'];
@@ -106,7 +106,7 @@ const rows = [-40, 0, 40];
   </div>
   <noscript><ol>{scenes.map(scene => <li><strong>{scene.label}:</strong> {scene.explanation}</li>)}</ol></noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(tracker)}></script>
+<script is:inline set:html={blueprintScript(tracker)}></script>
 <style>
   [data-scan] {
     transform-box: view-box;

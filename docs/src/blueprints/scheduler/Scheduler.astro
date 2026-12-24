@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from '../script';
 import Clock from '../Clock.astro';
 import { flange, hydraulicCircuit, pipe, plant, screw } from './boiler';
 import timeline from '../timeline.css?raw';
@@ -79,4 +79,4 @@ const stations = [
     <a href="/blueprints/operations/">Operations</a> · <a href="/blueprints/alarms/">Named alarms</a>
   </noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(scheduler)}></script>
+<script is:inline set:html={blueprintScript(scheduler)}></script>

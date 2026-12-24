@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from '../script';
 import timeline from '../timeline.css?raw';
 import { platter } from './platter';
 import styles from './routing.css?raw';
@@ -55,4 +55,4 @@ import routing from './routing.ts?raw';
     <p>The Worker chooses one shard for each batch using two samples of cached load. As the backlog grows, S1 and S2 become eligible. Batches #53, #54 and #55 go to S2, S1 and S0 respectively. A timed-out push may already have arrived, so the Worker does not automatically reroute it.</p>
   </noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(routing)}></script>
+<script is:inline set:html={blueprintScript(routing)}></script>

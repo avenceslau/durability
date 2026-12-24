@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from '../script';
 import timeline from '../timeline.css?raw';
 import styles from './instrument.css?raw';
 import player from './player.ts?raw';
@@ -56,4 +56,4 @@ const { id, heading, description, drawing, playback, viewBox = '0 0 1240 516', r
     <slot name="fallback" />
   </noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(`${player}\n${playback}`)}></script>
+<script is:inline set:html={blueprintScript(`${player}\n${playback}`)}></script>

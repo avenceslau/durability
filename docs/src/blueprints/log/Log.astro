@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from '../script';
 import timeline from '../timeline.css?raw';
 import { microfilm, readers } from './film';
 import styles from './log.css?raw';
@@ -47,4 +47,4 @@ import playback from './playback.ts?raw';
     <p>Search reads #42 and commits #43 as its next offset. Analytics can still read #42. Appending #44 leaves both cursors unchanged.</p>
   </noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(playback)}></script>
+<script is:inline set:html={blueprintScript(playback)}></script>

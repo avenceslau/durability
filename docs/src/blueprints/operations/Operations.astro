@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from '../script';
 import { concurrent, memoization } from './drawings';
 import styles from './operations.css?raw';
 import operations from './operations.ts?raw';
@@ -59,4 +59,4 @@ import operations from './operations.ts?raw';
   </noscript>
 </section>
 <!-- The sandbox has an opaque origin, so it cannot load Vite's module scripts. -->
-<script is:inline set:html={stripTypeScriptTypes(operations)}></script>
+<script is:inline set:html={blueprintScript(operations)}></script>

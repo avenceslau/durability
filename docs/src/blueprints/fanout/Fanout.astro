@@ -1,5 +1,5 @@
 ---
-import { stripTypeScriptTypes } from 'node:module';
+import { blueprintScript } from '../script';
 import { station, targets } from './station';
 import timeline from '../timeline.css?raw';
 import styles from './fanout.css?raw';
@@ -48,4 +48,4 @@ import fanout from './fanout.ts?raw';
     <a href="/blueprints/scheduler/">Shared scheduler</a>
   </noscript>
 </section>
-<script is:inline set:html={stripTypeScriptTypes(fanout)}></script>
+<script is:inline set:html={blueprintScript(fanout)}></script>
