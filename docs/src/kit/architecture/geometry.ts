@@ -148,8 +148,7 @@ export function pathLength(path: Path): number {
  * The segment `t` (0 to 1, by length along the whole path) falls in, and how far through it. Within a segment
  * the curve's own parameter stands in for length, so a one-curve path reads exactly as that curve.
  */
-function locate(path: Path, t: number): readonly [Curve, number, number] {
-  const lengths = path.map(curveLength)
+function locate(path: Path, t: number, lengths = path.map(curveLength)): readonly [Curve, number, number] {
   const total = lengths.reduce((sum, length) => sum + length, 0)
   let remaining = Math.min(Math.max(t, 0), 1) * total
 
@@ -177,6 +176,16 @@ export function pointOnPath(path: Path, t: number): Point {
   const [curve, , local] = locate(path, t)
 
   return pointOnCurve(curve, local)
+}
+
+export function samplePath(path: Path, intervals: number): Point[] {
+  const lengths = path.map(curveLength)
+
+  return Array.from({ length: intervals + 1 }, (_, index) => {
+    const [curve, , local] = locate(path, index / intervals, lengths)
+
+    return pointOnCurve(curve, local)
+  })
 }
 
 export function tangentOnPath(path: Path, t: number): Point {

@@ -4,7 +4,7 @@ import type {
   ArchitectureDiagram,
   StageState,
 } from '../src/kit/architecture/model.ts';
-import { type Rect, pointOnPath } from '../src/kit/architecture/geometry.ts';
+import { type Rect, samplePath } from '../src/kit/architecture/geometry.ts';
 import {
   crossings,
   edgeGeometry,
@@ -65,9 +65,7 @@ function edgeLines(diagram: ArchitectureDiagram, state: StageState) {
       return {
         id: edge.id,
         ends: [from, to],
-        points: Array.from({ length: 81 }, (_, index) =>
-          pointOnPath(path, index / 80)
-        ),
+        points: samplePath(path, 80),
       };
     });
 }
