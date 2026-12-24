@@ -106,6 +106,7 @@ const nimbusConfig = defineNimbusConfig({
             items: [
               { label: 'Set up Tenet', link: '/tenet/' },
               'tenet/safe-rollouts',
+              'tenet/migrations',
               'tenet/comparisons',
               'tenet/workspaces',
               'tenet/caller-detection',

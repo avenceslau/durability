@@ -251,6 +251,7 @@ test('Tenet overview links to each guide built under /tenet/', async () => {
   assert.ok(!routes.includes('tenet/development'));
 
   for (const guide of [
+    'migrations',
     'comparisons',
     'workspaces',
     'caller-detection',
