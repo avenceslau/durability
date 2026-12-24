@@ -1,9 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   uploadFile as uploadR2Multipart,
   type UploadState as R2MultipartStatus,
   type UploadTransport as R2MultipartTransport,
 } from './client.js';
+
+function advanceRetryTimers() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setTimerTickMode('nextTimerAsync');
+}
 
 function uploadFixture() {
   const file = new Blob(['abcdefgh']);
@@ -127,6 +135,7 @@ describe('browser multipart client', () => {
 
   it('retries setup before reading any file parts', async () => {
     const { file, transport } = uploadFixture();
+    advanceRetryTimers();
     transport.setup.mockRejectedValueOnce(new Error('Setup response lost'));
 
     await uploadR2Multipart(file, transport);
@@ -136,6 +145,7 @@ describe('browser multipart client', () => {
 
   it('recreates a consumed stream on retry and retries an uncertain completion', async () => {
     const { file, plan, transport } = uploadFixture();
+    advanceRetryTimers();
     plan.missingParts = [plan.missingParts[0]!];
     const attempts: string[] = [];
     transport.uploadPart.mockImplementation(async (partNumber, body) => {
@@ -172,12 +182,15 @@ describe('browser multipart client', () => {
   it('never reports success when all parts are sent but completion keeps failing', async () => {
     const { file, plan, transport } = uploadFixture();
     plan.missingParts = [];
+    advanceRetryTimers();
+    const start = Date.now();
     transport.complete.mockRejectedValue(new Error('R2 unavailable'));
 
     await expect(uploadR2Multipart(file, transport)).rejects.toThrow(
       'R2 unavailable'
     );
     expect(transport.complete).toHaveBeenCalledTimes(3);
+    expect(Date.now() - start).toBe(750);
   });
 
   it.each(['aborted', 'aborting', 'creating'] as const)(
@@ -254,6 +267,7 @@ describe('browser multipart client', () => {
 
   it('stops sibling senders and does not complete after exhausted part retries', async () => {
     const { file, transport } = uploadFixture();
+    advanceRetryTimers();
     transport.uploadPart.mockRejectedValue(new Error('Part rejected'));
 
     await expect(uploadR2Multipart(file, transport)).rejects.toThrow(
