@@ -1,10 +1,10 @@
 ---
 import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import { root } from 'astro:config/server';
 import NimbusHead from '@cloudflare/nimbus-docs/components/NimbusHead.astro';
 import Logo from '../../components/Logo.astro';
 import { blueprints } from '../../blueprints/catalog';
+import { blueprintScript } from '../../blueprints/script';
 import { altTags, figureCard } from '../og/_content';
 import Routing from '../../blueprints/routing/Routing.astro';
 import Socket from '../../blueprints/socket/Socket.astro';
@@ -117,8 +117,8 @@ function asset(path: string, type: string) {
         <a href="https://github.com/Ankcorn/durability-blueprints">Thomas Ankcorn’s source</a>
       </p>
     </main>
-    {(original || slug === 'tracker') && <script is:inline set:html={stripTypeScriptTypes(capsules)}></script>}
-    <script is:inline set:html={stripTypeScriptTypes(site)}></script>
+    {(original || slug === 'tracker') && <script is:inline set:html={blueprintScript(capsules)}></script>}
+    <script is:inline set:html={blueprintScript(site)}></script>
   </body>
 </html>
 <style is:global>

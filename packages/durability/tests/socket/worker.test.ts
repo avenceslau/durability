@@ -6,7 +6,7 @@ import {
   SocketConnectionLostError,
   SocketRemoteError,
 } from '../../src/socket/client';
-import { DurabilitySocket } from '../../src/socket';
+import { DurabilitySocket } from '../../src/socket/public';
 import type { SocketClientFrame } from '../../src/socket/protocol';
 import type { SocketTestObject, Todo } from './worker';
 

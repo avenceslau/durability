@@ -1,7 +1,7 @@
 import { createAsyncLogic, createMachine, types } from 'xstate';
 import { describe, expect, it, vi } from 'vitest';
 import { contextFor, FakeStorage } from '../../test-fakes';
-import { DurabilityMachine, type DurabilityMachineEvent } from '../index';
+import { DurabilityMachine, type DurabilityMachineEvent } from '../public';
 import {
   advance,
   countWrites,

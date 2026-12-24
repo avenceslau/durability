@@ -4,14 +4,16 @@ import {
   alarmMethodOptionsSchema,
   createPolicyResolver,
   type AlarmMethodPolicy,
+  type DurabilityAlarmMethodOptions,
   type PolicyResolver,
 } from '../shared/policy.js';
-import { isFunction } from '../shared/predicates.js';
+import { isFunction, isObject } from '../shared/predicates.js';
 import {
   isAlarmPeriod,
   nextRunAt,
   periodFor,
-  recurringAlarmSchema,
+  type AlarmPeriod,
+  type RecurringAlarm,
   type RecurringAlarmEntry,
 } from './every.js';
 import type { Engine } from '../scheduler/index.js';
@@ -29,6 +31,18 @@ import {
   type ScheduledOccurrence,
   scheduleNoLaterThan,
 } from './store.js';
+
+const alarmPeriodSchema = v.custom<AlarmPeriod>(isAlarmPeriod);
+
+const recurringAlarmSchema = v.object({
+  periods: v.union([
+    alarmPeriodSchema,
+    v.record(v.string(), alarmPeriodSchema),
+  ]),
+  run: v.custom<RecurringAlarm['run']>(isFunction),
+  // Parsed with the other method policies by createPolicyResolver.
+  options: v.optional(v.custom<DurabilityAlarmMethodOptions>(isObject)),
+});
 
 const alarmHandlerSchema = v.union([
   v.custom<DurableAlarmHandler>(isFunction),

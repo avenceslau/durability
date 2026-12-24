@@ -13,9 +13,6 @@ export {
 
 export {
   DurabilityAlarms,
-  every,
-  type AlarmPeriod,
-  type AlarmPeriods,
   type DurabilityAlarmsConfig,
   type DurabilityAlarmsConstructor,
   type DurabilityAlarmsOptions,
@@ -23,15 +20,23 @@ export {
   type DurableAlarmHandler,
   type DurableAlarmInfo,
   type DurableNamedAlarm,
-  type RecurringAlarm,
-  type RecurringAlarmInfo,
 } from './alarms/index.js';
 
 export {
+  every,
+  type AlarmPeriod,
+  type AlarmPeriods,
+  type RecurringAlarm,
+  type RecurringAlarmInfo,
+} from './alarms/every.js';
+
+export {
+  maxLogBytes,
   maxMemoBytes,
   maxMemosPerRecord,
-  type DurableMemoize,
-} from './memoize/index.js';
+} from './shared/limits.js';
+
+export type { DurableMemoize } from './memoize/index.js';
 
 export {
   DurabilityFanout,
@@ -45,7 +50,6 @@ export {
 
 export {
   DurabilityLog,
-  maxLogBytes,
   type DurabilityLogConfig,
   type LogAppendInput,
   type LogColdStorage,

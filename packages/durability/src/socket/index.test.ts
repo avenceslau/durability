@@ -14,7 +14,7 @@ import {
   event,
   SocketInputError,
   type DurabilitySocketConfig,
-} from './index';
+} from './public';
 import type {
   InboundOf,
   OutboundOf,

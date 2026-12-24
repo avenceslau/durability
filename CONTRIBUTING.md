@@ -23,6 +23,23 @@ The docs build and typecheck also rerun when any environment variable changes, b
 
 New workspaces should expose their `repo:*` tasks in `vite.config.ts`; see [the shared tasks](./tools/tasks.ts). Keep the runner pinned to a version compatible with the Workers pool's Vitest peers.
 
+## Fast feedback while editing
+
+Run a specific test file from the repository root. For example, when editing recurring alarms:
+
+```sh
+pnpm --filter durability test:unit src/alarms/every.test.ts
+```
+
+For an optional type check between edits, use [tsrs](https://github.com/oxc-project/tsrs) without changing the workspace dependencies. The first run downloads the compiler. Include the client config for browser-facing changes.
+
+```sh
+pnpm dlx --package=tsrs@7.1.0 tsrs --noEmit -p packages/durability/tsconfig.json
+pnpm dlx --package=tsrs@7.1.0 tsrs --noEmit -p packages/durability/tsconfig.client.json
+```
+
+Run the normal checks below before submitting. tsrs can resolve different declarations than the pinned TypeScript compiler. Vitest's `--changed` can miss files read at runtime, such as `packages/lint/opinionated-cf.json`, and exit successfully without running any tests.
+
 ## Validation
 
 Run checks individually from the repository root. Package validation reads the built packages.

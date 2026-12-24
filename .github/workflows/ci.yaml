@@ -59,8 +59,6 @@ jobs:
         include:
           - name: Lint
             command: pnpm lint
-          - name: Build
-            command: pnpm build
           - name: Typecheck
             command: pnpm typecheck
           - name: Package validation
@@ -73,6 +71,26 @@ jobs:
       - *install
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    outputs:
+      docs: ci-docs-${{ github.run_attempt }}
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - run: pnpm build
+      - name: Upload the built site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-docs-${{ github.run_attempt }}
+          path: docs/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
 
   suite:
     name: ${{ matrix.name }}
@@ -95,37 +113,78 @@ jobs:
             command: pnpm --filter @durability/tanstack-db test
           - name: Examples
             command: pnpm --filter durability-examples test
-          - name: Docs Node
-            command: pnpm --filter durability-docs test
-            docs: true
-          - name: Docs browser checks
-            command: pnpm --filter durability-docs test:browser
-            docs: true
-            browser: true
     steps:
       - *checkout
       - *pnpm
       - *node
       - *install
-
-      - name: Install docs browser
-        if: matrix.browser == true
-        run: pnpm --filter durability-docs exec playwright install --with-deps chromium
-
-      - name: Build docs
-        if: matrix.docs == true
-        run: pnpm --filter durability-docs build
-
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
 
-  test:
-    name: Test
-    needs: suite
+  docs-node:
+    name: Docs Node
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: &docs-permissions
+      contents: read
+      actions: read
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - &download-docs
+        name: Download the built site
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.build.outputs.docs }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "${ARTIFACT:?}" --dir docs/dist
+          test -s docs/dist/.well-known/ard.json
+      - run: node docs/scripts/sync-reference.mjs
+      - run: pnpm --filter durability-docs test
+
+  docs-browser-shards:
+    name: Docs browser (${{ matrix.shard }})
+    needs: build
+    runs-on: ubuntu-latest
+    permissions: *docs-permissions
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    steps:
+      - *checkout
+      - *pnpm
+      - *node
+      - *install
+      - *download-docs
+      - name: Install docs browser
+        run: pnpm --filter durability-docs exec playwright install --with-deps --only-shell chromium
+      - run: pnpm --filter durability-docs test:browser --shard=${{ matrix.shard }}
+
+  docs-browser:
+    name: Docs browser checks
+    needs: docs-browser-shards
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - run: test "${{ needs.suite.result }}" = success
+      - &reject-cancellation
+        if: cancelled()
+        run: exit 1
+      - run: test "${{ needs.docs-browser-shards.result }}" = success
+
+  test:
+    name: Test
+    needs: [suite, docs-node, docs-browser]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - *reject-cancellation
+      - run: |
+          test "${{ needs.suite.result }}" = success
+          test "${{ needs.docs-node.result }}" = success
+          test "${{ needs.docs-browser.result }}" = success
 
   spec:
     name: Formal specifications (${{ matrix.area }})

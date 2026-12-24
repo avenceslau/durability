@@ -20,7 +20,7 @@ import {
   MachineTransitionInProgressError,
   MachineUnsupportedError,
   type DurabilityMachineEvent,
-} from '../index';
+} from '../public';
 import {
   countWrites,
   evict,
