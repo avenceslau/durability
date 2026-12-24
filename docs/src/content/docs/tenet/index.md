@@ -46,7 +46,7 @@ That means Alice's `Inbox` can run v2 while Bob's still runs v1. Even though the
 
 [Roll out an incompatible change](/tenet/safe-rollouts/) walks through the code and what Tenet reports at each step.
 
-Plan storage changes separately. [Rolling back Worker code](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) doesn't undo writes or run a down migration for you. If v2 persists messages in the new format, check that the code you might roll back to can read them.
+Plan storage changes separately. [Rolling back Worker code](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/) doesn't undo writes. If you migrate SQLite with Durability, add `--migrations` to [check that the schema can roll back](/tenet/migrations/). If v2 persists messages in the new format, check that the code you might roll back to can read them.
 
 ## What does Tenet check?
 
@@ -72,9 +72,10 @@ For a global `tenet` command, run `npm install --global @durability/tenet`.
 
 ## Limits and next steps
 
-Tenet doesn't run Workers, validate storage migrations or prove that unchanged signatures still behave the same way. Dynamic method names, wrappers and missing declarations can hide calls. Keep your TypeScript checks and runtime tests.
+Tenet doesn't run Workers, check stored data or prove that unchanged signatures still behave the same way. Dynamic method names, wrappers and missing declarations can hide calls. Keep your TypeScript checks and runtime tests.
 
 - [Roll out an incompatible change](/tenet/safe-rollouts/)
+- [Check SQLite migrations](/tenet/migrations/)
 - [Caller detection and rollout findings](/tenet/caller-detection/)
 - [Type checking and configuration](/tenet/type-checking/)
 - [Editor setup and TypeScript plugin](/tenet/editors/)

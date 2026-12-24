@@ -120,4 +120,4 @@ Each check compares only two versions. The examples use `origin/main`, which is 
 npx tenet check gateway-2026-12-01
 ```
 
-Tenet compares contracts, not stored data or behavior. If the change also affects what you save, make sure the version you might roll back to can read it.
+Tenet compares contracts, not stored data or behavior. If the change also affects what you save, make sure the version you might roll back to can read it. For SQLite schemas migrated by Durability, [add `--migrations`](/tenet/migrations/).

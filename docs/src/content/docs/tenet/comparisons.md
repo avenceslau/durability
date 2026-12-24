@@ -33,6 +33,8 @@ Compare two Worker directories for a single API or two [workspace roots](/tenet/
 
 For one Worker without a Wrangler config in head, the default check is backward only. Add `--no-callsite-analysis` to check forward contracts without binding information. To run only backward checks against a Git ref, use `npx tenet check origin/main --no-check-forwards`.
 
+Either form accepts `--migrations` to also [check SQLite migrations](/tenet/migrations/).
+
 ## Save a release baseline
 
 Before editing, snapshot one Worker's API. After editing, compare the snapshot with the Worker directory or generate a second snapshot:
