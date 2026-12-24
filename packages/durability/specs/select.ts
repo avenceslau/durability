@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { globSync, readFileSync } from 'node:fs';
+import { globSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
 import * as v from 'valibot';
@@ -172,6 +172,9 @@ export function affectedAreas(
   root = repository,
   manifests?: [Manifest, Manifest]
 ) {
+  // TypeScript resolves workspace packages to real paths, which must stay under root.
+  root = realpathSync(root);
+
   const areas = models(root);
   const changed = new Set(files);
   const additions = manifests && addedExports(...manifests);
