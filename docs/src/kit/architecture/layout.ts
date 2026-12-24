@@ -1284,14 +1284,22 @@ export function crossings(a: ReadonlyArray<Point>, b: ReadonlyArray<Point>): num
         continue
       }
 
-      const sides = [turn(r, t, p), turn(r, t, q), turn(p, q, r), turn(p, q, t)] as const
+      const startSide = turn(p, q, r)
+      const endSide = turn(p, q, t)
 
-      // Touching counts, since a crossing can land exactly on a sample; lying along each other doesn't.
-      if (sides.every((side) => side === 0)) {
+      if (startSide * endSide > 0) {
         continue
       }
 
-      if (sides[0] * sides[1] <= 0 && sides[2] * sides[3] <= 0) {
+      const otherStartSide = turn(r, t, p)
+      const otherEndSide = turn(r, t, q)
+
+      // Touching counts, since a crossing can land exactly on a sample; lying along each other doesn't.
+      if (startSide === 0 && endSide === 0 && otherStartSide === 0 && otherEndSide === 0) {
+        continue
+      }
+
+      if (otherStartSide * otherEndSide <= 0) {
         count += 1
       }
     }
