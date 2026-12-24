@@ -31,7 +31,37 @@ impl ModuleResolver {
     /// Otherwise, tsconfig.json will be auto-detected by walking up from
     /// the project root.
     pub fn new(project_root: &Path, tsconfig_path: Option<&Path>) -> Self {
+        Self {
+            resolver: Resolver::new(Self::type_options(tsconfig_path)),
+            project_root: project_root.to_path_buf(),
+            workspace_packages: FxHashMap::default(),
+        }
+    }
+
+    /// Create a resolver that finds the code a Worker runs instead of its types.
+    pub fn for_runtime(
+        project_root: &Path,
+        tsconfig_path: Option<&Path>,
+        workspace_packages: FxHashMap<String, PathBuf>,
+    ) -> Self {
         let options = ResolveOptions {
+            condition_names: vec!["workerd".into(), "import".into(), "default".into()],
+            main_fields: vec!["module".into(), "main".into()],
+            extensions: [".ts", ".tsx", ".js", ".jsx"].map(String::from).to_vec(),
+            extension_alias: [(".js", ".ts"), (".jsx", ".tsx"), (".mjs", ".mts")]
+                .map(|(output, source)| (output.into(), vec![source.into(), output.into()]))
+                .to_vec(),
+            ..Self::type_options(tsconfig_path)
+        };
+        Self {
+            resolver: Resolver::new(options),
+            project_root: project_root.to_path_buf(),
+            workspace_packages,
+        }
+    }
+
+    fn type_options(tsconfig_path: Option<&Path>) -> ResolveOptions {
+        ResolveOptions {
             // TypeScript file extensions
             extensions: vec![
                 ".ts".into(),
@@ -73,12 +103,6 @@ impl ModuleResolver {
                 "main".into(),
             ],
             ..ResolveOptions::default()
-        };
-
-        Self {
-            resolver: Resolver::new(options),
-            project_root: project_root.to_path_buf(),
-            workspace_packages: FxHashMap::default(),
         }
     }
 

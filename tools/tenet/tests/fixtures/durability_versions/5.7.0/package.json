@@ -1,0 +1,9 @@
+{
+  "name": "durability",
+  "version": "5.7.0",
+  "type": "module",
+  "exports": {
+    ".": { "import": "./lib/index.js" },
+    "./experimental": { "import": "./lib/experimental.js" }
+  }
+}

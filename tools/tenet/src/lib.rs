@@ -32,6 +32,7 @@ pub mod extractor;
 pub mod git;
 pub mod impact;
 pub mod lsp;
+pub mod migrations;
 pub mod module_resolver;
 pub mod parser;
 pub mod reporter;

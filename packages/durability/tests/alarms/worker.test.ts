@@ -214,7 +214,8 @@ describe('durability in workerd', () => {
     const stub = env.ALARM_TEST.get(env.ALARM_TEST.newUniqueId());
     await stub.startTimeout();
     await waitFor(async () => {
-      expect(await stub.getTimeoutAttempts()).toEqual([1]);
+      // The retry may already have run by the first poll.
+      expect((await stub.getTimeoutAttempts())?.[0]).toBe(1);
     });
     await scheduler.wait(60);
 
