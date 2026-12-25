@@ -10,6 +10,7 @@ use super::{Migration, MigrationSource, SchemaIdentity, SchemaKind, SchemaVersio
 use crate::error::TenetError;
 use crate::module_resolver::ModuleResolver;
 use crate::parser::discover_typescript_files_with_ignore;
+use nodejs_built_in_modules::is_nodejs_builtin_module;
 use oxc::ast::ast::{CallExpression, Expression, ImportOrExportKind, ObjectExpression, Statement};
 use oxc::ast::AstKind;
 use oxc::semantic::{NodeId, SymbolId};
@@ -299,7 +300,9 @@ impl<'a> Search<'_, 'a> {
     /// Whether an import that should resolve does not, so what it provides is
     /// unknown. The runtime provides modules such as `cloudflare:workers`.
     fn is_missing(&self, module: &Module<'a>, specifier: &str) -> bool {
-        !specifier.contains(':') && self.modules.resolve(&module.path, specifier).is_none()
+        !specifier.contains(':')
+            && !is_nodejs_builtin_module(specifier)
+            && self.modules.resolve(&module.path, specifier).is_none()
     }
 
     fn application_schema(
