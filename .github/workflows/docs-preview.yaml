@@ -22,6 +22,10 @@ on:
       - pnpm-lock.yaml
       - .github/workflows/docs.yaml
 
+# These jobs publish what they build, so they never read shared task results.
+env:
+  VP_REMOTE_CACHE: 'off'
+
 permissions: {}
 
 jobs:

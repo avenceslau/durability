@@ -8,6 +8,7 @@ export default defineConfig({
     include: [
       'src/**/*.test.ts',
       'specs/*.test.ts',
+      '../../tools/*.test.ts',
       '../../tools/oxlint/repo/**/*.test.ts',
     ],
   },

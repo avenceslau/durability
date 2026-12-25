@@ -9,6 +9,10 @@ on:
 concurrency:
   group: docs-deploy
 
+# These jobs publish what they build, so they never read shared task results.
+env:
+  VP_REMOTE_CACHE: 'off'
+
 permissions:
   contents: read
 
