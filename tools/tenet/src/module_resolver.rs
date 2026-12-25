@@ -70,8 +70,10 @@ impl ModuleResolver {
                 ".js".into(),
                 ".jsx".into(),
             ],
-            // Handle .js imports that should resolve to .ts files
             extension_alias: vec![
+                // Emitted declarations can retain source extensions even when only .d.ts files ship.
+                (".ts".into(), vec![".ts".into(), ".d.ts".into()]),
+                (".tsx".into(), vec![".tsx".into(), ".d.ts".into()]),
                 (
                     ".js".into(),
                     vec![".ts".into(), ".tsx".into(), ".d.ts".into(), ".js".into()],
