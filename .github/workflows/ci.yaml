@@ -174,7 +174,7 @@ jobs:
       - *checkout
       - *pnpm
       - *node
-      - *install
+      - run: pnpm --filter durability-docs install --frozen-lockfile
       - *download-docs
       - name: Install docs browser
         # The hosted Ubuntu image already includes the headless shell's shared libraries.
