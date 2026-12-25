@@ -79,35 +79,37 @@ fn base_class_from_a_shared_package() {
 
 #[test]
 fn base_class_in_bundled_declarations() {
-    assert_removal_detected(
-        r#"
-            import { Agent } from "agents";
-            export class Api extends Agent {
-                read(): string { return "ok"; }
-            }
-        "#,
-        |root| {
-            let dir = root.join("workers/api/node_modules/agents");
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(
-                dir.join("package.json"),
-                r#"{"name":"agents","types":"./index.d.ts"}"#,
-            )
-            .unwrap();
-            fs::write(
-                dir.join("index.d.ts"),
-                "import { t as Agent } from './agent-Bx1.js';\nexport { Agent };",
-            )
-            .unwrap();
-            fs::write(
-                dir.join("agent-Bx1.d.ts"),
-                "import { WorkerEntrypoint } from 'cloudflare:workers';\n\
-                 declare class Agent extends WorkerEntrypoint {}\n\
-                 export { Agent as t };",
-            )
-            .unwrap();
-        },
-    );
+    for index in [
+        "import { t as Agent } from './agent-Bx1.js';\nexport { Agent };",
+        "export { t as Agent } from './agent-Bx1.ts';",
+        "export { t as Agent } from './agent-Bx1.tsx';",
+    ] {
+        assert_removal_detected(
+            r#"
+                import { Agent } from "agents";
+                export class Api extends Agent {
+                    read(): string { return "ok"; }
+                }
+            "#,
+            |root| {
+                let dir = root.join("workers/api/node_modules/agents");
+                fs::create_dir_all(&dir).unwrap();
+                fs::write(
+                    dir.join("package.json"),
+                    r#"{"name":"agents","types":"./index.d.ts"}"#,
+                )
+                .unwrap();
+                fs::write(dir.join("index.d.ts"), index).unwrap();
+                fs::write(
+                    dir.join("agent-Bx1.d.ts"),
+                    "import { WorkerEntrypoint } from 'cloudflare:workers';\n\
+                     declare class Agent extends WorkerEntrypoint {}\n\
+                     export { Agent as t };",
+                )
+                .unwrap();
+            },
+        );
+    }
 }
 
 #[test]
