@@ -117,6 +117,21 @@ npm pack ./target/npm --pack-destination target
 
 Restrict the GitHub environment to `main`. The [npm trusted publisher](https://docs.npmjs.com/trusted-publishers/) must match `avenceslau/durability`, `release-tenet.yaml` and environment `npm`. Only the publish job needs OIDC. No stored npm token is required.
 
+### Check the Intel Mac build locally
+
+On Apple silicon with the Xcode Command Line Tools installed, run this from `tools/tenet` to build `darwin-x64` without publishing:
+
+```sh
+rustup toolchain install 1.99.0 --profile minimal --target x86_64-apple-darwin
+CARGO_PROFILE_RELEASE_STRIP=symbols LIBZ_SYS_STATIC=1 VCPKGRS_DISABLE=1 \
+  cargo +1.99.0 build --release --locked --bin tenet --target x86_64-apple-darwin
+binary=target/x86_64-apple-darwin/release/tenet
+lipo "$binary" -verify_arch x86_64
+otool -L "$binary"
+```
+
+Expect only system libraries and frameworks (libiconv, libSystem, Security and CoreFoundation), not dynamic libgit2, OpenSSL, SSH or zlib. For local packaging, copy this binary to `target/native/darwin-x64/tenet`, not the host build from `target/release/tenet`. These checks don't replace the offline install smoke test on an Intel Mac.
+
 ## Pull requests
 
 Keep changes scoped to one concern and include tests for behavior changes. Add a changeset when a published workspace package changes:
