@@ -217,6 +217,10 @@ impl TypeRegistry {
         }
     }
 
+    pub(crate) fn discard_file_content(&mut self, file_path: &str) {
+        self.file_contents.get_mut().remove(file_path);
+    }
+
     /// Clear all cached data for a file before re-registering.
     ///
     /// This should be called when a file's content changes to prevent stale

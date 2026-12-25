@@ -62,6 +62,23 @@ fn replacement_worker_at_the_same_path_does_not_count() {
 }
 
 #[test]
+fn unused_worker_modules_still_report_parse_errors() {
+    let root = workspace();
+    let dir = root.path();
+    worker(dir, "api", "", SERVICE);
+    fs::write(dir.join("workers/api/unused.ts"), "export const value = ;").unwrap();
+
+    let output = compare(dir, dir, &["--format=json"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("Failed to parse TypeScript file"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("unused.ts"), "{stderr}");
+}
+
+#[test]
 fn selected_caller_does_not_need_rpc_classes() {
     let root = workspace();
     let dir = root.path();
