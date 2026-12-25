@@ -26,7 +26,7 @@ use tenet::extractor::{
 use tenet::git::{
     cleanup_old_worktrees, cleanup_worktree, clear_cache, detect_default_branch,
     install_dependencies, needs_dependency_install, prepare_worktree, prepare_worktree_temp,
-    DepsInstallResult,
+    DepsInstallResult, WorktreeResult,
 };
 use tenet::impact::{
     analyze_forwards_compat_impacts, analyze_forwards_compat_impacts_with_coverage,
@@ -330,6 +330,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                 let packages = cli.packages.or(config.packages);
 
                 let options = ComparisonOptions {
+                    baseline: None,
                     checker: &checker,
                     tsconfig: cli.tsconfig.as_deref(),
                     ignore_patterns: &ignore_patterns,
@@ -341,7 +342,7 @@ fn run_with_cli(cli: Cli) -> Result<bool> {
                     no_callsite_analysis,
                     migrations: cli.migrations,
                 };
-                run_comparison(&base, &head, options, ComparisonSource::Directories, false)
+                run_comparison(&base, &head, options, false)
             } else {
                 // No subcommand and no --base/--head: show help
                 eprintln!("Error: Provide --base and --head flags to compare versions, or use a subcommand.");
@@ -542,6 +543,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
     eprintln!();
 
     let options = ComparisonOptions {
+        baseline: Some(&worktree),
         checker: &checker,
         tsconfig: args.tsconfig.as_deref(),
         ignore_patterns: &ignore_patterns,
@@ -553,13 +555,7 @@ fn run_check(args: CheckArgs) -> Result<bool> {
         no_callsite_analysis,
         migrations: args.migrations,
     };
-    let result = run_comparison(
-        &worktree.path,
-        &current_dir,
-        options,
-        ComparisonSource::Git,
-        trace,
-    );
+    let result = run_comparison(&worktree.path, &current_dir, options, trace);
 
     timer.reset();
     let cleanup = if worktree.temporary {
@@ -795,6 +791,7 @@ fn load_snapshot_data_from_path(
 
 #[derive(Clone, Copy)]
 struct ComparisonOptions<'a> {
+    baseline: Option<&'a WorktreeResult>,
     checker: &'a Checker,
     tsconfig: Option<&'a Path>,
     ignore_patterns: &'a [String],
@@ -807,16 +804,10 @@ struct ComparisonOptions<'a> {
     migrations: bool,
 }
 
-enum ComparisonSource {
-    Directories,
-    Git,
-}
-
 fn run_comparison(
     base: &Path,
     head: &Path,
     options: ComparisonOptions<'_>,
-    source: ComparisonSource,
     trace: bool,
 ) -> Result<bool> {
     let mut timer = Timer::new(trace);
@@ -829,7 +820,7 @@ fn run_comparison(
         // Import resolution follows symlinks. Use the same roots for workspace-relative keys.
         let base = base.canonicalize().into_diagnostic()?;
         let head = head.canonicalize().into_diagnostic()?;
-        let result = run_monorepo_analysis(&base, &head, options, source, trace);
+        let result = run_monorepo_analysis(&base, &head, options, trace);
         timer.trace("run_monorepo_analysis");
         return result;
     }
@@ -1043,8 +1034,14 @@ fn run_single_directory_analysis(
     } else {
         // Both are directories
         debug!(dir = %base.display(), "Extracting classes from base directory");
-        let base_classes =
-            extract_classes_from_directory(base, tsconfig, checker, None, ignore_patterns)?;
+        let base_classes = extract_classes_from_directory(
+            base,
+            tsconfig,
+            checker,
+            None,
+            ignore_patterns,
+            options.baseline,
+        )?;
         info!(count = base_classes.len(), "Found classes in base");
 
         debug!(dir = %head.display(), "Extracting classes from head directory");
@@ -1054,6 +1051,7 @@ fn run_single_directory_analysis(
             checker,
             None,
             ignore_patterns,
+            None,
         )?;
         info!(count = head_classes.len(), "Found classes in head");
 
@@ -1469,6 +1467,7 @@ fn extract_per_package(
             checker,
             Some(input.workspace_packages.clone()),
             ignore_patterns,
+            None,
         )?;
         classes.insert(name, definitions);
     }
@@ -1490,15 +1489,15 @@ fn make_paths_package_relative(
     }
 }
 
-#[instrument(level = "debug", skip(options, source))]
+#[instrument(level = "debug", skip(options))]
 fn run_monorepo_analysis(
     base: &Path,
     head: &Path,
     options: ComparisonOptions<'_>,
-    source: ComparisonSource,
     trace: bool,
 ) -> Result<bool> {
     let ComparisonOptions {
+        baseline,
         tsconfig,
         checker,
         env,
@@ -1595,38 +1594,45 @@ fn run_monorepo_analysis(
         tsconfig,
     )?;
     timer.reset();
-    let (base_classes_by_package, head_classes_by_package, base_client, head_client) = match source
-    {
-        // External servers may require initialization at each package root.
-        ComparisonSource::Directories if !checker.is_in_process() => (
-            extract_per_package(base_input, checker, ignore_patterns)?,
-            extract_per_package(head_input, checker, ignore_patterns)?,
-            None,
-            None,
-        ),
-        ComparisonSource::Directories | ComparisonSource::Git => {
-            if trace {
-                eprintln!("[TRACE] Extracting classes from base and head in parallel...");
+    let (base_classes_by_package, head_classes_by_package, base_client, head_client) =
+        match baseline {
+            // External servers may require initialization at each package root.
+            None if !checker.is_in_process() => (
+                extract_per_package(base_input, checker, ignore_patterns)?,
+                extract_per_package(head_input, checker, ignore_patterns)?,
+                None,
+                None,
+            ),
+            _ => {
+                if trace {
+                    eprintln!("[TRACE] Extracting classes from base and head in parallel...");
+                }
+                let (old, new) = rayon::join(
+                    || {
+                        extract_all_packages_for_side(
+                            base_input,
+                            checker,
+                            ignore_patterns,
+                            baseline,
+                        )
+                    },
+                    || extract_all_packages_for_side(head_input, checker, ignore_patterns, None),
+                );
+                let mut old = old?;
+                let mut new = new?;
+                if baseline.is_none() {
+                    make_paths_package_relative(&base_workspace, &mut old.classes_by_package);
+                    make_paths_package_relative(&head_workspace, &mut new.classes_by_package);
+                }
+                timer.trace("  extract_all_packages (parallel base + head)");
+                (
+                    old.classes_by_package,
+                    new.classes_by_package,
+                    Some(old.checker_client),
+                    Some(new.checker_client),
+                )
             }
-            let (old, new) = rayon::join(
-                || extract_all_packages_for_side(base_input, checker, ignore_patterns),
-                || extract_all_packages_for_side(head_input, checker, ignore_patterns),
-            );
-            let mut old = old?;
-            let mut new = new?;
-            if matches!(source, ComparisonSource::Directories) {
-                make_paths_package_relative(&base_workspace, &mut old.classes_by_package);
-                make_paths_package_relative(&head_workspace, &mut new.classes_by_package);
-            }
-            timer.trace("  extract_all_packages (parallel base + head)");
-            (
-                old.classes_by_package,
-                new.classes_by_package,
-                Some(old.checker_client),
-                Some(new.checker_client),
-            )
-        }
-    };
+        };
 
     let mut package_results = Vec::new();
     let type_tracker = TypeOriginTracker::new();

@@ -785,7 +785,7 @@ impl BreakingChange {
 }
 
 /// Type alias definition.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeAliasDefinition {
     pub name: String,
     pub type_parameters: Vec<TypeParameter>,
@@ -795,7 +795,7 @@ pub struct TypeAliasDefinition {
 }
 
 /// Interface definition.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterfaceDefinition {
     pub name: String,
     pub type_parameters: Vec<TypeParameter>,
@@ -809,7 +809,7 @@ pub struct InterfaceDefinition {
 }
 
 /// Enum definition.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnumDefinition {
     pub name: String,
     /// Enum members with their optional values.
@@ -823,7 +823,7 @@ pub struct EnumDefinition {
 }
 
 /// A member of an enum.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnumMember {
     pub name: String,
     /// The value of the enum member, if explicitly specified.
@@ -833,7 +833,7 @@ pub struct EnumMember {
 }
 
 /// Class declaration information for tracking inheritance chains.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassDeclaration {
     /// Name of the class
     pub name: String,
@@ -842,7 +842,7 @@ pub struct ClassDeclaration {
 }
 
 /// Import information for tracking cross-file dependencies.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportInfo {
     pub source: String,
     pub kind: ImportKind,
@@ -860,7 +860,7 @@ impl ImportInfo {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ImportKind {
     Named { imported: String, local: String },
     Default { local: String },
@@ -868,13 +868,13 @@ pub enum ImportKind {
 }
 
 /// Export information.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportInfo {
     pub name: String,
     pub kind: ExportKind,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ExportKind {
     Named,
     Default,

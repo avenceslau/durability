@@ -14,9 +14,11 @@ use oxc::ast_visit::Visit;
 use rustc_hash::{FxHashMap, FxHashSet};
 use tracing::{debug, trace};
 
+use crate::git::WorktreeResult;
 use crate::parser::{
     discover_typescript_files_with_ignore, parse_typescript, read_file, ParsedFile,
 };
+use crate::resolver::baseline::FirstPass;
 use crate::resolver::TypeRegistry;
 use crate::type_checker::{Checker, TypeCheckerClient};
 use crate::type_collector::TypeLookup;
@@ -30,13 +32,29 @@ use crate::workspace::WorkspaceInfo;
 // Directory Extraction
 // =============================================================================
 
-#[tracing::instrument(level = "debug", skip(tsconfig, checker, workspace_packages, ignore_patterns), fields(dir = %dir.display()))]
+/// Extract classes from a directory (returns classes only).
+///
+/// This is the main entry point for extracting classes from a TypeScript project.
+/// It handles:
+/// - File discovery (excluding node_modules, .d.ts files, etc.)
+/// - TypeRegistry creation with type checker support
+/// - Two-pass extraction (first for types, second for classes)
+///
+/// # Arguments
+/// * `dir` - Directory to extract from
+/// * `tsconfig` - Optional path to tsconfig.json
+/// * `checker` - Type checker backend, binary location and request timeout
+/// * `workspace_packages` - Optional map of workspace package names to paths (for monorepos)
+/// * `ignore_patterns` - Glob patterns to ignore
+/// * `baseline` - Git worktree for reusable declarations, or `None` for uncached extraction
+#[tracing::instrument(level = "debug", skip(tsconfig, checker, workspace_packages, ignore_patterns, baseline), fields(dir = %dir.display()))]
 pub fn extract_classes_from_directory(
     dir: &Path,
     tsconfig: Option<&Path>,
     checker: &Checker,
     workspace_packages: Option<FxHashMap<String, PathBuf>>,
     ignore_patterns: &[String],
+    baseline: Option<&WorktreeResult>,
 ) -> Result<Vec<ClassDefinition>> {
     let (classes, _) = extract_classes_with_reusable_caller_detection_client(
         dir,
@@ -44,6 +62,7 @@ pub fn extract_classes_from_directory(
         checker,
         workspace_packages,
         ignore_patterns,
+        baseline,
     )?;
     Ok(classes)
 }
@@ -54,6 +73,7 @@ pub fn extract_classes_with_reusable_caller_detection_client(
     checker: &Checker,
     workspace_packages: Option<FxHashMap<String, PathBuf>>,
     ignore_patterns: &[String],
+    baseline: Option<&WorktreeResult>,
 ) -> Result<(Vec<ClassDefinition>, Option<TypeCheckerClient>)> {
     let (classes, registry) = extract_classes_with_registry_internal(
         dir,
@@ -62,6 +82,7 @@ pub fn extract_classes_with_reusable_caller_detection_client(
         workspace_packages,
         ignore_patterns,
         SecondPass::ReachableFromClasses,
+        baseline,
     )?;
     // Extraction can fall back after a timeout or disconnect. Caller detection
     // must still get a fresh worker in that case.
@@ -96,6 +117,7 @@ pub fn extract_snapshot_classes(
         None,
         ignore_patterns,
         SecondPass::AllFiles,
+        None,
     )?;
     Ok((classes, RegistryAdapter { registry }))
 }
@@ -107,6 +129,7 @@ fn extract_classes_with_registry_internal(
     workspace_packages: Option<FxHashMap<String, PathBuf>>,
     ignore_patterns: &[String],
     second_pass: SecondPass,
+    baseline: Option<&WorktreeResult>,
 ) -> Result<(Vec<ClassDefinition>, TypeRegistry)> {
     let start = std::time::Instant::now();
     let files = discover_typescript_files_with_ignore(dir, ignore_patterns).into_diagnostic()?;
@@ -163,7 +186,8 @@ fn extract_classes_with_registry_internal(
         );
     }
 
-    let all_classes = extract_classes_in_two_passes(&files, dir, &mut registry, second_pass)?;
+    let all_classes =
+        extract_classes_in_two_passes(&files, dir, &mut registry, second_pass, baseline)?;
 
     Ok((all_classes, registry))
 }
@@ -277,6 +301,7 @@ pub fn extract_classes_from_package_with_registry(
         workspace_root,
         registry,
         SecondPass::ReachableFromClasses,
+        None,
     )
 }
 
@@ -286,25 +311,20 @@ enum SecondPass {
     ReachableFromClasses,
 }
 
-fn register_names(path: &Path, root: &Path, registry: &mut TypeRegistry) -> Result<ParsedFile> {
-    let file = read_file(path, root).into_diagnostic()?;
-    let allocator = Allocator::default();
-    let parsed = parse_typescript(&file.source, path, &allocator).into_diagnostic()?;
-    TypeExtractor::names_only(file.relative_path.clone(), registry).visit_program(&parsed.program);
-    Ok(file)
-}
-
 fn extract_classes_in_two_passes(
     files: &[PathBuf],
     root: &Path,
     registry: &mut TypeRegistry,
     second_pass: SecondPass,
+    baseline: Option<&WorktreeResult>,
 ) -> Result<Vec<ClassDefinition>> {
     let start = std::time::Instant::now();
+    let mut first_pass = FirstPass::new(baseline);
     let parsed_files = files
         .iter()
-        .map(|path| register_names(path, root, registry))
+        .map(|path| first_pass.register(path, root, registry))
         .collect::<Result<Vec<_>>>()?;
+    first_pass.finish();
     debug!(
         elapsed_ms = start.elapsed().as_millis(),
         file_count = files.len(),
@@ -501,8 +521,9 @@ pub fn extract_all_packages_for_side(
     input: SideExtractionInput,
     checker: &Checker,
     ignore_patterns: &[String],
+    baseline: Option<&WorktreeResult>,
 ) -> Result<SideExtractionResult> {
-    // Create one TypeRegistry (and one type checker client) for this entire side
+    let mut first_pass = FirstPass::new(baseline);
     let mut registry =
         TypeRegistry::with_checker(&input.workspace.root, input.tsconfig.as_deref(), checker)?;
 
@@ -524,7 +545,7 @@ pub fn extract_all_packages_for_side(
             continue;
         };
         for file in files {
-            if let Err(error) = register_names(&file, root, &mut registry) {
+            if let Err(error) = first_pass.register(&file, root, &mut registry) {
                 debug!(%error, "Could not pre-parse shared file");
             }
         }
@@ -540,12 +561,13 @@ pub fn extract_all_packages_for_side(
             discover_typescript_files_with_ignore(&path, ignore_patterns).into_diagnostic()?;
         let mut paths = FxHashMap::default();
         for path in files {
-            let file = register_names(&path, root, &mut registry)?;
+            let file = first_pass.register(&path, root, &mut registry)?;
             paths.insert(file.relative_path, path);
         }
         workers.push((name, paths));
     }
 
+    first_pass.finish();
     let mut classes_by_package = FxHashMap::default();
     // Re-read only reachable files rather than holding both workspaces' sources in memory.
     for (name, paths) in workers {
