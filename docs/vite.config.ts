@@ -1,6 +1,8 @@
 import {
   checks,
   clean,
+  packageScript,
+  runtimeEnv,
   sharedInputs,
   test,
   workspaceInputs,
@@ -31,17 +33,18 @@ export default {
       'repo:lint': checks['repo:lint'],
       'repo:clean': clean,
       'repo:build': {
-        command: 'pnpm run build',
+        command: packageScript('build'),
         dependsOn: ['repo:clean'],
         cache: {
           input,
-          env: ['CI', 'NODE_ENV', 'TZ'],
+          env: [...runtimeEnv, 'CI', 'NODE_ENV', 'TZ'],
           output: ['dist/**', ...referencePaths],
         },
       },
       'repo:typecheck': {
-        command: 'pnpm run typecheck',
+        command: packageScript('typecheck'),
         cache: {
+          env: runtimeEnv,
           input,
           output: referencePaths,
         },
