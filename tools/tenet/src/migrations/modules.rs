@@ -20,7 +20,7 @@ const MAX_EXPORT_HOPS: usize = 64;
 pub(super) struct Module<'a> {
     pub path: PathBuf,
     pub program: &'a Program<'a>,
-    pub semantic: Semantic<'a>,
+    pub semantic: Rc<Semantic<'a>>,
     pub has_syntax_errors: bool,
 }
 
@@ -73,16 +73,57 @@ pub(super) fn is_durability(specifier: &str) -> bool {
     specifier == "durability" || specifier.starts_with("durability/")
 }
 
-pub(super) struct Modules<'a> {
+#[derive(Clone)]
+struct ParsedSource<'a> {
+    program: &'a Program<'a>,
+    semantic: Rc<Semantic<'a>>,
+    has_syntax_errors: bool,
+}
+
+// Oxc binds symbols within one file. Only that work depends solely on the
+// source type and text; import resolution must use the current module path.
+pub(super) struct ParsedSources<'a> {
     allocator: &'a Allocator,
+    sources: RefCell<FxHashMap<(SourceType, &'a str), ParsedSource<'a>>>,
+}
+
+impl<'a> ParsedSources<'a> {
+    pub fn new(allocator: &'a Allocator) -> Self {
+        Self {
+            allocator,
+            sources: RefCell::default(),
+        }
+    }
+
+    fn parse(&self, source_type: SourceType, source: &str) -> ParsedSource<'a> {
+        let mut sources = self.sources.borrow_mut();
+        if let Some(previous) = sources.get(&(source_type, source)) {
+            return previous.clone();
+        }
+
+        let source = self.allocator.alloc_str(source);
+        let parsed = Parser::new(self.allocator, source, source_type).parse();
+        let program: &'a Program<'a> = self.allocator.alloc(parsed.program);
+        let result = ParsedSource {
+            program,
+            semantic: Rc::new(SemanticBuilder::new().build(program).semantic),
+            has_syntax_errors: parsed.panicked || !parsed.errors.is_empty(),
+        };
+        sources.insert((source_type, source), result.clone());
+        result
+    }
+}
+
+pub(super) struct Modules<'a> {
+    parsed: &'a ParsedSources<'a>,
     resolver: ModuleResolver,
     loaded: RefCell<FxHashMap<PathBuf, Option<Rc<Module<'a>>>>>,
 }
 
 impl<'a> Modules<'a> {
-    pub fn new(allocator: &'a Allocator, resolver: ModuleResolver) -> Self {
+    pub fn new(parsed: &'a ParsedSources<'a>, resolver: ModuleResolver) -> Self {
         Self {
-            allocator,
+            parsed,
             resolver,
             loaded: RefCell::default(),
         }
@@ -108,14 +149,12 @@ impl<'a> Modules<'a> {
     fn parse(&self, path: &Path) -> Option<Module<'a>> {
         let source_type = SourceType::from_path(path).ok()?;
         let source = std::fs::read_to_string(path).ok()?;
-        let source = self.allocator.alloc_str(&source);
-        let parsed = Parser::new(self.allocator, source, source_type).parse();
-        let program: &'a Program<'a> = self.allocator.alloc(parsed.program);
+        let parsed = self.parsed.parse(source_type, &source);
         Some(Module {
             path: path.to_path_buf(),
-            program,
-            semantic: SemanticBuilder::new().build(program).semantic,
-            has_syntax_errors: parsed.panicked || !parsed.errors.is_empty(),
+            program: parsed.program,
+            semantic: parsed.semantic,
+            has_syntax_errors: parsed.has_syntax_errors,
         })
     }
 
@@ -321,4 +360,33 @@ fn declared_name<'a>(declaration: &'a Declaration<'a>, name: &str) -> Option<&'a
 pub(super) fn contains(outer: Span, inner: impl GetSpan) -> bool {
     let inner = inner.span();
     outer.start <= inner.start && inner.end <= outer.end
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reuse_requires_matching_text_and_source_type_but_preserves_each_path() {
+        let root = tempfile::tempdir().unwrap();
+        let allocator = Allocator::default();
+        let parsed = ParsedSources::new(&allocator);
+        let load = |name: &str, source: &str| {
+            let path = root.path().join(name);
+            std::fs::write(&path, source).unwrap();
+            let resolver = ModuleResolver::for_runtime(root.path(), None, FxHashMap::default());
+            Modules::new(&parsed, resolver).load(&path).unwrap()
+        };
+
+        let source = "export const value = 1;";
+        let base = load("base.ts", source);
+        let head = load("head.ts", source);
+        assert!(Rc::ptr_eq(&base.semantic, &head.semantic));
+        assert_eq!(head.path, root.path().join("head.ts"));
+
+        let jsx = load("head.tsx", source);
+        let edited = load("head.ts", "export const value = 2;");
+        assert!(!Rc::ptr_eq(&head.semantic, &jsx.semantic));
+        assert!(!Rc::ptr_eq(&head.semantic, &edited.semantic));
+    }
 }

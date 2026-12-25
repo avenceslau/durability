@@ -1,4 +1,4 @@
-use super::{assert_incomplete, compare, worker, workspace, SERVICE};
+use super::{assert_incomplete, compare, worker, workspace, CALLER, SERVICE};
 use std::fs;
 use std::path::Path;
 use std::process::Output;
@@ -41,6 +41,20 @@ fn cloudflare_worker(root: &Path, name: &str, config: &str, source: &str) {
     fs::write(dir.join("package.json"), format!(r#"{{"name":"{name}"}}"#)).unwrap();
     fs::write(dir.join("cloudflare.config.ts"), config).unwrap();
     fs::write(dir.join("index.ts"), source).unwrap();
+}
+
+fn vite_site(root: &Path, name: &str, source: &str, options: &str) {
+    let config = format!("export default {{ worker: {{ name: '{name}' }} }};");
+    cloudflare_worker(root, name, &config, source);
+    let dir = root.join("workers").join(name);
+    fs::write(dir.join("index.html"), "<title>Site</title>").unwrap();
+    let vite = format!(
+        r#"
+            import {{ cloudflare }} from "@cloudflare/vite-plugin";
+            export default {{ plugins: [cloudflare({options})] }};
+        "#
+    );
+    fs::write(dir.join("vite.config.ts"), vite).unwrap();
 }
 
 fn rooms(method: &str) -> tempfile::TempDir {
@@ -170,17 +184,76 @@ fn production_is_not_a_fallback_for_other_environments() {
 }
 
 #[test]
+fn a_vite_entrypoint_keeps_the_api_in_the_rpc_check() {
+    let base = workspace();
+    let head = workspace();
+    let new_api = SERVICE.replace("read()", "renamed()");
+    let new_caller = CALLER.replace("this.env.API.read()", "'ok'");
+
+    for (root, api, caller) in [
+        (base.path(), SERVICE, CALLER),
+        (head.path(), &new_api, &new_caller),
+    ] {
+        install_loader(root);
+        vite_site(root, "api", api, "{ config: { entrypoint: './index.ts' } }");
+        worker(
+            root,
+            "gateway",
+            "[[env.production.services]]\nbinding = 'API'\nservice = 'api'",
+            caller,
+        );
+    }
+
+    for args in [&["--format=json"][..], PRODUCTION] {
+        let output = compare(base.path(), head.path(), args);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            report["coverage"]["skipped_packages"].get("api").is_none(),
+            "{report:#}"
+        );
+        let impact = &report["service_binding_impacts"][0];
+        assert_eq!(impact["caller_package"], "gateway", "{report:#}");
+        assert_eq!(
+            impact["affected_call_sites"][0]["callee_method"], "read",
+            "{report:#}"
+        );
+        assert_eq!(output.status.code(), Some(1), "{report:#}");
+    }
+}
+
+#[test]
+fn unresolved_vite_entrypoints_stop_the_check() {
+    let root = rooms("join");
+    let dir = root.path();
+    for options in [
+        "{ config: { entrypoint: entry } }",
+        "{ config: () => ({ entrypoint: './index.ts' }) }",
+        "{ config: { entrypoint: './index.ts', ...overrides } }",
+        "{ config: { entrypoint: './index.ts', main: './other.ts' } }",
+        "{ config: { main: './index.ts' } }",
+    ] {
+        vite_site(dir, "api", SERVICE, options);
+        assert_incomplete(
+            compare(dir, dir, &[]),
+            "Cannot determine the Cloudflare Vite entry point",
+        );
+    }
+}
+
+#[test]
 fn a_worker_without_an_entrypoint_is_skipped() {
     let root = rooms("join");
     let dir = root.path();
     let config = "export default { worker: { name: 'site', assets: {} } };";
     cloudflare_worker(dir, "site", config, "");
+    vite_site(dir, "client", SERVICE, "");
 
     let output = compare(dir, dir, &["--format=json"]);
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let skipped = &report["coverage"]["skipped_packages"];
     assert!(skipped["site"].is_string(), "{report:#}");
+    assert!(skipped["client"].is_string(), "{report:#}");
 }
 
 #[test]
