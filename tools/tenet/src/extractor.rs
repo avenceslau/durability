@@ -304,14 +304,6 @@ fn extract_classes_in_two_passes(
         "First pass complete"
     );
 
-    extract_registered_classes(parsed_files, registry, second_pass)
-}
-
-fn extract_registered_classes(
-    parsed_files: Vec<ParsedFile>,
-    registry: &mut TypeRegistry,
-    second_pass: SecondPass,
-) -> Result<Vec<ClassDefinition>> {
     let mut files_by_key = FxHashMap::default();
     for file in &parsed_files {
         registry.register_file_content(&file.relative_path, file.source.clone());
@@ -326,14 +318,7 @@ fn extract_registered_classes(
     let start = std::time::Instant::now();
     let mut all_classes = Vec::new();
     for key in &second_pass_keys {
-        let file = files_by_key[key.as_str()];
-        let allocator = Allocator::default();
-        let parse_result =
-            parse_typescript(&file.source, &file.path, &allocator).into_diagnostic()?;
-        let mut extractor = TypeExtractor::with_source(key.clone(), registry, &file.source);
-        extractor.visit_program(&parse_result.program);
-
-        all_classes.extend(extractor.classes);
+        all_classes.extend(extract_file_classes(files_by_key[key.as_str()], registry)?);
     }
     debug!(
         elapsed_ms = start.elapsed().as_millis(),
@@ -343,6 +328,18 @@ fn extract_registered_classes(
     );
 
     Ok(all_classes)
+}
+
+fn extract_file_classes(
+    file: &ParsedFile,
+    registry: &mut TypeRegistry,
+) -> Result<Vec<ClassDefinition>> {
+    let allocator = Allocator::default();
+    let parsed = parse_typescript(&file.source, &file.path, &allocator).into_diagnostic()?;
+    let mut extractor =
+        TypeExtractor::with_source(file.relative_path.clone(), registry, &file.source);
+    extractor.visit_program(&parsed.program);
+    Ok(extractor.classes)
 }
 
 /// Files of the package whose second pass can change a class signature: files
@@ -534,17 +531,25 @@ pub fn extract_all_packages_for_side(
         }
         let files =
             discover_typescript_files_with_ignore(&path, ignore_patterns).into_diagnostic()?;
-        let sources = files
-            .iter()
-            .map(|file| register_names(file, root, &mut registry))
-            .collect::<Result<Vec<_>>>()?;
-        workers.push((name, sources));
+        let mut paths = FxHashMap::default();
+        for path in files {
+            let file = register_names(&path, root, &mut registry)?;
+            paths.insert(file.relative_path, path);
+        }
+        workers.push((name, paths));
     }
 
     let mut classes_by_package = FxHashMap::default();
-    for (name, sources) in workers {
-        let classes =
-            extract_registered_classes(sources, &mut registry, SecondPass::ReachableFromClasses)?;
+    // Re-read only reachable files rather than holding both workspaces' sources in memory.
+    for (name, paths) in workers {
+        let keys: Vec<_> = paths.keys().map(String::as_str).collect();
+        let mut classes = Vec::new();
+        for key in files_reachable_from_classes(&registry, &keys) {
+            let file = read_file(&paths[&key], root).into_diagnostic()?;
+            registry.register_file_content(&key, file.source.clone());
+            classes.extend(extract_file_classes(&file, &mut registry)?);
+            registry.discard_file_content(&key);
+        }
         classes_by_package.insert(name, classes);
     }
 
