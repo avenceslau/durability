@@ -1,11 +1,14 @@
+use crate::cloudflare_config::is_cloudflare_config;
 use crate::error::{Result, TenetError};
 use crate::parser::parse_typescript;
 use oxc::allocator::Allocator;
 use oxc::ast::ast::{CallExpression, Expression, ImportDeclarationSpecifier, Program, Statement};
 use std::{fs, path::Path};
 
-pub(super) fn entrypoint(wrangler: &Path, has_directory: bool) -> Result<Option<String>> {
-    let dir = wrangler.parent().unwrap_or(Path::new("."));
+pub(super) fn entrypoint(worker_config: &Path, has_directory: bool) -> Result<Option<String>> {
+    let cloudflare = is_cloudflare_config(worker_config);
+    let allows_no_script = cloudflare || has_directory;
+    let dir = worker_config.parent().unwrap_or(Path::new("."));
     let config = ["js", "mjs", "ts", "cjs", "mts", "cts"]
         .into_iter()
         .map(|ext| dir.join(format!("vite.config.{ext}")))
@@ -21,15 +24,16 @@ pub(super) fn entrypoint(wrangler: &Path, has_directory: bool) -> Result<Option<
         if let Some(plugin) = named_import(&parsed.program, "@cloudflare/vite-plugin", "cloudflare")
         {
             let call = plugin_call(&parsed.program, plugin).ok_or_else(|| unresolved(&path))?;
-            return plugin_entrypoint(&path, call, has_directory);
+            let field = if cloudflare { "entrypoint" } else { "main" };
+            return plugin_entrypoint(&path, call, field, allows_no_script);
         }
     }
 
-    if has_directory {
+    if allows_no_script {
         return Ok(None);
     }
     Err(TenetError::parse_error(
-        wrangler,
+        worker_config,
         "Missing required 'main' field",
     ))
 }
@@ -37,7 +41,7 @@ pub(super) fn entrypoint(wrangler: &Path, has_directory: bool) -> Result<Option<
 fn unresolved(path: &Path) -> TenetError {
     TenetError::parse_error(
         path,
-        "Cannot determine the Cloudflare Vite entry point; set 'main' in the Wrangler config",
+        "Cannot determine the Cloudflare Vite entry point; set 'entrypoint' in cloudflare.config.ts or 'main' in the Wrangler config",
     )
 }
 
@@ -46,7 +50,8 @@ fn unresolved(path: &Path) -> TenetError {
 fn plugin_entrypoint(
     path: &Path,
     call: &CallExpression,
-    has_directory: bool,
+    field: &str,
+    allows_no_script: bool,
 ) -> Result<Option<String>> {
     let dir = path.parent().unwrap_or(Path::new("."));
     let options = match call.arguments.as_slice() {
@@ -59,22 +64,22 @@ fn plugin_entrypoint(
         _ => return Err(unresolved(path)),
     };
     let Some(options) = options else {
-        if has_directory || has_client_input(dir)? {
+        if allows_no_script || has_client_input(dir)? {
             return Ok(None);
         }
         return Err(unresolved(path));
     };
 
     let config = only_property(options, "config");
-    let Some(Expression::StringLiteral(main)) =
-        config.and_then(|config| only_property(config, "main"))
+    let Some(Expression::StringLiteral(entrypoint)) =
+        config.and_then(|config| only_property(config, field))
     else {
         return Err(unresolved(path));
     };
     let root = dir
         .canonicalize()
         .map_err(|err| TenetError::read_dir(dir, err))?;
-    let file = root.join(main.value.as_str());
+    let file = root.join(entrypoint.value.as_str());
     let resolved = file
         .canonicalize()
         .map_err(|err| TenetError::read_file(&file, err))?;
@@ -85,7 +90,7 @@ fn plugin_entrypoint(
     {
         return Err(unresolved(path));
     }
-    Ok(Some(main.value.to_string()))
+    Ok(Some(entrypoint.value.to_string()))
 }
 
 fn has_client_input(dir: &Path) -> Result<bool> {
