@@ -156,9 +156,19 @@ pub fn check_migrations(
     head: &MigrationSource<'_>,
     ignore_patterns: &[String],
 ) -> Result<MigrationReport> {
-    let (base, head) = rayon::join(
-        || extract::extract_schemas(base, ignore_patterns),
-        || extract::extract_schemas(head, ignore_patterns),
-    );
-    Ok(compare::compare(base?, head?))
+    if base.workspace_packages.is_empty() || head.workspace_packages.is_empty() {
+        let extract = |source| {
+            let allocator = oxc::allocator::Allocator::default();
+            let parsed = modules::ParsedSources::new(&allocator);
+            extract::extract_schemas(&parsed, source, ignore_patterns)
+        };
+        let (base, head) = rayon::join(|| extract(base), || extract(head));
+        return Ok(compare::compare(base?, head?));
+    }
+
+    let allocator = oxc::allocator::Allocator::default();
+    let parsed = modules::ParsedSources::new(&allocator);
+    let base = extract::extract_schemas(&parsed, base, ignore_patterns)?;
+    let head = extract::extract_schemas(&parsed, head, ignore_patterns)?;
+    Ok(compare::compare(base, head))
 }

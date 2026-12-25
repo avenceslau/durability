@@ -19,7 +19,8 @@ use tenet::differ::{check_comparison_depth, compare_classes, compare_type_defini
 use tenet::dts_generator::generate_dts;
 use tenet::error::TenetError;
 use tenet::extractor::{
-    extract_all_packages_for_side, extract_classes_from_directory, extract_snapshot_classes,
+    extract_all_packages_for_side, extract_classes_from_directory,
+    extract_classes_with_reusable_caller_detection_client, extract_snapshot_classes,
     SideExtractionInput,
 };
 use tenet::git::{
@@ -955,9 +956,8 @@ fn run_single_directory_analysis(
     let base_is_snapshot = base.is_file() && is_snapshot_file(base);
     let head_is_snapshot = head.is_file() && is_snapshot_file(head);
 
-    // Extract classes and compute breaking changes based on input mode.
-    // Each branch produces: base_classes, head_classes, breaking_changes
-    let (base_classes, head_classes, breaking_changes) = if base_is_snapshot && head_is_snapshot {
+    let both_snapshots = base_is_snapshot && head_is_snapshot;
+    let (base_classes, head_classes, breaking_changes, head_client) = if both_snapshots {
         // Both are snapshots - compare classes AND type definitions
         debug!("Both paths are snapshots, comparing classes and type definitions");
 
@@ -991,7 +991,7 @@ fn run_single_directory_analysis(
             &file_path,
         ));
 
-        (base_data.classes, head_data.classes, changes)
+        (base_data.classes, head_data.classes, changes, None)
     } else if base_is_snapshot || head_is_snapshot {
         // Mixed mode: one snapshot, one directory
         // Generate full snapshot data from both to ensure consistent type representation
@@ -1030,7 +1030,7 @@ fn run_single_directory_analysis(
             &file_path,
         ));
 
-        (base_data.classes, head_data.classes, changes)
+        (base_data.classes, head_data.classes, changes, None)
     } else {
         // Both are directories
         debug!(dir = %base.display(), "Extracting classes from base directory");
@@ -1045,8 +1045,14 @@ fn run_single_directory_analysis(
         info!(count = base_classes.len(), "Found classes in base");
 
         debug!(dir = %head.display(), "Extracting classes from head directory");
-        let head_classes =
-            extract_classes_from_directory(head, tsconfig, checker, None, ignore_patterns, None)?;
+        let (head_classes, client) = extract_classes_with_reusable_caller_detection_client(
+            head,
+            tsconfig,
+            checker,
+            None,
+            ignore_patterns,
+            None,
+        )?;
         info!(count = head_classes.len(), "Found classes in head");
 
         if base_classes.is_empty() && head_classes.is_empty() {
@@ -1056,7 +1062,12 @@ fn run_single_directory_analysis(
         debug!("Comparing base and head classes");
         let changes = compare_classes(&base_classes, &head_classes);
 
-        (base_classes, head_classes, changes)
+        (
+            base_classes,
+            head_classes,
+            changes,
+            client.filter(|_| check_forwards && !no_callsite_analysis),
+        )
     };
 
     info!(count = breaking_changes.len(), "Breaking changes detected");
@@ -1103,7 +1114,7 @@ fn run_single_directory_analysis(
             None,
             env,
             ignore_patterns,
-            &caller_checker(checker, head, None)?,
+            &caller_checker(checker, head, head_client)?,
             &collect_rpc_method_names(&head_map),
             false,
         )?;

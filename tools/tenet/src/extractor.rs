@@ -56,7 +56,26 @@ pub fn extract_classes_from_directory(
     ignore_patterns: &[String],
     baseline: Option<&WorktreeResult>,
 ) -> Result<Vec<ClassDefinition>> {
-    let (classes, _) = extract_classes_with_registry_internal(
+    let (classes, _) = extract_classes_with_reusable_caller_detection_client(
+        dir,
+        tsconfig,
+        checker,
+        workspace_packages,
+        ignore_patterns,
+        baseline,
+    )?;
+    Ok(classes)
+}
+
+pub fn extract_classes_with_reusable_caller_detection_client(
+    dir: &Path,
+    tsconfig: Option<&Path>,
+    checker: &Checker,
+    workspace_packages: Option<FxHashMap<String, PathBuf>>,
+    ignore_patterns: &[String],
+    baseline: Option<&WorktreeResult>,
+) -> Result<(Vec<ClassDefinition>, Option<TypeCheckerClient>)> {
+    let (classes, registry) = extract_classes_with_registry_internal(
         dir,
         tsconfig,
         checker,
@@ -65,7 +84,11 @@ pub fn extract_classes_from_directory(
         SecondPass::ReachableFromClasses,
         baseline,
     )?;
-    Ok(classes)
+    // Extraction can fall back after a timeout or disconnect. Caller detection
+    // must still get a fresh worker in that case.
+    let client = registry.into_checker_client();
+    let reusable = checker.is_in_process() && !client.request_failed;
+    Ok((classes, reusable.then_some(client)))
 }
 
 /// Extract classes from a directory and return the registry too.
