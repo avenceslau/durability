@@ -19,19 +19,9 @@ jobs:
   # The cache server decides from the job's identity token who may upload, and
   # to which branch's cache.
   main:
-    name: Update main's cache (${{ matrix.os }})
+    name: Update main's cache
     if: github.event_name == 'push' && vars.REMOTE_CACHE_URL != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            node: 22
-          # For contributors' Macs. Results are only reused on the same
-          # platform and major version of Node.js.
-          - os: macos-latest
-            node: 26
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
@@ -41,9 +31,10 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - &pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - &node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: ${{ matrix.node }}
+          node-version: 22
           cache: pnpm
       - &install
         run: pnpm install --frozen-lockfile
@@ -74,10 +65,7 @@ jobs:
     steps:
       - *checkout
       - *pnpm
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: 22
-          cache: pnpm
+      - *node
       - *install
       - name: Build, lint and typecheck
         env:
