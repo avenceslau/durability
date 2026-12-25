@@ -697,26 +697,40 @@ test.describe('shared steam scheduler', () => {
   });
 });
 
+test('a selection during a wake runs next without replacing the ongoing handlers', async ({
+  page,
+}) => {
+  // Playwright's clock advances the pauses, but CSS animations use Chromium's timeline.
+  const session = await page.context().newCDPSession(page);
+  await session.send('Animation.setPlaybackRate', { playbackRate: 5 });
+  await page.clock.install();
+  await page.goto('/blueprints/alarms/');
+
+  await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 12:00');
+  await expect(page.locator('.next [data-time]')).toHaveText([
+    '15:00',
+    '15:00',
+  ]);
+  await page.getByRole('button', { name: 'Replace while running' }).click();
+
+  await expect
+    .poll(
+      async () => {
+        await page.clock.fastForward(2_000);
+
+        return page.locator('[data-result]').textContent();
+      },
+      { intervals: [100] }
+    )
+    .toContain('replacement kept');
+  await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 18:00');
+  await expect(page.locator('[data-key]')).toHaveText(['KEY K3', '—', '—']);
+  await expectAutoplayPaused(page);
+});
+
 test.describe('striking clock', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/blueprints/alarms/');
-  });
-
-  test('a selection during a wake runs next without replacing the ongoing handlers', async ({
-    page,
-  }) => {
-    await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 12:00');
-    await expect(page.locator('.next [data-time]')).toHaveText([
-      '15:00',
-      '15:00',
-    ]);
-    await page.getByRole('button', { name: 'Replace while running' }).click();
-    await expect(page.locator('[data-result]')).toContainText(
-      'replacement kept'
-    );
-    await expect(page.locator('[data-now]')).toHaveText('DAY 1 · 18:00');
-    await expect(page.locator('[data-key]')).toHaveText(['KEY K3', '—', '—']);
-    await expectAutoplayPaused(page);
   });
 
   test.describe('reduced motion', () => {

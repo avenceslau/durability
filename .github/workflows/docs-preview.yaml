@@ -22,6 +22,10 @@ on:
       - pnpm-lock.yaml
       - .github/workflows/docs.yaml
 
+# These jobs publish what they build, so they never read shared task results.
+env:
+  VP_REMOTE_CACHE: 'off'
+
 permissions: {}
 
 jobs:
@@ -56,7 +60,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install Wrangler
@@ -142,7 +146,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install Wrangler

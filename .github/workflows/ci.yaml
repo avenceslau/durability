@@ -33,7 +33,7 @@ jobs:
         name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - &install
@@ -60,8 +60,10 @@ jobs:
           - name: Lint
             command: pnpm lint
           - name: Typecheck
+            cache: typecheck
             command: pnpm typecheck
           - name: Package validation
+            cache: package-builds
             command: pnpm exec vp run --fail-if-no-match --filter='./packages/*' repo:build && pnpm pack:check
     steps:
       - &checkout
@@ -69,14 +71,14 @@ jobs:
       - *pnpm
       - *node
       - *install
-      - name: Cache package builds
-        if: matrix.name == 'Package validation'
+      - name: Cache Vite+ tasks
+        if: matrix.cache != ''
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: node_modules/.vite/task-cache
-          key: package-builds-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
+          key: ${{ matrix.cache }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
           restore-keys: |
-            package-builds-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+            ${{ matrix.cache }}-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
 
@@ -174,7 +176,7 @@ jobs:
       - *checkout
       - *pnpm
       - *node
-      - *install
+      - run: pnpm --filter durability-docs install --frozen-lockfile
       - *download-docs
       - name: Install docs browser
         # The hosted Ubuntu image already includes the headless shell's shared libraries.

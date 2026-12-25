@@ -1,8 +1,7 @@
 import {
+  cachedScript,
   checks,
   clean,
-  packageScript,
-  runtimeEnv,
   sharedInputs,
   test,
   workspaceInputs,
@@ -33,22 +32,19 @@ export default {
       'repo:lint': checks['repo:lint'],
       'repo:clean': clean,
       'repo:build': {
-        command: packageScript('build'),
         dependsOn: ['repo:clean'],
-        cache: {
+        ...cachedScript('build', {
           input,
-          env: [...runtimeEnv, 'CI', 'NODE_ENV', 'TZ'],
+          env: ['CI', 'NODE_ENV', 'TZ'],
           output: ['dist/**', ...referencePaths],
-        },
+          // Previews and deployments publish this output, so never share it.
+          remote: false,
+        }),
       },
-      'repo:typecheck': {
-        command: packageScript('typecheck'),
-        cache: {
-          env: runtimeEnv,
-          input,
-          output: referencePaths,
-        },
-      },
+      'repo:typecheck': cachedScript('typecheck', {
+        input,
+        output: referencePaths,
+      }),
       'repo:test': test,
     },
   },
