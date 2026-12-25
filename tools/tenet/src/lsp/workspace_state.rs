@@ -197,8 +197,9 @@ impl WorkspaceState {
         checker: &Checker,
         ignore_patterns: &[String],
     ) -> Result<HashMap<String, Vec<ClassDefinition>>, String> {
-        let classes = extract_classes_from_directory(dir, None, checker, None, ignore_patterns)
-            .map_err(|e| format!("Failed to extract classes: {}", e))?;
+        let classes =
+            extract_classes_from_directory(dir, None, checker, None, ignore_patterns, None)
+                .map_err(|e| format!("Failed to extract classes: {}", e))?;
 
         // Group classes by file path
         let mut by_file: HashMap<String, Vec<ClassDefinition>> = HashMap::new();
@@ -250,7 +251,7 @@ impl WorkspaceState {
             package_paths,
         };
 
-        let result = extract_all_packages_for_side(input, checker, ignore_patterns)
+        let result = extract_all_packages_for_side(input, checker, ignore_patterns, None)
             .map_err(|e| format!("Failed to extract packages: {}", e))?;
 
         // Flatten classes by package into classes by file

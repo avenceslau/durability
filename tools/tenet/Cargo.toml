@@ -10,12 +10,16 @@ rust-version = "1.99"
 default = ["bundled-tsrs"]
 bundled-tsrs = ["dep:tsrs_project", "dep:tsrs_ls", "dep:tsrs_lsproto", "dep:tsrs_vfs", "dep:tsrs_core"]
 
+[build-dependencies]
+sha2 = "0.10"
+
 [dependencies]
 oxc = { version = "0.107", features = ["ast_visit", "semantic"] }
 oxc_resolver = "11"
 clap = { version = "4", features = ["derive"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 json5 = "0.4"          # Parse JSONC (JSON with comments and trailing commas)
 walkdir = "2"
 miette = { version = "7", features = ["fancy"] }

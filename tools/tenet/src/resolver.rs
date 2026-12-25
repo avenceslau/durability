@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tracing::{debug, instrument, trace};
 
+pub(crate) mod baseline;
+
 /// Type registry for cross-file type resolution.
 pub struct TypeRegistry {
     /// Type aliases by file path and name.
