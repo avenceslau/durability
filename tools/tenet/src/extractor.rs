@@ -30,20 +30,6 @@ use crate::workspace::WorkspaceInfo;
 // Directory Extraction
 // =============================================================================
 
-/// Extract classes from a directory (returns classes only).
-///
-/// This is the main entry point for extracting classes from a TypeScript project.
-/// It handles:
-/// - File discovery (excluding node_modules, .d.ts files, etc.)
-/// - TypeRegistry creation with type checker support
-/// - Two-pass extraction (first for types, second for classes)
-///
-/// # Arguments
-/// * `dir` - Directory to extract from
-/// * `tsconfig` - Optional path to tsconfig.json
-/// * `checker` - Type checker backend, binary location and request timeout
-/// * `workspace_packages` - Optional map of workspace package names to paths (for monorepos)
-/// * `ignore_patterns` - Glob patterns to ignore
 #[tracing::instrument(level = "debug", skip(tsconfig, checker, workspace_packages, ignore_patterns), fields(dir = %dir.display()))]
 pub fn extract_classes_from_directory(
     dir: &Path,
@@ -52,7 +38,24 @@ pub fn extract_classes_from_directory(
     workspace_packages: Option<FxHashMap<String, PathBuf>>,
     ignore_patterns: &[String],
 ) -> Result<Vec<ClassDefinition>> {
-    let (classes, _registry) = extract_classes_with_registry_internal(
+    let (classes, _) = extract_classes_with_reusable_caller_detection_client(
+        dir,
+        tsconfig,
+        checker,
+        workspace_packages,
+        ignore_patterns,
+    )?;
+    Ok(classes)
+}
+
+pub fn extract_classes_with_reusable_caller_detection_client(
+    dir: &Path,
+    tsconfig: Option<&Path>,
+    checker: &Checker,
+    workspace_packages: Option<FxHashMap<String, PathBuf>>,
+    ignore_patterns: &[String],
+) -> Result<(Vec<ClassDefinition>, Option<TypeCheckerClient>)> {
+    let (classes, registry) = extract_classes_with_registry_internal(
         dir,
         tsconfig,
         checker,
@@ -60,7 +63,11 @@ pub fn extract_classes_from_directory(
         ignore_patterns,
         SecondPass::ReachableFromClasses,
     )?;
-    Ok(classes)
+    // Extraction can fall back after a timeout or disconnect. Caller detection
+    // must still get a fresh worker in that case.
+    let client = registry.into_checker_client();
+    let reusable = checker.is_in_process() && !client.request_failed;
+    Ok((classes, reusable.then_some(client)))
 }
 
 /// Extract classes from a directory and return the registry too.
