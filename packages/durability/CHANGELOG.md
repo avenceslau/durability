@@ -1,5 +1,14 @@
 # durability
 
+## 5.7.2
+
+### Patch Changes
+
+- 2d67a30: Let bundlers drop unused Durable Object implementations when importing `every`, size limits, or just the events, errors or migrations from `durability/socket` and `durability/experimental/xstate`.
+- 8bfd5d7: Use explicit TypeScript paths for local imports and rewrite them to JavaScript when building the published packages. Tenet now runs its embedded configuration loader as TypeScript. Public package imports are unchanged.
+- Updated dependencies [8bfd5d7]
+  - @durability/transforms@0.7.4
+
 ## 5.7.1
 
 ### Patch Changes
