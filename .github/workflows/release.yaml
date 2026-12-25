@@ -7,6 +7,10 @@ on:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
+# These jobs publish what they build, so they never read shared task results.
+env:
+  VP_REMOTE_CACHE: 'off'
+
 permissions:
   contents: write
   id-token: write

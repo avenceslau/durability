@@ -7,19 +7,39 @@ export function workspaceInputs(...patterns: string[]) {
 export const sharedInputs = workspaceInputs(
   'pnpm-lock.yaml',
   'pnpm-workspace.yaml',
-  'tools/tasks.ts'
+  'tools/tasks.ts',
+  // pnpm can keep packages here or in a directory shared by all checkouts. The
+  // lockfile identifies them either way.
+  '!node_modules/**'
 );
 
-/**
- * Runs a package script with the Node.js version in its command, so that the
- * cache never reuses a result from another version. Vite+ doesn't track it.
- */
-export function packageScript(name: string) {
-  return `TASK_NODE_VERSION=${process.version} pnpm run ${name}`;
-}
+const [nodeMajorVersion] = process.versions.node.split('.');
 
-/** Variables that reach every cached task, and can change what Node.js runs. */
-export const runtimeEnv = ['NODE_OPTIONS'];
+type CacheOptions = {
+  env?: string[];
+  input: (
+    | string
+    | { auto: boolean }
+    | { pattern: string; base: 'package' | 'workspace' }
+  )[];
+  output: string[];
+  remote?: boolean;
+};
+
+/**
+ * Runs a package script and caches its result. Vite+ doesn't track the Node.js
+ * version, so the command includes it to keep a result from being reused by
+ * another major version.
+ */
+export function cachedScript(name: string, cache: CacheOptions) {
+  return {
+    command: `TASK_NODE_VERSION=${nodeMajorVersion} pnpm run ${name}`,
+    cache: {
+      ...cache,
+      env: ['NODE_OPTIONS', ...(cache.env ?? [])],
+    },
+  };
+}
 
 const typescript = [
   { auto: true },
@@ -30,31 +50,23 @@ const typescript = [
 ];
 
 export const checks = {
-  'repo:lint': {
-    command: packageScript('lint'),
-    cache: {
-      env: runtimeEnv,
-      input: [
-        { auto: true },
-        'vite.config.ts',
-        ...sharedInputs,
-        ...workspaceInputs(
-          '.oxlintrc.json',
-          'tools/oxlint/**',
-          'packages/lint/src/**'
-        ),
-      ],
-      output: [],
-    },
-  },
-  'repo:typecheck': {
-    command: packageScript('typecheck'),
-    cache: {
-      env: runtimeEnv,
-      input: typescript,
-      output: [],
-    },
-  },
+  'repo:lint': cachedScript('lint', {
+    input: [
+      { auto: true },
+      'vite.config.ts',
+      ...sharedInputs,
+      ...workspaceInputs(
+        '.oxlintrc.json',
+        'tools/oxlint/**',
+        'packages/lint/src/**'
+      ),
+    ],
+    output: [],
+  }),
+  'repo:typecheck': cachedScript('typecheck', {
+    input: typescript,
+    output: [],
+  }),
 };
 
 // A cache hit overlays files without removing outputs from an older build.
@@ -67,7 +79,6 @@ export const libraryTasks = {
   ...checks,
   'repo:clean': clean,
   'repo:build': {
-    command: packageScript('build'),
     dependsOn: [
       'repo:clean',
       {
@@ -75,11 +86,10 @@ export const libraryTasks = {
         from: ['dependencies', 'devDependencies', 'peerDependencies'],
       },
     ],
-    cache: {
-      env: runtimeEnv,
+    ...cachedScript('build', {
       input: typescript,
       output: ['dist/**'],
-    },
+    }),
   },
 } satisfies NonNullable<UserConfig['run']>['tasks'];
 
