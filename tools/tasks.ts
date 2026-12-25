@@ -21,22 +21,26 @@ const typescript = [
 export const checks = {
   'repo:lint': {
     command: 'pnpm run lint',
-    input: [
-      { auto: true },
-      'vite.config.ts',
-      ...sharedInputs,
-      ...workspaceInputs(
-        '.oxlintrc.json',
-        'tools/oxlint/**',
-        'packages/lint/src/**'
-      ),
-    ],
-    output: [],
+    cache: {
+      input: [
+        { auto: true },
+        'vite.config.ts',
+        ...sharedInputs,
+        ...workspaceInputs(
+          '.oxlintrc.json',
+          'tools/oxlint/**',
+          'packages/lint/src/**'
+        ),
+      ],
+      output: [],
+    },
   },
   'repo:typecheck': {
     command: 'pnpm run typecheck',
-    input: typescript,
-    output: [],
+    cache: {
+      input: typescript,
+      output: [],
+    },
   },
 };
 
@@ -58,12 +62,10 @@ export const libraryTasks = {
         from: ['dependencies', 'devDependencies', 'peerDependencies'],
       },
     ],
-    input: [
-      ...typescript,
-      // pnpm rewrites install timestamps and absolute paths even for an unchanged lockfile.
-      ...workspaceInputs('!node_modules/.pnpm-workspace-state-v1.json'),
-    ],
-    output: ['dist/**'],
+    cache: {
+      input: typescript,
+      output: ['dist/**'],
+    },
   },
 } satisfies NonNullable<UserConfig['run']>['tasks'];
 

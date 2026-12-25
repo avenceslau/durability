@@ -33,14 +33,18 @@ export default {
       'repo:build': {
         command: 'pnpm run build',
         dependsOn: ['repo:clean'],
-        input,
-        env: ['CI', 'NODE_ENV', 'TZ'],
-        output: ['dist/**', ...referencePaths],
+        cache: {
+          input,
+          env: ['CI', 'NODE_ENV', 'TZ'],
+          output: ['dist/**', ...referencePaths],
+        },
       },
       'repo:typecheck': {
         command: 'pnpm run typecheck',
-        input,
-        output: referencePaths,
+        cache: {
+          input,
+          output: referencePaths,
+        },
       },
       'repo:test': test,
     },

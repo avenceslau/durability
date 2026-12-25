@@ -19,7 +19,7 @@ pnpm exec vp run --fail-if-no-match --filter='!durability-docs' repo:test
 
 Only build, lint and typecheck tasks are cached. Builds clear `dist` before compiling or restoring it. Tests run every time, after the builds they need. Use `pnpm exec vp run --last-details` to inspect hits and `pnpm exec vp cache clean` to clear the local cache under `node_modules/.vite/task-cache`. Don't enable script caching globally: release and deployment scripts must always execute.
 
-The docs build and typecheck also rerun when any environment variable changes, because Astro asks Vite to load all of them.
+Cached tasks don't see most environment variables. If a task reads one, list it under `cache.env` in its config so that a change reruns the task. The docs build also reruns when a `PUBLIC_*` variable changes.
 
 New workspaces should expose their `repo:*` tasks in `vite.config.ts`; see [the shared tasks](./tools/tasks.ts). Keep the runner pinned to a version compatible with the Workers pool's Vitest peers.
 
