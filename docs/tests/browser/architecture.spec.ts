@@ -53,7 +53,8 @@ for (const slug of pages) {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`/${slug}/`);
-    const root = page.locator('[data-architecture]');
+    // The walkthrough uses light DOM. Avoid scanning every source token for shadow roots on each assertion.
+    const root = page.locator('css:light=[data-architecture]');
     await expect(root).toHaveAttribute('data-active-step', /.+/u);
 
     const model: WalkthroughState = JSON.parse(
@@ -84,7 +85,7 @@ for (const slug of pages) {
       );
 
       const rendered = await root
-        .locator(`[data-file="${file}"] .line`)
+        .locator(`css:light=[data-file="${file}"] .line`)
         .allTextContents();
 
       expect(rendered.join('\n').trimEnd()).toBe(original.trimEnd());
@@ -114,46 +115,56 @@ for (const slug of pages) {
         for (const node of nodes) {
           await expect(
             root.locator(
-              `[data-graph] ${spotlit ? '.is-lit ' : ''}[data-node="${node}"]`
+              `css:light=[data-graph] ${spotlit ? '.is-lit ' : ''}[data-node="${node}"]`
             )
           ).toBeVisible();
         }
 
         await expect(
-          root.locator(`[data-graph] [data-node="${nodes[0]}"]`)
+          root.locator(`css:light=[data-graph] [data-node="${nodes[0]}"]`)
         ).toHaveAttribute('aria-pressed', 'true');
 
         const file = model.excerpts.find(
           (excerpt) => excerpt.id === step.source.excerpt
         )!.file;
 
-        const panel = root.locator(`[data-file="${file}"]`);
+        const panel = root.locator(`css:light=[data-file="${file}"]`);
         await expect(panel).toBeVisible();
-        await expect(panel.locator('[data-highlighted]')).toHaveCount(
+        await expect(panel.locator('css:light=[data-highlighted]')).toHaveCount(
           step.source.to - step.source.from + 1
         );
 
-        const inView = await panel.locator('pre').evaluate((pre, number) => {
-          const line = pre
-            .querySelector(`[data-source-line="${number}"]`)!
-            .getBoundingClientRect();
+        const inView = await panel
+          .locator('css:light=pre')
+          .evaluate((pre, number) => {
+            const line = pre
+              .querySelector(`[data-source-line="${number}"]`)!
+              .getBoundingClientRect();
 
-          const bounds = pre.getBoundingClientRect();
+            const bounds = pre.getBoundingClientRect();
 
-          return line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1;
-        }, step.source.from);
+            return (
+              line.top >= bounds.top - 1 && line.bottom <= bounds.bottom + 1
+            );
+          }, step.source.from);
 
         expect(
           inView,
           `${slug}/${step.id}: scroll to the selected source`
         ).toBe(true);
-        await expect(root.locator('[data-source-link]')).toHaveAttribute(
+        await expect(
+          root.locator('css:light=[data-source-link]')
+        ).toHaveAttribute(
           'href',
           new RegExp(`#L${step.source.from}-L${step.source.to}$`, 'u')
         );
-        await expect(root.locator('[data-durable]')).toHaveText(step.durable);
-        await expect(root.locator('[data-volatile]')).toHaveText(step.volatile);
-        await expect(root.locator('[data-status]')).toHaveAttribute(
+        await expect(root.locator('css:light=[data-durable]')).toHaveText(
+          step.durable
+        );
+        await expect(root.locator('css:light=[data-volatile]')).toHaveText(
+          step.volatile
+        );
+        await expect(root.locator('css:light=[data-status]')).toHaveAttribute(
           'data-status',
           step.status
         );
