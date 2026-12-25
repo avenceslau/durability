@@ -519,6 +519,52 @@ fn lists_can_be_composed_from_constants_in_other_modules() {
 }
 
 #[test]
+fn node_builtins_do_not_require_installed_packages() {
+    let worker = worker_with_migrations(&[create_jobs()]);
+    let base = project(NEW, &[("index.ts", &worker)]);
+    let helper = r#"
+        import assert from "node:assert";
+        import { readFile } from "node:fs/promises";
+        export async function readJob(path: string) {
+            assert(path);
+            return readFile(path, "utf8");
+        }
+    "#;
+    for source in [helper.to_owned(), helper.replace("node:", "")] {
+        let head = project(NEW, &[("index.ts", &worker), ("helper.ts", &source)]);
+        let output = compare(base.path(), head.path(), &["--migrations"]);
+        assert_result(
+            &output,
+            0,
+            &["No breaking changes detected", "schema of Jobs", "0 added"],
+        );
+    }
+}
+
+#[test]
+fn missing_imports_that_resemble_node_builtins_are_reported() {
+    let worker = worker_with_migrations(&[create_jobs()]);
+    let helper = r#"
+        import assert from "./assert";
+        import { readFile } from "fs/unknown";
+        import test from "test";
+        test("read", () => assert(readFile("jobs")));
+    "#;
+    let base = project(NEW, &[("index.ts", &worker)]);
+    let head = project(NEW, &[("index.ts", &worker), ("helper.ts", helper)]);
+    let output = compare(base.path(), head.path(), &["--migrations"]);
+    assert_result(
+        &output,
+        2,
+        &[
+            "cannot find \"./assert\"",
+            "cannot find \"fs/unknown\"",
+            "cannot find \"test\"",
+        ],
+    );
+}
+
+#[test]
 fn default_imports_preserve_migration_history() {
     let worker = format!(
         "import initial from './initial';\n{}",
