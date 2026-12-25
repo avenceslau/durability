@@ -1,5 +1,11 @@
 # @durability/transforms
 
+## 0.7.4
+
+### Patch Changes
+
+- 8bfd5d7: Use explicit TypeScript paths for local imports and rewrite them to JavaScript when building the published packages. Tenet now runs its embedded configuration loader as TypeScript. Public package imports are unchanged.
+
 ## 0.7.3
 
 ### Patch Changes
