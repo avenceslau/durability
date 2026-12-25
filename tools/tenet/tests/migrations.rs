@@ -798,6 +798,43 @@ fn workspace_packages_are_checked_separately() {
 }
 
 #[test]
+fn unchanged_worker_follows_the_current_workspace_migrations() {
+    let worker = worker_with_migrations(&[]).replace(
+        "const migrations = [];",
+        "import { migrations } from '../shared/index';",
+    );
+    let workspace = |history: &[String]| {
+        let history = format!("export const migrations = {};", migration_list(history));
+        project(
+            NEW,
+            &[
+                ("pnpm-workspace.yaml", "packages: ['packages/*']"),
+                ("packages/jobs/package.json", r#"{"name":"jobs"}"#),
+                (
+                    "packages/jobs/wrangler.toml",
+                    "name = 'jobs'\nmain = 'index.ts'",
+                ),
+                ("packages/jobs/index.ts", &worker),
+                ("packages/shared/package.json", r#"{"name":"shared"}"#),
+                (
+                    "packages/shared/index.ts",
+                    "export { migrations } from './history';",
+                ),
+                ("packages/shared/history.ts", &history),
+            ],
+        )
+    };
+    let base = workspace(&[create_jobs()]);
+    let head = workspace(&[create_jobs(), add_column("status")]);
+    let output = compare(base.path(), head.path(), &["--migrations"]);
+    assert_result(
+        &output,
+        0,
+        &["schema of Jobs (packages/jobs/index.ts, schema_migrations)\n  1 added"],
+    );
+}
+
+#[test]
 fn snapshots_have_no_migrations() {
     let root = project(NEW, &[("index.ts", PRIMITIVES)]);
     let snapshot = root.path().join("api.d.ts");
