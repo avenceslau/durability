@@ -191,7 +191,7 @@ impl<'a> Search<'_, 'a> {
                 self.report_package_once(module, span, specifier, &reason);
                 return;
             }
-            None => false,
+            None | Some(Definition::DefaultExpression(..)) => false,
         };
         if name == "migrate" && !is_in_application {
             let reason = format!("`migrate` from \"{specifier}\" is not Durability's");

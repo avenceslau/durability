@@ -519,6 +519,75 @@ fn lists_can_be_composed_from_constants_in_other_modules() {
 }
 
 #[test]
+fn default_imports_preserve_migration_history() {
+    let worker = format!(
+        "import initial from './initial';\n{}",
+        worker_with_migrations(&["initial".into()])
+    );
+    let initial = r#"{
+        name: "one",
+        up: "CREATE TABLE jobs(id INTEGER PRIMARY KEY);",
+        down: "DROP TABLE jobs;"
+    } satisfies DurableMigrations[number]"#;
+    let install = |export: &str| {
+        let source = format!("import type {{ DurableMigrations }} from 'durability';\n{export}");
+        project(NEW, &[("index.ts", &worker), ("initial.ts", &source)])
+    };
+
+    for export in [
+        format!("const initial = {initial}; export default initial;"),
+        format!("export default {initial};"),
+    ] {
+        let base = install(&export);
+        let unchanged = compare(base.path(), base.path(), &["--migrations"]);
+        assert_result(&unchanged, 0, &["schema of Jobs", "1 schemas compared"]);
+
+        let head = install(&export.replace("INTEGER", "TEXT"));
+        let changed = compare(base.path(), head.path(), &["--migrations"]);
+        assert_result(&changed, 1, &["Upgrade: `one` has a different `up`"]);
+    }
+}
+
+#[test]
+fn default_migration_lists_must_be_static_and_unchanged() {
+    let worker = worker_with_migrations(&[]).replace(
+        "const migrations = [];",
+        "import migrations from './migrations';",
+    );
+    let list = format!("export default [{}];", create_jobs());
+    let check = |worker: &str, source: &str| {
+        let root = project(
+            NEW,
+            &[
+                ("index.ts", worker),
+                ("migrations.ts", source),
+                ("initial.ts", &list),
+            ],
+        );
+        compare(root.path(), root.path(), &["--migrations"])
+    };
+
+    let reexport = "import list from './initial'; export default list;";
+    assert_result(&check(&worker, reexport), 0, &["1 schemas compared"]);
+
+    let edited = check(
+        &worker,
+        "import list from './initial'; list.pop(); export default list;",
+    );
+    assert_result(&edited, 2, &["value is not written out in source"]);
+
+    let computed = check(&worker, "export default buildList();");
+    assert_result(
+        &computed,
+        2,
+        &["migration list is not written out in source"],
+    );
+
+    let mutated = check(&format!("{worker}\nmigrations.pop();"), &list);
+    assert_result(&mutated, 2, &["`migrations` could be changed on line"]);
+}
+
+#[test]
 fn migrations_that_need_running_code_are_not_checked() {
     let base = worker_with_migrations(&[create_jobs()]);
     let call = "migrate(ctx.storage, migrations);";
