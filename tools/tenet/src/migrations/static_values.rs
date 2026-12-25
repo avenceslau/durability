@@ -31,7 +31,7 @@ pub(super) struct StaticValues<'m, 'a> {
 
 struct Constant<'a> {
     module: Rc<Module<'a>>,
-    symbol: SymbolId,
+    symbol: Option<SymbolId>,
     initializer: &'a Expression<'a>,
 }
 
@@ -217,14 +217,17 @@ impl<'m, 'a> StaticValues<'m, 'a> {
     ) -> Evaluated<Constant<'a>> {
         let unknown = || not_static(module, expression.span(), "value");
         let symbol = module.symbol_of(expression).ok_or_else(unknown)?;
-        let Some(Definition::Symbol(module, symbol)) = self.modules.definition(module, symbol)
-        else {
-            return Err(unknown());
+        let (module, symbol, initializer) = match self.modules.definition(module, symbol) {
+            Some(Definition::DefaultExpression(module, expression)) => (module, None, expression),
+            Some(Definition::Symbol(module, symbol)) => {
+                if module.semantic.scoping().symbol_is_mutated(symbol) {
+                    return Err(unknown());
+                }
+                let initializer = module.initializer(symbol).ok_or_else(unknown)?;
+                (module, Some(symbol), initializer)
+            }
+            _ => return Err(unknown()),
         };
-        if module.semantic.scoping().symbol_is_mutated(symbol) {
-            return Err(unknown());
-        }
-        let initializer = module.initializer(symbol).ok_or_else(unknown)?;
         Ok(Constant {
             module,
             symbol,
@@ -245,7 +248,9 @@ impl<'m, 'a> StaticValues<'m, 'a> {
             if let Some(local_name) = module.symbol_of(expression) {
                 self.require_only_reads(module, local_name)?;
             }
-            self.require_only_reads(&constant.module, constant.symbol)?;
+            if let Some(symbol) = constant.symbol {
+                self.require_only_reads(&constant.module, symbol)?;
+            }
         }
         Ok(constant)
     }

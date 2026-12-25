@@ -62,6 +62,7 @@ impl<'a> Module<'a> {
 
 pub(super) enum Definition<'a> {
     Symbol(Rc<Module<'a>>, SymbolId),
+    DefaultExpression(Rc<Module<'a>>, &'a Expression<'a>),
     Durability {
         importer: PathBuf,
         specifier: String,
@@ -219,9 +220,17 @@ impl<'a> Modules<'a> {
         match export {
             ExplicitExport::NamedLocal(local) => {
                 let symbol = module.semantic.scoping().get_root_binding(local)?;
-                self.follow(module, symbol, hops)
+                let definition = self.follow(module, symbol, hops)?;
+                if matches!(definition, Definition::DefaultExpression(..))
+                    && !only_reexported(module, symbol)
+                {
+                    return None;
+                }
+                Some(definition)
             }
-            ExplicitExport::AnonymousDefault => None,
+            ExplicitExport::DefaultExpression(expression) => {
+                Some(Definition::DefaultExpression(Rc::clone(module), expression))
+            }
             ExplicitExport::From { specifier, name } => self.import(module, specifier, name, hops),
         }
     }
@@ -252,9 +261,20 @@ impl<'a> Modules<'a> {
     }
 }
 
+fn only_reexported(module: &Module<'_>, symbol: SymbolId) -> bool {
+    let nodes = module.semantic.nodes();
+    module.semantic.symbol_references(symbol).all(|reference| {
+        reference.is_type()
+            || matches!(
+                nodes.parent_kind(reference.node_id()),
+                AstKind::ExportSpecifier(_) | AstKind::ExportDefaultDeclaration(_)
+            )
+    })
+}
+
 enum ExplicitExport<'a> {
     NamedLocal(&'a str),
-    AnonymousDefault,
+    DefaultExpression(&'a Expression<'a>),
     From { specifier: &'a str, name: &'a str },
 }
 
@@ -294,9 +314,13 @@ fn explicit_export<'a>(module: &Module<'a>, name: &str) -> Option<ExplicitExport
                         class.id.as_ref().map(|id| id.name.as_str())
                     }
                     ExportDefaultDeclarationKind::Identifier(id) => Some(id.name.as_str()),
-                    _ => None,
+                    declaration => {
+                        return declaration
+                            .as_expression()
+                            .map(ExplicitExport::DefaultExpression);
+                    }
                 };
-                Some(local.map_or(ExplicitExport::AnonymousDefault, ExplicitExport::NamedLocal))
+                local.map(ExplicitExport::NamedLocal)
             }
             _ => None,
         })
