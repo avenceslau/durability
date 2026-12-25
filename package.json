@@ -16,7 +16,7 @@
     "format:check": "oxfmt --check \"**/*.{json,jsonc,md,ts}\"",
     "lint": "vp run -r repo:lint",
     "pack:check": "pnpm --filter durability --filter @durability/storage --filter @durability/transforms --filter @durability/lint --filter @durability/tanstack-db exec publint",
-    "release": "pnpm build && changeset publish",
+    "release": "vp run -r --no-cache repo:build && changeset publish",
     "spec": "node --experimental-strip-types packages/durability/specs/check.ts",
     "test": "vp run -r repo:test",
     "typecheck": "vp run -r repo:typecheck",
@@ -30,6 +30,7 @@
     "pkg-pr-new": "0.0.88",
     "publint": "^0.3.21",
     "tla": "0.0.22",
-    "vite-plus": "1.11.1"
+    "vite-plus": "1.11.1",
+    "yaml": "^2.9.1"
   }
 }

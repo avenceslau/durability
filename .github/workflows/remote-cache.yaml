@@ -1,0 +1,95 @@
+name: Remote cache
+
+# Tries Vite+'s experimental remote cache beside the Actions cache in CI. Every
+# job is skipped until the REMOTE_CACHE_URL repository variable is set.
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: remote-cache-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # The cache server decides from the job's identity token who may upload, and
+  # to which branch's cache.
+  main:
+    name: Update main's cache (${{ matrix.os }})
+    if: github.event_name == 'push' && vars.REMOTE_CACHE_URL != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: 22
+          # For contributors' Macs. Results are only reused on the same
+          # platform and major version of Node.js.
+          - os: macos-latest
+            node: 26
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - &checkout
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - &pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - &install
+        run: pnpm install --frozen-lockfile
+      - name: Build, lint and typecheck
+        # Only this step gets the Access service token.
+        env:
+          VP_REMOTE_CACHE: read-write
+          VP_REMOTE_CACHE_URL: ${{ vars.REMOTE_CACHE_URL }}
+          VP_REMOTE_CACHE_HEADER_CF_ACCESS_CLIENT_ID: ${{ secrets.REMOTE_CACHE_ACCESS_CLIENT_ID }}
+          VP_REMOTE_CACHE_HEADER_CF_ACCESS_CLIENT_SECRET: ${{ secrets.REMOTE_CACHE_ACCESS_CLIENT_SECRET }}
+        run: &tasks |
+          pnpm exec vp run -v --fail-if-no-match --filter='./packages/*' repo:build
+          pnpm exec vp run -v -r repo:lint
+          pnpm exec vp run -v -r repo:typecheck
+
+  pull-request:
+    name: Use the pull request's cache
+    # A pull request from a fork gets no secrets, so it can't use the cache.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      vars.REMOTE_CACHE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - *checkout
+      - *pnpm
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - *install
+      - name: Build, lint and typecheck
+        env:
+          VP_REMOTE_CACHE: read-write
+          VP_REMOTE_CACHE_URL: ${{ vars.REMOTE_CACHE_URL }}/pulls/${{ github.event.pull_request.number }}
+          VP_REMOTE_CACHE_HEADER_CF_ACCESS_CLIENT_ID: ${{ secrets.REMOTE_CACHE_ACCESS_CLIENT_ID }}
+          VP_REMOTE_CACHE_HEADER_CF_ACCESS_CLIENT_SECRET: ${{ secrets.REMOTE_CACHE_ACCESS_CLIENT_SECRET }}
+        run: *tasks
+      - run: pnpm pack:check
+      - name: Compare with a build from source
+        run: |
+          list_files() { find packages/*/dist -type f -print0 | sort -z | xargs -0 sha256sum; }
+          list_files > "$RUNNER_TEMP/reused.txt"
+          pnpm exec vp run --no-cache --fail-if-no-match --filter='./packages/*' repo:build
+          list_files | diff "$RUNNER_TEMP/reused.txt" -

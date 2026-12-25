@@ -37,6 +37,8 @@ export default {
           input,
           env: ['CI', 'NODE_ENV', 'TZ'],
           output: ['dist/**', ...referencePaths],
+          // Previews and deployments publish this output, so never share it.
+          remote: false,
         }),
       },
       'repo:typecheck': cachedScript('typecheck', {

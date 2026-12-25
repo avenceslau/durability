@@ -21,6 +21,8 @@ Only build, lint and typecheck tasks are cached. Builds clear `dist` before comp
 
 Cached tasks don't see most environment variables. If a task reads one, list it under `cache.env` in its config so that a change reruns the task. The docs build also reruns when a `PUBLIC_*` variable changes.
 
+Maintainers can also reuse results from an experimental remote cache by setting `VP_REMOTE_CACHE_URL`. Don't put the URL in a Vite config, or every `vp run` would read from it.
+
 New workspaces should expose their `repo:*` tasks in `vite.config.ts`; see [the shared tasks](./tools/tasks.ts). Keep the runner pinned to a version compatible with the Workers pool's Vitest peers.
 
 ## Fast feedback while editing

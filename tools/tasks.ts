@@ -23,6 +23,7 @@ type CacheOptions = {
     | { pattern: string; base: 'package' | 'workspace' }
   )[];
   output: string[];
+  remote?: boolean;
 };
 
 /**
