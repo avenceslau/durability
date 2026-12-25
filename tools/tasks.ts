@@ -10,6 +10,17 @@ export const sharedInputs = workspaceInputs(
   'tools/tasks.ts'
 );
 
+/**
+ * Runs a package script with the Node.js version in its command, so that the
+ * cache never reuses a result from another version. Vite+ doesn't track it.
+ */
+export function packageScript(name: string) {
+  return `TASK_NODE_VERSION=${process.version} pnpm run ${name}`;
+}
+
+/** Variables that reach every cached task, and can change what Node.js runs. */
+export const runtimeEnv = ['NODE_OPTIONS'];
+
 const typescript = [
   { auto: true },
   'vite.config.ts',
@@ -20,23 +31,29 @@ const typescript = [
 
 export const checks = {
   'repo:lint': {
-    command: 'pnpm run lint',
-    input: [
-      { auto: true },
-      'vite.config.ts',
-      ...sharedInputs,
-      ...workspaceInputs(
-        '.oxlintrc.json',
-        'tools/oxlint/**',
-        'packages/lint/src/**'
-      ),
-    ],
-    output: [],
+    command: packageScript('lint'),
+    cache: {
+      env: runtimeEnv,
+      input: [
+        { auto: true },
+        'vite.config.ts',
+        ...sharedInputs,
+        ...workspaceInputs(
+          '.oxlintrc.json',
+          'tools/oxlint/**',
+          'packages/lint/src/**'
+        ),
+      ],
+      output: [],
+    },
   },
   'repo:typecheck': {
-    command: 'pnpm run typecheck',
-    input: typescript,
-    output: [],
+    command: packageScript('typecheck'),
+    cache: {
+      env: runtimeEnv,
+      input: typescript,
+      output: [],
+    },
   },
 };
 
@@ -50,7 +67,7 @@ export const libraryTasks = {
   ...checks,
   'repo:clean': clean,
   'repo:build': {
-    command: 'pnpm run build',
+    command: packageScript('build'),
     dependsOn: [
       'repo:clean',
       {
@@ -58,12 +75,11 @@ export const libraryTasks = {
         from: ['dependencies', 'devDependencies', 'peerDependencies'],
       },
     ],
-    input: [
-      ...typescript,
-      // pnpm rewrites install timestamps and absolute paths even for an unchanged lockfile.
-      ...workspaceInputs('!node_modules/.pnpm-workspace-state-v1.json'),
-    ],
-    output: ['dist/**'],
+    cache: {
+      env: runtimeEnv,
+      input: typescript,
+      output: ['dist/**'],
+    },
   },
 } satisfies NonNullable<UserConfig['run']>['tasks'];
 
