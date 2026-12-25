@@ -2,7 +2,7 @@
 
 use super::modules::{
     contains, imported_binding, is_durability, Definition, ImportedBinding, ImportedName, Module,
-    Modules,
+    Modules, ParsedSources,
 };
 use super::rollback_limit::rollback_limit;
 use super::static_values::{argument, property, Author, StaticValues};
@@ -10,7 +10,6 @@ use super::{Migration, MigrationSource, SchemaIdentity, SchemaKind, SchemaVersio
 use crate::error::TenetError;
 use crate::module_resolver::ModuleResolver;
 use crate::parser::discover_typescript_files_with_ignore;
-use oxc::allocator::Allocator;
 use oxc::ast::ast::{CallExpression, Expression, ImportOrExportKind, ObjectExpression, Statement};
 use oxc::ast::AstKind;
 use oxc::semantic::{NodeId, SymbolId};
@@ -59,17 +58,17 @@ impl ExtractedSchemas {
     }
 }
 
-pub(super) fn extract_schemas(
+pub(super) fn extract_schemas<'a>(
+    parsed: &'a ParsedSources<'a>,
     source: &MigrationSource<'_>,
     ignore_patterns: &[String],
 ) -> Result<ExtractedSchemas, TenetError> {
-    let allocator = Allocator::default();
     let resolver = ModuleResolver::for_runtime(
         source.root,
         source.tsconfig.as_deref(),
         source.workspace_packages.clone(),
     );
-    let modules = Modules::new(&allocator, resolver);
+    let modules = Modules::new(parsed, resolver);
     let mut search = Search {
         root: source.root,
         modules: &modules,

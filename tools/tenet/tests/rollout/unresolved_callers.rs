@@ -17,6 +17,40 @@ const GATEWAY: &str = r#"
     }
 "#;
 
+#[test]
+fn single_worker_resolves_typed_callers_after_inferring_rpc_returns() {
+    let base = tempfile::tempdir().unwrap();
+    let head = tempfile::tempdir().unwrap();
+    let api = SERVICE.replace("read(): string", "read()");
+    worker(base.path(), "api", API_BINDING, &api);
+    worker(
+        head.path(),
+        "api",
+        API_BINDING,
+        &api.replace("read()", "extra() { return 'new'; } read()"),
+    );
+    let proposed = head.path().join("workers/api");
+    fs::write(proposed.join("retry.d.ts"), RETRY_DECLARATION).unwrap();
+    fs::write(
+        proposed.join("gateway.ts"),
+        GATEWAY.replace("withRetry(build).read()", "withRetry(build).extra()"),
+    )
+    .unwrap();
+
+    let output = compare(
+        &base.path().join("workers/api"),
+        &proposed,
+        &["--format=json"],
+    );
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let impact = &report["forwards_compat_impacts"][0];
+    assert_eq!(impact["breaking_change"]["method_name"], "extra");
+    let site = &impact["affected_call_sites"][0];
+    assert_eq!(site["file_path"], "gateway.ts");
+    assert_eq!(site["stub_source"]["rpc_interface"], "ApiRpc");
+}
+
 fn check_wrapper(
     base: &str,
     head: &str,

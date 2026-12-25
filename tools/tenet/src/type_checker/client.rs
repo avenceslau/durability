@@ -59,6 +59,7 @@ pub(super) trait Backend: Send {
 pub struct TypeCheckerClient {
     backend: Box<dyn Backend>,
     initialized: bool,
+    pub(crate) request_failed: bool,
     open_files: FxHashMap<String, i32>,
     files_pending_first_hover: FxHashMap<String, String>,
     cache: TypeCache,
@@ -75,6 +76,7 @@ impl TypeCheckerClient {
         Ok(Self {
             backend: checker.start()?,
             initialized: false,
+            request_failed: false,
             open_files: FxHashMap::default(),
             files_pending_first_hover: FxHashMap::default(),
             cache: TypeCache::new(),
@@ -97,6 +99,7 @@ impl TypeCheckerClient {
         }
         let result = self.backend.initialize(root_uri, self.timeout)?;
         self.initialized = true;
+        self.request_failed = false;
         Ok(result)
     }
 
@@ -125,9 +128,10 @@ impl TypeCheckerClient {
     }
 
     fn open_owned(&mut self, uri: &str, content: String) -> Result<(), TypeCheckerError> {
-        self.backend
-            .open(uri, content)
-            .inspect_err(|_| self.cache.clear())?;
+        self.backend.open(uri, content).inspect_err(|_| {
+            self.request_failed = true;
+            self.cache.clear();
+        })?;
         self.open_files.insert(uri.to_owned(), 1);
         Ok(())
     }
@@ -147,7 +151,9 @@ impl TypeCheckerClient {
         // Other files can depend on the edited type. Even a failed edit
         // invalidates those results because the worker may have disconnected.
         self.cache.clear();
-        self.backend.change(uri, next, content.to_owned())?;
+        self.backend
+            .change(uri, next, content.to_owned())
+            .inspect_err(|_| self.request_failed = true)?;
         *version = next;
         Ok(())
     }
@@ -160,7 +166,9 @@ impl TypeCheckerClient {
         self.files_pending_first_hover.remove(uri);
         if self.open_files.contains_key(uri) {
             self.cache.clear();
-            self.backend.close(uri)?;
+            self.backend
+                .close(uri)
+                .inspect_err(|_| self.request_failed = true)?;
             self.open_files.remove(uri);
         }
         Ok(())
@@ -189,7 +197,9 @@ impl TypeCheckerClient {
             self.open_owned(uri, content)?;
         }
 
-        let type_str = match self.backend.hover(uri, line, character, self.timeout) {
+        let response = self.backend.hover(uri, line, character, self.timeout);
+        self.request_failed |= response.is_err();
+        let type_str = match response {
             Err(TypeCheckerError::Timeout(t)) => {
                 eprintln!(
                     "Warning: type checker hover timed out after {t:?} at {uri}:{}:{}",
@@ -339,7 +349,9 @@ mod tests {
             .unwrap()
             .is_some());
         client.backend.shutdown();
+        assert!(!client.request_failed);
         assert!(client.update_file(uri, "const x: number = 42;").is_err());
+        assert!(client.request_failed);
         assert!(client.get_type_at_position(dependent, 0, 6).is_err());
         assert!(client.get_type_at_position(uri, 0, 6).is_err());
     }

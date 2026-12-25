@@ -2085,9 +2085,6 @@ impl TypeRegistry {
     }
 
     /// Check if a name is re-exported from a valid source in the given file.
-    /// `visited` is owned by resolves_to_base_class_with_visited for cycle detection and is
-    /// only forwarded through the shared recursion here, so the lint is intentionally allowed.
-    #[allow(clippy::only_used_in_recursion)]
     fn check_reexport_source(
         &self,
         name: &str,
@@ -2098,67 +2095,48 @@ impl TypeRegistry {
             return None;
         }
 
-        // Check exports for re-exports
-        if let Some(exports) = self.exports.get(file_path) {
-            for export in exports {
-                if export.name == name || export.name == "*" {
-                    if let ExportKind::ReExport {
-                        source,
-                        original_name,
-                    } = &export.kind
-                    {
-                        let original_name = if original_name == "*" {
-                            name
-                        } else {
-                            original_name
-                        };
-                        // Check if re-exporting from a valid source
-                        if Self::is_valid_base_class_source(source)
-                            && (original_name == "DurableObject"
-                                || original_name == "WorkerEntrypoint")
-                        {
-                            return Some((original_name.to_string(), source.clone()));
-                        }
-
-                        // Follow the re-export chain
-                        let resolved_path = self.resolve_import_path(source, file_path);
-                        if let Some(result) = self
-                            .check_reexport_source(original_name, &resolved_path, visited)
-                            .or_else(|| {
-                                self.resolves_to_base_class_with_visited(
-                                    original_name,
-                                    &resolved_path,
-                                    visited,
-                                )
-                            })
-                        {
-                            return Some(result);
-                        }
-                    }
-                }
+        // Following a re-export can parse another declaration and mutate external_exports.
+        let external_exports = if self.is_external_path(file_path) {
+            self.get_external_exports(file_path)
+        } else {
+            None
+        };
+        let exports = self
+            .exports
+            .get(file_path)
+            .into_iter()
+            .chain(&external_exports)
+            .flatten();
+        for export in exports {
+            if export.name != name && export.name != "*" {
+                continue;
             }
-        }
+            let ExportKind::ReExport {
+                source,
+                original_name,
+            } = &export.kind
+            else {
+                continue;
+            };
+            let original_name = if original_name == "*" {
+                name
+            } else {
+                original_name
+            };
+            if Self::is_valid_base_class_source(source)
+                && (original_name == "DurableObject" || original_name == "WorkerEntrypoint")
+            {
+                return Some((original_name.to_string(), source.clone()));
+            }
 
-        // Also check external exports
-        if self.is_external_path(file_path) {
-            self.ensure_external_file_parsed(file_path);
-            if let Some(exports) = self.external_exports.borrow().get(file_path) {
-                for export in exports {
-                    if export.name == name {
-                        if let ExportKind::ReExport {
-                            source,
-                            original_name,
-                        } = &export.kind
-                        {
-                            if Self::is_valid_base_class_source(source)
-                                && (original_name == "DurableObject"
-                                    || original_name == "WorkerEntrypoint")
-                            {
-                                return Some((original_name.clone(), source.clone()));
-                            }
-                        }
-                    }
-                }
+            let resolved_path = self.resolve_import_path(source, file_path);
+            if let Some(result) = self
+                .check_reexport_source(original_name, &resolved_path, visited)
+                .or_else(|| {
+                    self.resolves_to_base_class_with_visited(original_name, &resolved_path, visited)
+                })
+            {
+                return Some(result);
             }
         }
 

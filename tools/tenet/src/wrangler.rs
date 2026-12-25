@@ -233,14 +233,10 @@ impl WranglerConfig {
         Self::from_toml(toml, path)
     }
 
-    /// Parse a converted `cloudflare.config.ts`. Its entrypoint is always part of the
-    /// config, so unlike in Wrangler's, a missing one means there is no script.
+    /// Parse a `cloudflare.config.ts` converted to Wrangler JSON.
     pub(crate) fn parse_cloudflare_json(content: &str, path: &Path) -> Result<Option<Self>> {
         let json: WranglerJson = serde_json::from_str(content)
             .map_err(|e| TenetError::parse_error(path, format!("Failed to parse JSON: {}", e)))?;
-        if json.main.is_none() {
-            return Ok(None);
-        }
         Self::from_json(json, path)
     }
 
