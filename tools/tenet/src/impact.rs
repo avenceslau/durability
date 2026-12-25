@@ -922,6 +922,7 @@ mod tests {
                     services,
                     durable_objects: None,
                 },
+                is_cloudflare_config: false,
                 environments: HashMap::new(),
             });
 

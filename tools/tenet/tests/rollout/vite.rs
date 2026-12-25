@@ -113,6 +113,7 @@ fn unresolved_vite_options_do_not_hide_a_worker() {
         "{ config: () => ({ main: 'index.ts' }) }",
         "{ ...options }",
         "{ config: { main: entry } }",
+        "{ config: { entrypoint: './index.ts' } }",
         "{ config: { main: 'missing.ts' } }",
         "{ config: { main: 'index.ts', services: bindings } }",
     ] {
