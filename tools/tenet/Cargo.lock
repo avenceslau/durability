@@ -2043,6 +2043,7 @@ dependencies = [
  "serde_yaml",
  "sha2",
  "tempfile",
+ "tenet-core",
  "thiserror 2.0.17",
  "tokio",
  "toml",
@@ -2056,6 +2057,18 @@ dependencies = [
  "tsrs_vfs",
  "walkdir",
  "which",
+]
+
+[[package]]
+name = "tenet-core"
+version = "0.1.0"
+dependencies = [
+ "miette",
+ "oxc",
+ "rustc-hash",
+ "serde",
+ "thiserror 2.0.17",
+ "tracing",
 ]
 
 [[package]]
