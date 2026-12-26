@@ -123,13 +123,9 @@ impl SnapshotExtractor {
 
     /// Convert a method definition to a method signature.
     fn convert_method(&self, method: &MethodDefinition) -> Option<MethodSignature> {
-        // Skip constructors
-        if method.kind == MethodDefinitionKind::Constructor {
-            return None;
-        }
-
-        // Skip getters/setters
-        if method.kind == MethodDefinitionKind::Get || method.kind == MethodDefinitionKind::Set {
+        if method.kind != MethodDefinitionKind::Method
+            || !matches!(method.accessibility, None | Some(TSAccessibility::Public))
+        {
             return None;
         }
 

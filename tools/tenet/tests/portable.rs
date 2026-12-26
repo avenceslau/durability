@@ -21,6 +21,9 @@ fn source_declarations_match_native_json_and_locations() {
     let source = "import { DurableObject } from 'cloudflare:workers';
 export class Store extends DurableObject {
   put(value: string): void {}
+  private save(): void {}
+  protected update(): void {}
+  #reset(): void {}
 }";
     let native = extract_classes_from_source(source, "worker.ts", &mut registry);
     let base = declarations(source);

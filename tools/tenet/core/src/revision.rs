@@ -332,6 +332,36 @@ mod tests {
     }
 
     #[test]
+    fn imported_declarations_use_ambient_syntax() {
+        let files = [
+            ("main.ts", "export { Store } from './store';"),
+            ("store.d.ts", "export class Store { get value(): string; }"),
+        ];
+        let revision = Revision::new(&files, &["main.ts"]).unwrap();
+        let allocator = Allocator::default();
+        let modules = revision.parse(&allocator).unwrap();
+        assert!(modules["store.d.ts"]
+            .program
+            .source_type
+            .is_typescript_definition());
+        assert!(!modules["main.ts"]
+            .program
+            .source_type
+            .is_typescript_definition());
+    }
+
+    #[test]
+    fn triple_slash_documentation_does_not_add_dependencies() {
+        let source = "/// Store operations
+//////////
+export type Key = string;
+/// <reference path='ignored.ts' />";
+        let revision = Revision::new(&[("api.ts", source)], &["api.ts"]).unwrap();
+        let allocator = Allocator::default();
+        assert_eq!(revision.parse(&allocator).unwrap().len(), 1);
+    }
+
+    #[test]
     fn reports_incomplete_dependencies_at_the_importer() {
         for source in [
             "export * from './missing';",
@@ -343,6 +373,8 @@ mod tests {
             "import A = require('./missing');",
             "require('./missing');",
             "/// <reference path='./missing.ts' />",
+            "/// <reference types='unknown' />\nexport {};",
+            "///<amd-dependency path='missing' />",
         ] {
             let files = [
                 ("main.ts", "export * from './types';"),

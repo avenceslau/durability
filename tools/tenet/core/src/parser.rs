@@ -4,7 +4,7 @@ use oxc::allocator::Allocator;
 use oxc::ast::{ast::Program, AstKind};
 use oxc::parser::{Parser, ParserReturn};
 use oxc::semantic::SemanticBuilder;
-use oxc::span::SourceType;
+use oxc::span::{GetSpan, SourceType};
 use std::path::Path;
 
 /// The native editor can use a recovered AST alongside its diagnostics.
@@ -14,7 +14,9 @@ pub struct ParseResult<'a> {
 }
 
 fn parse<'a>(source: &'a str, path: &Path, allocator: &'a Allocator) -> ParserReturn<'a> {
-    let source_type = if path.extension().is_some_and(|ext| ext == "tsx") {
+    let source_type = if path.to_string_lossy().ends_with(".d.ts") {
+        SourceType::d_ts()
+    } else if path.extension().is_some_and(|ext| ext == "tsx") {
         SourceType::tsx()
     } else {
         SourceType::ts()
@@ -77,19 +79,43 @@ pub fn parse_module<'a>(
             AstKind::CallExpression(call) => call.callee.is_specific_id("require"),
             _ => false,
         });
-    if unsupported
-        || parsed
-            .program
-            .comments
-            .iter()
-            .any(|comment| comment.span.source_text(source).starts_with("///"))
-    {
+    if unsupported || has_triple_slash_directive(&parsed.program) {
         return Err(TenetError::parse_error(
             path,
             "Only static ESM imports are supported",
         ));
     }
     Ok(parsed)
+}
+
+fn has_triple_slash_directive(program: &Program<'_>) -> bool {
+    // TypeScript treats triple-slash comments after the first statement as documentation.
+    let first_statement = program
+        .directives
+        .first()
+        .map(|directive| directive.span.start)
+        .or_else(|| program.body.first().map(|statement| statement.span().start))
+        .unwrap_or(u32::MAX);
+
+    for comment in &program.comments {
+        if comment.span.start >= first_statement {
+            break;
+        }
+        let text = comment.span.source_text(program.source_text);
+        let Some(body) = text.strip_prefix("///") else {
+            continue;
+        };
+        let Some(tag) = body.split_whitespace().next() else {
+            continue;
+        };
+        if tag.eq_ignore_ascii_case("<reference")
+            || tag.eq_ignore_ascii_case("<amd-dependency")
+            || tag.eq_ignore_ascii_case("<amd-module")
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Byte offsets of line starts shared by the source and declaration visitors.
