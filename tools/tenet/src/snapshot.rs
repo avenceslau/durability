@@ -107,11 +107,13 @@ pub fn load_snapshot_full_from_source(
         )));
     }
 
-    // Extract source file mappings from @source comments
-    let source_map = extract_source_comments(content);
+    Ok(extract_declarations(&result.program, path))
+}
 
+pub(crate) fn extract_declarations(program: &Program<'_>, path: &Path) -> SnapshotData {
+    let source_map = extract_source_comments(program.source_text);
     let mut extractor = SnapshotExtractor::new(path.to_string_lossy().to_string(), source_map);
-    extractor.visit_program(&result.program);
+    extractor.visit_program(program);
 
     debug!(
         class_count = extractor.classes.len(),
@@ -121,12 +123,12 @@ pub fn load_snapshot_full_from_source(
         "Extracted definitions from snapshot"
     );
 
-    Ok(SnapshotData {
+    SnapshotData {
         classes: extractor.classes,
         interfaces: extractor.interfaces,
         type_aliases: extractor.type_aliases,
         enums: extractor.enums,
-    })
+    }
 }
 
 /// Extract @source comments and map them to line numbers.
