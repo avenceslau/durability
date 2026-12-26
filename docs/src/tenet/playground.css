@@ -1,0 +1,9 @@
+@import '@cloudflare/kumo/styles/tailwind';
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities) source(none);
+@source '../../node_modules/@cloudflare/kumo/dist/chunks/{button,input,field,label,loader}-*.js';
+
+[data-tenet] :focus-visible {
+  outline: 2px solid var(--nb-brand);
+  outline-offset: 3px;
+}

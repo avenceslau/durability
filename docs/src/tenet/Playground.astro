@@ -1,0 +1,49 @@
+---
+import { getSidebar } from '@cloudflare/nimbus-docs/runtime';
+import DocsLayout from '../layouts/DocsLayout.astro';
+import { altTags, playgroundCard } from '../pages/og/_content';
+import './playground.css';
+---
+
+<DocsLayout
+  title={playgroundCard.title}
+  description={playgroundCard.description}
+  socialImage="/og/tenet/playground.png"
+  head={altTags(playgroundCard)}
+  sidebar={await getSidebar('/tenet/playground')}
+  headings={false}
+  breadcrumbs={[]}
+  prevNext={{}}
+  noindex
+>
+  <div slot="page-title" class="mt-6 space-y-4">
+    <div class="text-sm font-medium text-muted-foreground">Tenet / Experimental</div>
+    <h1 class="text-3xl font-semibold tracking-tight">Check for breaking RPC changes</h1>
+    <p>
+      Compare the latest commit on the default branch with its first parent,
+      or a pull request’s head with its merge base.
+    </p>
+    <div data-tenet class="[overflow-wrap:anywhere]">
+      <noscript>Enable JavaScript to analyze a URL, or <a class="underline" href="/tenet/">run Tenet locally</a>.</noscript>
+    </div>
+    <p class="text-sm text-muted-foreground">
+      Only the public URL goes to the Tenet Worker. It reads public files from GitHub
+      without installing dependencies or running repository code.
+      For private code, <a class="underline" href="/tenet/">use the CLI</a>.
+    </p>
+  </div>
+</DocsLayout>
+
+<script>
+  import { mount } from '@cloudflare/nimbus-docs/client';
+  import { createElement } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { Playground } from './Playground';
+
+  mount('[data-tenet]', (element) => {
+    const root = createRoot(element);
+    root.render(createElement(Playground));
+
+    return () => root.unmount();
+  });
+</script>

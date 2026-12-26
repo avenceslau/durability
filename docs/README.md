@@ -22,6 +22,25 @@ pnpm --filter durability-docs preview
 
 `preview` runs Wrangler against `dist/` using the same static-asset configuration as deployment. Rebuild after content changes when using this preview.
 
+## Experimental Tenet playground
+
+Build the [local Worker](../tools/tenet/worker/README.md#run) first (Node 24). From the repository root:
+
+```sh
+TENET_PLAYGROUND=1 pnpm --filter durability-docs build
+pnpm --filter durability-docs exec node scripts/tenet/preview.mjs
+```
+
+Open <http://127.0.0.1:8793/tenet/playground/>. Paste one URL and choose **Analyze**:
+
+- `https://github.com/example/workers` — unchanged RPC signatures.
+- `https://github.com/example/workers/pull/1` — `Shop.lookup` now takes a number instead of a string via a shared type. Follow the finding to `src/index.ts#L4`.
+- `https://github.com/example/workers/pull/2` — same finding, but coverage is incomplete because the Worker skips executable configuration.
+
+The preview proxies `POST /github` to local workerd with precompiled Tenet Wasm. By default only GitHub responses are synthetic; the links name fictional commits. Append `--public-github` to the preview command for unauthenticated, read-only public GitHub access. No account or App installation is needed. Stop the preview and run `TENET_PLAYGROUND=1 pnpm --filter durability-docs test:browser` for offline Chromium checks against the experimental build.
+
+A normal build omits the route. Rebuild without the flag to return to the standard site and browser suite. No Worker binding or deployment changes are needed for the demo.
+
 ## Social previews
 
 The [card renderer](./src/pages/og/_card.ts) uses local fonts and transparent crops of the interactive blueprints. A normal build needs no browser. To refresh the artwork after changing a drawing, build the docs first, install Playwright Chromium as below, then run:

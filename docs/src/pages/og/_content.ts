@@ -12,6 +12,14 @@ export type Card = {
   illustration: string;
 };
 
+export const playgroundCard: Card = {
+  title: 'Tenet playground',
+  section: 'Experimental',
+  description:
+    'Compare Worker RPC signatures in a public GitHub repository or pull request.',
+  illustration: 'coupling',
+};
+
 export const homeCard: Card = {
   title: 'Durable work. Your objects.',
   description:
