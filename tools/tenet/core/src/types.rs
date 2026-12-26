@@ -1,5 +1,3 @@
-//! Core data structures for TypeScript API compatibility checking.
-
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -9,14 +7,11 @@ use std::fmt;
 /// error reporting in the LSP and CLI output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct SourceSpan {
-    /// Line number (1-based)
     pub line: u32,
-    /// Column number (1-based)
     pub column: u32,
 }
 
 impl SourceSpan {
-    /// Create a new source span.
     pub fn new(line: u32, column: u32) -> Self {
         Self { line, column }
     }
@@ -28,11 +23,9 @@ impl fmt::Display for SourceSpan {
     }
 }
 
-/// Represents a resolved TypeScript type for comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value")]
 pub enum ResolvedType {
-    // Primitives
     String,
     Number,
     Boolean,
@@ -45,33 +38,24 @@ pub enum ResolvedType {
     BigInt,
     Symbol,
 
-    // Compound types
     Array(Box<ResolvedType>),
     Tuple(Vec<TupleElement>),
     Union(Vec<ResolvedType>),
     Intersection(Vec<ResolvedType>),
-
-    // Object types
     Object(Box<ObjectType>),
-
-    // Function types
     Function(Box<FunctionType>),
 
-    // References (for named types we couldn't resolve)
     TypeReference {
         name: String,
         type_arguments: Vec<ResolvedType>,
     },
 
-    // Literal types
     StringLiteral(String),
     NumberLiteral(String),
     BooleanLiteral(bool),
 
-    // Promise wrapper
     Promise(Box<ResolvedType>),
 
-    // Conditional types
     Conditional {
         check_type: Box<ResolvedType>,
         extends_type: Box<ResolvedType>,
@@ -79,7 +63,6 @@ pub enum ResolvedType {
         false_type: Box<ResolvedType>,
     },
 
-    // Mapped types (simplified representation)
     Mapped {
         type_parameter: String,
         constraint: Box<ResolvedType>,
@@ -88,31 +71,19 @@ pub enum ResolvedType {
         optional: Option<bool>,
     },
 
-    // Index access type: T[K]
     IndexAccess {
         object_type: Box<ResolvedType>,
         index_type: Box<ResolvedType>,
     },
-
-    // Keyof type: keyof T
     KeyOf(Box<ResolvedType>),
-
-    // Typeof type: typeof x
     TypeOf(String),
-
-    // Infer type (used in conditional types)
     Infer(String),
 
-    // Template literal type
     TemplateLiteral {
         quasis: Vec<String>,
         types: Vec<ResolvedType>,
     },
-
-    // This type
     This,
-
-    // Readonly wrapper (for readonly arrays, etc.)
     Readonly(Box<ResolvedType>),
 
     /// A named type that has been resolved to its underlying structure.
@@ -156,24 +127,8 @@ impl fmt::Display for ResolvedType {
                 }
                 write!(f, "]")
             }
-            ResolvedType::Union(types) => {
-                for (i, t) in types.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, " | ")?;
-                    }
-                    write!(f, "{}", t)?;
-                }
-                Ok(())
-            }
-            ResolvedType::Intersection(types) => {
-                for (i, t) in types.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, " & ")?;
-                    }
-                    write!(f, "{}", t)?;
-                }
-                Ok(())
-            }
+            ResolvedType::Union(types) => write_types(f, types, " | "),
+            ResolvedType::Intersection(types) => write_types(f, types, " & "),
             ResolvedType::Object(obj) => {
                 write!(f, "{{ ")?;
                 for (i, prop) in obj.properties.iter().enumerate() {
@@ -198,44 +153,12 @@ impl fmt::Display for ResolvedType {
                 write!(f, " }}")
             }
             ResolvedType::Function(func) => {
-                write!(f, "(")?;
-                for (i, param) in func.parameters.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    if param.rest {
-                        write!(f, "...")?;
-                    }
-                    write!(f, "{}", param.name)?;
-                    if param.optional {
-                        write!(f, "?")?;
-                    }
-                    if let Some(t) = &param.type_ {
-                        write!(f, ": {}", t)?;
-                    }
-                }
-                write!(f, ") => ")?;
+                write_parameters(f, &func.parameters)?;
+                write!(f, " => ")?;
                 match &func.return_type {
                     Some(rt) => write!(f, "{}", rt),
                     None => write!(f, "void"),
                 }
-            }
-            ResolvedType::TypeReference {
-                name,
-                type_arguments,
-            } => {
-                write!(f, "{}", name)?;
-                if !type_arguments.is_empty() {
-                    write!(f, "<")?;
-                    for (i, arg) in type_arguments.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{}", arg)?;
-                    }
-                    write!(f, ">")?;
-                }
-                Ok(())
             }
             ResolvedType::StringLiteral(s) => write!(f, "\"{}\"", s),
             ResolvedType::NumberLiteral(n) => write!(f, "{}", n),
@@ -286,7 +209,11 @@ impl fmt::Display for ResolvedType {
             }
             ResolvedType::This => write!(f, "this"),
             ResolvedType::Readonly(inner) => write!(f, "Readonly<{}>", inner),
-            ResolvedType::Named {
+            ResolvedType::TypeReference {
+                name,
+                type_arguments,
+            }
+            | ResolvedType::Named {
                 name,
                 type_arguments,
                 ..
@@ -294,12 +221,7 @@ impl fmt::Display for ResolvedType {
                 write!(f, "{}", name)?;
                 if !type_arguments.is_empty() {
                     write!(f, "<")?;
-                    for (i, arg) in type_arguments.iter().enumerate() {
-                        if i > 0 {
-                            write!(f, ", ")?;
-                        }
-                        write!(f, "{}", arg)?;
-                    }
+                    write_types(f, type_arguments, ", ")?;
                     write!(f, ">")?;
                 }
                 Ok(())
@@ -308,7 +230,16 @@ impl fmt::Display for ResolvedType {
     }
 }
 
-/// Tuple element with optional/rest modifiers.
+fn write_types(f: &mut fmt::Formatter<'_>, types: &[ResolvedType], separator: &str) -> fmt::Result {
+    for (index, ty) in types.iter().enumerate() {
+        if index > 0 {
+            f.write_str(separator)?;
+        }
+        write!(f, "{ty}")?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TupleElement {
     pub type_: ResolvedType,
@@ -317,7 +248,6 @@ pub struct TupleElement {
     pub label: Option<String>,
 }
 
-/// Object type with properties and optional index signature.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ObjectType {
     pub properties: Vec<ObjectProperty>,
@@ -326,19 +256,16 @@ pub struct ObjectType {
     pub construct_signatures: Vec<FunctionType>,
 }
 
-/// A property in an object type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ObjectProperty {
     pub name: String,
     pub type_: ResolvedType,
     pub optional: bool,
     pub readonly: bool,
-    /// Source location of the property definition.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
 }
 
-/// Index signature: [key: string]: ValueType
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct IndexSignature {
     pub key_type: Box<ResolvedType>,
@@ -346,7 +273,6 @@ pub struct IndexSignature {
     pub readonly: bool,
 }
 
-/// Function type representation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FunctionType {
     pub type_parameters: Vec<TypeParameter>,
@@ -354,7 +280,6 @@ pub struct FunctionType {
     pub return_type: Option<Box<ResolvedType>>,
 }
 
-/// Method signature for class methods.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MethodSignature {
     pub name: String,
@@ -363,41 +288,42 @@ pub struct MethodSignature {
     pub type_parameters: Vec<TypeParameter>,
     pub overloads: Vec<OverloadSignature>,
     pub implementation: Option<FunctionSignature>,
-    /// Source location of the method definition.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
 }
 
-/// Overload signature for method overloads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OverloadSignature {
     pub type_parameters: Vec<TypeParameter>,
     pub parameters: Vec<Parameter>,
     pub return_type: Option<Box<ResolvedType>>,
-    /// Source location of the overload declaration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
 }
 
+fn write_parameters(f: &mut fmt::Formatter<'_>, parameters: &[Parameter]) -> fmt::Result {
+    write!(f, "(")?;
+    for (i, param) in parameters.iter().enumerate() {
+        if i > 0 {
+            write!(f, ", ")?;
+        }
+        if param.rest {
+            write!(f, "...")?;
+        }
+        write!(f, "{}", param.name)?;
+        if param.optional {
+            write!(f, "?")?;
+        }
+        if let Some(t) = &param.type_ {
+            write!(f, ": {}", t)?;
+        }
+    }
+    write!(f, ")")
+}
+
 impl fmt::Display for OverloadSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "(")?;
-        for (i, param) in self.parameters.iter().enumerate() {
-            if i > 0 {
-                write!(f, ", ")?;
-            }
-            if param.rest {
-                write!(f, "...")?;
-            }
-            write!(f, "{}", param.name)?;
-            if param.optional {
-                write!(f, "?")?;
-            }
-            if let Some(t) = &param.type_ {
-                write!(f, ": {}", t)?;
-            }
-        }
-        write!(f, ")")?;
+        write_parameters(f, &self.parameters)?;
         if let Some(rt) = &self.return_type {
             write!(f, ": {}", rt)?;
         }
@@ -405,30 +331,25 @@ impl fmt::Display for OverloadSignature {
     }
 }
 
-/// Function signature (for implementation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionSignature {
     pub type_parameters: Vec<TypeParameter>,
     pub parameters: Vec<Parameter>,
     pub return_type: Option<Box<ResolvedType>>,
-    /// Source location of the function signature.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
 }
 
-/// Parameter in a function/method.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Parameter {
     pub name: String,
     pub type_: Option<ResolvedType>,
     pub optional: bool,
     pub rest: bool,
-    /// Source location of the parameter.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
 }
 
-/// Type parameter (generic).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TypeParameter {
     pub name: String,
@@ -436,7 +357,6 @@ pub struct TypeParameter {
     pub default: Option<ResolvedType>,
 }
 
-/// Class definition extracted from TypeScript source.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassDefinition {
     pub name: String,
@@ -446,12 +366,10 @@ pub struct ClassDefinition {
     /// Keep the immediate superclass name to follow user-defined parents.
     pub extends_name: String,
     pub methods: Vec<MethodSignature>,
-    /// Source location of the class definition.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub span: Option<SourceSpan>,
 }
 
-/// What kind of class this is (DurableObject or WorkerEntrypoint).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClassKind {
     DurableObject,
@@ -503,7 +421,6 @@ pub enum BreakingChange {
         signature: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location in head (points to method since overload is gone).
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -515,7 +432,6 @@ pub enum BreakingChange {
         param_index: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the added parameter in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -527,7 +443,6 @@ pub enum BreakingChange {
         param_index: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location in head (points to method since parameter is gone).
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -541,7 +456,6 @@ pub enum BreakingChange {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the parameter in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -554,7 +468,6 @@ pub enum BreakingChange {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the method in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -567,7 +480,6 @@ pub enum BreakingChange {
         new_constraint: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the method in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -577,7 +489,6 @@ pub enum BreakingChange {
         file_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the method in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -589,33 +500,27 @@ pub enum BreakingChange {
         param_index: usize,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the parameter in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
-    /// A required property was added to an interface or type alias used as a parameter type.
     TypeDefinitionPropertyAdded {
         type_name: String,
         property_name: String,
         file_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the property in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
-    /// A property was removed from an interface or type alias used as a return type.
     TypeDefinitionPropertyRemoved {
         type_name: String,
         property_name: String,
         file_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the type definition in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
-    /// A property type changed in an interface or type alias.
     TypeDefinitionPropertyTypeChanged {
         type_name: String,
         property_name: String,
@@ -625,22 +530,18 @@ pub enum BreakingChange {
         reason: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the property in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
-    /// An enum member was removed.
     EnumMemberRemoved {
         enum_name: String,
         member_name: String,
         file_path: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the enum in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
-    /// An enum member value changed.
     EnumMemberValueChanged {
         enum_name: String,
         member_name: String,
@@ -649,7 +550,6 @@ pub enum BreakingChange {
         new_value: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         package_name: Option<String>,
-        /// Source location of the enum member in head.
         #[serde(skip_serializing_if = "Option::is_none")]
         location: Option<SourceSpan>,
     },
@@ -668,7 +568,6 @@ impl BreakingChange {
             | BreakingChange::TypeParameterConstraintChanged { class_name, .. }
             | BreakingChange::MethodBecamePrivate { class_name, .. }
             | BreakingChange::ParameterBecameRequired { class_name, .. } => class_name,
-            // Type definition changes don't have a class_name, return the type name instead
             BreakingChange::TypeDefinitionPropertyAdded { type_name, .. }
             | BreakingChange::TypeDefinitionPropertyRemoved { type_name, .. }
             | BreakingChange::TypeDefinitionPropertyTypeChanged { type_name, .. } => type_name,
@@ -783,17 +682,14 @@ impl BreakingChange {
     }
 }
 
-/// Type alias definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeAliasDefinition {
     pub name: String,
     pub type_parameters: Vec<TypeParameter>,
     pub resolved_type: ResolvedType,
-    /// Source location of the type alias definition (1-based).
     pub span: Option<SourceSpan>,
 }
 
-/// Interface definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterfaceDefinition {
     pub name: String,
@@ -803,44 +699,30 @@ pub struct InterfaceDefinition {
     pub call_signatures: Vec<FunctionType>,
     pub construct_signatures: Vec<FunctionType>,
     pub extends: Vec<ResolvedType>,
-    /// Source location of the interface definition (1-based).
     pub span: Option<SourceSpan>,
 }
 
-/// Enum definition.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnumDefinition {
     pub name: String,
-    /// Enum members with their optional values.
-    /// For string enums: Some(ResolvedType::StringLiteral(...))
-    /// For numeric enums: Some(ResolvedType::NumberLiteral(...)) or None for auto-assigned
     pub members: Vec<EnumMember>,
-    /// Whether this is a const enum
     pub is_const: bool,
-    /// Source location of the enum definition (1-based).
     pub span: Option<SourceSpan>,
 }
 
-/// A member of an enum.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnumMember {
     pub name: String,
-    /// The value of the enum member, if explicitly specified.
     pub value: Option<ResolvedType>,
-    /// Source location of the enum member (1-based).
     pub span: Option<SourceSpan>,
 }
 
-/// Class declaration information for tracking inheritance chains.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassDeclaration {
-    /// Name of the class
     pub name: String,
-    /// Name of the superclass (if any)
     pub superclass: Option<String>,
 }
 
-/// Import information for tracking cross-file dependencies.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportInfo {
     pub source: String,
@@ -848,12 +730,10 @@ pub struct ImportInfo {
 }
 
 impl ImportInfo {
-    /// Check if this import brings a name into scope.
     pub fn imports_name(&self, name: &str) -> bool {
         match &self.kind {
             ImportKind::Named { local, .. } => local == name,
             ImportKind::Default { local } => local == name,
-            // Namespace imports don't directly import a name (e.g., `import * as ns from '...'`)
             ImportKind::Namespace { .. } => false,
         }
     }
@@ -866,7 +746,6 @@ pub enum ImportKind {
     Namespace { local: String },
 }
 
-/// Export information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportInfo {
     pub name: String,
@@ -883,7 +762,6 @@ pub enum ExportKind {
     },
 }
 
-/// Result of comparison.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ComparisonResult {
     pub breaking_changes: Vec<BreakingChange>,
