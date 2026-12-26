@@ -22,6 +22,35 @@ node benchmark.mjs
 
 With rustup, install the target with `rustup target add wasm32-unknown-unknown`. For a distribution without `rust-lld`, set `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER=wasm-ld` before building. Run the Wasm build **inside this directory** for the 16 MiB linear memory ceiling in `.cargo/config.toml`. Use the default Cargo target directories. Miniflare loads the precompiled module as `CompiledWasm` and disposes of local storage after testing. No deployment or account required.
 
+## Public GitHub URL
+
+After the build above, from `tools/tenet/worker`:
+
+```sh
+node src/github/cli.mjs https://github.com/cloudflare/workers-chat-demo
+```
+
+This sends `POST /github` with `{"url":"https://github.com/cloudflare/workers-chat-demo"}` to local workerd. Only the URL is required. `node src/github/cli.mjs https://github.com/owner/repo v1 release/next` supplies optional `base` and `head` refs. The [GitHub adapter](../github/README.md) pins default HEAD and its first parent, or the PR head and merge base for `/pull/123` URLs. No credentials, uploaded sources or config parameters. The runner prints JSON to stdout and wall time to stderr. Exit codes: 0 for `no_breaking_changes`, 1 for `breaking`, 2 for incomplete or inventory-only reports.
+
+For a reproducible **breaking** example without network access, run:
+
+```sh
+node --test --test-name-pattern='changed shared alias' src/github/index.test.mjs
+```
+
+The only input is `{"url":"https://github.com/example/workers"}`. Miniflare supplies synthetic GitHub responses; workerd runs the real discovery and differ. Changing only `packages/shared/value.ts` from `string` to `number` produces `ParameterTypeChanged` for `Api.put(value)` at `workers/api/src/index.ts:4:7`. Both Workers and both methods are checked. The test compares the result to the native CLI, including reason and position.
+
+### Consumer contract
+
+- **200** is a report, not a verdict. Read `status`: `breaking`, `no_breaking_changes`, `incomplete`, `no_workers`, or `no_baseline` (inventory only, `base: null`). An incomplete report can still contain breaking findings. Only `no_breaking_changes` is negative evidence, and only within `scope: 'explicit-rpc-signatures'`. Show `excluded` even then.
+- `base` and `head` carry `repository`, `sha`, commit `url`, `reason`, candidate `configs`, `workers`, `partial`, `gaps`, `workersDiscovered`, `workersAnalyzed`, `methodsDiscovered` and `methodsAnalyzed`. Each Worker lists its `config`, nearest `packageRoot` (config directory if no manifest), optional `name` and `entrypoint`, `services`, Durable Object `objects`, `discovered` declarations, `analyzed` classes and `gaps`. Counts are per Worker. Discovery is a lower bound when reads or parsing fail. Analyzed means the pair passed the portable check, not that every binding or caller was verified.
+- Render **both** revision and Worker gaps. `findings` retains the Tenet change fields below, plus `config` and `url` pinned to the head line (base for class removal). Treat repository strings as untrusted text. `usage` counts GitHub requests and response body bytes, not JS/Wasm memory.
+- **400** invalid request, **413** over 4 KiB, **422** GitHub input unavailable, **500** unexpected failure: `{status:'incomplete', error, code?}`. Never infer compatibility from an error, a missing baseline or an empty array.
+
+Static Wrangler TOML/JSON/JSONC selects each `main` independently on both sides. Match by config path, not class name across Workers. For lazy reads the Wasm `inspect` operation takes `[path, source]`, parses static module requests and returns class declarations and `Revision::import_candidates` for each import. Check every candidate against the immutable tree before fetching the unique match, including shared files outside the package. The resulting graph goes through the same `/compare` implementation; inspection alone never produces a verdict. URL checks store no repository data and do not use the project DO.
+
+At most 12 configs per revision, 128 KiB per config, 256 dependencies per module, 128 KiB per encoded Worker pair, plus the [adapter limits](../github/README.md). Skipped links/submodules, executable or environment-specific configuration, unresolved bindings, imports or signatures, added/removed Workers and exceeded limits leave gaps. No dependency installs, config evaluation, path mappings, inference, caller or forward checks. The separate tsrs experiment only supports named fixtures and cannot provide trusted SDK types and source locations here.
+
 ## Request and report contract
 
 `POST /compare` takes UTF-8 JSON `{ base: Revision, head: Revision }`. A `Revision` has `entrypoints: string[]` and `files: [path: string, source: string][]`. These are **pairs**, not a JSON object: duplicate names must survive transport for validation. No extra fields. In another Worker handler, `compare(bytes: Uint8Array): Response` in `src/worker.ts` accepts the same encoded body.

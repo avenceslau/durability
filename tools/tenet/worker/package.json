@@ -6,11 +6,14 @@
     "build": "cargo build --locked --release --target wasm32-unknown-unknown",
     "lint": "oxlint -c oxlint.config.ts src",
     "typecheck": "tsc --noEmit",
-    "test": "node --test worker.test.mjs"
+    "test": "node --test worker.test.mjs src/github/index.test.mjs"
   },
   "dependencies": {
     "durable-object-fs": "2.0.0",
     "hono": "5.0.2",
+    "jsonc-parser": "3.3.1",
+    "smol-toml": "1.9.1",
+    "valibot": "1.5.0",
     "worker-fs-mount": "0.3.0"
   },
   "devDependencies": {

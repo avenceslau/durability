@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
+import { runNativeOracle } from './native.mjs';
 import {
   base,
   changed,
@@ -20,36 +17,6 @@ after(() => worker.dispose());
 const invalid = revision(';');
 const missing = { ...base, files: base.files.slice(0, -1) };
 
-function runNativeOracle(head, baseline = base) {
-  const dir = mkdtempSync(join(tmpdir(), 'tenet-'));
-  try {
-    for (const [side, revision] of Object.entries({ base: baseline, head })) {
-      for (const [path, body] of revision.files) {
-        const file = join(dir, side, path);
-        mkdirSync(dirname(file), { recursive: true });
-        writeFileSync(file, body);
-      }
-    }
-
-    const cli = spawnSync(
-      '../target/debug/tenet',
-      [
-        '--base',
-        join(dir, 'base'),
-        '--head',
-        join(dir, 'head'),
-        '--format',
-        'json',
-      ],
-      { encoding: 'utf8' }
-    );
-    assert.ifError(cli.error);
-    return cli;
-  } finally {
-    rmSync(dir, { recursive: true });
-  }
-}
-
 for (const [name, head, changes] of [
   ['unchanged', base, []],
   ['additive', revision('string', `${put} clear(): void {}`), []],
@@ -59,7 +26,7 @@ for (const [name, head, changes] of [
   test(`matches native: ${name}`, async () => {
     const response = await compare(head);
     const report = await response.json();
-    const cli = runNativeOracle(head);
+    const cli = runNativeOracle(base.files, head.files);
     assert.equal(response.status, 200, report.error);
     assert.deepEqual(
       report.breaking_changes.map((change) => change.type),
@@ -113,7 +80,7 @@ test('follows RPC re-exports, interfaces and nested array returns across roots',
   assert.equal(response.status, 200, report.error);
   assert.equal(report.summary.classes_checked, 2);
   assert.equal(report.breaking_changes[0].type, 'ReturnTypeChanged');
-  const cli = runNativeOracle(after, before);
+  const cli = runNativeOracle(before.files, after.files);
   assert.equal(cli.status, 1, cli.stderr);
   assert.deepEqual(
     report.breaking_changes,
@@ -202,7 +169,7 @@ test('rejects a changed exposing root even with unchanged declaration files', as
 
 test('rejects invalid TypeScript like native', async () => {
   const response = await compare(invalid);
-  const cli = runNativeOracle(invalid);
+  const cli = runNativeOracle(base.files, invalid.files);
   assert.equal(response.status, 422);
   assert.match((await response.json()).error, /head: .*shared\/model.ts/);
   assert.equal(cli.status, 2);
@@ -211,7 +178,7 @@ test('rejects invalid TypeScript like native', async () => {
 
 test('rejects a missing dependency even if native returns clean', async () => {
   const response = await compare(missing);
-  const cli = runNativeOracle(missing);
+  const cli = runNativeOracle(base.files, missing.files);
   assert.equal(response.status, 422);
   assert.match((await response.json()).error, /Missing import/);
   assert.equal(cli.status, 0, cli.stderr);

@@ -1,3 +1,4 @@
+mod inspect;
 mod source;
 
 use serde::{Deserialize, Serialize};
@@ -35,10 +36,9 @@ struct RpcClass {
     methods: Vec<String>,
 }
 
-fn coverage(classes: Vec<ClassDefinition>) -> Vec<RpcClass> {
-    classes
-        .into_iter()
-        .map(|class| RpcClass {
+impl From<ClassDefinition> for RpcClass {
+    fn from(class: ClassDefinition) -> Self {
+        Self {
             file_path: class.file_path,
             name: class.name,
             methods: class
@@ -46,8 +46,12 @@ fn coverage(classes: Vec<ClassDefinition>) -> Vec<RpcClass> {
                 .into_iter()
                 .map(|method| method.name)
                 .collect(),
-        })
-        .collect()
+        }
+    }
+}
+
+fn coverage(classes: Vec<ClassDefinition>) -> Vec<RpcClass> {
+    classes.into_iter().map(RpcClass::from).collect()
 }
 
 fn compare(input: &[u8]) -> Result<Report, String> {
@@ -63,7 +67,7 @@ fn compare(input: &[u8]) -> Result<Report, String> {
         .surface()
         .map_err(|error| format!("base: {error}"))?;
     if base.classes.iter().all(|class| class.methods.is_empty()) {
-        return Err("No RPC methods in base".into());
+        return Err("base: No RPC methods".into());
     }
     let head = request
         .head
@@ -138,7 +142,16 @@ pub extern "C" fn input(length: usize) -> *mut u8 {
 
 #[no_mangle]
 pub extern "C" fn check() -> i32 {
-    BUFFER.with_borrow_mut(|bytes| match compare(bytes) {
+    run(compare)
+}
+
+#[no_mangle]
+pub extern "C" fn inspect() -> i32 {
+    run(inspect::module)
+}
+
+fn run<T: Serialize>(operation: fn(&[u8]) -> Result<T, String>) -> i32 {
+    BUFFER.with_borrow_mut(|bytes| match operation(bytes) {
         Ok(report) => {
             *bytes = serde_json::to_vec(&report).unwrap();
             bytes.len() as i32

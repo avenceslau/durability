@@ -4,71 +4,19 @@ import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mount, withMounts } from 'worker-fs-mount';
-import tenet from './tenet_worker.wasm';
+import { github } from './github';
+import { compare, httpStatus, maxBodyBytes } from './runtime';
 
-const httpStatus = {
-  ok: 200,
-  noContent: 204,
-  conflict: 409,
-  payloadTooLarge: 413,
-  unprocessableContent: 422,
-} as const;
+export { compare, type Revision } from './runtime';
 
-const maxBodyBytes = 128 * 1024;
 const limitBody = bodyLimit({
   maxSize: maxBodyBytes,
   onError: (context) =>
     context.json({ error: 'Comparison too large' }, httpStatus.payloadTooLarge),
 });
 
-type TenetExports = {
-  memory: WebAssembly.Memory;
-  input(length: number): number;
-  check(): number;
-  output(): number;
-};
-
-export type Revision = {
-  entrypoints: readonly string[];
-  files: readonly (readonly [path: string, source: string])[];
-};
-
-export function compare(bytes: Uint8Array): Response {
-  if (bytes.length > maxBodyBytes) {
-    return Response.json(
-      { error: 'Comparison too large' },
-      { status: httpStatus.payloadTooLarge }
-    );
-  }
-
-  try {
-    // SAFETY: lib.rs defines this ABI; only the build's CompiledWasm module is instantiated.
-    const wasm = new WebAssembly.Instance(tenet).exports as TenetExports;
-    const address = wasm.input(bytes.length);
-    new Uint8Array(wasm.memory.buffer, address, bytes.length).set(bytes);
-    const length = wasm.check();
-    const reportBytes = new Uint8Array(
-      wasm.memory.buffer,
-      wasm.output(),
-      Math.abs(length)
-    );
-
-    return new Response(reportBytes, {
-      status: length > 0 ? httpStatus.ok : httpStatus.unprocessableContent,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Wasm-Memory-Bytes': String(wasm.memory.buffer.byteLength),
-      },
-    });
-  } catch {
-    return Response.json(
-      { error: 'Incomplete comparison: Wasm failure' },
-      { status: httpStatus.unprocessableContent }
-    );
-  }
-}
-
 const app = new Hono();
+app.route('/github', github);
 
 app.post('/compare', limitBody, async (context) => {
   return compare(new Uint8Array(await context.req.arrayBuffer()));

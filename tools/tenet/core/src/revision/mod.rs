@@ -106,7 +106,11 @@ impl<'source> Revision<'source> {
         self.files.get(canonical_path).copied()
     }
 
-    pub fn resolve(&self, importer: &str, specifier: &str) -> Result<&str, RevisionError> {
+    pub fn import_candidates(
+        &self,
+        importer: &str,
+        specifier: &str,
+    ) -> Result<Vec<String>, RevisionError> {
         if importer.len() > MAX_PATH_BYTES || specifier.len() > MAX_PATH_BYTES {
             return Err(RevisionError::PathTooLong);
         }
@@ -134,6 +138,11 @@ impl<'source> Revision<'source> {
             }
         }
 
+        Ok(candidates)
+    }
+
+    pub fn resolve(&self, importer: &str, specifier: &str) -> Result<&str, RevisionError> {
+        let candidates = self.import_candidates(importer, specifier)?;
         let mut found = candidates
             .iter()
             .filter_map(|path| self.files.get_key_value(path));
