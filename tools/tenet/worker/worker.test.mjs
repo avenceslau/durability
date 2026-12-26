@@ -1,97 +1,34 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
-import { gzipSync } from 'node:zlib';
-import { build } from 'esbuild';
-import { Miniflare } from 'miniflare';
-
-const wasm = readFileSync(
-  'target/wasm32-unknown-unknown/release/tenet_worker.wasm'
-);
-
-const { outputFiles } = await build({
-  entryPoints: ['src/worker.ts'],
-  format: 'esm',
-  bundle: true,
-  minify: true,
-  write: false,
-  alias: {
-    'node:fs/promises': 'worker-fs-mount/fs',
-    'node:fs': 'worker-fs-mount/fs-sync',
-    // The packages import bare fs for unmounted paths; workerd needs the prefix.
-    fs: 'node:fs',
-  },
-  external: ['cloudflare:workers', 'node:*', '*.wasm'],
-});
-
-const script = outputFiles[0].text;
-
-const worker = new Miniflare({
-  compatibilityDate: '2026-06-30',
-  compatibilityFlags: ['nodejs_compat'],
-  modules: [
-    { type: 'ESModule', path: 'worker.mjs', contents: script },
-    { type: 'CompiledWasm', path: 'tenet_worker.wasm', contents: wasm },
-  ],
-  durableObjects: { PROJECTS: { className: 'Workspace', useSQLite: true } },
-});
+import {
+  base,
+  changed,
+  compare,
+  entry,
+  put,
+  revision,
+  url,
+  worker,
+} from './fixture.mjs';
 
 after(() => worker.dispose());
 
-const put = 'put(value: Value): void {}';
-const clear = 'clear(): void {}';
+const invalid = revision(';');
+const missing = { ...base, files: base.files.slice(0, -1) };
 
-function revision(type, methods = put) {
-  return {
-    'index.ts': `import { DurableObject } from 'cloudflare:workers';
-      import type { Value } from './types';
-      export class Counter extends DurableObject { ${methods} }`,
-    'types.ts': `export type Value = ${type};`,
-  };
-}
-
-const base = revision('string');
-const changed = revision('number');
-
-const invalid = {
-  ...base,
-  'index.ts': 'export class Counter extends DurableObject {',
-};
-
-const missing = { 'index.ts': base['index.ts'] };
-const url = 'http://localhost/compare';
-
-function compare(head) {
-  return worker.dispatchFetch(url, {
-    method: 'POST',
-    body: JSON.stringify({ base, head }),
-  });
-}
-
-function fixtureFiles(head) {
-  return Object.entries({ base, head }).flatMap(([side, files]) =>
-    Object.entries(files).map(([name, body]) => [`${side}/${name}`, body])
-  );
-}
-
-function runNativeOracle(head) {
+function runNativeOracle(head, baseline = base) {
   const dir = mkdtempSync(join(tmpdir(), 'tenet-'));
-
   try {
-    mkdirSync(join(dir, 'base'));
-    mkdirSync(join(dir, 'head'));
-
-    for (const [path, body] of fixtureFiles(head)) {
-      writeFileSync(join(dir, path), body);
+    for (const [side, revision] of Object.entries({ base: baseline, head })) {
+      for (const [path, body] of revision.files) {
+        const file = join(dir, side, path);
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, body);
+      }
     }
 
     const cli = spawnSync(
@@ -106,9 +43,7 @@ function runNativeOracle(head) {
       ],
       { encoding: 'utf8' }
     );
-
     assert.ifError(cli.error);
-
     return cli;
   } finally {
     rmSync(dir, { recursive: true });
@@ -117,7 +52,7 @@ function runNativeOracle(head) {
 
 for (const [name, head, changes] of [
   ['unchanged', base, []],
-  ['additive', revision('string', `${put} ${clear}`), []],
+  ['additive', revision('string', `${put} clear(): void {}`), []],
   ['removed last method', revision('string', ''), ['MethodRemoved']],
   ['incompatible relative import', changed, ['ParameterTypeChanged']],
 ]) {
@@ -125,85 +60,297 @@ for (const [name, head, changes] of [
     const response = await compare(head);
     const report = await response.json();
     const cli = runNativeOracle(head);
-
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, report.error);
     assert.deepEqual(
       report.breaking_changes.map((change) => change.type),
       changes
     );
     assert.equal(cli.status, changes.length ? 1 : 0, cli.stderr);
-    assert.deepEqual(report, JSON.parse(cli.stdout));
+    const { scope, coverage, ...result } = report;
+    assert.equal(scope, 'explicit-rpc-signatures');
+    assert.deepEqual(coverage.base, [
+      { file_path: entry, name: 'Counter', methods: ['put'] },
+    ]);
+    assert.deepEqual(result, JSON.parse(cli.stdout));
+    for (const change of result.breaking_changes) {
+      assert.equal(
+        change.location.line,
+        change.type === 'MethodRemoved' ? 3 : 4
+      );
+    }
   });
 }
+
+function workspace(type, usesPayloadAlias = false) {
+  const store = revision(
+    'string',
+    'async list(filter?: string): Promise<Value[]> { throw Error(); }'
+  );
+  const model = `import type { Field } from './fields';
+export interface ${usesPayloadAlias ? 'Item' : 'Payload'} { readonly id: Field; label?: string }
+${usesPayloadAlias ? 'export type Payload = Item;' : ''}`;
+  return {
+    entrypoints: ['services/store/index.ts', 'services/search.ts'],
+    files: [
+      ...store.files.slice(0, -1),
+      ['shared/model.ts', model],
+      ['services/store/index.ts', `export { Counter } from './api';`],
+      [
+        'services/search.ts',
+        `import { WorkerEntrypoint } from 'cloudflare:workers';
+export class Search extends WorkerEntrypoint { find(ids: number[]): string { return 'ok'; } }`,
+      ],
+      ['shared/fields.ts', `export type Field = ${type};`],
+    ],
+  };
+}
+
+test('follows RPC re-exports, interfaces and nested array returns across roots', async () => {
+  const before = workspace('string');
+  const after = workspace('number');
+  const response = await compare(after, before);
+  const report = await response.json();
+  assert.equal(response.status, 200, report.error);
+  assert.equal(report.summary.classes_checked, 2);
+  assert.equal(report.breaking_changes[0].type, 'ReturnTypeChanged');
+  const cli = runNativeOracle(after, before);
+  assert.equal(cli.status, 1, cli.stderr);
+  assert.deepEqual(
+    report.breaking_changes,
+    JSON.parse(cli.stdout).breaking_changes
+  );
+});
+
+test('keeps the defining module for an alias to an imported field interface', async () => {
+  const before = workspace('string', true);
+  const after = workspace('number', true);
+  const response = await compare(after, before);
+  const report = await response.json();
+  assert.equal(response.status, 200, report.error);
+  assert.match(report.breaking_changes[0].reason, /Property `id`/);
+});
+
+test('handles a static cycle and a removed class from the same entrypoint', async () => {
+  const api = `${base.files[0][1]}\nexport type Key = string;`;
+  const model = `import type { Key } from '../services/store/api'; export type Payload = Key;`;
+  const head = {
+    entrypoints: [entry],
+    files: [[entry, api], base.files[1], ['shared/model.ts', model]],
+  };
+  const extra =
+    'export class Archive extends DurableObject { close(): void {} }';
+  const before = {
+    ...head,
+    files: head.files.with(0, [entry, `${api}\n${extra}`]),
+  };
+  const response = await compare(head, before);
+  const report = await response.json();
+  assert.equal(response.status, 200, report.error);
+  assert.deepEqual(report.breaking_changes, [
+    {
+      type: 'ClassRemoved',
+      class_name: 'Archive',
+      file_path: entry,
+    },
+  ]);
+});
+
+test('links removed parameters to the surviving method after a file move', async () => {
+  const head = {
+    entrypoints: [entry],
+    files: [
+      [entry, `export { Counter } from './counter';`],
+      [
+        'services/store/counter.ts',
+        `import { DurableObject } from 'cloudflare:workers';
+export class Counter extends DurableObject {
+  put(): void {}
+}`,
+      ],
+    ],
+  };
+  const response = await compare(head);
+  const report = await response.json();
+  assert.equal(response.status, 200, report.error);
+  const [change] = report.breaking_changes;
+  assert.equal(change.type, 'ParameterRemoved');
+  assert.equal(change.file_path, 'services/store/counter.ts');
+  assert.deepEqual(change.location, { line: 3, column: 3 });
+});
+
+test('rejects readonly array widening instead of reporting a false break', async () => {
+  const response = await compare(
+    revision('ReadonlyArray<string>'),
+    revision("ReadonlyArray<'a'>")
+  );
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /ReadonlyArray/);
+});
+
+test('rejects a changed exposing root even with unchanged declaration files', async () => {
+  const moved = {
+    entrypoints: ['new-entry.ts'],
+    files: [
+      ...base.files,
+      ['new-entry.ts', `export { Counter } from './services/store/api';`],
+    ],
+  };
+  const response = await compare(moved);
+  assert.equal(response.status, 422);
+  assert.match((await response.json()).error, /Changed RPC entrypoint/);
+});
 
 test('rejects invalid TypeScript like native', async () => {
   const response = await compare(invalid);
   const cli = runNativeOracle(invalid);
-
   assert.equal(response.status, 422);
-  assert.ok((await response.json()).error);
+  assert.match((await response.json()).error, /head: .*shared\/model.ts/);
   assert.equal(cli.status, 2);
   assert.match(cli.stderr, /Failed to parse TypeScript/);
 });
 
-test('rejects a missing dependency even if native returns clean', async (context) => {
+test('rejects a missing dependency even if native returns clean', async () => {
   const response = await compare(missing);
   const cli = runNativeOracle(missing);
-
   assert.equal(response.status, 422);
-  assert.ok((await response.json()).error);
+  assert.match((await response.json()).error, /Missing import/);
   assert.equal(cli.status, 0, cli.stderr);
   assert.deepEqual(JSON.parse(cli.stdout).breaking_changes, []);
-  context.diagnostic(
-    `Missing import: CLI exit ${cli.status}, Worker ${response.status}`
-  );
 });
 
 test('fails closed outside the source and request subset', async () => {
+  const replace = (index, text) => ({
+    ...base,
+    files: base.files.with(index, [base.files[index][0], text]),
+  });
+  const source = base.files[0][1];
+  const unused = Array.from({ length: 254 }, (_, index) => [
+    `unused/${index}.ts`,
+    '',
+  ]);
+  const invalidMethod = /Expected unique public instance methods/;
+  const invalidDeclaration = /Expected a non-generic type alias/;
   const unsupported = [
-    { ...base, 'index.ts': '' },
-    {
-      ...base,
-      'index.ts': `/// <reference path="./missing.ts" />\n${base['index.ts']}`,
-    },
-    { ...base, 'types.ts': 'export type Wrong = string;' },
-    { ...base, 'types.ts': 'export type Value = ;' },
-    { ...base, 'index.ts': base['index.ts'].replace('./types', '../types') },
-    { ...base, 'wrangler.ts': 'throw Error()' },
-    Object.values(base),
-    revision('Missing'),
-    revision('string', 'put(value: Missing): void {}'),
-    revision('string', 'put(value: unique Value): void {}'),
-    revision('string', 'put(value): void {}'),
-    revision('string', 'put(value: Value, value: string): void {}'),
-    revision('string', `private ${put}`),
-    revision('string', `${put} ${put}`),
-    revision('string', 'put(): void { throw Error(); }'),
+    [replace(0, ''), /Entrypoint exports no RPC classes/],
+    [
+      replace(0, `/// <reference path="./missing.ts" />\n${source}`),
+      /Only static ESM imports/,
+    ],
+    [
+      replace(0, source.replace('../../shared', '../../../shared')),
+      /Path escapes the revision/,
+    ],
+    [
+      replace(0, source.replace('../../shared', 'external')),
+      /Expected a relative import: external/,
+    ],
+    [replace(0, source.replace('Input', 'Absent')), /Missing symbol: Absent/],
+    [
+      replace(0, `type Unused = Unknown;\n${source}`),
+      /Unresolved type: Unknown/,
+    ],
+    [
+      replace(0, source.replace('export class', 'class')),
+      /Entrypoint exports no RPC classes/,
+    ],
+    [
+      replace(0, source.replace('export class', 'export default class')),
+      /Expected a named import, declaration or named export/,
+    ],
+    [
+      replace(0, `${source}\nexport class Counter extends DurableObject {}`),
+      /Identifier `Counter` has already been declared/,
+    ],
+    [
+      replace(1, `export type { Input } from './index';`),
+      /Cyclic or too deep re-export/,
+    ],
+    [replace(2, 'export type Wrong = string;'), /Missing symbol: Payload/],
+    [
+      replace(2, 'export type Payload = Payload[];'),
+      /Recursive type or type expansion limit/,
+    ],
+    [
+      replace(2, 'export type Payload = { [name: string]: number };'),
+      invalidDeclaration,
+    ],
+    [
+      { ...base, files: [...base.files, ['shared.ts', '']] },
+      /Ambiguous import/,
+    ],
+    [
+      { ...base, files: [...base.files, ['../x.ts', '']] },
+      /Path escapes the revision/,
+    ],
+    [
+      { ...base, files: [...base.files, ['services/./store/api.ts', '']] },
+      /Duplicate file: services\/store\/api.ts/,
+    ],
+    [
+      { ...base, files: [...base.files, base.files[1]] },
+      /Duplicate file: shared\/index.ts/,
+    ],
+    [{ ...base, entrypoints: [] }, /Expected at least one entrypoint/],
+    [{ ...base, entrypoints: [entry, entry] }, /Duplicate entrypoint/],
+    [{ ...base, entrypoints: ['other.ts'] }, /Missing file: other.ts/],
+    [{ ...base, files: [...base.files, ...unused] }, /More than 256 files/],
+    [{ ...base, extra: true }, /unknown field `extra`/],
+    [[base.files, base.entrypoints], /Expected base and head revisions/],
+    [revision('Missing'), /shared\/model.ts: Unresolved type: Missing/],
+    [
+      revision('string', 'put(value: Missing): void {}'),
+      /api.ts: Unresolved type: Missing/,
+    ],
+    [revision('string', 'put(value: unique Value): void {}'), invalidMethod],
+    [revision('string', 'put(value): void {}'), invalidMethod],
+    [
+      revision('string', 'put(value: Value, value: string): void {}'),
+      /Identifier `value` has already been declared/,
+    ],
+    [revision('string', `private ${put}`), invalidMethod],
+    [
+      revision('string', `${put} ${put}`),
+      /Identifier `put` has already been declared/,
+    ],
+    [revision('string', 'put() { return 1; }'), invalidMethod],
+    [
+      revision('string', `put(): void { import('./other'); }`),
+      /Only static ESM imports/,
+    ],
+    [revision('Promise<string, number>'), invalidDeclaration],
+    [revision('any'), invalidDeclaration],
+    [revision('number | boolean'), invalidDeclaration],
+    [revision('string', 'put(): string | number { return 1; }'), invalidMethod],
+    [
+      revision('string', 'async put(): string { throw Error(); }'),
+      invalidMethod,
+    ],
+    [
+      revision('string', 'put(a?: string, b: string): void {}'),
+      /required parameter cannot follow an optional parameter/,
+    ],
   ];
-
   const valid = JSON.stringify(base);
-
   const bodies = [
-    '{',
-    `{"base":{},"base":${valid},"head":${valid}}`,
-    JSON.stringify({ base: missing, head: base }),
-    ...unsupported.map((head) => JSON.stringify({ base, head })),
+    ['{', /EOF while parsing an object/],
+    [
+      `{"base":${valid},"base":${valid},"head":${valid}}`,
+      /duplicate field `base`/,
+    ],
+    [JSON.stringify({ base: missing, head: base }), /base: .*Missing import/],
+    ...unsupported.map(([head, diagnostic]) => [
+      JSON.stringify({ base, head }),
+      diagnostic,
+    ]),
   ];
-
-  await Promise.all(
-    bodies.map(async (body) => {
-      const response = await worker.dispatchFetch(url, {
-        method: 'POST',
-        body,
-      });
-
-      assert.equal(response.status, 422, body);
-      assert.ok((await response.json()).error);
-    })
-  );
-
-  const oversized = await compare({ ...base, 'types.ts': ' '.repeat(16384) });
+  for (const [body, diagnostic] of bodies) {
+    const response = await worker.dispatchFetch(url, { method: 'POST', body });
+    assert.equal(response.status, 422, body);
+    assert.match((await response.json()).error, diagnostic);
+  }
+  const oversized = await compare(revision(' '.repeat(128 * 1024)));
   assert.equal(oversized.status, 413);
+  assert.equal((await oversized.json()).error, 'Comparison too large');
 });
 
 test('isolates concurrent requests using the same filenames', async () => {
@@ -212,89 +359,49 @@ test('isolates concurrent requests using the same filenames', async () => {
     compare(missing),
     compare(base),
   ]);
-
   assert.deepEqual(
     responses.map((response) => response.status),
     [200, 422, 200]
   );
-
   const [breaking, incomplete, clean] = await Promise.all(
     responses.map((response) => response.json())
   );
-
   assert.equal(breaking.breaking_changes[0].type, 'ParameterTypeChanged');
-  assert.ok(incomplete.error);
+  assert.match(incomplete.error, /head: .*Missing import/);
   assert.deepEqual(clean.breaking_changes, []);
 });
 
-async function store(projects, head) {
-  const project = projects.get(projects.newUniqueId());
-
-  const uploads = fixtureFiles(head).map(async ([path, body]) => {
-    const response = await project.fetch(`http://localhost/${path}`, {
-      method: 'PUT',
-      body,
-    });
-
-    assert.equal(response.status, 204, await response.text());
+function upload(project, head) {
+  return project.fetch(url, {
+    method: 'PUT',
+    body: JSON.stringify({ base, head }),
   });
-
-  await Promise.all(uploads);
-
-  return project;
 }
 
 test('persists immutable files across DO requests without sharing projects or revisions', async () => {
   const projects = await worker.getDurableObjectNamespace('PROJECTS');
-
-  const [first, second, third] = await Promise.all([
-    store(projects, changed),
-    store(projects, base),
-    store(projects, missing),
+  const [first, second, third] = Array.from({ length: 3 }, () =>
+    projects.get(projects.newUniqueId())
+  );
+  const uploads = await Promise.all([
+    upload(first, changed),
+    upload(second, base),
+    upload(third, missing),
   ]);
-
-  const overwrite = await first.fetch('http://localhost/head/types.ts', {
-    method: 'PUT',
-    body: base['types.ts'],
-  });
-
-  assert.equal(overwrite.status, 409);
+  assert.deepEqual(
+    uploads.map((response) => response.status),
+    [204, 204, 422]
+  );
+  assert.equal((await upload(first, base)).status, 409);
   const stored = await first.fetch(url);
   const direct = await compare(changed);
   const unchanged = await second.fetch(url);
-
   assert.deepEqual(await stored.json(), await direct.json());
   assert.deepEqual((await unchanged.json()).breaking_changes, []);
-
-  const badEncoding = await third.fetch('http://localhost/head/types.ts', {
+  const badEncoding = await third.fetch(url, {
     method: 'PUT',
     body: new Uint8Array([0xff]),
   });
-
   assert.equal(badEncoding.status, 422);
   assert.equal((await third.fetch(url)).status, 422);
-});
-
-test('measures warm local round trips and module sizes', async (context) => {
-  const warmup = await compare(changed);
-  const memory = warmup.headers.get('x-wasm-memory-bytes');
-  await warmup.arrayBuffer();
-
-  const samples = await Array.fromAsync({ length: 30 }, async () => {
-    const start = performance.now();
-    const response = await compare(changed);
-    await response.arrayBuffer();
-    assert.equal(response.status, 200);
-
-    return performance.now() - start;
-  });
-
-  samples.sort((a, b) => a - b);
-  const median = (samples[14] + samples[15]) / 2;
-  context.diagnostic(
-    `Wasm ${wasm.length} B (${gzipSync(wasm).length} gzip), JS ${Buffer.byteLength(script)} B (${gzipSync(script).length} gzip), linear memory ${memory} B`
-  );
-  context.diagnostic(
-    `30 warm dispatches: median ${median.toFixed(2)} ms, p95 ${samples[28].toFixed(2)} ms`
-  );
 });

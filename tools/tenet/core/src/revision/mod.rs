@@ -1,4 +1,7 @@
-//! A bounded, request-local map of TypeScript sources. Paths never touch the host filesystem.
+mod registry;
+mod signatures;
+
+pub use registry::RpcSurface;
 
 use crate::{parser::parse_module, TenetError};
 use oxc::allocator::Allocator;

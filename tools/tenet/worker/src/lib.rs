@@ -1,43 +1,124 @@
 mod source;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use tenet_core::{
     differ,
-    types::{ComparisonResult, ComparisonSummary},
-    Result, TenetError,
+    types::{BreakingChange, ClassDefinition, ComparisonResult, ComparisonSummary},
 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Comparison {
-    base: source::Revision,
-    head: source::Revision,
+    base: source::Sources,
+    head: source::Sources,
 }
 
-fn compare(input: &[u8]) -> Result<ComparisonResult> {
+#[derive(Serialize)]
+struct Report {
+    scope: &'static str,
+    coverage: Coverage,
+    #[serde(flatten)]
+    result: ComparisonResult,
+}
+
+#[derive(Serialize)]
+struct Coverage {
+    base: Vec<RpcClass>,
+    head: Vec<RpcClass>,
+}
+
+#[derive(Serialize)]
+struct RpcClass {
+    file_path: String,
+    name: String,
+    methods: Vec<String>,
+}
+
+fn coverage(classes: Vec<ClassDefinition>) -> Vec<RpcClass> {
+    classes
+        .into_iter()
+        .map(|class| RpcClass {
+            file_path: class.file_path,
+            name: class.name,
+            methods: class
+                .methods
+                .into_iter()
+                .map(|method| method.name)
+                .collect(),
+        })
+        .collect()
+}
+
+fn compare(input: &[u8]) -> Result<Report, String> {
     // Serde accepts positional arrays for structs; Value alone collapses duplicate keys.
-    let invalid = |error: serde_json::Error| TenetError::internal(error.to_string());
+    let invalid = |error: serde_json::Error| error.to_string();
     let body: serde_json::Value = serde_json::from_slice(input).map_err(invalid)?;
     if !body["base"].is_object() || !body["head"].is_object() {
-        return Err(TenetError::internal("Expected base and head file maps"));
+        return Err("Expected base and head revisions".into());
     }
     let request: Comparison = serde_json::from_slice(input).map_err(invalid)?;
-    let base = request.base.class()?;
-    if base.methods.is_empty() {
-        return Err(TenetError::internal("No RPC methods in base"));
+    let base = request
+        .base
+        .surface()
+        .map_err(|error| format!("base: {error}"))?;
+    if base.classes.iter().all(|class| class.methods.is_empty()) {
+        return Err("No RPC methods in base".into());
     }
-    let base = [base];
-    let head = [request.head.class()?];
-    let breaking_changes = differ::compare_classes(&base, &head);
-    differ::check_comparison_depth()?;
+    let head = request
+        .head
+        .surface()
+        .map_err(|error| format!("head: {error}"))?;
+    for (old, new) in differ::matched_classes(&base.classes, &head.classes) {
+        let Some(new) = new else { continue };
+        if base.exposing_entrypoint_by_class_name[&old.name]
+            != head.exposing_entrypoint_by_class_name[&new.name]
+        {
+            return Err(format!("Changed RPC entrypoint: {}", old.name));
+        }
+        if new.extends != old.extends {
+            return Err(format!("Changed RPC superclass: {}", old.name));
+        }
+    }
+    let mut breaking_changes = differ::compare_classes(&base.classes, &head.classes);
+    differ::check_comparison_depth().map_err(|error| error.to_string())?;
 
-    Ok(ComparisonResult {
+    // The native differ pairs a removed parameter's base span with the head file.
+    let classes = differ::class_index(&head.classes);
+    for change in &mut breaking_changes {
+        if let BreakingChange::ParameterRemoved {
+            class_name,
+            method_name,
+            location,
+            ..
+        } = change
+        {
+            *location = classes
+                .get(class_name.as_str())
+                .and_then(|class| {
+                    class
+                        .methods
+                        .iter()
+                        .find(|method| method.name == *method_name)
+                })
+                .and_then(|method| method.span);
+        }
+    }
+
+    let result = ComparisonResult {
         summary: ComparisonSummary {
-            classes_checked: differ::class_count(&base, &head),
+            classes_checked: differ::class_count(&base.classes, &head.classes),
             breaking_changes_count: breaking_changes.len(),
         },
         breaking_changes,
+    };
+    Ok(Report {
+        scope: "explicit-rpc-signatures",
+        coverage: Coverage {
+            base: coverage(base.classes),
+            head: coverage(head.classes),
+        },
+        result,
     })
 }
 
@@ -63,7 +144,7 @@ pub extern "C" fn check() -> i32 {
             bytes.len() as i32
         }
         Err(error) => {
-            *bytes = serde_json::to_vec(&serde_json::json!({"error": error.to_string()})).unwrap();
+            *bytes = serde_json::to_vec(&serde_json::json!({"error": error})).unwrap();
             -(bytes.len() as i32)
         }
     })

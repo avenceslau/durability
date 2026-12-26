@@ -609,8 +609,6 @@ dependencies = [
 name = "tenet-worker"
 version = "0.0.0"
 dependencies = [
- "oxc",
- "rustc-hash",
  "serde",
  "serde_json",
  "tenet-core",

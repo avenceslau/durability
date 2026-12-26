@@ -2,13 +2,24 @@ import { DurableObject } from 'cloudflare:workers';
 import { LocalDOFilesystem } from 'durable-object-fs';
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { mount, withMounts } from 'worker-fs-mount';
 import tenet from './tenet_worker.wasm';
 
-const maxBodyBytes = 16 * 1024;
-const limitBody = bodyLimit({ maxSize: maxBodyBytes });
+const httpStatus = {
+  ok: 200,
+  noContent: 204,
+  conflict: 409,
+  payloadTooLarge: 413,
+  unprocessableContent: 422,
+} as const;
+
+const maxBodyBytes = 128 * 1024;
+const limitBody = bodyLimit({
+  maxSize: maxBodyBytes,
+  onError: (context) =>
+    context.json({ error: 'Comparison too large' }, httpStatus.payloadTooLarge),
+});
 
 type TenetExports = {
   memory: WebAssembly.Memory;
@@ -17,19 +28,25 @@ type TenetExports = {
   output(): number;
 };
 
-function compare(bytes: Uint8Array): Response {
+export type Revision = {
+  entrypoints: readonly string[];
+  files: readonly (readonly [path: string, source: string])[];
+};
+
+export function compare(bytes: Uint8Array): Response {
   if (bytes.length > maxBodyBytes) {
-    return Response.json({ error: 'Comparison too large' }, { status: 413 });
+    return Response.json(
+      { error: 'Comparison too large' },
+      { status: httpStatus.payloadTooLarge }
+    );
   }
 
-  // SAFETY: lib.rs defines this ABI; only the build's CompiledWasm module is instantiated.
-  const wasm = new WebAssembly.Instance(tenet).exports as TenetExports;
-  const address = wasm.input(bytes.length);
-  new Uint8Array(wasm.memory.buffer, address, bytes.length).set(bytes);
-
   try {
+    // SAFETY: lib.rs defines this ABI; only the build's CompiledWasm module is instantiated.
+    const wasm = new WebAssembly.Instance(tenet).exports as TenetExports;
+    const address = wasm.input(bytes.length);
+    new Uint8Array(wasm.memory.buffer, address, bytes.length).set(bytes);
     const length = wasm.check();
-
     const reportBytes = new Uint8Array(
       wasm.memory.buffer,
       wasm.output(),
@@ -37,14 +54,17 @@ function compare(bytes: Uint8Array): Response {
     );
 
     return new Response(reportBytes, {
-      status: length > 0 ? 200 : 422,
+      status: length > 0 ? httpStatus.ok : httpStatus.unprocessableContent,
       headers: {
         'Content-Type': 'application/json',
         'X-Wasm-Memory-Bytes': String(wasm.memory.buffer.byteLength),
       },
     });
   } catch {
-    return Response.json({ error: 'Incomplete comparison' }, { status: 422 });
+    return Response.json(
+      { error: 'Incomplete comparison: Wasm failure' },
+      { status: httpStatus.unprocessableContent }
+    );
   }
 }
 
@@ -56,61 +76,37 @@ app.post('/compare', limitBody, async (context) => {
 
 export default app;
 
-const paths = [
-  '/base/index.ts',
-  '/base/types.ts',
-  '/head/index.ts',
-  '/head/types.ts',
-] as const;
-
+// A single immutable upload keeps the two revisions atomic. Repository paths never become mount paths.
+const project = '/workspace/comparison.json';
 const files = new Hono();
 
-for (const path of paths) {
-  files.put(path, limitBody, async (context) => {
-    const bytes = await context.req.arrayBuffer();
-
-    const decoder = new TextDecoder('utf-8', {
-      fatal: true,
-      ignoreBOM: true,
-    });
-
-    let source: string;
-
-    try {
-      source = decoder.decode(bytes);
-    } catch {
-      return context.json({ error: 'Invalid UTF-8' }, 422);
-    }
-
-    const file = `/workspace${path}`;
-
-    if (existsSync(file)) {
-      return context.text('File already supplied', 409);
-    }
-
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
-
-    return context.body(null, 204);
-  });
-}
-
-files.get('/compare', (context) => {
-  if (!paths.every((path) => existsSync(`/workspace${path}`))) {
-    return context.json({ error: 'Missing file' }, 422);
+files.put('/compare', limitBody, async (context) => {
+  const bytes = new Uint8Array(await context.req.arrayBuffer());
+  if (existsSync(project)) {
+    return context.json(
+      { error: 'Project already supplied' },
+      httpStatus.conflict
+    );
   }
 
-  const revision = (side: 'base' | 'head') => ({
-    'index.ts': readFileSync(`/workspace/${side}/index.ts`, 'utf8'),
-    'types.ts': readFileSync(`/workspace/${side}/types.ts`, 'utf8'),
-  });
+  const response = compare(bytes);
+  if (!response.ok) {
+    return response;
+  }
 
-  const body = JSON.stringify({
-    base: revision('base'),
-    head: revision('head'),
-  });
+  writeFileSync(project, bytes);
+  return context.body(null, httpStatus.noContent);
+});
 
-  return compare(new TextEncoder().encode(body));
+files.get('/compare', (context) => {
+  if (!existsSync(project)) {
+    return context.json(
+      { error: 'Missing project' },
+      httpStatus.unprocessableContent
+    );
+  }
+
+  return compare(readFileSync(project));
 });
 
 export class Workspace extends DurableObject {
