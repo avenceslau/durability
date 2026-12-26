@@ -1,19 +1,12 @@
-#[path = "../../src/differ.rs"]
-pub mod differ;
-#[path = "../../src/error.rs"]
-pub mod error;
-#[path = "../../src/snapshot.rs"]
-pub mod snapshot;
-#[allow(dead_code)] // Workspace caller analysis stays native.
-#[path = "../../src/types.rs"]
-pub mod types;
-
 mod source;
 
-pub use error::{Result, TenetError};
 use serde::Deserialize;
 use std::cell::RefCell;
-use types::{ComparisonResult, ComparisonSummary};
+use tenet_core::{
+    differ,
+    types::{ComparisonResult, ComparisonSummary},
+    Result, TenetError,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

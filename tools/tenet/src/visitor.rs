@@ -14,39 +14,8 @@ use oxc::span::{GetSpan, Span};
 use oxc::syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
+use tenet_core::parser::SourcePosition;
 use tracing::{debug, trace};
-
-/// Helper for converting byte offsets to line/column positions.
-/// Pre-computes line start positions for efficient lookups.
-struct SourcePosition {
-    /// Byte offsets of line starts (index 0 = start of line 0)
-    line_starts: Vec<u32>,
-}
-
-impl SourcePosition {
-    /// Create a new SourcePosition from source text.
-    fn new(source: &str) -> Self {
-        let mut line_starts = vec![0];
-        for (i, ch) in source.char_indices() {
-            if ch == '\n' {
-                line_starts.push((i + 1) as u32);
-            }
-        }
-        Self { line_starts }
-    }
-
-    /// Convert a byte offset to (line, column) where both are 0-based.
-    fn offset_to_position(&self, offset: u32) -> (u32, u32) {
-        // Binary search for the line containing this offset
-        let line = match self.line_starts.binary_search(&offset) {
-            Ok(exact) => exact,
-            Err(insert_pos) => insert_pos.saturating_sub(1),
-        };
-        let line_start = self.line_starts[line];
-        let column = offset - line_start;
-        (line as u32, column)
-    }
-}
 
 /// Visitor for extracting type information from TypeScript AST.
 pub struct TypeExtractor<'a> {
@@ -125,8 +94,9 @@ impl<'a> TypeExtractor<'a> {
 
     /// Convert a span to a SourceSpan (1-based line and column).
     fn span_to_source_span(&self, span: Span) -> Option<SourceSpan> {
-        self.span_to_position(span)
-            .map(|(line, column)| SourceSpan::new(line + 1, column + 1))
+        self.source_position
+            .as_ref()
+            .map(|pos| pos.source_span(span.start))
     }
 
     /// Try to resolve a type reference using the type checker if available.

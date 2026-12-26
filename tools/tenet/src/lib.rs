@@ -24,10 +24,8 @@
 pub mod caller_detector;
 pub mod cloudflare_config;
 pub mod config;
-pub mod differ;
 pub mod dts_generator;
 pub mod dts_parser;
-pub mod error;
 pub mod extractor;
 pub mod git;
 pub mod impact;
@@ -57,7 +55,6 @@ pub use differ::{
     compare_type_definitions,
 };
 pub use dts_generator::generate_dts;
-pub use error::{Result, TenetError};
 pub use extractor::{
     extract_all_packages_for_side, extract_classes_from_directory,
     extract_classes_from_package_with_registry, extract_classes_from_source,
@@ -70,6 +67,7 @@ pub use parser::{discover_typescript_files, parse_typescript, read_file};
 pub use reporter::{report, report_monorepo, OutputFormat};
 pub use resolver::TypeRegistry;
 pub use snapshot::{is_snapshot_file, load_snapshot, load_snapshot_full, SnapshotData};
+pub use tenet_core::{differ, error, Result, TenetError};
 pub use type_collector::{collect_referenced_types, CollectedType, TypeDefinition, TypeLookup};
 pub use types::{
     BreakingChange, CallerDetectionResult, ClassDefinition, ComparisonResult, MonorepoResult,

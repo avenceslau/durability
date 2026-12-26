@@ -47,11 +47,11 @@ const report = await response.json();
 
 ## Boundary and results
 
-Building the parent library even with `--no-default-features --target wasm32-unknown-unknown` hits unsupported `mio` networking through Tokio. This separate crate compiles Tenet's declaration visitor, types, errors and differ directly. Neither native features nor release builds change. Git, workspace discovery, SQLite migration checks, LSP, threads, Node subprocesses and bundled tsrs stay out of Wasm.
+Building the parent library even with `--no-default-features --target wasm32-unknown-unknown` hits unsupported `mio` networking through Tokio. The Worker depends on `tenet-core` for Tenet's declaration visitor, types, errors and differ. Neither native features nor release builds change. Git, workspace discovery, SQLite migration checks, LSP, threads, Node subprocesses and bundled tsrs stay out of Wasm.
 
 Rust checks Oxc parse and syntax diagnostics and validates the AST before passing it to the same visitor as `load_snapshot_full_from_source`. No `.d.ts` generation or source execution. It resolves the one imported alias per revision, then runs `compare_classes` and `check_comparison_depth`. Hono creates a fresh instance per comparison: `input(n)` reserves bytes, `check()` returns the signed JSON length (negative on error), `output()` gives its address. No Rust filesystem imports.
 
-The local tests match native `--format json` except for source locations on unchanged, additive, removed-method and incompatible-alias pairs. Malformed TypeScript fails both. Removing `head/types.ts` left native Tenet reporting zero changes in this fixture; the Worker rejects the incomplete pair.
+The local tests match native `--format json` including source locations on unchanged, additive, removed-method and incompatible-alias pairs. Malformed TypeScript fails both. Removing `head/types.ts` left native Tenet reporting zero changes in this fixture; the Worker rejects the incomplete pair.
 
 ### Filesystem trial
 

@@ -50,7 +50,7 @@ impl Drop for CompareDepthGuard {
 
 /// Unwrap Named types to get the underlying resolved type for comparison.
 /// This allows structural comparison of types while preserving names for error messages.
-pub(crate) fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
+pub fn unwrap_named(ty: &ResolvedType) -> &ResolvedType {
     unwrap_named_depth(ty, 0)
 }
 
@@ -181,7 +181,7 @@ fn named_matches_type_reference(a: &ResolvedType, b: &ResolvedType) -> bool {
     }
 }
 
-pub(crate) fn matched_classes<'a>(
+pub fn matched_classes<'a>(
     base: &'a [ClassDefinition],
     head: &'a [ClassDefinition],
 ) -> impl Iterator<Item = (&'a ClassDefinition, Option<&'a ClassDefinition>)> {
@@ -217,7 +217,7 @@ pub fn class_count(base: &[ClassDefinition], head: &[ClassDefinition]) -> usize 
     base.len() + head.len() - matched
 }
 
-pub(crate) fn class_index<'a>(
+pub fn class_index<'a>(
     classes: impl IntoIterator<Item = &'a ClassDefinition>,
 ) -> FxHashMap<&'a str, &'a ClassDefinition> {
     classes
@@ -261,7 +261,7 @@ pub fn compare_classes(
     changes
 }
 
-pub(crate) fn effective_methods<'a>(
+pub fn effective_methods<'a>(
     class: &'a ClassDefinition,
     classes: &FxHashMap<&str, &'a ClassDefinition>,
 ) -> FxHashMap<&'a str, &'a MethodSignature> {
@@ -341,7 +341,7 @@ fn compare_class_methods(
 }
 
 /// Compare two method signatures for breaking changes.
-pub(crate) fn compare_method_signatures(
+pub fn compare_method_signatures(
     class_name: &str,
     file_path: &str,
     base: &MethodSignature,
