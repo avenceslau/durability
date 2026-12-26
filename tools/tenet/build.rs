@@ -6,6 +6,9 @@ fn main() {
     for input in [
         "Cargo.toml",
         "Cargo.lock",
+        "core/Cargo.toml",
+        "core/src/parser.rs",
+        "core/src/types.rs",
         "src/parser.rs",
         "src/visitor.rs",
         "src/types.rs",

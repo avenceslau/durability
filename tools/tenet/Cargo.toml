@@ -6,6 +6,14 @@ publish = false
 # tsrs crates (bundled-tsrs) need Rust 1.99 (edition 2024).
 rust-version = "1.99"
 
+[workspace]
+members = ["core"]
+default-members = [".", "core"]
+exclude = ["editors/zed", "worker"]
+
+[workspace.dependencies]
+oxc = { version = "0.107", features = ["ast_visit", "semantic"] }
+
 [features]
 default = ["bundled-tsrs"]
 bundled-tsrs = ["dep:tsrs_project", "dep:tsrs_ls", "dep:tsrs_lsproto", "dep:tsrs_vfs", "dep:tsrs_core"]
@@ -14,7 +22,8 @@ bundled-tsrs = ["dep:tsrs_project", "dep:tsrs_ls", "dep:tsrs_lsproto", "dep:tsrs
 sha2 = "0.10"
 
 [dependencies]
-oxc = { version = "0.107", features = ["ast_visit", "semantic"] }
+tenet-core = { path = "core" }
+oxc.workspace = true
 oxc_resolver = "11"
 nodejs-built-in-modules = "1"
 clap = { version = "4", features = ["derive"] }

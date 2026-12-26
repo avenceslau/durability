@@ -2,6 +2,10 @@
 !Cargo.toml
 !Cargo.lock
 !build.rs
+!core/
+!core/Cargo.toml
+!core/src/
+!core/src/**
 !src/
 !src/**
 !editors/
