@@ -4,7 +4,7 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DurabilityAlarms, every } from '../../src';
 import type { NamedAlarmTestObject } from './worker';
 
@@ -134,21 +134,18 @@ describe('durability in workerd', () => {
     const id = env.ALARM_TEST.newUniqueId();
     const stub = env.ALARM_TEST.get(id);
 
-    const scheduledTime = await runInDurableObject(
-      stub,
-      async (instance, state) => {
-        const due = Date.now() + 1_100;
-        await instance.scheduleCleanup(due);
-        expect(await state.storage.getAlarm()).toBeGreaterThanOrEqual(due);
+    // Advance only the scheduler's clock. Workerd's physical alarms stay in the future.
+    vi.useFakeTimers({ toFake: ['Date'] });
 
-        return due;
-      }
-    );
+    try {
+      const scheduledTime = Date.now() + 60_000;
+      await runInDurableObject(stub, async (instance, { storage }) => {
+        await instance.scheduleCleanup(scheduledTime);
+        expect(await storage.getAlarm()).toBeGreaterThanOrEqual(scheduledTime);
+      });
 
-    // The runtime may already have fired the alarm by the time the test wakes.
-    await scheduler.wait(1_110);
-    await runDurableObjectAlarm(stub);
-    await waitFor(async () => {
+      vi.setSystemTime(scheduledTime);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
       expect(await stub.getRecorded()).toEqual([
         {
           attempt: 1,
@@ -156,17 +153,29 @@ describe('durability in workerd', () => {
           scheduledTime,
         },
       ]);
-    });
 
-    await evictDurableObject(stub);
-    const recovered = env.ALARM_TEST.get(id);
-    await scheduler.wait(1_110);
-    await runDurableObjectAlarm(recovered);
+      await evictDurableObject(stub);
+      const recovered = env.ALARM_TEST.get(id);
 
-    const recorded = await recovered.getRecorded();
-    expect(recorded?.map(({ attempt }) => attempt)).toEqual([1, 2]);
-    expect(recorded?.[1]?.idempotencyKey).toBe(recorded?.[0]?.idempotencyKey);
-    expect(await runDurableObjectAlarm(recovered)).toBe(false);
+      const retryTime = await runInDurableObject(recovered, (_, { storage }) =>
+        storage.getAlarm()
+      );
+
+      if (retryTime === null) {
+        throw new Error('Expected the cleanup retry alarm to survive eviction');
+      }
+
+      expect(retryTime).toBeGreaterThan(scheduledTime);
+      vi.setSystemTime(retryTime);
+      expect(await runDurableObjectAlarm(recovered)).toBe(true);
+
+      const recorded = await recovered.getRecorded();
+      expect(recorded?.map(({ attempt }) => attempt)).toEqual([1, 2]);
+      expect(recorded?.[1]?.idempotencyKey).toBe(recorded?.[0]?.idempotencyKey);
+      expect(await runDurableObjectAlarm(recovered)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not claim maxAttempts plus one after repeated eviction', async () => {
