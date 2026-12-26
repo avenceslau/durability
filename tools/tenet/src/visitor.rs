@@ -14,7 +14,7 @@ use oxc::span::{GetSpan, Span};
 use oxc::syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
-use tenet_core::parser::SourcePosition;
+use tenet_core::parser::{interface_heritage_name, type_name, type_query_name, SourcePosition};
 use tracing::{debug, trace};
 
 /// Visitor for extracting type information from TypeScript AST.
@@ -186,7 +186,7 @@ impl<'a> TypeExtractor<'a> {
             TSType::TSArrayType(arr) => self.is_complex_unresolvable_type(&arr.element_type),
             // Type references with utility type names that have unresolvable args
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
 
                 // Handle Array<T> and ReadonlyArray<T> - check if the element type is complex
                 if matches!(name.as_str(), "Array" | "ReadonlyArray") {
@@ -312,7 +312,7 @@ impl<'a> TypeExtractor<'a> {
     fn contains_unresolvable_reference(&self, ts_type: &TSType) -> bool {
         match ts_type {
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
                 // Get the root name (first part before any dots)
                 let root_name = name.split('.').next().unwrap_or(&name);
 
@@ -483,7 +483,7 @@ impl<'a> TypeExtractor<'a> {
             }
 
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
                 let type_arguments: Vec<ResolvedType> = type_ref
                     .type_arguments
                     .as_ref()
@@ -618,10 +618,7 @@ impl<'a> TypeExtractor<'a> {
                 TSTypeOperatorOperator::Unique => self.convert_type(&op.type_annotation),
             },
 
-            TSType::TSTypeQuery(query) => {
-                let name = self.get_expr_name(&query.expr_name);
-                ResolvedType::TypeOf(name)
-            }
+            TSType::TSTypeQuery(query) => ResolvedType::TypeOf(type_query_name(&query.expr_name)),
 
             TSType::TSInferType(infer) => {
                 ResolvedType::Infer(infer.type_parameter.name.name.to_string())
@@ -1022,43 +1019,6 @@ impl<'a> TypeExtractor<'a> {
                 }
             }
             _ => None,
-        }
-    }
-
-    fn get_type_name(&self, type_name: &TSTypeName) -> String {
-        match type_name {
-            TSTypeName::IdentifierReference(id) => id.name.to_string(),
-            TSTypeName::QualifiedName(qual) => {
-                format!("{}.{}", self.get_type_name(&qual.left), qual.right.name)
-            }
-            TSTypeName::ThisExpression(_) => "this".to_string(),
-        }
-    }
-
-    fn get_expr_type_name(&self, expr: &Expression) -> String {
-        match expr {
-            Expression::Identifier(id) => id.name.to_string(),
-            Expression::StaticMemberExpression(member) => {
-                format!(
-                    "{}.{}",
-                    self.get_expr_type_name(&member.object),
-                    member.property.name
-                )
-            }
-            _ => "unknown".to_string(),
-        }
-    }
-
-    fn get_expr_name(&self, expr_name: &TSTypeQueryExprName) -> String {
-        match expr_name {
-            TSTypeQueryExprName::IdentifierReference(id) => id.name.to_string(),
-            TSTypeQueryExprName::QualifiedName(qual) => {
-                format!("{}.{}", self.get_type_name(&qual.left), qual.right.name)
-            }
-            TSTypeQueryExprName::TSImportType(import) => {
-                format!("import({})", import.source.value)
-            }
-            TSTypeQueryExprName::ThisExpression(_) => "this".to_string(),
         }
     }
 
@@ -1841,7 +1801,7 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
             .extends
             .iter()
             .map(|e| {
-                let ext_name = self.get_expr_type_name(&e.expression);
+                let ext_name = interface_heritage_name(&e.expression);
                 let type_args = e
                     .type_arguments
                     .as_ref()

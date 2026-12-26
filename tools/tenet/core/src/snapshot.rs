@@ -1,8 +1,9 @@
 use crate::error::TenetError;
-use crate::parser::SourcePosition;
+use crate::parser::{interface_heritage_name, type_name, type_query_name, SourcePosition};
 use crate::types::{
     ClassDefinition, ClassKind, EnumDefinition, EnumMember, FunctionSignature, InterfaceDefinition,
-    MethodSignature, Parameter, ResolvedType, SourceSpan, TypeAliasDefinition, TypeParameter,
+    MethodSignature, ObjectType, Parameter, ResolvedType, SourceSpan, TypeAliasDefinition,
+    TypeParameter,
 };
 use oxc::allocator::Allocator;
 use oxc::ast::ast::*;
@@ -12,7 +13,6 @@ use oxc::span::{GetSpan, SourceType, Span};
 use std::path::Path;
 use tracing::{debug, trace};
 
-/// Complete snapshot data including classes and type definitions.
 #[derive(Debug, Clone, Default)]
 pub struct SnapshotData {
     pub classes: Vec<ClassDefinition>,
@@ -21,7 +21,6 @@ pub struct SnapshotData {
     pub enums: Vec<EnumDefinition>,
 }
 
-/// Load class definitions from snapshot source content.
 pub fn load_snapshot_from_source(
     content: &str,
     path: &Path,
@@ -30,7 +29,6 @@ pub fn load_snapshot_from_source(
     Ok(data.classes)
 }
 
-/// Load complete snapshot data from source content.
 pub fn load_snapshot_full_from_source(
     content: &str,
     path: &Path,
@@ -96,32 +94,15 @@ impl SnapshotExtractor {
             .map(|pos| pos.source_span(span.start))
     }
 
-    /// Get the class kind and extends name from the extends clause.
-    fn get_class_kind(&self, class: &Class) -> Option<(ClassKind, String)> {
-        let extends = class.super_class.as_ref()?;
-
-        match extends {
-            Expression::Identifier(id) => {
-                let name = id.name.to_string();
-                match name.as_str() {
-                    "DurableObject" => Some((ClassKind::DurableObject, name)),
-                    "WorkerEntrypoint" => Some((ClassKind::WorkerEntrypoint, name)),
-                    _ => None,
-                }
-            }
-            Expression::StaticMemberExpression(member) => {
-                let name = member.property.name.to_string();
-                match name.as_str() {
-                    "DurableObject" => Some((ClassKind::DurableObject, name)),
-                    "WorkerEntrypoint" => Some((ClassKind::WorkerEntrypoint, name)),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
+    fn class_kind_and_superclass_name(class: &Class) -> Option<(ClassKind, String)> {
+        let name = match class.super_class.as_ref()? {
+            Expression::Identifier(id) => id.name.as_str(),
+            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+            _ => return None,
+        };
+        Some((ClassKind::from_base_class(name)?, name.to_owned()))
     }
 
-    /// Convert a method definition to a method signature.
     fn convert_method(&self, method: &MethodDefinition) -> Option<MethodSignature> {
         if method.kind != MethodDefinitionKind::Method
             || !matches!(method.accessibility, None | Some(TSAccessibility::Public))
@@ -273,49 +254,19 @@ impl SnapshotExtractor {
             }
 
             TSType::TSTypeLiteral(literal) => {
-                let mut properties = Vec::new();
-                let mut index_signature = None;
-                let mut call_signatures = Vec::new();
-                let mut construct_signatures = Vec::new();
-
-                for member in &literal.members {
-                    match member {
-                        TSSignature::TSPropertySignature(prop) => {
-                            if let Some(obj_prop) = self.convert_property_signature(prop) {
-                                properties.push(obj_prop);
-                            }
-                        }
-                        TSSignature::TSIndexSignature(idx) => {
-                            index_signature = Some(Box::new(self.convert_index_signature(idx)));
-                        }
-                        TSSignature::TSCallSignatureDeclaration(call) => {
-                            call_signatures.push(self.convert_call_signature(call));
-                        }
-                        TSSignature::TSConstructSignatureDeclaration(ctor) => {
-                            construct_signatures.push(self.convert_construct_signature(ctor));
-                        }
-                        TSSignature::TSMethodSignature(method) => {
-                            if let Some(obj_prop) = self.convert_method_to_property(method) {
-                                properties.push(obj_prop);
-                            }
-                        }
-                    }
-                }
-
-                ResolvedType::Object(Box::new(crate::types::ObjectType {
-                    properties,
-                    index_signature,
-                    call_signatures,
-                    construct_signatures,
-                }))
+                ResolvedType::Object(Box::new(self.convert_members(&literal.members)))
             }
 
             TSType::TSFunctionType(func) => {
-                ResolvedType::Function(Box::new(self.convert_function_type(func)))
+                ResolvedType::Function(Box::new(self.convert_function_type(
+                    func.type_parameters.as_deref(),
+                    &func.params,
+                    Some(&func.return_type),
+                )))
             }
 
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
                 let type_arguments: Vec<ResolvedType> = type_ref
                     .type_arguments
                     .as_ref()
@@ -408,10 +359,7 @@ impl SnapshotExtractor {
                 TSTypeOperatorOperator::Unique => self.convert_type(&op.type_annotation),
             },
 
-            TSType::TSTypeQuery(query) => {
-                let name = self.get_expr_name(&query.expr_name);
-                ResolvedType::TypeOf(name)
-            }
+            TSType::TSTypeQuery(query) => ResolvedType::TypeOf(type_query_name(&query.expr_name)),
 
             TSType::TSInferType(infer) => {
                 ResolvedType::Infer(infer.type_parameter.name.name.to_string())
@@ -506,7 +454,7 @@ impl SnapshotExtractor {
         })
     }
 
-    fn convert_method_to_property(
+    fn convert_method_to_function_property(
         &self,
         method: &TSMethodSignature,
     ) -> Option<crate::types::ObjectProperty> {
@@ -516,18 +464,11 @@ impl SnapshotExtractor {
             _ => return None,
         };
 
-        let func_type = crate::types::FunctionType {
-            type_parameters: method
-                .type_parameters
-                .as_ref()
-                .map(|params| self.convert_type_parameters(params))
-                .unwrap_or_default(),
-            parameters: self.convert_formal_parameters(&method.params),
-            return_type: method
-                .return_type
-                .as_ref()
-                .map(|rt| Box::new(self.convert_type(&rt.type_annotation))),
-        };
+        let func_type = self.convert_function_type(
+            method.type_parameters.as_deref(),
+            &method.params,
+            method.return_type.as_deref(),
+        );
 
         Some(crate::types::ObjectProperty {
             name,
@@ -554,91 +495,59 @@ impl SnapshotExtractor {
         }
     }
 
-    fn convert_call_signature(
+    fn convert_function_type(
         &self,
-        call: &TSCallSignatureDeclaration,
+        type_parameters: Option<&TSTypeParameterDeclaration>,
+        parameters: &FormalParameters,
+        return_type: Option<&TSTypeAnnotation>,
     ) -> crate::types::FunctionType {
         crate::types::FunctionType {
-            type_parameters: call
-                .type_parameters
-                .as_ref()
+            type_parameters: type_parameters
                 .map(|params| self.convert_type_parameters(params))
                 .unwrap_or_default(),
-            parameters: self.convert_formal_parameters(&call.params),
-            return_type: call
-                .return_type
-                .as_ref()
-                .map(|rt| Box::new(self.convert_type(&rt.type_annotation))),
+            parameters: self.convert_formal_parameters(parameters),
+            return_type: return_type.map(|rt| Box::new(self.convert_type(&rt.type_annotation))),
         }
     }
 
-    fn convert_construct_signature(
-        &self,
-        ctor: &TSConstructSignatureDeclaration,
-    ) -> crate::types::FunctionType {
-        crate::types::FunctionType {
-            type_parameters: ctor
-                .type_parameters
-                .as_ref()
-                .map(|params| self.convert_type_parameters(params))
-                .unwrap_or_default(),
-            parameters: self.convert_formal_parameters(&ctor.params),
-            return_type: ctor
-                .return_type
-                .as_ref()
-                .map(|rt| Box::new(self.convert_type(&rt.type_annotation))),
-        }
-    }
+    fn convert_members(&self, members: &[TSSignature]) -> ObjectType {
+        let mut properties = Vec::new();
+        let mut index_signature = None;
+        let mut call_signatures = Vec::new();
+        let mut construct_signatures = Vec::new();
 
-    fn convert_function_type(&self, func: &TSFunctionType) -> crate::types::FunctionType {
-        crate::types::FunctionType {
-            type_parameters: func
-                .type_parameters
-                .as_ref()
-                .map(|params| self.convert_type_parameters(params))
-                .unwrap_or_default(),
-            parameters: self.convert_formal_parameters(&func.params),
-            return_type: Some(Box::new(
-                self.convert_type(&func.return_type.type_annotation),
-            )),
-        }
-    }
-
-    fn get_type_name(&self, type_name: &TSTypeName) -> String {
-        match type_name {
-            TSTypeName::IdentifierReference(id) => id.name.to_string(),
-            TSTypeName::QualifiedName(qual) => {
-                format!("{}.{}", self.get_type_name(&qual.left), qual.right.name)
+        for member in members {
+            match member {
+                TSSignature::TSPropertySignature(prop) => {
+                    properties.extend(self.convert_property_signature(prop));
+                }
+                TSSignature::TSMethodSignature(method) => {
+                    properties.extend(self.convert_method_to_function_property(method));
+                }
+                TSSignature::TSIndexSignature(index) => {
+                    index_signature = Some(Box::new(self.convert_index_signature(index)));
+                }
+                TSSignature::TSCallSignatureDeclaration(call) => {
+                    call_signatures.push(self.convert_function_type(
+                        call.type_parameters.as_deref(),
+                        &call.params,
+                        call.return_type.as_deref(),
+                    ));
+                }
+                TSSignature::TSConstructSignatureDeclaration(ctor) => {
+                    construct_signatures.push(self.convert_function_type(
+                        ctor.type_parameters.as_deref(),
+                        &ctor.params,
+                        ctor.return_type.as_deref(),
+                    ));
+                }
             }
-            TSTypeName::ThisExpression(_) => "this".to_string(),
         }
-    }
-
-    fn get_expr_name(&self, expr_name: &TSTypeQueryExprName) -> String {
-        match expr_name {
-            TSTypeQueryExprName::IdentifierReference(id) => id.name.to_string(),
-            TSTypeQueryExprName::QualifiedName(qual) => {
-                format!("{}.{}", self.get_type_name(&qual.left), qual.right.name)
-            }
-            TSTypeQueryExprName::TSImportType(import) => {
-                format!("import({})", import.source.value)
-            }
-            TSTypeQueryExprName::ThisExpression(_) => "this".to_string(),
-        }
-    }
-
-    /// Helper to extract a name from an Expression (for interface extends clauses)
-    fn get_expression_name(&self, expr: &Expression) -> String {
-        match expr {
-            Expression::Identifier(id) => id.name.to_string(),
-            Expression::StaticMemberExpression(member) => {
-                format!(
-                    "{}.{}",
-                    self.get_expression_name(&member.object),
-                    member.property.name
-                )
-            }
-            _ => "unknown".to_string(),
+        ObjectType {
+            properties,
+            index_signature,
+            call_signatures,
+            construct_signatures,
         }
     }
 }
@@ -652,17 +561,14 @@ impl<'a> Visit<'a> for SnapshotExtractor {
 
         trace!(class = %class_name, "Found class in snapshot");
 
-        // Check if this is a DurableObject or WorkerEntrypoint
-        let (class_kind, extends_name) = match self.get_class_kind(class) {
-            Some((kind, name)) => (kind, name),
-            None => return, // Not a class we care about
+        let Some((class_kind, extends_name)) = Self::class_kind_and_superclass_name(class) else {
+            return;
         };
 
         let file_path = self.snapshot_path.clone();
 
         debug!(class = %class_name, kind = ?class_kind, "Processing class from snapshot");
 
-        // Start collecting methods
         self.current_class = Some(ClassBuilder {
             name: class_name,
             file_path,
@@ -671,10 +577,8 @@ impl<'a> Visit<'a> for SnapshotExtractor {
             methods: Vec::new(),
         });
 
-        // Visit class body
         oxc::ast_visit::walk::walk_class(self, class);
 
-        // Finish class
         if let Some(builder) = self.current_class.take() {
             debug!(
                 class = %builder.name,
@@ -712,42 +616,18 @@ impl<'a> Visit<'a> for SnapshotExtractor {
             .map(|tp| self.convert_type_parameters(tp))
             .unwrap_or_default();
 
-        let mut properties = Vec::new();
-        let mut index_signature = None;
-        let mut call_signatures = Vec::new();
-        let mut construct_signatures = Vec::new();
-
-        for sig in &decl.body.body {
-            match sig {
-                TSSignature::TSPropertySignature(prop) => {
-                    if let Some(obj_prop) = self.convert_property_signature(prop) {
-                        properties.push(obj_prop);
-                    }
-                }
-                TSSignature::TSIndexSignature(idx) => {
-                    index_signature = Some(Box::new(self.convert_index_signature(idx)));
-                }
-                TSSignature::TSCallSignatureDeclaration(call) => {
-                    call_signatures.push(self.convert_call_signature(call));
-                }
-                TSSignature::TSConstructSignatureDeclaration(ctor) => {
-                    construct_signatures.push(self.convert_construct_signature(ctor));
-                }
-                TSSignature::TSMethodSignature(method) => {
-                    // Convert method signature to property with function type
-                    if let Some(obj_prop) = self.convert_method_to_property(method) {
-                        properties.push(obj_prop);
-                    }
-                }
-            }
-        }
+        let ObjectType {
+            properties,
+            index_signature,
+            call_signatures,
+            construct_signatures,
+        } = self.convert_members(&decl.body.body);
 
         let extends: Vec<ResolvedType> = decl
             .extends
             .iter()
             .map(|heritage| {
-                // Convert the heritage expression (usually an identifier) to a type reference
-                let name = self.get_expression_name(&heritage.expression);
+                let name = interface_heritage_name(&heritage.expression);
                 let type_arguments = heritage
                     .type_arguments
                     .as_ref()
@@ -902,7 +782,6 @@ export declare class UserDO extends DurableObject {
         let impl_sig = method.implementation.as_ref().unwrap();
         let ret_type = impl_sig.return_type.as_ref().unwrap();
 
-        // Should be Promise<UserData>
         match ret_type.as_ref() {
             ResolvedType::Promise(inner) => match inner.as_ref() {
                 ResolvedType::TypeReference { name, .. } => {

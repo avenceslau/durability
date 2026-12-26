@@ -1,7 +1,8 @@
 use crate::error::{Result, TenetError};
 use crate::types::SourceSpan;
 use oxc::allocator::Allocator;
-use oxc::ast::{ast::Program, AstKind};
+use oxc::ast::ast::{Expression, Program, TSTypeName, TSTypeQueryExprName};
+use oxc::ast::AstKind;
 use oxc::parser::{Parser, ParserReturn};
 use oxc::semantic::SemanticBuilder;
 use oxc::span::{GetSpan, SourceType};
@@ -25,7 +26,6 @@ fn parse<'a>(source: &'a str, path: &Path, allocator: &'a Allocator) -> ParserRe
     Parser::new(allocator, source, source_type).parse()
 }
 
-/// Parses TypeScript source code into an AST.
 pub fn parse_typescript<'a>(
     source: &'a str,
     path: &Path,
@@ -118,30 +118,62 @@ fn has_triple_slash_directive(program: &Program<'_>) -> bool {
     false
 }
 
-/// Byte offsets of line starts shared by the source and declaration visitors.
+pub fn type_name(name: &TSTypeName) -> String {
+    match name {
+        TSTypeName::IdentifierReference(id) => id.name.to_string(),
+        TSTypeName::QualifiedName(qualified) => {
+            format!("{}.{}", type_name(&qualified.left), qualified.right.name)
+        }
+        TSTypeName::ThisExpression(_) => "this".to_string(),
+    }
+}
+
+pub fn type_query_name(name: &TSTypeQueryExprName) -> String {
+    match name {
+        TSTypeQueryExprName::TSImportType(import) => format!("import({})", import.source.value),
+        _ => type_name(name.to_ts_type_name()),
+    }
+}
+
+pub fn interface_heritage_name(expr: &Expression) -> String {
+    match expr {
+        Expression::Identifier(id) => id.name.to_string(),
+        Expression::StaticMemberExpression(member) => {
+            format!(
+                "{}.{}",
+                interface_heritage_name(&member.object),
+                member.property.name
+            )
+        }
+        _ => "unknown".to_string(),
+    }
+}
+
 pub struct SourcePosition {
-    line_starts: Vec<u32>,
+    line_start_byte_offsets: Vec<u32>,
 }
 
 impl SourcePosition {
     pub fn new(source: &str) -> Self {
-        let mut line_starts = vec![0];
+        let mut line_start_byte_offsets = vec![0];
         for (i, ch) in source.char_indices() {
             if ch == '\n' {
-                line_starts.push((i + 1) as u32);
+                line_start_byte_offsets.push((i + 1) as u32);
             }
         }
-        Self { line_starts }
+        Self {
+            line_start_byte_offsets,
+        }
     }
 
-    /// Convert a byte offset to (line, column) where both are 0-based.
-    pub fn offset_to_position(&self, offset: u32) -> (u32, u32) {
-        let line = match self.line_starts.binary_search(&offset) {
+    /// Returns (line, byte column), both zero-based for the native checker.
+    pub fn offset_to_position(&self, byte_offset: u32) -> (u32, u32) {
+        let line = match self.line_start_byte_offsets.binary_search(&byte_offset) {
             Ok(exact) => exact,
             Err(insert_pos) => insert_pos.saturating_sub(1),
         };
-        let line_start = self.line_starts[line];
-        let column = offset - line_start;
+        let line_start = self.line_start_byte_offsets[line];
+        let column = byte_offset - line_start;
         (line as u32, column)
     }
 
