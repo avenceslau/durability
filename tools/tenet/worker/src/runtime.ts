@@ -4,6 +4,7 @@ export const httpStatus = {
   ok: 200,
   noContent: 204,
   badRequest: 400,
+  unauthorized: 401,
   conflict: 409,
   payloadTooLarge: 413,
   unprocessableContent: 422,
