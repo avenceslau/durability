@@ -610,6 +610,7 @@ name = "tenet-worker"
 version = "0.0.0"
 dependencies = [
  "oxc_allocator",
+ "oxc_ast",
  "serde",
  "serde_json",
  "tenet-core",

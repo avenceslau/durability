@@ -42,6 +42,7 @@ export type GitHubRevision = Commit & {
   readonly paths: readonly string[];
   readonly configs: readonly string[];
   readonly skipped: readonly string[];
+  has(path: string): boolean;
   fileUrl(path: string, line?: number): string;
   read(path: string): Promise<string>;
 };
@@ -87,6 +88,7 @@ function indexTree(response: Json) {
       path.length > maxPathCodeUnits ||
       path.includes('\\') ||
       path.includes('\0') ||
+      /[\ud800-\udfff]/u.test(path) ||
       path.split('/').some((part) => !part || part === '.' || part === '..') ||
       seen.has(path)
     ) {
@@ -134,29 +136,34 @@ export async function revision(
   const paths = [...blobs.keys()].sort();
   const root = `https://github.com/${repository}`;
 
+  function file(path: string) {
+    const blob = blobs.get(path);
+
+    if (!blob) {
+      throw new GitHubError('missing_file', `Missing file: ${path}`);
+    }
+
+    const encoded = path.split('/').map(encodeURIComponent).join('/');
+
+    return { blob, encoded };
+  }
+
   return {
     ...commit,
     url: `${root}/commit/${sha}`,
     paths,
     configs: paths.filter(isConfig),
     skipped,
+    has: (path) => blobs.has(path),
     fileUrl(path, line) {
-      if (!blobs.has(path)) {
-        throw new GitHubError('missing_file', `Missing file: ${path}`);
-      }
-
-      const encoded = path.split('/').map(encodeURIComponent).join('/');
+      const { encoded } = file(path);
 
       return `${root}/blob/${sha}/${encoded}${line ? `#L${line}` : ''}`;
     },
     async read(path) {
-      const blob = blobs.get(path);
+      const { blob, encoded } = file(path);
 
-      if (!blob) {
-        throw new GitHubError('missing_file', `Missing file: ${path}`);
-      }
-
-      return client.blob(repository, blob.sha, blob.size);
+      return client.blob(`${repository}/${sha}/${encoded}`, blob);
     },
   };
 }

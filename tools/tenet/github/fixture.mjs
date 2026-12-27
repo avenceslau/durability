@@ -8,6 +8,7 @@ export const base = 'b'.repeat(shaHexDigits);
 
 export function fixture(headFiles, baseFiles) {
   const routes = new Map();
+  const rawPaths = new Map();
   const requests = [];
   const parents = baseFiles ? [{ sha: base }] : [];
   routes.set(`${repository}/commits?per_page=1`, [{ sha: head, parents }]);
@@ -16,12 +17,26 @@ export function fixture(headFiles, baseFiles) {
     const tree = [];
 
     for (const [path, content] of Object.entries(files)) {
-      const sha = createHash('sha1').update(content).digest('hex');
-      routes.set(`${owner}/git/blobs/${sha}`, content);
+      const size = Buffer.byteLength(content);
+
+      const sha = createHash('sha1')
+        .update(`blob ${size}\0`)
+        .update(content)
+        .digest('hex');
+
+      const route = `${owner}/git/blobs/${sha}`;
+      const encoded = path.split('/').map(encodeURIComponent).join('/');
+
+      rawPaths.set(
+        `https://raw.githubusercontent.com/${owner}/${commit}/${encoded}`,
+        route
+      );
+
+      routes.set(route, content);
       tree.push({
         path,
         sha,
-        size: Buffer.byteLength(content),
+        size,
         type: 'blob',
         mode: '100644',
       });
@@ -50,7 +65,11 @@ export function fixture(headFiles, baseFiles) {
   function fetcher(input, init) {
     const request = new Request(input, init);
     requests.push(request);
-    const path = request.url.replace('https://api.github.com/repos/', '');
+    const raw = rawPaths.get(request.url);
+
+    const path =
+      raw ?? request.url.replace('https://api.github.com/repos/', '');
+
     const reply = routes.get(path);
 
     if (!routes.has(path)) {
@@ -61,9 +80,7 @@ export function fixture(headFiles, baseFiles) {
       return reply;
     }
 
-    return request.headers.get('accept') === 'application/vnd.github.raw+json'
-      ? new Response(reply)
-      : Response.json(reply);
+    return raw ? new Response(reply) : Response.json(reply);
   }
 
   return {

@@ -34,16 +34,37 @@ fn class_name<'a>(class: &'a Class<'_>) -> Result<&'a str, &'static str> {
         || class.declare
         || !class.decorators.is_empty()
         || class.type_parameters.is_some()
-        || class.super_type_arguments.is_some()
+        || class
+            .super_type_arguments
+            .as_ref()
+            .is_some_and(|args| args.params.len() != 1)
         || !class.implements.is_empty()
     {
         return Err("Expected a direct DurableObject or WorkerEntrypoint subclass");
     }
     let mut names = BTreeSet::new();
     for element in &class.body.body {
-        let ClassElement::MethodDefinition(method) = element else {
-            return Err("Only methods are supported in RPC classes");
+        let method = match element {
+            ClassElement::MethodDefinition(method) => method,
+            ClassElement::PropertyDefinition(field)
+                if matches!(field.key, PropertyKey::PrivateIdentifier(_))
+                    && field.decorators.is_empty() =>
+            {
+                continue
+            }
+            _ => return Err("Only methods and private fields are supported in RPC classes"),
         };
+        if method.kind == MethodDefinitionKind::Constructor
+            && method.decorators.is_empty()
+            && method.value.body.is_some()
+            && method.value.params.items.iter().all(|parameter| {
+                parameter.accessibility.is_none()
+                    && !parameter.readonly
+                    && parameter.decorators.is_empty()
+            })
+        {
+            continue;
+        }
         let PropertyKey::StaticIdentifier(key) = &method.key else {
             return Err("Expected an RPC method identifier");
         };

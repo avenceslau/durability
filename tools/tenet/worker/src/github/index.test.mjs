@@ -40,7 +40,11 @@ const removed = { ...base, [api]: base[api].replace('put(', 'save(') };
 function local(context, github) {
   const worker = workerd(async (request) => {
     assert.equal(request.method, 'GET');
-    assert.equal(new URL(request.url).origin, 'https://api.github.com');
+    assert.ok(
+      ['https://api.github.com', 'https://raw.githubusercontent.com'].includes(
+        new URL(request.url).origin
+      )
+    );
     assert.equal(request.headers.get('authorization'), null);
     return github.fetcher(request.url, {
       headers: Object.fromEntries(request.headers),
@@ -139,6 +143,178 @@ test('PR merge base and fork links; simultaneous override stays isolated', async
   assert.equal(override.head.sha, parent);
 });
 
+test('typed DO constructor and default fetch handler leave the RPC method exposed', async (context) => {
+  const files = {
+    'wrangler.json': '{"main":"index.ts"}',
+    'index.ts': `import { DurableObject } from 'cloudflare:workers';
+export class Greeter extends DurableObject<Env> {
+  #greeting = 'hello';
+  constructor(ctx: DurableObjectState, env: Env) { super(ctx, env); }
+  async greet(name: string): Promise<string> { return this.#greeting + name; }
+}
+export default { fetch() { throw Error('never run'); } } satisfies ExportedHandler<Env>;`,
+  };
+  const run = local(context, fixture(files, files));
+  const cold = await run();
+  const warm = await run();
+  assert.equal(cold.status, 'no_breaking_changes');
+  assert.deepEqual(cold.head.workers[0].analyzed[0].methods, ['greet']);
+  assert.deepEqual(warm.head, cold.head);
+  assert.equal(cold.usage.requests, 5);
+  assert.equal(warm.usage.requests, 3);
+});
+
+test('JavaScript barrels resolve typed classes without executing handlers', async (context) => {
+  const files = {
+    'wrangler.toml': 'main = "main.mjs"',
+    'main.mjs': `export { Cart } from './cart.js'; export default { fetch() { throw Error(); } };`,
+    'cart.ts': `import { DurableObject } from 'cloudflare:workers';
+export class Cart extends DurableObject { reset(): void {} }`,
+  };
+  const report = await local(context, fixture(files, files))();
+  assert.equal(report.status, 'no_breaking_changes');
+  assert.equal(report.head.methodsAnalyzed, 1);
+});
+
+test('bound plain JS classes are inventory, not explicit signatures', async (context) => {
+  const files = {
+    'wrangler.toml': `main = 'main.mjs'
+[[durable_objects.bindings]]
+name = 'ROOMS'
+class_name = 'ChatRoom'`,
+    'main.mjs': `import page from './page.html';
+export class ChatRoom { constructor() {} fetch() { return page; } }
+export class Helper { other() {} }`,
+  };
+  const report = await local(context, fixture(files, files))();
+  assert.equal(report.status, 'incomplete');
+  assert.equal(report.head.methodsDiscovered, 1);
+  assert.equal(report.head.methodsAnalyzed, 0);
+  assert.match(report.head.workers[0].gaps[0], /no explicit signatures/);
+});
+
+test('relative imports check inherited module suffixes before selecting files', async (context) => {
+  const head = {
+    ...base,
+    'workers/api/tsconfig.json': '{"extends":"../../base.json"}',
+    'base.json': '{"compilerOptions":{"moduleSuffixes":[".worker",""]}}',
+    'packages/shared/value.worker.ts': changed[shared],
+  };
+  const report = await local(context, fixture(head, base))();
+  assert.equal(report.status, 'incomplete');
+  assert.match(
+    report.head.workers[0].gaps[0],
+    /unsupported tsconfig: base.json/
+  );
+  assert.deepEqual(report.head.workers[0].analyzed, []);
+  assert.equal(report.head.methodsAnalyzed, 1);
+});
+
+test('Wrangler tsconfig takes precedence over the nearest config', async (context) => {
+  const files = {
+    ...base,
+    [api]: base[api].replace('../../../packages/shared/value', '@model'),
+    'workers/api/wrangler.json': JSON.stringify({
+      name: 'api',
+      main: 'src/index.ts',
+      tsconfig: './tsconfig.worker.json',
+    }),
+    'workers/api/src/tsconfig.json':
+      '{"compilerOptions":{"paths":{"@model":["./ignored.ts"]}}}',
+    'workers/api/src/ignored.ts': base[shared],
+    'workers/api/tsconfig.worker.json':
+      '{"compilerOptions":{"paths":{"@model":["../../packages/shared/value"]}}}',
+  };
+  const report = await local(
+    context,
+    fixture({ ...files, [shared]: changed[shared] }, files)
+  )();
+  assert.equal(report.status, 'breaking');
+  assert.equal(report.findings[0].type, 'ParameterTypeChanged');
+
+  const missing = { ...files };
+  delete missing['workers/api/tsconfig.worker.json'];
+  const partial = await local(context, fixture(missing, files))();
+  assert.equal(partial.status, 'incomplete');
+  assert.match(partial.head.workers[0].gaps[0], /missing Wrangler tsconfig/);
+});
+
+const workspace = {
+  ...base,
+  [api]: base[api].replace('../../../packages/shared/value', '@model/value'),
+  'workers/api/tsconfig.json': '{"extends":"../../base.json"}',
+  'base.json': `{"compilerOptions":{"baseUrl":".", "paths":{"@model/*":["workers/api/*"]},}}`,
+  'workers/api/value.ts': `export type { Value } from '@example/shared/model';`,
+  'workers/api/package.json': JSON.stringify({
+    name: 'api',
+    dependencies: { '@example/shared': 'workspace:*' },
+    scripts: { prepare: 'exit 1' },
+  }),
+  'packages/shared/package.json': JSON.stringify({
+    name: '@example/shared',
+    exports: { './model': { types: './value.ts' } },
+  }),
+};
+
+test('inherited paths and workspace exports resolve separately on each tree', async (context) => {
+  const head = {
+    ...workspace,
+    'packages/shared/package.json': JSON.stringify({
+      name: '@example/shared',
+      exports: { './model': './changed.ts' },
+    }),
+    'packages/shared/changed.ts': changed[shared],
+  };
+  const report = await local(context, fixture(head, workspace))();
+  assert.equal(
+    report.status,
+    'breaking',
+    JSON.stringify(report.head.workers[0].gaps)
+  );
+  assert.equal(report.findings[0].type, 'ParameterTypeChanged');
+  assert.equal(report.findings[0].url, `${url}/blob/${tip}/${api}#L4`);
+});
+
+for (const [label, files, diagnostic] of [
+  ['ambiguous paths', { 'workers/api/value/index.ts': '' }, /Ambiguous/],
+  ['cycle', { 'base.json': '{"extends":"./base"}' }, /Cyclic/],
+  [
+    'escape',
+    { 'base.json': '{"compilerOptions":{"baseUrl":"../"}}' },
+    /Invalid project path/,
+  ],
+  [
+    'external dependency',
+    { 'workers/api/package.json': '{}' },
+    /Missing package/,
+  ],
+  [
+    'duplicate packages',
+    {
+      'packages/other/package.json': workspace['packages/shared/package.json'],
+    },
+    /ambiguous workspace/,
+  ],
+  [
+    'missing export',
+    {
+      'packages/shared/package.json':
+        '{"name":"@example/shared","exports":"./value.ts"}',
+    },
+    /Unsupported package export/,
+  ],
+]) {
+  test(`${label} cannot pass as a clean workspace`, async (context) => {
+    const report = await local(
+      context,
+      fixture({ ...workspace, ...files }, workspace)
+    )();
+    assert.equal(report.status, 'incomplete');
+    assert.match(report.head.workers[0].gaps[0], diagnostic);
+    assert.equal(report.head.workers[0].analyzed.length, 0);
+  });
+}
+
 test('an empty RPC baseline marks only the base partial', async (context) => {
   const empty = {
     ...base,
@@ -230,7 +406,7 @@ test('partial findings survive executable config and missing Worker', async (con
 
 for (const [label, source, error] of [
   ['unresolved', 'export type Value = Unknown;', /Unresolved type/],
-  ['dependency', `export type { Value } from 'external';`, /relative import/],
+  ['dependency', `export type { Value } from 'external';`, /Missing package/],
   ['missing', `export type { Value } from './absent';`, /Missing import/],
   ['oversize', ' '.repeat(130 * 1024), /128 KiB/],
 ]) {

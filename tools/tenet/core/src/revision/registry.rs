@@ -68,6 +68,19 @@ impl Module {
                     };
                     (declaration, true)
                 }
+                Statement::ExportDefaultDeclaration(export)
+                    if export
+                        .declaration
+                        .as_expression()
+                        .is_some_and(|expression| {
+                            matches!(
+                                expression.get_inner_expression(),
+                                Expression::ObjectExpression(_)
+                            )
+                        }) =>
+                {
+                    continue
+                }
                 Statement::EmptyStatement(_) => continue,
                 _ => {
                     let declaration = statement.as_declaration().ok_or_else(|| {

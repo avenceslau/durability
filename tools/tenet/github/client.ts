@@ -4,6 +4,14 @@ const maxBytes = 12 * 1024 * 1024;
 const maxMetadataBytes = 5 * 1024 * 1024;
 const maxBlobBytes = 512 * 1024;
 const maxErrorBytes = 8 * 1024;
+const hexDigitsPerByte = 2;
+const maxCachedBlobs = 64;
+const maxCachedBlobBytes = 128 * 1024;
+
+type BlobInfo = { sha: string; size: number };
+
+// Only completed, verified strings can be shared between Worker requests.
+const verifiedBlobs = new Map<string, { size: number; text: string }>();
 
 const httpStatus = {
   ok: 200,
@@ -92,10 +100,34 @@ function httpError(response: Response, path: string, body = '') {
   return new GitHubError('unavailable', `Unexpected GitHub status ${status}`);
 }
 
+async function verifyAndCacheBlob({ sha, size }: BlobInfo, text: string) {
+  const gitBlobBytes = new TextEncoder().encode(`blob ${size}\0${text}`);
+  const digest = await crypto.subtle.digest('SHA-1', gitBlobBytes);
+
+  const actual = Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(hexDigitsPerByte, '0')
+  ).join('');
+
+  if (actual !== sha) {
+    throw new GitHubError('invalid_response', 'GitHub blob ID mismatch');
+  }
+
+  if (size > maxCachedBlobBytes || verifiedBlobs.has(sha)) {
+    return;
+  }
+
+  if (verifiedBlobs.size >= maxCachedBlobs) {
+    verifiedBlobs.delete(verifiedBlobs.keys().next().value!);
+  }
+
+  verifiedBlobs.set(sha, { size, text });
+}
+
 export class GitHubClient {
   private requests = 0;
   private remainingRequests = maxRequests;
   private bytes = 0;
+  private cachedBytes = 0;
   private readonly fetcher: typeof fetch;
   private readonly blobs = new Map<
     string,
@@ -121,7 +153,9 @@ export class GitHubClient {
     }
   }
 
-  async blob(repository: string, sha: string, size: number): Promise<string> {
+  async blob(path: string, blob: BlobInfo): Promise<string> {
+    const { sha, size } = blob;
+
     if (size > maxBlobBytes) {
       throw new GitHubError(
         'limit',
@@ -129,9 +163,7 @@ export class GitHubClient {
       );
     }
 
-    const path = `${repository}/git/blobs/${sha}`;
-    const key = path.toLowerCase();
-    const cached = this.blobs.get(key);
+    const cached = this.blobs.get(sha);
 
     if (cached && cached.size !== size) {
       throw new GitHubError(
@@ -144,29 +176,54 @@ export class GitHubClient {
       return cached.text;
     }
 
-    const text = this.request(path, size);
-    this.blobs.set(key, { size, text });
+    const text = this.request(path, blob);
+    this.blobs.set(sha, { size, text });
 
     return text;
   }
 
-  private async request(path: string, size?: number): Promise<string> {
+  private async request(path: string, blob?: BlobInfo): Promise<string> {
     if (!this.remainingRequests) {
       throw new GitHubError('limit', `Exceeded ${maxRequests} GitHub requests`);
     }
 
     this.remainingRequests--;
 
-    this.pending = this.pending.then(() => this.download(path, size));
+    const download = () => this.download(path, blob);
+    this.pending = this.pending.then(download, download);
 
     return this.pending;
   }
 
-  private async download(path: string, size?: number): Promise<string> {
-    const remaining = maxBytes - this.bytes;
+  private async download(path: string, blob?: BlobInfo): Promise<string> {
+    const size = blob?.size;
+    const remaining = maxBytes - this.bytes - this.cachedBytes;
 
     if (remaining <= 0 || (size !== undefined && size > remaining)) {
       throw new GitHubError('limit', `Exceeded ${maxBytes} GitHub bytes`);
+    }
+
+    const cached = blob && verifiedBlobs.get(blob.sha);
+
+    if (cached && cached.size !== size) {
+      throw new GitHubError('invalid_response', 'Cached blob size mismatch');
+    }
+
+    if (cached) {
+      this.cachedBytes += cached.size;
+
+      return cached.text;
+    }
+
+    const root = blob
+      ? 'https://raw.githubusercontent.com'
+      : 'https://api.github.com/repos';
+
+    const headers = new Headers({ 'User-Agent': 'tenet' });
+
+    if (!blob) {
+      headers.set('Accept', 'application/vnd.github+json');
+      headers.set('X-GitHub-Api-Version', '2022-11-28');
     }
 
     try {
@@ -174,17 +231,10 @@ export class GitHubClient {
       const { fetcher } = this;
       this.requests++;
 
-      const response = await fetcher(`https://api.github.com/repos/${path}`, {
+      const response = await fetcher(`${root}/${path}`, {
         redirect: 'manual',
         signal: AbortSignal.timeout(requestTimeoutMs),
-        headers: {
-          Accept:
-            size === undefined
-              ? 'application/vnd.github+json'
-              : 'application/vnd.github.raw+json',
-          'User-Agent': 'tenet',
-          'X-GitHub-Api-Version': '2022-11-28',
-        },
+        headers,
       });
 
       const forbidden = response.status === httpStatus.forbidden;
@@ -225,6 +275,10 @@ export class GitHubClient {
 
       if (size !== undefined && bytes !== size) {
         throw new GitHubError('truncated', 'Incomplete GitHub blob');
+      }
+
+      if (blob) {
+        await verifyAndCacheBlob(blob, text);
       }
 
       return text;

@@ -1,4 +1,4 @@
-import tenet from './tenet_worker.wasm';
+import tenet from '../target/wasm32-unknown-unknown/release/tenet_worker.wasm';
 
 export const httpStatus = {
   ok: 200,
@@ -23,6 +23,11 @@ type TenetExports = {
 export type Revision = {
   entrypoints: readonly string[];
   files: readonly (readonly [path: string, source: string])[];
+  resolutions?: readonly (readonly [
+    importer: string,
+    specifier: string,
+    target: string,
+  ])[];
 };
 
 export function compare(

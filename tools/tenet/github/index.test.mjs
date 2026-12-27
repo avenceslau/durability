@@ -3,6 +3,7 @@ import test from 'node:test';
 import { base, fixture, head, repository, url } from './fixture.mjs';
 import { GitHubError, openGitHub } from './index.ts';
 
+const raw = 'https://raw.githubusercontent.com';
 const config = 'workers/api/wrangler.jsonc';
 const entry = 'workers/api/src/index.ts';
 const shared = 'packages/shared/type #1.ts';
@@ -67,8 +68,20 @@ test('pins the first parent and reads exact paths across package boundaries only
   });
   assert.equal(api.requests.length, 6);
 
-  for (const request of api.requests) {
+  assert.deepEqual(
+    api.requests.slice(3).map((request) => request.url),
+    [
+      `${raw}/${repository}/${head}/${entry}`,
+      `${raw}/${repository}/${head}/packages/shared/type%20%231.ts`,
+      `${raw}/${repository}/${base}/packages/shared/type%20%231.ts`,
+    ]
+  );
+
+  for (const request of api.requests.slice(0, 3)) {
     assert.equal(new URL(request.url).origin, 'https://api.github.com');
+  }
+
+  for (const request of api.requests) {
     assert.equal(request.method, 'GET');
     assert.equal(request.redirect, 'manual');
     assert.equal(request.headers.has('authorization'), false);
@@ -99,7 +112,8 @@ test('inventory only for a root commit, not for missing history', async () => {
 });
 
 test('uses the merge base, not an advanced target or the synthetic merge commit, and reads the fork', async () => {
-  const api = fixture({}, files);
+  const unchanged = 'export const original = true;';
+  const api = fixture({}, { [shared]: 'original', [entry]: unchanged });
   const advanced = 'c'.repeat(40);
   const fork = 'contributor/renamed';
 
@@ -109,14 +123,24 @@ test('uses the merge base, not an advanced target or the synthetic merge commit,
     merge_commit_sha: 'd'.repeat(40),
   });
 
-  api.addTree(fork, head, { [shared]: 'changed' });
+  api.addTree(fork, head, { [shared]: 'changed', 'renamed.ts': unchanged });
   const input = { url: `${url}/pull/7/` };
   const source = await openGitHub(input, api.fetcher);
   assert.equal(source.base.sha, base);
   assert.match(source.base.reason, /Merge base/);
   assert.equal(source.head.url, `https://github.com/${fork}/commit/${head}`);
   assert.equal(await source.head.read(shared), 'changed');
-  assert.equal(await source.base.read(shared), files[shared]);
+  assert.equal(await source.base.read(shared), 'original');
+  const before = source.usage.requests;
+
+  const reads = await Promise.all([
+    source.head.read('renamed.ts'),
+    source.base.read(entry),
+  ]);
+
+  assert.deepEqual(reads, [unchanged, unchanged]);
+  assert.equal(source.usage.requests, before + 1);
+  assert.equal(api.requests.at(-1).url, `${raw}/${fork}/${head}/renamed.ts`);
   api.routes.delete(compare);
   await assert.rejects(openGitHub(input, api.fetcher), {
     code: 'missing_history',
@@ -128,7 +152,7 @@ test('uses the merge base, not an advanced target or the synthetic merge commit,
 });
 
 test('a deleted fork permits the pinned head, never a same-named branch in the target', async () => {
-  const api = fixture(files, files);
+  const api = fixture({ [entry]: 'deleted fork' }, files);
   api.addPull(3, {
     base: { sha: base },
     head: { sha: head, repo: null },
@@ -140,23 +164,86 @@ test('a deleted fork permits the pinned head, never a same-named branch in the t
   assert.equal(api.requests.length, 1);
   const source = await openGitHub(input, api.fetcher);
   assert.equal(source.head.sha, head);
-  assert.equal(await source.head.read(entry), files[entry]);
+  assert.equal(await source.head.read(entry), 'deleted fork');
 });
 
 test('same-repository PRs reuse unchanged blobs across casing but reject conflicting sizes', async () => {
-  const api = fixture({}, files);
+  const contents = { ...files, [entry]: 'export const canonical = true;' };
+  const api = fixture({}, contents);
   const canonical = 'Example/Workers';
   api.addPull(1, {
     base: { sha: base },
     head: { sha: head, repo: { full_name: canonical } },
   });
-  const tree = api.addTree(canonical, head, files);
+  const tree = api.addTree(canonical, head, contents);
   tree.tree.find((file) => file.path === config).size++;
   const source = await openGitHub({ url: `${url}/pull/1` }, api.fetcher);
   await Promise.all([source.head.read(entry), source.base.read(entry)]);
   assert.equal(source.usage.requests, 5);
   await source.base.read(config);
   await assert.rejects(source.head.read(config), { code: 'invalid_response' });
+});
+
+test('reuses verified content across calls only after looking up its SHA in the pinned tree', async () => {
+  const path = 'a/%2e%2e/?#π.ts';
+  const content = '\ufeffexport const value = "π";';
+  const api = fixture({ [path]: content });
+  const first = await openGitHub({ url }, api.fetcher);
+  assert.equal(await first.head.read(path), content);
+  assert.equal(
+    api.requests.at(-1).url,
+    `${raw}/${repository}/${head}/a/%252e%252e/%3F%23%CF%80.ts`
+  );
+
+  const renamed = fixture({ [entry]: content });
+  const second = await openGitHub({ url }, renamed.fetcher);
+  const before = second.usage;
+  assert.equal(await second.head.read(entry), content);
+  assert.deepEqual(second.usage, before);
+  assert.equal(renamed.requests.length, 2);
+  await assert.rejects(second.head.read(path), { code: 'missing_file' });
+
+  renamed.headTree.tree[0].size++;
+  const conflict = await openGitHub({ url }, renamed.fetcher);
+  await assert.rejects(conflict.head.read(entry), { code: 'invalid_response' });
+});
+
+for (const [content, response, code] of [
+  ['redirect', Response.redirect('https://elsewhere.test/'), 'unavailable'],
+  ['invalid UTF-8', new Uint8Array(13).fill(255), 'unavailable'],
+  ['SHA mismatch', 'wrong source', 'invalid_response'],
+]) {
+  test(`raw ${content} fails without populating the cache`, async () => {
+    const api = fixture({ sample: content });
+    const route = `${repository}/git/blobs/${api.headTree.tree[0].sha}`;
+    api.routes.set(route, response);
+    const source = await openGitHub({ url }, api.fetcher);
+    await assert.rejects(source.head.read('sample'), { code });
+    assert.equal(source.usage.requests, 3);
+    api.routes.set(route, content);
+    const retry = await openGitHub({ url }, api.fetcher);
+    assert.equal(await retry.head.read('sample'), content);
+    assert.equal(retry.usage.requests, 3);
+  });
+}
+
+test('only the last 64 verified blobs survive across calls', async () => {
+  const entries = Array.from({ length: 65 }, (_, index) => [
+    String(index),
+    `source ${index}`,
+  ]);
+
+  const api = fixture(Object.fromEntries(entries));
+  const first = await openGitHub({ url }, api.fetcher);
+  const second = await openGitHub({ url }, api.fetcher);
+  await Promise.all(first.head.paths.slice(0, 32).map(first.head.read));
+  await Promise.all(second.head.paths.slice(32).map(second.head.read));
+
+  const warm = await openGitHub({ url }, api.fetcher);
+  await warm.head.read(warm.head.paths[1]);
+  assert.equal(warm.usage.requests, 2);
+  await warm.head.read(warm.head.paths[0]);
+  assert.equal(warm.usage.requests, 3);
 });
 
 test('resolves both overrides before requesting either tree', async () => {
@@ -244,6 +331,11 @@ test('distinguishes unavailable input, rate limits and incomplete trees', async 
   api.headTree.truncated = true;
   await assert.rejects(openGitHub({ url }, api.fetcher), { code: 'truncated' });
   api.headTree.truncated = false;
+  api.headTree.tree[0].path = '\ud800';
+  await assert.rejects(openGitHub({ url }, api.fetcher), {
+    code: 'invalid_response',
+  });
+  api.headTree.tree[0].path = config;
   api.headTree.tree.push(api.headTree.tree[0]);
   await assert.rejects(openGitHub({ url }, api.fetcher), {
     code: 'invalid_response',
@@ -292,6 +384,26 @@ test('distinguishes secondary rate limits from denied access without retry heade
   );
 });
 
+test('a failed download does not reject the next queued file', async () => {
+  const api = fixture({
+    broken: 'unavailable content',
+    other: 'independent Worker',
+  });
+
+  const { sha } = api.headTree.tree[0];
+  api.routes.set(
+    `${repository}/git/blobs/${sha}`,
+    new Response(null, { status: 404 })
+  );
+  const source = await openGitHub({ url }, api.fetcher);
+  const broken = source.head.read('broken');
+  const other = source.head.read('other');
+
+  await assert.rejects(broken, { code: 'not_found' });
+  assert.equal(await other, 'independent Worker');
+  assert.equal(source.usage.requests, 4);
+});
+
 test('rejects short or oversized blobs and stops streaming oversized metadata', async () => {
   const api = fixture({ short: 'x', huge: 'y' });
   api.headTree.tree[0].size = 2;
@@ -318,17 +430,22 @@ test('rejects short or oversized blobs and stops streaming oversized metadata', 
   assert.ok(cancelled);
 });
 
-test('the byte budget spans both revisions but not other requests', async () => {
-  const entries = Array.from({ length: 24 }, (_, index) => [
+test('the byte budget spans both revisions and cache hits but not other requests', async () => {
+  const entries = Array.from({ length: 23 }, (_, index) => [
     String(index),
     String(index).padStart(512 * 1024, 'x'),
   ]);
 
   const api = fixture(
-    Object.fromEntries(entries.slice(0, 12)),
-    Object.fromEntries(entries.slice(12))
+    {
+      ...Object.fromEntries(entries.slice(0, 12)),
+      cached: 'c'.repeat(128 * 1024),
+    },
+    { ...Object.fromEntries(entries.slice(12)), last: 'y'.repeat(384 * 1024) }
   );
 
+  const initial = await openGitHub({ url }, api.fetcher);
+  await initial.head.read('cached');
   const source = await openGitHub({ url }, api.fetcher);
 
   const reads = [source.head, source.base].flatMap((revision) =>
@@ -371,4 +488,9 @@ test('concurrent reads cannot exceed the shared request budget', async () => {
   assert.equal(reads[45].status, 'fulfilled');
   assert.ok(reads[46].reason instanceof GitHubError);
   assert.equal(reads[46].reason.code, 'limit');
+
+  const warm = await openGitHub({ url }, api.fetcher);
+  await Promise.all(warm.head.paths.slice(0, 46).map(warm.head.read));
+  await assert.rejects(warm.head.read(warm.head.paths[46]), { code: 'limit' });
+  assert.equal(warm.usage.requests, 2);
 });
