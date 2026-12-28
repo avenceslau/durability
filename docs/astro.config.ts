@@ -7,6 +7,8 @@ import { tableScroll } from '@cloudflare/nimbus-docs/markdown';
 import react from '@astrojs/react';
 import { docsOrigin } from './src/site';
 
+const playground = process.env.TENET_PLAYGROUND === '1';
+
 const stablePrimitives = [
   'operations',
   'alarms',
@@ -105,6 +107,14 @@ const nimbusConfig = defineNimbusConfig({
             label: 'Tenet',
             items: [
               { label: 'Set up Tenet', link: '/tenet/' },
+              ...(playground
+                ? [
+                    {
+                      label: 'Playground (experimental)',
+                      link: '/tenet/playground/',
+                    },
+                  ]
+                : []),
               'tenet/safe-rollouts',
               'tenet/migrations',
               'tenet/comparisons',
@@ -159,6 +169,17 @@ export default defineConfig({
     defaultStrategy: 'hover',
   },
   integrations: [
+    playground && {
+      name: 'tenet-playground',
+      hooks: {
+        'astro:config:setup'({ injectRoute }) {
+          injectRoute({
+            pattern: '/tenet/playground',
+            entrypoint: './src/tenet/Playground.astro',
+          });
+        },
+      },
+    },
     // The walkthrough renders the diagram from a plain client script, outside
     // an island, where fast refresh has no preamble to attach to.
     react({ exclude: ['**/src/kit/architecture/**'] }),
