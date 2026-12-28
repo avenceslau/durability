@@ -2,13 +2,16 @@ name: Tenet
 
 on:
   pull_request:
-    paths:
+    paths: &tenet-paths
       - .github/workflows/tenet.yaml
       - .github/workflows/release-tenet.yaml
       - tools/tenet/**
+  push:
+    branches: [main]
+    paths: *tenet-paths
 
 concurrency:
-  group: tenet-pr-${{ github.event.pull_request.number }}
+  group: tenet-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -17,8 +20,9 @@ permissions:
 jobs:
   test:
     name: Tenet Rust tests (Linux x64)
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-22.04
-    steps:
+    steps: &tenet-tests
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
@@ -30,11 +34,45 @@ jobs:
           node --experimental-strip-types --test tools/tenet/npm/version.test.ts
           node --experimental-strip-types tools/tenet/npm/version.ts
           git diff --exit-code -- tools/tenet/Cargo.toml tools/tenet/Cargo.lock
+      - name: Install sccache
+        if: vars.TENET_SCCACHE_URL != ''
+        id: sccache
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        run: |
+          release=sccache-v0.23.0-x86_64-unknown-linux-musl
+          curl -fsSL --retry 2 --max-time 30 -o sccache.tar.gz \
+            "https://github.com/mozilla/sccache/releases/download/v0.23.0/$release.tar.gz"
+          echo '14a7dbbc66390341a5107c442d01e2c79b384d9730eaa5e480c7fbb75133fecb  sccache.tar.gz' | sha256sum -c -
+          tar xzf sccache.tar.gz "$release/sccache"
+          echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
       - name: Build and test Tenet
-        working-directory: tools/tenet
         env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-          LIBZ_SYS_STATIC: '1'
+          TENET_SCCACHE_URL: ${{ vars.TENET_SCCACHE_URL }}
         run: |
           rustup toolchain install 1.99.0 --profile minimal --no-self-update
-          cargo +1.99.0 test --locked
+          if [[ '${{ steps.sccache.outcome }}' != success ]]; then
+            cd tools/tenet
+            CARGO_PROFILE_DEV_DEBUG=0 LIBZ_SYS_STATIC=1 cargo +1.99.0 test --locked
+            exit
+          fi
+          if [[ $GITHUB_EVENT_NAME == push ]]; then
+            if token=$(curl -fsS --max-time 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=durability-sccache" | jq -er .value); then
+              echo "::add-mask::$token"
+              export TENET_SCCACHE_TOKEN="$token"
+            else
+              echo '::warning::No GitHub identity token; using read-only sccache'
+            fi
+            unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+          fi
+          tools/tenet/cached-cargo +1.99.0 test --locked
+
+  main:
+    name: Populate the Tenet compiler cache
+    if: github.event_name == 'push' && vars.TENET_SCCACHE_URL != ''
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    steps: *tenet-tests

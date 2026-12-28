@@ -104,6 +104,22 @@ cargo run --locked --manifest-path tools/tenet/Cargo.toml -- \
 
 The example exits 1 because the new version removes `MyDurableObject.handleMessage`. The [overview](./docs/src/content/docs/tenet/index.md) also supplies the npm README. Use plain Markdown and root-relative site links there.
 
+### Reusing Rust builds
+
+On Linux or macOS, install [sccache](https://github.com/mozilla/sccache/releases) 0.23+ with WebDAV support. From the repository root:
+
+```sh
+# Optional: read shared compiler artifacts from the same trusted URL as CI.
+export TENET_SCCACHE_URL="$(gh variable get TENET_SCCACHE_URL -R avenceslau/durability)"
+tools/tenet/cached-cargo test --locked
+```
+
+Without the URL the helper caches on disk only. Without sccache it runs Cargo directly. The helper runs in `tools/tenet` with CI's debug and static zlib settings and disables incremental compilation. For the best chance of reusing CI's Linux x64 results, use `tools/tenet/cached-cargo +1.99.0 test --locked`. Targets, compiler versions and flags affect reuse. Local edits still benefit from normal incremental builds with plain `cargo`.
+
+The `TENET_SCCACHE_URL` repository variable enables the shared cache. Only point it at a trusted HTTPS endpoint: compiler artifacts are executable inputs. Tenet pushes to `main` read and populate an isolated cache using a short-lived GitHub identity token. Pull requests (including forks) and local builds can read that cache without credentials and write only to local disk. The server verifies the publishing workflow and ref. Release jobs never use the helper.
+
+### Releasing Tenet
+
 Use `pnpm changeset` and select `@durability/tenet`. The workspace [manifest](./tools/tenet/npm/package.json) is private so the regular publisher never ships an incomplete CLI. The **Version packages** PR updates that version, the changelog, `Cargo.toml` and `Cargo.lock` together. Don't bump Cargo separately.
 
 Merging that PR into `main` triggers [Release Tenet](./.github/workflows/release-tenet.yaml) when Tenet's version changes. It builds five native binaries with bundled tsrs, vendored libgit2 and static zlib, then publishes one public npm package with provenance. A normal [Tenet PR](./.github/workflows/tenet.yaml) runs the version checks and Linux x64 tests only.
