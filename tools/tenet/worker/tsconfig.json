@@ -1,0 +1,9 @@
+{
+  "extends": "@durability/typescript-config/base.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "types": ["@cloudflare/workers-types", "node"]
+  },
+  "include": ["src/**/*.ts", "oxlint.config.ts"]
+}

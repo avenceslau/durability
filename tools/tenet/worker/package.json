@@ -1,0 +1,25 @@
+{
+  "name": "tenet-worker-experiment",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "cargo build --locked --release --target wasm32-unknown-unknown",
+    "lint": "oxlint -c oxlint.config.ts src",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test worker.test.mjs"
+  },
+  "dependencies": {
+    "durable-object-fs": "2.0.0",
+    "hono": "5.0.2",
+    "worker-fs-mount": "0.3.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "@durability/lint": "workspace:*",
+    "@durability/typescript-config": "workspace:*",
+    "@types/node": "^24.12.0",
+    "esbuild": "0.28.1",
+    "miniflare": "4.20260630.0",
+    "typescript": "6.0.3"
+  }
+}
