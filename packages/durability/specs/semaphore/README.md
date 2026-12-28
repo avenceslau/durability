@@ -1,5 +1,7 @@
 # Bounded semaphore checks
 
+[Durable pending demand](pending-demand.md) is a design proposal. The checks below cover the current request/reply protocol, not the proposed callbacks.
+
 From the repository root with Node.js 22.19 or later (quote the glob so the checker runs every file):
 
 ```sh
