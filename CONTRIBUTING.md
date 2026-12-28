@@ -104,6 +104,26 @@ cargo run --locked --manifest-path tools/tenet/Cargo.toml -- \
 
 The example exits 1 because the new version removes `MyDurableObject.handleMessage`. The [overview](./docs/src/content/docs/tenet/index.md) also supplies the npm README. Use plain Markdown and root-relative site links there.
 
+### Reusing Rust builds
+
+On Linux or macOS, install [sccache](https://github.com/mozilla/sccache/releases) 0.23+ with WebDAV support. From the repository root:
+
+```sh
+tools/tenet/cached-cargo test --locked
+
+# Optional: use your personal cache, falling back to the default branch.
+cachectl login
+cachectl run tools/tenet/cached-cargo test --locked
+```
+
+The helper uses disk by default, falls back to Cargo without sccache, and runs in `tools/tenet` with CI's debug and static zlib settings and incremental compilation disabled. For Linux x64 CI parity, pass `+1.99.0` before `test`. Targets, compiler versions and flags affect reuse. Plain `cargo` still supports incremental builds.
+
+If you have the optional `cachectl` client and an authorized login, it discovers the repository from its GitHub origin. To read only the public main cache instead, set `TENET_SCCACHE_URL` to `<trusted gateway origin>/github/1304226204/sccache`. Never use an untrusted cache: compiled artifacts are executable inputs.
+
+The `BUILD_CACHE_URL` repository variable is the HTTPS gateway origin, not a project URL. CI adds GitHub's repository ID automatically. The server checks GitHub's signed identity and selects the namespace. Only the Tenet workflow on pushes to `main` writes the main cache, which never reads PR or developer results. Same-repository PRs write their own cache and fall back to main. Forks read only the public main cache. Release jobs never use the helper.
+
+### Releasing Tenet
+
 Use `pnpm changeset` and select `@durability/tenet`. The workspace [manifest](./tools/tenet/npm/package.json) is private so the regular publisher never ships an incomplete CLI. The **Version packages** PR updates that version, the changelog, `Cargo.toml` and `Cargo.lock` together. Don't bump Cargo separately.
 
 Merging that PR into `main` triggers [Release Tenet](./.github/workflows/release-tenet.yaml) when Tenet's version changes. It builds five native binaries with bundled tsrs, vendored libgit2 and static zlib, then publishes one public npm package with provenance. A normal [Tenet PR](./.github/workflows/tenet.yaml) runs the version checks and Linux x64 tests only.
