@@ -594,16 +594,26 @@ dependencies = [
 ]
 
 [[package]]
-name = "tenet-worker"
-version = "0.0.0"
+name = "tenet-core"
+version = "0.1.0"
 dependencies = [
  "miette",
  "oxc",
  "rustc-hash",
  "serde",
- "serde_json",
  "thiserror",
  "tracing",
+]
+
+[[package]]
+name = "tenet-worker"
+version = "0.0.0"
+dependencies = [
+ "oxc",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "tenet-core",
 ]
 
 [[package]]

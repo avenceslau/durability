@@ -2,10 +2,8 @@
 
 use crate::error::{Result, TenetError};
 use glob::Pattern;
-use oxc::allocator::Allocator;
-use oxc::parser::Parser;
-use oxc::span::SourceType;
 use std::path::{Path, PathBuf};
+pub use tenet_core::parser::{parse_typescript, ParseResult};
 use walkdir::WalkDir;
 
 /// Represents a parsed TypeScript file.
@@ -168,39 +166,6 @@ pub fn read_file(path: &Path, base_dir: &Path) -> Result<ParsedFile> {
         path: path.to_path_buf(),
         relative_path,
         source,
-    })
-}
-
-/// Parse result containing the AST and allocator.
-pub struct ParseResult<'a> {
-    pub program: oxc::ast::ast::Program<'a>,
-    pub errors: Vec<String>,
-}
-
-/// Parses TypeScript source code into an AST.
-pub fn parse_typescript<'a>(
-    source: &'a str,
-    path: &Path,
-    allocator: &'a Allocator,
-) -> Result<ParseResult<'a>> {
-    let source_type = if path.extension().map(|e| e == "tsx").unwrap_or(false) {
-        SourceType::tsx()
-    } else {
-        SourceType::ts()
-    };
-
-    let parser = Parser::new(allocator, source, source_type);
-    let result = parser.parse();
-
-    let errors: Vec<String> = result.errors.iter().map(|e| e.to_string()).collect();
-
-    if !errors.is_empty() && result.program.body.is_empty() {
-        return Err(TenetError::parse_error(path, errors.join("\n")));
-    }
-
-    Ok(ParseResult {
-        program: result.program,
-        errors,
     })
 }
 

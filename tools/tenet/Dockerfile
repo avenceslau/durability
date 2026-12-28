@@ -1,6 +1,7 @@
 FROM rust:1.99-trixie AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock build.rs ./
+COPY core ./core
 COPY src ./src
 COPY editors ./editors
 RUN cargo build --locked --release

@@ -132,13 +132,7 @@ for (const [name, head, changes] of [
       changes
     );
     assert.equal(cli.status, changes.length ? 1 : 0, cli.stderr);
-    const expected = JSON.parse(cli.stdout);
-
-    for (const change of expected.breaking_changes) {
-      delete change.location;
-    }
-
-    assert.deepEqual(report, expected);
+    assert.deepEqual(report, JSON.parse(cli.stdout));
   });
 }
 

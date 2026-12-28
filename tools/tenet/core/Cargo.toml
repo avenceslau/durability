@@ -1,0 +1,13 @@
+[package]
+name = "tenet-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+miette = "7"
+oxc.workspace = true
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tracing = "0.1"

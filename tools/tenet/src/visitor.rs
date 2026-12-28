@@ -14,39 +14,8 @@ use oxc::span::{GetSpan, Span};
 use oxc::syntax::scope::ScopeFlags;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
+use tenet_core::parser::{interface_heritage_name, type_name, type_query_name, SourcePosition};
 use tracing::{debug, trace};
-
-/// Helper for converting byte offsets to line/column positions.
-/// Pre-computes line start positions for efficient lookups.
-struct SourcePosition {
-    /// Byte offsets of line starts (index 0 = start of line 0)
-    line_starts: Vec<u32>,
-}
-
-impl SourcePosition {
-    /// Create a new SourcePosition from source text.
-    fn new(source: &str) -> Self {
-        let mut line_starts = vec![0];
-        for (i, ch) in source.char_indices() {
-            if ch == '\n' {
-                line_starts.push((i + 1) as u32);
-            }
-        }
-        Self { line_starts }
-    }
-
-    /// Convert a byte offset to (line, column) where both are 0-based.
-    fn offset_to_position(&self, offset: u32) -> (u32, u32) {
-        // Binary search for the line containing this offset
-        let line = match self.line_starts.binary_search(&offset) {
-            Ok(exact) => exact,
-            Err(insert_pos) => insert_pos.saturating_sub(1),
-        };
-        let line_start = self.line_starts[line];
-        let column = offset - line_start;
-        (line as u32, column)
-    }
-}
 
 /// Visitor for extracting type information from TypeScript AST.
 pub struct TypeExtractor<'a> {
@@ -125,8 +94,9 @@ impl<'a> TypeExtractor<'a> {
 
     /// Convert a span to a SourceSpan (1-based line and column).
     fn span_to_source_span(&self, span: Span) -> Option<SourceSpan> {
-        self.span_to_position(span)
-            .map(|(line, column)| SourceSpan::new(line + 1, column + 1))
+        self.source_position
+            .as_ref()
+            .map(|pos| pos.source_span(span.start))
     }
 
     /// Try to resolve a type reference using the type checker if available.
@@ -216,7 +186,7 @@ impl<'a> TypeExtractor<'a> {
             TSType::TSArrayType(arr) => self.is_complex_unresolvable_type(&arr.element_type),
             // Type references with utility type names that have unresolvable args
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
 
                 // Handle Array<T> and ReadonlyArray<T> - check if the element type is complex
                 if matches!(name.as_str(), "Array" | "ReadonlyArray") {
@@ -342,7 +312,7 @@ impl<'a> TypeExtractor<'a> {
     fn contains_unresolvable_reference(&self, ts_type: &TSType) -> bool {
         match ts_type {
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
                 // Get the root name (first part before any dots)
                 let root_name = name.split('.').next().unwrap_or(&name);
 
@@ -513,7 +483,7 @@ impl<'a> TypeExtractor<'a> {
             }
 
             TSType::TSTypeReference(type_ref) => {
-                let name = self.get_type_name(&type_ref.type_name);
+                let name = type_name(&type_ref.type_name);
                 let type_arguments: Vec<ResolvedType> = type_ref
                     .type_arguments
                     .as_ref()
@@ -648,10 +618,7 @@ impl<'a> TypeExtractor<'a> {
                 TSTypeOperatorOperator::Unique => self.convert_type(&op.type_annotation),
             },
 
-            TSType::TSTypeQuery(query) => {
-                let name = self.get_expr_name(&query.expr_name);
-                ResolvedType::TypeOf(name)
-            }
+            TSType::TSTypeQuery(query) => ResolvedType::TypeOf(type_query_name(&query.expr_name)),
 
             TSType::TSInferType(infer) => {
                 ResolvedType::Infer(infer.type_parameter.name.name.to_string())
@@ -1052,43 +1019,6 @@ impl<'a> TypeExtractor<'a> {
                 }
             }
             _ => None,
-        }
-    }
-
-    fn get_type_name(&self, type_name: &TSTypeName) -> String {
-        match type_name {
-            TSTypeName::IdentifierReference(id) => id.name.to_string(),
-            TSTypeName::QualifiedName(qual) => {
-                format!("{}.{}", self.get_type_name(&qual.left), qual.right.name)
-            }
-            TSTypeName::ThisExpression(_) => "this".to_string(),
-        }
-    }
-
-    fn get_expr_type_name(&self, expr: &Expression) -> String {
-        match expr {
-            Expression::Identifier(id) => id.name.to_string(),
-            Expression::StaticMemberExpression(member) => {
-                format!(
-                    "{}.{}",
-                    self.get_expr_type_name(&member.object),
-                    member.property.name
-                )
-            }
-            _ => "unknown".to_string(),
-        }
-    }
-
-    fn get_expr_name(&self, expr_name: &TSTypeQueryExprName) -> String {
-        match expr_name {
-            TSTypeQueryExprName::IdentifierReference(id) => id.name.to_string(),
-            TSTypeQueryExprName::QualifiedName(qual) => {
-                format!("{}.{}", self.get_type_name(&qual.left), qual.right.name)
-            }
-            TSTypeQueryExprName::TSImportType(import) => {
-                format!("import({})", import.source.value)
-            }
-            TSTypeQueryExprName::ThisExpression(_) => "this".to_string(),
         }
     }
 
@@ -1871,7 +1801,7 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
             .extends
             .iter()
             .map(|e| {
-                let ext_name = self.get_expr_type_name(&e.expression);
+                let ext_name = interface_heritage_name(&e.expression);
                 let type_args = e
                     .type_arguments
                     .as_ref()

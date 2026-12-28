@@ -1,6 +1,3 @@
-use crate::snapshot::extract_declarations;
-use crate::types::{ClassDefinition, ResolvedType, TypeAliasDefinition};
-use crate::{Result, TenetError};
 use oxc::allocator::Allocator;
 use oxc::ast::ast::*;
 use oxc::parser::Parser;
@@ -9,6 +6,11 @@ use oxc::span::SourceType;
 use rustc_hash::FxHashSet;
 use serde::Deserialize;
 use std::path::Path;
+use tenet_core::{
+    snapshot::SnapshotData,
+    types::{ClassDefinition, ResolvedType, TypeAliasDefinition},
+    Result, TenetError,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +29,7 @@ impl Revision {
         let alias = exported_alias(&types)?;
         let method_count = validate_entry(&entry, &alias.name)?;
 
-        let mut class = extract_declarations(&entry, Path::new("index.ts"))
+        let mut class = SnapshotData::from_program(&entry, Path::new("index.ts"))
             .classes
             .pop()
             .ok_or(TenetError::NoRpcClasses)?;
@@ -111,7 +113,7 @@ fn exported_alias(program: &Program<'_>) -> Result<TypeAliasDefinition> {
     {
         return Err(unsupported());
     }
-    extract_declarations(program, Path::new("types.ts"))
+    SnapshotData::from_program(program, Path::new("types.ts"))
         .type_aliases
         .pop()
         .ok_or_else(unsupported)
