@@ -196,5 +196,8 @@ export async function openGitHub(
     get usage() {
       return client.usage;
     },
+    get hasRetryableFailure() {
+      return client.hasRetryableFailure;
+    },
   };
 }

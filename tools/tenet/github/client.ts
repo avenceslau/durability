@@ -102,6 +102,7 @@ export class GitHubClient {
     { size: number; text: Promise<string> }
   >();
   private pending = Promise.resolve('');
+  hasRetryableFailure = false;
 
   constructor(fetcher: typeof fetch) {
     this.fetcher = fetcher;
@@ -157,7 +158,8 @@ export class GitHubClient {
 
     this.remainingRequests--;
 
-    this.pending = this.pending.then(() => this.download(path, size));
+    const download = () => this.download(path, size);
+    this.pending = this.pending.then(download, download);
 
     return this.pending;
   }
@@ -229,14 +231,22 @@ export class GitHubClient {
 
       return text;
     } catch (error) {
-      if (error instanceof GitHubError) {
-        throw error;
-      }
+      const failure =
+        error instanceof GitHubError
+          ? error
+          : new GitHubError(
+              'unavailable',
+              'GitHub transfer failed or source is not UTF-8'
+            );
 
-      throw new GitHubError(
+      this.hasRetryableFailure ||= [
         'unavailable',
-        'GitHub transfer failed or source is not UTF-8'
-      );
+        'rate_limit',
+        'truncated',
+        'not_found',
+      ].includes(failure.code);
+
+      throw failure;
     }
   }
 }
