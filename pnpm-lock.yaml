@@ -475,6 +475,15 @@ importers:
       hono:
         specifier: 5.0.2
         version: 5.0.2
+      jsonc-parser:
+        specifier: 3.3.1
+        version: 3.3.1
+      smol-toml:
+        specifier: 1.9.1
+        version: 1.9.1
+      valibot:
+        specifier: 1.5.0
+        version: 1.5.0(typescript@6.0.3)
       worker-fs-mount:
         specifier: 0.3.0
         version: 0.3.0

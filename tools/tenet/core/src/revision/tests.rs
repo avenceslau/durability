@@ -24,6 +24,25 @@ fn resolves_from_canonical_entrypoints() {
 }
 
 #[test]
+fn import_candidates_returns_paths_before_imported_source_is_loaded() {
+    let files = [("src/main.ts", "import '../shared';")];
+    let revision = Revision::new(&files, &["src/main.ts"]).unwrap();
+    assert_eq!(
+        revision
+            .import_candidates("src/main.ts", "../shared")
+            .unwrap(),
+        [
+            "shared.ts",
+            "shared.tsx",
+            "shared.d.ts",
+            "shared/index.ts",
+            "shared/index.tsx",
+            "shared/index.d.ts",
+        ]
+    );
+}
+
+#[test]
 fn rejects_duplicate_or_missing_inputs() {
     let files = [("a.ts", "one"), ("dir/../a.ts", "two")];
     assert_eq!(

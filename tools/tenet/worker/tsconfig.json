@@ -2,6 +2,7 @@
   "extends": "@durability/typescript-config/base.json",
   "compilerOptions": {
     "target": "ES2022",
+    "allowImportingTsExtensions": true,
     "lib": ["ES2022"],
     "types": ["@cloudflare/workers-types", "node"]
   },
