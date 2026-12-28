@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { base, fixture, head, repository, url } from '../github/fixture.mjs';
@@ -74,8 +75,8 @@ function local(context, files, onRead) {
       return new Response(null, { status: 403 });
     },
     serviceBindings: {
-      MOCK_GITHUB(request) {
-        onRead?.(github, request);
+      async MOCK_GITHUB(request) {
+        await onRead?.(github, request);
         return github.fetcher(request.url, {
           method: request.method,
           headers: Object.fromEntries(request.headers),
@@ -160,6 +161,27 @@ test('additive RPC: concurrent duplicates and replay with a different header run
   event.pull_request.head.sha = 'c'.repeat(40);
   assert.deepEqual(await send(), { status: 'duplicate' });
   assert.equal(github.requests.length, 10);
+});
+
+test('an in-flight revision rejects duplicates without waiting for GitHub', async (context) => {
+  const started = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const { send } = local(context, compatible, () => {
+    started.resolve();
+    return resume.promise;
+  });
+  const first = send();
+  try {
+    await Promise.race([started.promise, first]);
+    const duplicate = send({ headers: { 'x-github-delivery': randomUUID() } });
+    assert.deepEqual(
+      await Promise.race([duplicate, delay(3000, 'blocked', { ref: false })]),
+      { status: 'duplicate' }
+    );
+  } finally {
+    resume.resolve();
+    assert.equal((await first).status, 'no_breaking_changes');
+  }
 });
 
 test('same delivery, PR and SHAs in separate repositories stay isolated', async (context) => {

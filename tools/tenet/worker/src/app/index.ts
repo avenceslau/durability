@@ -154,33 +154,42 @@ async function checkPullRequest(project: Event, transport: typeof fetch) {
 }
 
 export class PullRequest extends DurableObject<Bindings> {
+  private readonly inFlight = new Set<string>();
+
   async check(project: Event, delivery: string) {
-    return this.ctx.blockConcurrencyWhile(async () => {
-      const { storage } = this.ctx;
-      // The delivery header is unsigned. Also deduplicate the signed revision pair.
-      const { base, head } = project.pull_request;
-      const revisions = `${base.sha}:${head.sha}`;
+    const { storage } = this.ctx;
+    // The delivery header is unsigned. Also deduplicate the signed revision pair.
+    const { base, head } = project.pull_request;
+    const revisions = `${base.sha}:${head.sha}`;
+    if (this.inFlight.has(delivery) || this.inFlight.has(revisions)) {
+      return { status: 'duplicate' };
+    }
+
+    this.inFlight.add(delivery);
+    this.inFlight.add(revisions);
+    try {
       const seen = await storage.get([delivery, revisions]);
       if (seen.size) {
         return { status: 'duplicate' };
       }
-      try {
-        const response = await checkPullRequest(project, (url, init) =>
-          this.env.MOCK_GITHUB.fetch(url, init)
-        );
-        if (response.status === 'stale') {
-          await storage.put(delivery, true);
-        } else if ('retryable' in response && !response.retryable) {
-          await storage.put({ [delivery]: true, [revisions]: true });
-        }
-        return response;
-      } catch (error) {
-        return {
-          status: 'incomplete',
-          error:
-            error instanceof GitHubError ? error.message : 'Analysis failed',
-        };
+
+      const response = await checkPullRequest(project, (url, init) =>
+        this.env.MOCK_GITHUB.fetch(url, init)
+      );
+      if (response.status === 'stale') {
+        await storage.put(delivery, true);
+      } else if ('retryable' in response && !response.retryable) {
+        await storage.put({ [delivery]: true, [revisions]: true });
       }
-    });
+      return response;
+    } catch (error) {
+      return {
+        status: 'incomplete',
+        error: error instanceof GitHubError ? error.message : 'Analysis failed',
+      };
+    } finally {
+      this.inFlight.delete(delivery);
+      this.inFlight.delete(revisions);
+    }
   }
 }
