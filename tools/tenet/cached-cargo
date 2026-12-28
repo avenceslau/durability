@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+export CARGO_PROFILE_DEV_DEBUG=0 LIBZ_SYS_STATIC=1 CARGO_INCREMENTAL=0
+if ! sccache --version 2>/dev/null | awk -F '[ .]' '$2 > 0 || $3 >= 23 { ok = 1 } END { exit !ok }'; then
+  echo 'sccache 0.23+ unavailable; building without it' >&2
+  unset TENET_SCCACHE_TOKEN
+  if [[ ${RUSTC_WRAPPER:-} == sccache ]]; then
+    unset RUSTC_WRAPPER
+  fi
+  exec cargo "$@"
+fi
+
+root=$(git rev-parse --show-toplevel)
+basedirs="$root:${CARGO_HOME:-$HOME/.cargo}"
+if [[ -z ${GITHUB_ACTIONS:-} && ${RUSTC_WRAPPER:-} == sccache &&
+      -n ${SCCACHE_SERVER_UDS:-} && ${SCCACHE_WEBDAV_ENDPOINT:-} == http://127.0.0.1:* ]]; then
+  # cachectl run owns the adapter and shuts down its daemon after Cargo exits.
+  export SCCACHE_BASEDIRS="$basedirs"
+  export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+  exec cargo "$@"
+fi
+
+# Do not inherit another project's backends, credentials or running daemon.
+for name in "${!SCCACHE_@}"; do
+  unset "$name"
+done
+session=$(mktemp -d)
+export SCCACHE_CONF="$session/config.toml" SCCACHE_SERVER_UDS="$session/server.sock"
+cleanup() {
+  if [[ -S $SCCACHE_SERVER_UDS ]]; then
+    sccache --stop-server || true
+  fi
+  rm -rf "$session"
+}
+trap cleanup EXIT
+
+export SCCACHE_BASEDIRS="$basedirs"
+export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+export SCCACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/durability/sccache"
+export SCCACHE_IGNORE_SERVER_IO_ERROR=1
+if [[ -n ${TENET_SCCACHE_URL:-} ]]; then
+  export SCCACHE_WEBDAV_ENDPOINT="$TENET_SCCACHE_URL"
+  export SCCACHE_WEBDAV_DISABLE_CREATE_DIR=true SCCACHE_SKIP_CACHE_CHECK=true
+  export SCCACHE_CACHE_READ_TIMEOUT_SECS=3
+  if [[ -n ${TENET_SCCACHE_TOKEN:-} ]]; then
+    export SCCACHE_DIR="$session/disk"
+    export SCCACHE_WEBDAV_TOKEN="$TENET_SCCACHE_TOKEN"
+    export SCCACHE_WEBDAV_RW_MODE=READ_WRITE
+  else
+    export SCCACHE_MULTILEVEL_CHAIN=disk,webdav SCCACHE_WEBDAV_RW_MODE=READ_ONLY
+  fi
+fi
+
+if sccache --start-server; then
+  export RUSTC_WRAPPER=sccache
+else
+  echo 'sccache failed to start; building without it' >&2
+fi
+unset TENET_SCCACHE_TOKEN SCCACHE_WEBDAV_TOKEN
+cargo "$@"
