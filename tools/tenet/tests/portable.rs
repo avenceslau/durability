@@ -3,9 +3,21 @@ use std::path::Path;
 use tenet::type_checker::Checker;
 use tenet::{extract_classes_from_source, TypeRegistry};
 use tenet_core::differ::{check_comparison_depth, compare_classes};
-use tenet_core::revision::Revision;
+use tenet_core::revision::{Revision, RevisionError};
 use tenet_core::snapshot::SnapshotData;
 use tenet_core::types::{BreakingChange, SourceSpan};
+
+#[test]
+fn rejects_host_file_missing_from_revision() {
+    let specifier = "./tests/fixtures/v1/do.ts";
+    assert!(Path::new(specifier).is_file());
+    let source = format!("import '{specifier}';");
+    let revision = Revision::new(&[("worker.ts", &source)], &["worker.ts"]).unwrap();
+    assert_eq!(
+        revision.resolve("worker.ts", specifier),
+        Err(RevisionError::MissingImport(specifier.into()))
+    );
+}
 
 #[test]
 fn source_declarations_match_native_json_and_locations() {
