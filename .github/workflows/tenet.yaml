@@ -20,7 +20,9 @@ permissions:
 jobs:
   test:
     name: Tenet Rust tests (Linux x64)
-    if: github.event_name == 'pull_request'
+    if: >-
+      github.event_name == 'pull_request' &&
+      (vars.BUILD_CACHE_URL == '' || github.event.pull_request.head.repo.full_name != github.repository)
     runs-on: ubuntu-22.04
     steps: &tenet-tests
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -35,7 +37,7 @@ jobs:
           node --experimental-strip-types tools/tenet/npm/version.ts
           git diff --exit-code -- tools/tenet/Cargo.toml tools/tenet/Cargo.lock
       - name: Install sccache
-        if: vars.TENET_SCCACHE_URL != ''
+        if: vars.BUILD_CACHE_URL != ''
         id: sccache
         continue-on-error: true
         working-directory: ${{ runner.temp }}
@@ -48,7 +50,7 @@ jobs:
           echo "$RUNNER_TEMP/$release" >> "$GITHUB_PATH"
       - name: Build and test Tenet
         env:
-          TENET_SCCACHE_URL: ${{ vars.TENET_SCCACHE_URL }}
+          BUILD_CACHE_URL: ${{ vars.BUILD_CACHE_URL }}
         run: |
           rustup toolchain install 1.99.0 --profile minimal --no-self-update
           if [[ '${{ steps.sccache.outcome }}' != success ]]; then
@@ -56,9 +58,13 @@ jobs:
             CARGO_PROFILE_DEV_DEBUG=0 LIBZ_SYS_STATIC=1 cargo +1.99.0 test --locked
             exit
           fi
-          if [[ $GITHUB_EVENT_NAME == push ]]; then
-            if token=$(curl -fsS --max-time 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=durability-sccache" | jq -er .value); then
+          origin=${BUILD_CACHE_URL%/}
+          [[ $origin =~ ^https://[a-zA-Z0-9.-]+$ ]] || exit 1
+          export TENET_SCCACHE_URL="$origin/github/$GITHUB_REPOSITORY_ID/sccache"
+          if [[ -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+            if token=$(curl -fsS --max-time 10 -G --data-urlencode "audience=$origin" \
+              -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value); then
               echo "::add-mask::$token"
               export TENET_SCCACHE_TOKEN="$token"
             else
@@ -68,9 +74,11 @@ jobs:
           fi
           tools/tenet/cached-cargo +1.99.0 test --locked
 
-  main:
-    name: Populate the Tenet compiler cache
-    if: github.event_name == 'push' && vars.TENET_SCCACHE_URL != ''
+  cached:
+    name: Tenet Rust tests with shared cache (Linux x64)
+    if: >-
+      vars.BUILD_CACHE_URL != '' &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-22.04
     permissions:
       contents: read

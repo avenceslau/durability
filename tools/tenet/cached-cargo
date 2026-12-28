@@ -6,6 +6,19 @@ export CARGO_PROFILE_DEV_DEBUG=0 LIBZ_SYS_STATIC=1 CARGO_INCREMENTAL=0
 if ! sccache --version 2>/dev/null | awk -F '[ .]' '$2 > 0 || $3 >= 23 { ok = 1 } END { exit !ok }'; then
   echo 'sccache 0.23+ unavailable; building without it' >&2
   unset TENET_SCCACHE_TOKEN
+  if [[ ${RUSTC_WRAPPER:-} == sccache ]]; then
+    unset RUSTC_WRAPPER
+  fi
+  exec cargo "$@"
+fi
+
+root=$(git rev-parse --show-toplevel)
+basedirs="$root:${CARGO_HOME:-$HOME/.cargo}"
+if [[ -z ${GITHUB_ACTIONS:-} && ${RUSTC_WRAPPER:-} == sccache &&
+      -n ${SCCACHE_SERVER_UDS:-} && ${SCCACHE_WEBDAV_ENDPOINT:-} == http://127.0.0.1:* ]]; then
+  # cachectl run owns the adapter and shuts down its daemon after Cargo exits.
+  export SCCACHE_BASEDIRS="$basedirs"
+  export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
   exec cargo "$@"
 fi
 
@@ -23,8 +36,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-root=$(git rev-parse --show-toplevel)
-export SCCACHE_BASEDIRS="$root:${CARGO_HOME:-$HOME/.cargo}"
+export SCCACHE_BASEDIRS="$basedirs"
 export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
 export SCCACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/durability/sccache"
 export SCCACHE_IGNORE_SERVER_IO_ERROR=1
