@@ -112,13 +112,12 @@ function packageTarget(pkg: Package, subpath: string) {
   if (typeof entry === 'string' || !entry) {
     return entry;
   }
-  for (const [condition, path] of Object.entries(entry)) {
-    if (
-      ['types', 'import', 'node', 'default'].includes(condition) &&
-      typeof path === 'string'
-    ) {
-      return path;
-    }
+  const [condition, path] = Object.entries(entry)[0] ?? [];
+  if (
+    ['types', 'import', 'default'].includes(condition) &&
+    typeof path === 'string'
+  ) {
+    return path;
   }
 }
 
@@ -319,20 +318,22 @@ export class ImportResolver {
     ) {
       throw new Error(request.candidates.Err);
     }
-    const paths = aliases
-      ? matchPaths(aliases.paths, specifier).map((target) =>
-          relative(base ?? aliases.directory, target)
+    const exists = (path: string) => this.source.has(path);
+    let paths = aliases
+      ? matchPaths(aliases.paths, specifier).flatMap((target) =>
+          candidates(relative(base ?? aliases.directory, target))
         )
       : [];
-    if (!paths.length && base) {
-      paths.push(relative(base, specifier));
+    if (base && !paths.some(exists)) {
+      paths = candidates(relative(base, specifier));
     }
-    const path = await this.packagePath(importer, specifier);
-    if (path) {
-      paths.push(path);
+    if (!paths.some(exists)) {
+      const packagePath = await this.packagePath(importer, specifier);
+      paths = packagePath ? candidates(packagePath) : [];
     }
+
     const target = this.select(
-      [...new Set(paths.flatMap(candidates))],
+      [...new Set(paths)],
       `package or paths import: ${specifier}`
     );
     this.resolutions.push([importer, specifier, target]);

@@ -256,6 +256,37 @@ const workspace = {
   }),
 };
 
+test('a Node export cannot hide a change to the Worker import', async (context) => {
+  const files = {
+    ...workspace,
+    'packages/shared/package.json': JSON.stringify({
+      name: '@example/shared',
+      exports: { './model': { node: './node.ts', import: './value.ts' } },
+    }),
+    'packages/shared/node.ts': base[shared],
+  };
+  const head = { ...files, [shared]: changed[shared] };
+  const report = await local(context, fixture(head, files))();
+  assert.equal(report.status, 'incomplete');
+  assert.match(report.head.workers[0].gaps[0], /Unsupported package export/);
+});
+
+test('missing paths targets fall back to baseUrl before workspace exports', async (context) => {
+  const path = '@example/shared/model.ts';
+  const files = {
+    ...workspace,
+    [api]: workspace[api].replace('@model/value', '@example/shared/model'),
+    'base.json': JSON.stringify({
+      compilerOptions: { baseUrl: '.', paths: { '*': ['missing/*'] } },
+    }),
+    [path]: base[shared],
+  };
+  const head = { ...files, [path]: changed[shared] };
+  const report = await local(context, fixture(head, files))();
+  assert.equal(report.status, 'breaking');
+  assert.equal(report.findings[0].type, 'ParameterTypeChanged');
+});
+
 test('inherited paths and workspace exports resolve separately on each tree', async (context) => {
   const head = {
     ...workspace,
