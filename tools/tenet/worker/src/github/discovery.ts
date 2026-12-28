@@ -3,6 +3,7 @@ import { posix } from 'node:path';
 import { parse as parseToml } from 'smol-toml';
 import * as v from 'valibot';
 import { GitHubError, type GitHubRevision } from '../../../github';
+import { ImportResolver, nearest, type ModuleRequest } from './resolution';
 import { compare, maxBodyBytes, type Revision } from '../runtime';
 
 const maxConfigs = 12;
@@ -12,6 +13,7 @@ const name = v.pipe(v.string(), v.nonEmpty(), v.maxLength(maxNameLength));
 const wrangler = v.object({
   name: v.optional(name),
   main: v.optional(name),
+  tsconfig: v.optional(name),
   services: v.optional(
     v.array(
       v.object({
@@ -50,10 +52,7 @@ type Declaration = RpcClass & {
 
 type Module = {
   classes: Declaration[];
-  imports: {
-    specifier: string;
-    candidates: { Ok: string[] } | { Err: string };
-  }[];
+  imports: ModuleRequest[];
 };
 
 export type Worker = {
@@ -61,6 +60,7 @@ export type Worker = {
   packageRoot: string;
   name?: string;
   entrypoint?: string;
+  tsconfig?: string;
   services: v.InferOutput<typeof wrangler>['services'];
   objects: NonNullable<
     v.InferOutput<typeof wrangler>['durable_objects']
@@ -104,20 +104,9 @@ async function readConfig(source: GitHubRevision, path: string) {
   }
 }
 
-function packageRoot(config: string, paths: Set<string>) {
-  let root = posix.dirname(config);
-  while (root !== '.' && !paths.has(`${root}/package.json`)) {
-    root = posix.dirname(root);
-  }
-  return paths.has(posix.join(root, 'package.json'))
-    ? root
-    : posix.dirname(config);
-}
-
 export async function discover(source: GitHubRevision) {
   const workers: Worker[] = [];
   const gaps: string[] = [];
-  const paths = new Set(source.paths);
   if (source.skipped.length) {
     gaps.push(`Skipped ${source.skipped.length} symlinks or submodules`);
   }
@@ -133,7 +122,8 @@ export async function discover(source: GitHubRevision) {
       continue;
     }
 
-    const { main, name, services, durable_objects, env, assets } = settings;
+    const { main, name, tsconfig, services, durable_objects, env, assets } =
+      settings;
     if (!main && !env && assets?.directory?.trim()) {
       const directory = posix.dirname(config);
       if (
@@ -149,7 +139,9 @@ export async function discover(source: GitHubRevision) {
     }
     const worker: Worker = {
       config,
-      packageRoot: packageRoot(config, paths),
+      packageRoot: posix.dirname(
+        nearest(source, config, 'package.json') ?? config
+      ),
       name,
       services,
       objects: durable_objects?.bindings ?? [],
@@ -167,8 +159,16 @@ export async function discover(source: GitHubRevision) {
       );
       continue;
     }
+    if (tsconfig) {
+      const path = posix.join(posix.dirname(config), tsconfig);
+      if (posix.isAbsolute(tsconfig) || !source.has(path)) {
+        worker.gaps.push(`Invalid or missing Wrangler tsconfig: ${tsconfig}`);
+        continue;
+      }
+      worker.tsconfig = path;
+    }
     worker.entrypoint = posix.join(posix.dirname(config), main);
-    if (!paths.has(worker.entrypoint)) {
+    if (!source.has(worker.entrypoint)) {
       worker.gaps.push(`Missing entrypoint: ${worker.entrypoint}`);
     }
   }
@@ -188,10 +188,13 @@ export async function load(
   worker: Worker
 ): Promise<Revision | undefined> {
   const root = worker.entrypoint;
-  if (!root || !source.paths.includes(root)) {
+  if (!root || !source.has(root)) {
     return;
   }
-  const paths = new Set(source.paths);
+  const resolver = new ImportResolver(source, worker.tsconfig);
+  const bindings = worker.objects
+    .filter((binding) => !binding.script_name)
+    .map((binding) => binding.class_name);
   const pending = new Set([root]);
   const files: [string, string][] = [];
   let bytes = 0;
@@ -206,7 +209,9 @@ export async function load(
       return;
     }
     files.push([path, text]);
-    const input = new TextEncoder().encode(JSON.stringify([path, text]));
+    const input = new TextEncoder().encode(
+      JSON.stringify([path, text, path === root ? bindings : []])
+    );
     bytes += input.length;
     if (bytes > maxBodyBytes || files.length > maxFilesPerRevision) {
       worker.gaps.push(
@@ -224,20 +229,25 @@ export async function load(
     }
 
     worker.discovered.push(...inspection.classes);
-    for (const { specifier, candidates } of inspection.imports) {
-      if ('Err' in candidates) {
-        worker.gaps.push(`${path}: ${candidates.Err}`);
-        return;
+    if (
+      /\.m?js$/.test(path) &&
+      inspection.classes.some((rpc) => rpc.methods.length)
+    ) {
+      worker.gaps.push(
+        `${path}: JavaScript methods have no explicit signatures`
+      );
+      return;
+    }
+    try {
+      for (const request of inspection.imports) {
+        pending.add(await resolver.resolve(path, request));
       }
-      const matches = candidates.Ok.filter((candidate) => paths.has(candidate));
-      if (matches.length !== 1) {
-        worker.gaps.push(
-          `${path}: ${matches.length ? 'Ambiguous' : 'Missing'} import: ${specifier}`
-        );
-        return;
-      }
-      pending.add(matches[0]);
+    } catch (error) {
+      worker.gaps.push(
+        `${path}: ${error instanceof Error ? error.message : 'Import resolution failed'}`
+      );
+      return;
     }
   }
-  return { entrypoints: [root], files };
+  return { entrypoints: [root], files, resolutions: resolver.resolutions };
 }

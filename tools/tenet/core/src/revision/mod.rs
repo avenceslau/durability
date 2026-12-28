@@ -15,7 +15,7 @@ pub const MAX_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_PATH_BYTES: usize = 512;
 pub const MAX_IMPORTS: usize = 4096;
 
-const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".d.ts"];
+const EXTENSIONS: &[&str] = &[".ts", ".tsx", ".d.ts", ".js", ".mjs"];
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum RevisionError {
@@ -49,6 +49,7 @@ pub enum RevisionError {
 pub struct Revision<'source> {
     files: BTreeMap<String, &'source str>,
     entrypoints: Vec<String>,
+    packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl<'source> Revision<'source> {
@@ -95,7 +96,34 @@ impl<'source> Revision<'source> {
         Ok(Self {
             files: sources,
             entrypoints: roots,
+            packages: BTreeMap::new(),
         })
+    }
+
+    pub fn register_resolved_bare_import(
+        &mut self,
+        importer: &str,
+        specifier: &str,
+        project_target: &str,
+    ) -> Result<(), RevisionError> {
+        for path in [importer, project_target] {
+            if !self.files.contains_key(path) {
+                return Err(RevisionError::MissingFile(path.into()));
+            }
+        }
+        canonical("", specifier)?;
+        if specifier
+            .split('/')
+            .any(|part| matches!(part, "" | "." | ".."))
+        {
+            return Err(RevisionError::InvalidPath(specifier.into()));
+        }
+        let imports = self.packages.entry(importer.into()).or_default();
+        if imports.contains_key(specifier) {
+            return Err(RevisionError::AmbiguousImport(specifier.into()));
+        }
+        imports.insert(specifier.into(), project_target.into());
+        Ok(())
     }
 
     pub fn entrypoints(&self) -> &[String] {
@@ -117,6 +145,13 @@ impl<'source> Revision<'source> {
         if !self.files.contains_key(importer) {
             return Err(RevisionError::MissingFile(importer.into()));
         }
+        if let Some(target) = self
+            .packages
+            .get(importer)
+            .and_then(|imports| imports.get(specifier))
+        {
+            return Ok(vec![target.clone()]);
+        }
         if !matches!(specifier.split('/').next(), Some("." | "..")) {
             return Err(RevisionError::NonRelativeImport(specifier.into()));
         }
@@ -126,16 +161,17 @@ impl<'source> Revision<'source> {
         let mut candidates = Vec::new();
         if is_directory(specifier) {
             add_index(&mut candidates, &name);
+        } else if let Some(stem) = name.strip_suffix(".js") {
+            for suffix in [".ts", ".tsx", ".d.ts", ".js"] {
+                candidates.push(format!("{stem}{suffix}"));
+            }
         } else if EXTENSIONS.iter().any(|suffix| name.ends_with(suffix)) {
             candidates.push(name);
         } else {
-            let stem = name.strip_suffix(".js").unwrap_or(&name);
             for suffix in EXTENSIONS {
-                candidates.push(format!("{stem}{suffix}"));
+                candidates.push(format!("{name}{suffix}"));
             }
-            if stem == name {
-                add_index(&mut candidates, &name);
-            }
+            add_index(&mut candidates, &name);
         }
 
         Ok(candidates)

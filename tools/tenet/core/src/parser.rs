@@ -17,6 +17,11 @@ pub struct ParseResult<'a> {
 fn parse<'a>(source: &'a str, path: &Path, allocator: &'a Allocator) -> ParserReturn<'a> {
     let source_type = if path.to_string_lossy().ends_with(".d.ts") {
         SourceType::d_ts()
+    } else if matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("js" | "mjs")
+    ) {
+        SourceType::mjs()
     } else if path.extension().is_some_and(|ext| ext == "tsx") {
         SourceType::tsx()
     } else {

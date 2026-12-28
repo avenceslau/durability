@@ -35,9 +35,13 @@ fn import_candidates_returns_paths_before_imported_source_is_loaded() {
             "shared.ts",
             "shared.tsx",
             "shared.d.ts",
+            "shared.js",
+            "shared.mjs",
             "shared/index.ts",
             "shared/index.tsx",
             "shared/index.d.ts",
+            "shared/index.js",
+            "shared/index.mjs",
         ]
     );
 }
@@ -88,6 +92,70 @@ fn refuses_unsafe_or_non_relative_paths() {
             Err(NonRelativeImport(path.into()))
         );
     }
+}
+
+#[test]
+fn js_import_candidates_include_typescript_substitutions_and_js_source() {
+    let revision = Revision::new(&[("src/main.ts", "")], &["src/main.ts"]).unwrap();
+    let paths = revision
+        .import_candidates("src/main.ts", "./view.js")
+        .unwrap();
+    assert_eq!(
+        paths,
+        [
+            "src/view.ts",
+            "src/view.tsx",
+            "src/view.d.ts",
+            "src/view.js"
+        ]
+    );
+}
+
+#[test]
+fn mapped_imports_stay_within_the_importing_module_and_revision() {
+    let files = [("a.ts", ""), ("b.ts", ""), ("model.ts", "")];
+    let mut revision = Revision::new(&files, &["a.ts"]).unwrap();
+    revision
+        .register_resolved_bare_import("a.ts", "@org/model", "model.ts")
+        .unwrap();
+    assert_eq!(revision.resolve("a.ts", "@org/model"), Ok("model.ts"));
+    assert_eq!(
+        revision.resolve("b.ts", "@org/model"),
+        Err(NonRelativeImport("@org/model".into()))
+    );
+    assert_eq!(
+        revision.register_resolved_bare_import("a.ts", "@org/model", "b.ts"),
+        Err(AmbiguousImport("@org/model".into()))
+    );
+    assert_eq!(
+        revision.register_resolved_bare_import("a.ts", "other", "missing.ts"),
+        Err(MissingFile("missing.ts".into()))
+    );
+    for specifier in [
+        "./b",
+        "../b",
+        "@org/../model",
+        "cloudflare:workers",
+        "https://example.org",
+    ] {
+        assert!(revision
+            .register_resolved_bare_import("a.ts", specifier, "model.ts")
+            .is_err());
+    }
+}
+
+#[test]
+fn javascript_entrypoints_use_module_syntax_not_typescript() {
+    let files = [
+        ("a.mjs", "export { Cart } from './cart.js'"),
+        ("cart.js", "export class Cart {}"),
+    ];
+    let revision = Revision::new(&files, &["a.mjs"]).unwrap();
+    let allocator = Allocator::default();
+    let modules = revision.parse(&allocator).unwrap();
+    assert!(modules["cart.js"].program.source_type.is_javascript());
+    let invalid = Revision::new(&[("a.mjs", "type T = number;")], &["a.mjs"]).unwrap();
+    assert!(invalid.parse(&allocator).is_err());
 }
 
 #[test]

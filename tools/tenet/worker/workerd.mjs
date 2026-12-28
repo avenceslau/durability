@@ -2,9 +2,8 @@ import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 
-export const wasm = readFileSync(
-  'target/wasm32-unknown-unknown/release/tenet_worker.wasm'
-);
+const wasmPath = 'target/wasm32-unknown-unknown/release/tenet_worker.wasm';
+export const wasm = readFileSync(wasmPath);
 
 const { outputFiles } = await build({
   entryPoints: ['src/worker.ts'],
@@ -28,8 +27,8 @@ export function workerd(outboundService) {
     compatibilityDate: '2026-06-30',
     compatibilityFlags: ['nodejs_compat'],
     modules: [
-      { type: 'ESModule', path: 'worker.mjs', contents: script },
-      { type: 'CompiledWasm', path: 'tenet_worker.wasm', contents: wasm },
+      { type: 'ESModule', path: 'src/worker.mjs', contents: script },
+      { type: 'CompiledWasm', path: wasmPath, contents: wasm },
     ],
     durableObjects: { PROJECTS: { className: 'Workspace', useSQLite: true } },
     outboundService,
