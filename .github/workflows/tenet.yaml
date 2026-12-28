@@ -72,7 +72,8 @@ jobs:
             fi
             unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           fi
-          tools/tenet/cached-cargo +1.99.0 test --locked
+          # Overlap remote cache reads, especially for libgit2's many small C objects.
+          tools/tenet/cached-cargo +1.99.0 test --locked --jobs 12
 
   cached:
     name: Tenet Rust tests with shared cache (Linux x64)
