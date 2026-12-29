@@ -93,4 +93,21 @@ export type DurableNamedAlarm = ((scheduledTime: number) => Promise<void>) & {
    * a pending occurrence was deleted.
    */
   cancel: () => Promise<boolean>;
+  /** Reads the current occurrence in this channel, or null if none is stored. */
+  inspect: () => DurableAlarmSnapshot | null;
 };
+
+/** Read-only view of a named alarm. Times are Unix milliseconds. */
+export type DurableAlarmSnapshot = {
+  /** Time the occurrence was registered. */
+  createdAt: number;
+  /** Scheduled time passed to the handler, unchanged by retries. */
+  scheduledTime: number;
+  /** Number of attempts claimed, including any in progress. */
+  attempt: number;
+  /** The most recent error's name, without its message or stack. */
+  lastErrorName: string | null;
+} & (
+  | { status: 'pending'; nextAttemptAt: number }
+  | { status: 'failed'; nextAttemptAt: null }
+);

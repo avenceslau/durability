@@ -140,6 +140,22 @@ export class Shard extends DurableObject<Env> {
 
 Gives up: cancelling does not stop later scheduling. A call to the scheduling method after `cancel()`, including one from the running handler before it returns, schedules a new occurrence.
 
+## Inspect one named alarm
+
+Inside the object, `alarms.<name>.inspect()` synchronously reads the current occurrence for that name and channel. It returns `null` before scheduling, after cancellation, or after a one-off alarm succeeds. A recurring alarm shows its successor once the previous occurrence settles.
+
+```ts
+const renewal = this.alarms.renew.inspect();
+if (renewal?.status === 'pending') {
+  // The original renewal time stays fixed while retries move the next attempt.
+  console.log(renewal.scheduledTime, renewal.nextAttemptAt, renewal.attempt);
+}
+```
+
+The `DurableAlarmSnapshot` includes the registration time (`createdAt`), scheduled time (`scheduledTime`), number of attempts claimed (`attempt`, initially zero), and `lastErrorName` (initially `null`). Times are Unix milliseconds. A pending occurrence may already be running. A terminal failure has `status: 'failed'` and `nextAttemptAt: null`.
+
+Inspection leaves the physical alarm and retries untouched. The snapshot omits error messages, stacks and memoized data. Treat custom error names as application data. For pagination across alarms in this object, use [DurabilityTracker](/primitives/tracker/).
+
 ## Channels
 
 `channel` (default `default`) lets several `DurabilityAlarms` instances share one object and its scheduler. Alarm names are unique within a channel, so an application and a library can both have an alarm called `check`, each with its own handler, policy, and lifecycle hook. Each instance schedules, cancels, runs, lists, and purges only its own channel's alarms:

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   DurabilityAlarms,
   DurabilityScheduler,
+  type DurableAlarmSnapshot,
   NonRetryableError as DurabilityNonRetryableError,
   RetryAfterError,
 } from '../index';
@@ -24,6 +25,7 @@ describe('DurabilityAlarms', () => {
     expectTypeOf(alarms.cleanup).toEqualTypeOf<
       ((scheduledTime: number) => Promise<void>) & {
         cancel: () => Promise<boolean>;
+        inspect: () => DurableAlarmSnapshot | null;
       }
     >();
 
@@ -372,6 +374,38 @@ describe('DurabilityAlarms', () => {
     expect(storage.alarmAt).toBe(Date.now() + 1_000);
   });
 
+  it('inspects only the current occurrence in its channel without changing the wake-up', async () => {
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    const context = contextFor(storage);
+    const handlers = { cleanup: async () => undefined };
+    const app = new DurabilityAlarms({ context, handlers });
+
+    const library = new DurabilityAlarms({
+      context,
+      channel: 'library',
+      handlers,
+    });
+
+    const now = Date.now();
+    await app.cleanup(now + 60_000);
+    expect(library.cleanup.inspect()).toBeNull();
+    await library.cleanup(now + 120_000);
+    await library.cleanup(now + 90_000);
+    expect(library.cleanup.inspect()).toEqual({
+      status: 'pending',
+      createdAt: now,
+      scheduledTime: now + 90_000,
+      nextAttemptAt: now + 90_000,
+      attempt: 0,
+      lastErrorName: null,
+    });
+    expect(storage.alarmAt).toBe(now + 60_000);
+    await library.cleanup.cancel();
+    expect(library.cleanup.inspect()).toBeNull();
+    expect(app.cleanup.inspect()?.scheduledTime).toBe(now + 60_000);
+  });
+
   it('makes non-retryable named alarm failures terminal', async () => {
     const storage = new FakeStorage();
 
@@ -388,13 +422,14 @@ describe('DurabilityAlarms', () => {
     storage.alarmAt = null;
     await alarms.alarm();
 
-    const state = storage.sql
-      .exec<{ attempt: number; status: string }>(
-        `SELECT attempt, status FROM durability_alarms WHERE name = 'cleanup'`
-      )
-      .toArray();
-
-    expect(state).toEqual([{ attempt: 1, status: 'failed' }]);
+    expect(alarms.cleanup.inspect()).toEqual({
+      status: 'failed',
+      scheduledTime: expect.any(Number),
+      createdAt: expect.any(Number),
+      attempt: 1,
+      nextAttemptAt: null,
+      lastErrorName: 'NonRetryableError',
+    });
     expect(storage.alarmAt).toBeNull();
     await alarms.alarm();
     expect(cleanup).toHaveBeenCalledTimes(1);
