@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 // One channel and name. Zero denotes no occurrence; other IDs are fresh generations.
 let latest = 1;
 let pending = 1;
@@ -58,26 +60,23 @@ type Before = {
   aborted: boolean;
 };
 
-/** @always */
-export function deletePendingGeneration(before: Before) {
+export const deletePendingGeneration = TLA.always((before: Before) => {
   if (before.deleted === 0 && deleted !== 0) {
     return pending === 0 && deleted === before.pending;
   }
 
   return true;
-}
+});
 
-/** @always */
-export function abortOnlyDeletedOccurrence(before: Before) {
+export const abortOnlyDeletedOccurrence = TLA.always((before: Before) => {
   if (aborted && !before.aborted) {
     return before.deleted !== 0 && running === before.deleted;
   }
 
   return true;
-}
+});
 
-/** @always */
-export function signalMatchingAttempt(before: Before) {
+export const signalMatchingAttempt = TLA.always((before: Before) => {
   if (
     before.deleted !== 0 &&
     deleted === 0 &&
@@ -87,10 +86,9 @@ export function signalMatchingAttempt(before: Before) {
   }
 
   return true;
-}
+});
 
-/** @always */
-export function staleSettlementPreservesRow(before: Before) {
+export const staleSettlementPreservesRow = TLA.always((before: Before) => {
   if (
     before.running !== 0 &&
     running === 0 &&
@@ -100,4 +98,4 @@ export function staleSettlementPreservesRow(before: Before) {
   }
 
   return true;
-}
+});

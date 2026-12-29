@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 // Engine.commit and checkKnownAlarm. Each write replaces the earliest deadline.
 // Zero means absent. Time is fixed at 0, with minimum physical delay 2.
 let pending = 0;
@@ -8,6 +10,10 @@ let commits = 0;
 let requested = false;
 let stage = 'idle';
 let observed = 0;
+let canUndo = false;
+let isCheckedInside = false;
+let undoPending = 0;
+let undoPhysical = 0;
 
 function needsChange(alarm: number, due: number): boolean {
   if (due === 0) {
@@ -23,7 +29,17 @@ function schedule(due: number): void {
     physical = cached;
   }
 
-  timer = due < 2 ? due : 0;
+  startTimer(due);
+}
+
+function startTimer(due: number): void {
+  if (due === 1) {
+    timer = 1;
+  }
+}
+
+function isReadOutstanding(): boolean {
+  return requested || stage === 'reading';
 }
 
 export function commit(due: 0 | 1 | 2 | 3, rollback: boolean): void {
@@ -32,6 +48,10 @@ export function commit(due: 0 | 1 | 2 | 3, rollback: boolean): void {
   }
 
   commits += 1;
+  canUndo = !rollback && !isReadOutstanding();
+  isCheckedInside = canUndo && stage === 'idle';
+  undoPending = pending;
+  undoPhysical = physical;
   const before = physical;
   schedule(due);
 
@@ -45,7 +65,6 @@ export function commit(due: 0 | 1 | 2 | 3, rollback: boolean): void {
   requested = true;
 }
 
-/** @fair */
 export function readAlarm(): void {
   if (stage === 'idle' && requested) {
     requested = false;
@@ -54,7 +73,6 @@ export function readAlarm(): void {
   }
 }
 
-/** @fair */
 export function compare(): void {
   if (stage !== 'reading') {
     return;
@@ -71,17 +89,27 @@ export function compare(): void {
   if (needsChange(observed, pending)) {
     stage = 'repairing';
   } else {
-    timer = pending < 2 ? pending : 0;
+    startTimer(pending);
   }
 }
 
-/** @fair */
 export function refresh(): void {
   if (stage === 'repairing') {
+    canUndo = canUndo && isCheckedInside;
     cached = physical;
     schedule(pending);
     stage = 'idle';
   }
+}
+
+export function rollBackLate(): void {
+  if (!canUndo) {
+    return;
+  }
+
+  canUndo = false;
+  pending = undoPending;
+  physical = undoPhysical;
 }
 
 function settled(): boolean {
@@ -93,10 +121,9 @@ export function physicalDeadline(): boolean {
 }
 
 export function liveDeadline(): boolean {
-  return !settled() || timer === (pending === 1 ? 1 : 0);
+  return !settled() || pending !== 1 || timer === 1;
 }
 
-/** @leadsTo settled */
-export function checking(): boolean {
-  return !settled();
-}
+export const checking = TLA.leadsTo(() => !settled(), settled);
+
+TLA.fair(readAlarm, compare, refresh);

@@ -87,6 +87,8 @@ Changes to shared checking code, CI, compiler configuration or the lockfile cons
 
 For explicit local investigation, run `pnpm spec retries` or pass several area names separated by spaces. `pnpm spec` with no arguments checks every area. Selected models are typechecked before verification. Each model has two minutes. Inspect the printed frame and counterexample on failure.
 
+A model that passes can still differ from the code. `specs/*.conformance.test.ts` compares a model with recordings of the real code. See the [scheduler rollback test](./packages/durability/specs/rollback.conformance.test.ts) for an example.
+
 ## Documentation
 
 Run `pnpm --filter durability-docs dev` to edit the docs site. Guides live in `docs/src/content/docs/`. Each primitive has its own authored file under `primitives/`, and end-to-end designs with architecture/failure diagrams live under `compositions/`. Keep the primitive docs aligned with implementation changes. Only companion package references are generated from package READMEs. See [docs/README.md](./docs/README.md) for Worker preview, validation, and deployment commands.

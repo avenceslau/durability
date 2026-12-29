@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 const noAlarm = 0;
 const noLaterCommit = -1;
 const minDelayTicks = 2;
@@ -76,7 +78,6 @@ export function savepoint(due: 0 | 1 | 3 | 5, shouldRollBack: boolean): void {
   }
 }
 
-/** @fair */
 export function resume(): void {
   if (stage === 'reading') {
     savepoints = 0;
@@ -98,6 +99,15 @@ function earlyTimer(): number {
   return pending < now + minDelayTicks ? pending : noAlarm;
 }
 
+function startTimer(): void {
+  const early = earlyTimer();
+  const isWaiting = timer > now;
+
+  if (!isWaiting || (early !== noAlarm && early < timer)) {
+    timer = early;
+  }
+}
+
 export function laterCommit(due: 0 | 1 | 3 | 5): void {
   if (stage !== 'written' && stage !== 'done') {
     return;
@@ -110,13 +120,12 @@ export function laterCommit(due: 0 | 1 | 3 | 5): void {
   alarmBeforeLaterCommit = physical;
   pending = due;
   applyDeadline(cached);
-  timer = earlyTimer();
+  startTimer();
 }
 
-/** @fair */
 export function finish(): void {
   if (stage === 'written') {
-    timer = earlyTimer();
+    startTimer();
     stage = 'done';
   }
 }
@@ -127,7 +136,6 @@ export function requestRetry(): void {
   }
 }
 
-/** @fair */
 export function armRetry(): void {
   if (stage !== 'done' && stage !== 'aborted') {
     return;
@@ -204,7 +212,13 @@ export function cacheMatchesPhysical(): boolean {
 }
 
 export function liveDeadline(): boolean {
-  return stage !== 'done' || timer === earlyTimer();
+  const early = earlyTimer();
+
+  return (
+    stage !== 'done' ||
+    early === noAlarm ||
+    (timer !== noAlarm && timer <= early)
+  );
 }
 
 export function fallbackAlarmPreserved(): boolean {
@@ -225,7 +239,9 @@ function settled(): boolean {
   );
 }
 
-/** @leadsTo settled */
-export function reconciling(): boolean {
-  return stage !== 'idle' && !settled();
-}
+export const reconciling = TLA.leadsTo(
+  () => stage !== 'idle' && !settled(),
+  settled
+);
+
+TLA.fair(resume, finish, armRetry);

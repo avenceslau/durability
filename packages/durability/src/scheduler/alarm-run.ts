@@ -93,6 +93,14 @@ export class AlarmRuns {
       return;
     }
 
+    const current = this.earlyAlarm?.timestamp ?? 0;
+    const waitMs = current - Date.now();
+    const isNear = waitMs > 0 && waitMs < this.options.alarmMinDelayMs;
+
+    if (isNear && current < (timestamp ?? Infinity) && !this.stopping()) {
+      return;
+    }
+
     if (this.earlyAlarm !== null) {
       this.earlyAlarm.cancel();
       this.earlyAlarm = null;

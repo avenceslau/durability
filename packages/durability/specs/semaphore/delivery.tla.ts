@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 let phase = 'issued';
 let remaining = 0;
 let charged = 1;
@@ -6,7 +8,6 @@ let admittedByGrant = false;
 let stopped = false;
 let refreshed = false;
 
-/** @fair */
 export function deliver(seconds: -1 | 0 | 5 | 30 | 31) {
   if (phase !== 'issued') {
     return;
@@ -29,7 +30,6 @@ export function delayedRefresh() {
   }
 }
 
-/** @fair */
 export function draw() {
   if (phase === 'drawable' && remaining > 30) {
     drawn = 1;
@@ -37,7 +37,6 @@ export function draw() {
   }
 }
 
-/** @fair */
 export function retire() {
   if (phase === 'retiring') {
     charged = drawn;
@@ -46,7 +45,6 @@ export function retire() {
 }
 
 // Another job has released its grant; only the one-permit group can block us.
-/** @fair */
 export function nextRound() {
   if (phase === 'waiting' && charged === 0) {
     admittedByGrant = true;
@@ -63,7 +61,6 @@ export function backedAdmission() {
   );
 }
 
-/** @eventually */
-export function admitted() {
-  return phase === 'running';
-}
+export const admitted = TLA.eventually(() => phase === 'running');
+
+TLA.fair(deliver, draw, retire, nextRound);
