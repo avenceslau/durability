@@ -49,9 +49,15 @@ const alarmHandlerSchema = v.union([
   recurringAlarmSchema,
 ]);
 
+export type StoredAlarmHandler = (
+  info: DurableAlarmInfo,
+  payload: string
+) => void | Promise<void>;
+
 export class AlarmOccurrences<Names extends string, Level extends string> {
   readonly #engine: Engine;
   readonly #table: DurableTable & { channel: string };
+  readonly #keyed: StoredAlarmHandler | null;
   readonly #handlers = new Map<string, DurableAlarmHandler>();
   readonly #recurring = new Map<string, RecurringAlarmEntry>();
   readonly #activity: (() => string) | null;
@@ -61,11 +67,13 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
     engine: Engine,
     table: DurableTable & { channel: string },
     config: DurabilityAlarmsConfig<Names, Level>,
-    activity: (() => string) | null
+    activity: (() => string) | null,
+    keyed: StoredAlarmHandler | null
   ) {
     this.#engine = engine;
     this.#table = table;
     this.#activity = activity;
+    this.#keyed = keyed;
 
     const methods: NonNullable<DurabilityAlarmsOptions['methods']> = {
       ...config.methods,
@@ -221,6 +229,16 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
       }),
       platform,
     };
+
+    if (row.payload !== null) {
+      if (!this.#keyed) {
+        throw new NonRetryableError(
+          'No keyed alarm handler registered for this channel'
+        );
+      }
+
+      return this.#keyed(alarmInfo, row.payload);
+    }
 
     const recurring = this.#recurring.get(name);
 

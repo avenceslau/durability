@@ -156,6 +156,7 @@ describe('alarm channels', () => {
     expect(
       DurabilityAlarms.migrate(context, beforeChannels).rolledBack
     ).toEqual([
+      'durability_0040_alarms_payload',
       'durability_0028_alarms_drop_channel_pending_index',
       'durability_0016_alarms_channel',
     ]);

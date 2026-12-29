@@ -60,6 +60,32 @@ Your class must delegate `alarm()` to `this.alarms.alarm(info)` (or to a shared 
 - Calling `scheduleRenewal(newAt)` replaces the pending `renew` occurrence with a fresh `idempotencyKey`. If `renew` is already running, the current run finishes and the replacement runs afterward.
 - On failure, `renew` retries with the same `idempotencyKey` up to `maxAttempts`. Once it succeeds, the occurrence is deleted rather than kept as history.
 
+## Independent reminders by key (experimental)
+
+Use `DurabilityKeyedAlarms` when one object schedules a changing set of reminders, such as a deadline for each invoice. One channel owns one handler. Every key in that channel has its own pending occurrence, retry budget and memoized results.
+
+```ts
+import { DurabilityKeyedAlarms } from 'durability/experimental';
+
+const reminders = new DurabilityKeyedAlarms<{ revision: number }>({
+  context: this.ctx,
+  channel: 'invoice-reminders',
+  run: ({ key, payload, idempotencyKey, signal }) =>
+    this.remind(key, payload.revision, idempotencyKey, signal),
+});
+
+await reminders.schedule('invoice-1', dueAt, { revision: 1 });
+await reminders.schedule('invoice-2', dueAt, { revision: 1 });
+await reminders.schedule('invoice-1', later, { revision: 2 });
+await reminders.cancel('invoice-2');
+```
+
+Construct the helper with a stable channel when the object starts and delegate `alarm()` as above. Use a separate channel for each payload contract. The key must be a non-empty string. The handler receives the key, JSON payload and the usual alarm attempt information. Keep stored payloads readable across deployments.
+
+A retry keeps its payload and idempotency key across eviction. Replacing a key gives it a new identity. A running attempt may still finish, but its settlement cannot remove the replacement. Different keys can run concurrently. [DurabilityTracker](/primitives/tracker/) identifies each pending or failed reminder by its key and omits the payload.
+
+This adds a nullable payload column to the named alarm table. Before downgrading to a version without that column, drain or cancel pending keyed alarms and purge failed ones. The downgrade refuses to discard stored payloads.
+
 ## Why does it exist?
 
 Cloudflare gives each Durable Object only one physical alarm (`ctx.storage.setAlarm()`). In the subscription example, adding a second reminder — like a dunning follow-up or a cleanup sweep — would overwrite `renew`'s alarm unless you maintain your own alarm table and always recompute the earliest timestamp. Even for one alarm, rescheduling `renew` while an attempt is already in flight creates a race where the finishing attempt deletes the replacement or shares an idempotency key with it.

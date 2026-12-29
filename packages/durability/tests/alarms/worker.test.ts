@@ -6,6 +6,7 @@ import {
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
 import { DurabilityAlarms, every } from '../../src';
+import { DurabilityKeyedAlarms } from '../../src/experimental';
 import type { NamedAlarmTestObject } from './worker';
 
 declare global {
@@ -33,6 +34,72 @@ const waitFor = async (
 };
 
 describe('durability in workerd', () => {
+  it('recovers the keyed payload and retry identity after eviction', async () => {
+    const id = env.ALARM_TEST.newUniqueId();
+    const stub = env.ALARM_TEST.get(id);
+
+    const runs: {
+      key: string;
+      version: number;
+      attempt: number;
+      identity: string;
+    }[] = [];
+
+    const attach = (context: DurableObjectState) =>
+      new DurabilityKeyedAlarms<{ version: number }>({
+        context,
+        channel: 'deadlines',
+        retries: { delay: () => 60_000 },
+        run: ({ key, payload, attempt, idempotencyKey }) => {
+          runs.push({
+            key,
+            version: payload.version,
+            attempt,
+            identity: idempotencyKey,
+          });
+
+          if (attempt === 1) {
+            throw new Error('Try again');
+          }
+        },
+      });
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+
+    try {
+      const at = Date.now() + 60_000;
+      await runInDurableObject(stub, async (_, context) => {
+        await attach(context).schedule('invoice:42', at, { version: 3 });
+      });
+      vi.setSystemTime(at);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await evictDurableObject(stub);
+      const recovered = env.ALARM_TEST.get(id);
+      await runInDurableObject(recovered, (_, context) => {
+        attach(context);
+      });
+      vi.setSystemTime(at + 60_000);
+      expect(await runDurableObjectAlarm(recovered)).toBe(true);
+      expect(runs).toEqual([
+        {
+          key: 'invoice:42',
+          version: 3,
+          attempt: 1,
+          identity: expect.any(String),
+        },
+        {
+          key: 'invoice:42',
+          version: 3,
+          attempt: 2,
+          identity: runs[0]?.identity,
+        },
+      ]);
+      expect(await runDurableObjectAlarm(recovered)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('lets a running handler cancel its replacement without aborting itself', async () => {
     const stub = env.ALARM_TEST.get(env.ALARM_TEST.newUniqueId());
     await runInDurableObject(stub, async (_, context) => {

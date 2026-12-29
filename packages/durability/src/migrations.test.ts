@@ -62,6 +62,7 @@ describe('migrations', () => {
         'durability_0004_alarms_generation_and_created_at',
         'durability_0016_alarms_channel',
         'durability_0028_alarms_drop_channel_pending_index',
+        'durability_0040_alarms_payload',
       ],
       rolledBack: [],
     });
@@ -92,6 +93,7 @@ describe('migrations', () => {
     expect(DurabilityAlarms.migrate(context, null)).toEqual({
       applied: [],
       rolledBack: [
+        'durability_0040_alarms_payload',
         'durability_0028_alarms_drop_channel_pending_index',
         'durability_0016_alarms_channel',
         'durability_0004_alarms_generation_and_created_at',
@@ -310,7 +312,8 @@ describe('migrations', () => {
       ...durabilityNamedAlarmMigrations.filter(
         ({ name }) =>
           name !== 'durability_0016_alarms_channel' &&
-          name !== 'durability_0028_alarms_drop_channel_pending_index'
+          name !== 'durability_0028_alarms_drop_channel_pending_index' &&
+          name !== 'durability_0040_alarms_payload'
       ),
     ]) {
       storage.sql.exec(migration.up);
@@ -385,6 +388,7 @@ describe('migrations', () => {
         name: 'durability_0028_alarms_drop_channel_pending_index',
         capability: 'namedAlarms',
       },
+      { name: 'durability_0040_alarms_payload', capability: 'namedAlarms' },
     ]);
     expect(Durability.migrate(context)).toEqual({
       applied: [],
@@ -438,6 +442,7 @@ describe('migrations', () => {
       'durability_0016_alarms_channel',
       'durability_0027_calls_drop_channel_pending_index',
       'durability_0028_alarms_drop_channel_pending_index',
+      'durability_0040_alarms_payload',
     ]);
   });
 

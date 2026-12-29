@@ -5,6 +5,12 @@
  * @packageDocumentation
  */
 export {
+  DurabilityKeyedAlarms,
+  type DurabilityKeyedAlarmsConfig,
+  type DurableKeyedAlarmInfo,
+} from './alarms/index.ts';
+
+export {
   DurabilityTracker,
   type DurabilityTrackerConfig,
   type TrackedHandle,

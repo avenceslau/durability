@@ -5,6 +5,7 @@ import type { DurableTable } from '../shared/storage.ts';
 export const alarmRowSchema = v.object({
   name: v.string(),
   channel: v.string(),
+  payload: v.nullable(v.string()),
   generation_id: v.string(),
   status: v.picklist(['pending', 'failed']),
   scheduled_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
@@ -28,6 +29,7 @@ export const upsertOccurrence = (
     channel: string;
     name: string;
     generation: string;
+    payload?: string | null;
     scheduledTime: number;
     createdAt: number;
   }
@@ -35,10 +37,11 @@ export const upsertOccurrence = (
   sql.exec(
     `INSERT INTO durability_alarms
        (name, channel, generation_id, status, scheduled_at,
-        next_attempt_at, attempt, last_error, last_error_name, created_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, 0, NULL, NULL, ?)
+        next_attempt_at, attempt, last_error, last_error_name, created_at, payload)
+     VALUES (?, ?, ?, 'pending', ?, ?, 0, NULL, NULL, ?, ?)
      ON CONFLICT(channel, name) DO UPDATE SET
        generation_id = excluded.generation_id,
+       payload = excluded.payload,
        status = excluded.status,
        scheduled_at = excluded.scheduled_at,
        next_attempt_at = excluded.next_attempt_at,
@@ -51,7 +54,8 @@ export const upsertOccurrence = (
     occurrence.generation,
     occurrence.scheduledTime,
     occurrence.scheduledTime,
-    occurrence.createdAt
+    occurrence.createdAt,
+    occurrence.payload ?? null
   );
 };
 

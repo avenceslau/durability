@@ -1,7 +1,11 @@
 import * as v from 'valibot';
 import { traceMethods } from '../shared/dev.ts';
 import { SharedTimer } from '../shared/timer.ts';
-import type { AnyDurabilityAlarms, DurabilityAlarms } from '../alarms/index.ts';
+import type {
+  AnyDurabilityAlarms,
+  DurabilityAlarms,
+  DurabilityKeyedAlarms,
+} from '../alarms/index.ts';
 import type {
   AnyDurability,
   Durability,
@@ -32,11 +36,13 @@ type TrackerSources = Record<
 type SourceResults<Source> =
   Source extends Durability<infer Handlers>
     ? OperationResults<Handlers>
-    : Source extends DurabilityAlarms<infer AlarmNames>
-      ? Record<AlarmNames, undefined>
-      : Source extends TrackedSource<infer Results>
-        ? Results
-        : never;
+    : Source extends DurabilityKeyedAlarms<unknown>
+      ? Record<string, undefined>
+      : Source extends DurabilityAlarms<infer AlarmNames>
+        ? Record<AlarmNames, undefined>
+        : Source extends TrackedSource<infer Results>
+          ? Results
+          : never;
 
 type SourceKey<Sources> = Extract<keyof Sources, string>;
 

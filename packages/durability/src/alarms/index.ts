@@ -1,5 +1,6 @@
 import * as v from 'valibot';
-import { isFunction } from '../shared/predicates.ts';
+import { deserialize, serialize } from '../shared/serialization.ts';
+import { isFunction, isNonEmptyString } from '../shared/predicates.ts';
 import { traceFunction, traceMethods } from '../shared/dev.ts';
 import { DurableAlarmTimeoutError } from './errors.ts';
 import {
@@ -22,6 +23,7 @@ import {
   assertChannel,
   defaultChannel,
   engineFor,
+  type SchedulerAttachment,
   type ActiveExecution,
   type Engine,
 } from '../scheduler/index.ts';
@@ -33,7 +35,9 @@ import {
 } from '../shared/storage.ts';
 import { registerTrackedSource } from '../tracker/source.ts';
 import type {
+  DurableAlarmInfo,
   DurabilityAlarmsConfig,
+  DurabilityAlarmsOptions,
   DurabilityAlarmEvent,
   DurableNamedAlarm,
 } from './types.ts';
@@ -48,7 +52,7 @@ import {
   dueAlarms,
 } from './store.ts';
 import { trackedAlarms } from './tracking.ts';
-import { AlarmOccurrences } from './occurrences.ts';
+import { AlarmOccurrences, type StoredAlarmHandler } from './occurrences.ts';
 
 const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   entityKind: 'named_alarm',
@@ -56,6 +60,20 @@ const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   id: row.name,
   generation: row.generation_id,
 });
+
+// Share the named alarm transaction and cancellation fence without reserving
+// any new handler names on existing DurabilityAlarms instances.
+let scheduleKey: (
+  alarms: DurabilityAlarmsCore<never>,
+  key: string,
+  time: number,
+  payload: string
+) => Promise<void>;
+
+let cancelKey: (
+  alarms: DurabilityAlarmsCore<never>,
+  key: string
+) => Promise<boolean>;
 
 class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
   readonly #engine: Engine;
@@ -66,7 +84,16 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
   readonly #emit: LifecycleHooks['emit'];
   readonly #active = new Map<string, ActiveExecution>();
 
-  constructor(config: DurabilityAlarmsConfig<Names, Level>) {
+  static {
+    scheduleKey = (alarms, key, time, payload) =>
+      alarms.#schedule(key, time, payload);
+    cancelKey = (alarms, key) => alarms.#cancel(key);
+  }
+
+  constructor(
+    config: DurabilityAlarmsConfig<Names, Level>,
+    keyed: StoredAlarmHandler | null = null
+  ) {
     this.#channel = assertChannel(
       'DurabilityAlarms',
       config.channel ?? defaultChannel
@@ -83,7 +110,8 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       this.#engine,
       this.#table,
       config,
-      activity === undefined ? null : activity.bind(this)
+      activity === undefined ? null : activity.bind(this),
+      keyed
     );
     this.#lifecycle = createLifecycleHooks(
       (hook) => this.#engine.emitter(hook),
@@ -230,7 +258,11 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     }
   }
 
-  async #schedule(name: string, scheduledTime: number): Promise<void> {
+  async #schedule(
+    name: string,
+    scheduledTime: number,
+    payload: string | null = null
+  ): Promise<void> {
     if (!Number.isSafeInteger(scheduledTime) || scheduledTime < 0) {
       throw new RangeError('scheduledTime must be a non-negative safe integer');
     }
@@ -242,6 +274,7 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       upsertOccurrence(sql, {
         channel: this.#channel,
         name: key,
+        payload,
         generation,
         scheduledTime,
         createdAt,
@@ -411,6 +444,54 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
   }
 }
 
+export type DurableKeyedAlarmInfo<Payload> = Omit<DurableAlarmInfo, 'name'> & {
+  key: string;
+  payload: Payload;
+};
+
+export type DurabilityKeyedAlarmsConfig<Payload> = SchedulerAttachment &
+  Omit<DurabilityAlarmsOptions, 'methods'> & {
+    /** Stable channel dedicated to this handler. Each key owns one occurrence. */
+    channel: string;
+    run: (info: DurableKeyedAlarmInfo<Payload>) => void | Promise<void>;
+  };
+
+/** One handler for independently replaceable, JSON-backed alarms in a dedicated channel. */
+export class DurabilityKeyedAlarms<
+  Payload,
+> extends DurabilityAlarmsCore<never> {
+  constructor(config: DurabilityKeyedAlarmsConfig<Payload>) {
+    assertChannel('DurabilityKeyedAlarms', config.channel);
+    const run = v.parse(v.custom<typeof config.run>(isFunction), config.run);
+    super({ ...config, handlers: {} }, ({ name, ...info }, stored) =>
+      // SAFETY: schedule serializes this channel's payload using the operations codec.
+      run({ ...info, key: name, payload: deserialize(stored) as Payload })
+    );
+  }
+
+  /** Replaces only this key, with a new retry identity and empty memos. */
+  async schedule(
+    key: string,
+    scheduledTime: number,
+    payload: Payload
+  ): Promise<void> {
+    if (!isNonEmptyString(key)) {
+      throw new TypeError('Alarm key must be a non-empty string');
+    }
+
+    return scheduleKey(this, key, scheduledTime, serialize(payload));
+  }
+
+  /** Cancels only the pending occurrence of this key. */
+  async cancel(key: string): Promise<boolean> {
+    if (!isNonEmptyString(key)) {
+      throw new TypeError('Alarm key must be a non-empty string');
+    }
+
+    return cancelKey(this, key);
+  }
+}
+
 /**
  * Named logical alarms sharing one Durable Object's physical alarm.
  *
@@ -454,6 +535,8 @@ export interface DurabilityAlarmsConstructor {
 }
 
 traceMethods(DurabilityAlarmsCore.prototype, 'DurabilityAlarms');
+
+traceMethods(DurabilityKeyedAlarms.prototype, 'DurabilityKeyedAlarms');
 
 // SAFETY: the constructor defines a scheduling method for every handler name on
 // the instance, members TypeScript cannot declare from a generic name union.
