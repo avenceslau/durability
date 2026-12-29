@@ -1,6 +1,6 @@
 # Fanout safety checks
 
-From the repository root (TLA-ts 0.0.22):
+From the repository root (TLA-ts 0.0.35):
 
 ```sh
 corepack pnpm --dir packages/durability exec tsc -p specs

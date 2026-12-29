@@ -1,6 +1,6 @@
 # Machine safety checks
 
-From the repository root, with the installed TLA-ts 0.0.22:
+From the repository root, with the installed TLA-ts 0.0.35:
 
 ```sh
 corepack pnpm --filter durability exec tsc -p specs

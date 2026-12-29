@@ -3,7 +3,7 @@
 From the repository root with Node.js 22.19 or later (quote the glob so the checker runs every file):
 
 ```sh
-npx --yes tla@0.0.22 -frame -noTE 'packages/durability/specs/semaphore/*.tla.ts'
+npx --yes tla@0.0.35 -frame -noTE 'packages/durability/specs/semaphore/*.tla.ts'
 ```
 
 `capacity`, `unknown-debt` and `settlement` call production [capacity arithmetic](../../src/semaphore/capacity.ts). The surrounding protocol steps and the other specs are abstractions, not executions of SQLite, alarms or RPC. The paired TypeScript regressions exercise those implementations.

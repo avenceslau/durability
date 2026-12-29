@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 let page = 0;
 let phase = 'ready';
 let groups = 0;
@@ -9,7 +11,6 @@ let coveredLeases = 0;
 let bounded = true;
 let retried = false;
 
-/** @fair */
 export function enqueue(
   batch: 'boundary' | 'overflow' | 'mixed',
   start: 0 | 1
@@ -39,7 +40,6 @@ export function failedRequest() {
   }
 }
 
-/** @fair */
 export function retry() {
   if (phase === 'backoff') {
     phase = 'due';
@@ -47,7 +47,6 @@ export function retry() {
 }
 
 // A fixed blocked window keeps entries in place. Count only contiguous coverage.
-/** @fair */
 export function acknowledgedRound() {
   if (phase !== 'due') {
     return;
@@ -86,7 +85,6 @@ export function requestsFitProtocol() {
   return bounded;
 }
 
-/** @eventually */
-export function everyEntrySent() {
-  return phase === 'covered';
-}
+export const everyEntrySent = TLA.eventually(() => phase === 'covered');
+
+TLA.fair(enqueue, retry, acknowledgedRound);

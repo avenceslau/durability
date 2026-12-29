@@ -1,6 +1,6 @@
 # Scheduler checks
 
-From the repository root with TLA-ts (`tla` 0.0.22):
+From the repository root with TLA-ts (`tla` 0.0.35):
 
 ```sh
 tla -frame -noTE 'packages/durability/specs/scheduler/*.tla.ts'

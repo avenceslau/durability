@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 import { grantRoom } from '../../src/semaphore/capacity.ts';
 
 let phase = 'enabled';
@@ -8,7 +10,6 @@ let sameGroup = false;
 let requested = false;
 let expectedGrants = 0;
 
-/** @fair */
 export function disable(drawn: 0 | 1 | 2) {
   if (phase !== 'enabled') {
     return;
@@ -32,7 +33,6 @@ export function request(inLeaseGroup: boolean) {
   requested = true;
 }
 
-/** @fair */
 export function report() {
   if (phase === 'disabled') {
     phase = 'retired';
@@ -45,7 +45,6 @@ export function report() {
   }
 }
 
-/** @fair */
 export function finish() {
   if (phase === 'confirmed') {
     running = 0;
@@ -66,7 +65,8 @@ export function preservesFootprint() {
   );
 }
 
-/** @eventually */
-export function releasesAfterSettlement() {
-  return phase === 'settled' && charged === 0;
-}
+export const releasesAfterSettlement = TLA.eventually(
+  () => phase === 'settled' && charged === 0
+);
+
+TLA.fair(disable, report, finish);

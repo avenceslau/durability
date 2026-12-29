@@ -1,3 +1,5 @@
+import { TLA } from 'tla';
+
 // Engine.commit and checkKnownAlarm. Each write replaces the earliest deadline.
 // Zero means absent. Time is fixed at 0, with minimum physical delay 2.
 let pending = 0;
@@ -45,7 +47,6 @@ export function commit(due: 0 | 1 | 2 | 3, rollback: boolean): void {
   requested = true;
 }
 
-/** @fair */
 export function readAlarm(): void {
   if (stage === 'idle' && requested) {
     requested = false;
@@ -54,7 +55,6 @@ export function readAlarm(): void {
   }
 }
 
-/** @fair */
 export function compare(): void {
   if (stage !== 'reading') {
     return;
@@ -75,7 +75,6 @@ export function compare(): void {
   }
 }
 
-/** @fair */
 export function refresh(): void {
   if (stage === 'repairing') {
     cached = physical;
@@ -96,7 +95,6 @@ export function liveDeadline(): boolean {
   return !settled() || timer === (pending === 1 ? 1 : 0);
 }
 
-/** @leadsTo settled */
-export function checking(): boolean {
-  return !settled();
-}
+export const checking = TLA.leadsTo(() => !settled(), settled);
+
+TLA.fair(readAlarm, compare, refresh);

@@ -1,6 +1,6 @@
 # Outbox safety checks
 
-From the repository root with TLA-ts 0.0.22:
+From the repository root with TLA-ts 0.0.35:
 
 ```sh
 tla -frame -noTE 'packages/durability/specs/outbox/*.tla.ts'

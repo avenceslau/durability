@@ -204,8 +204,8 @@ importers:
         specifier: ^0.3.21
         version: 0.3.21
       tla:
-        specifier: 0.0.22
-        version: 0.0.22
+        specifier: 0.0.35
+        version: 0.0.35
       vite-plus:
         specifier: 1.11.1
         version: 1.11.1(@astrojs/compiler-rs@0.5.2)(@types/node@24.13.3)(@vitest/ui@5.1.2)(@volar/typescript@2.4.30(typescript@6.0.3))(esbuild@0.28.2)(jiti@2.7.0)(playwright@1.64.1)(publint@0.3.21)(typescript@6.0.3)(yaml@2.9.1)
@@ -5000,8 +5000,8 @@ packages:
     resolution: {integrity: sha512-r3yUlyWK2Y942xGPwo7OOb0Qsb6/XtFfcyZxbCbvHjhg5BsyjbWwaWIrubnOprzT22aJQo5JgC4ChRlg6AscgA==}
     engines: {node: '>=14.0.0'}
 
-  tla@0.0.22:
-    resolution: {integrity: sha512-uQfnqeSJRuQrx47RytYnSRiyPpDk0AaV0y92c1+YB8H1eFX+PufhAMy5bCsnuogHrEtKE10LThpQFSq4l+pRKg==}
+  tla@0.0.35:
+    resolution: {integrity: sha512-/ReA8+kY0sYaiHAk3Z2EdSwiCs3ngsqPEoA9j/cPte9PBstFdpOQpcj9Tx7QYau3Ol9z7+vXbYpP3i4VttwtcQ==}
     hasBin: true
 
   to-regex-range@5.0.1:
@@ -10250,7 +10250,7 @@ snapshots:
 
   tinyrainbow@3.2.1: {}
 
-  tla@0.0.22:
+  tla@0.0.35:
     dependencies:
       '@typescript/typescript6': 6.0.2
 
