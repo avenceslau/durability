@@ -41,7 +41,7 @@ const schedule = sourceExcerpt(
   alarmsFile,
   'schedule',
   'Schedule or replace an occurrence',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
+  '  async #schedule(',
   '    this.#emitScheduled({ name, generation, scheduledTime, createdAt });\n  }'
 );
 

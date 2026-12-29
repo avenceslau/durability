@@ -127,7 +127,7 @@ const schedule = sourceExcerpt(
   alarmsFile,
   'schedule',
   'Schedule the named alarm',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
+  '  async #schedule(',
   '      deleteMemos(sql, this.#table, key);\n    });'
 );
 

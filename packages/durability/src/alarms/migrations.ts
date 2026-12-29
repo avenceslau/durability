@@ -145,4 +145,19 @@ export const durabilityNamedAlarmMigrations = [
       ON durability_alarms (channel, status, next_attempt_at);
     `,
   },
+  {
+    name: 'durability_0040_alarms_payload',
+    up: `
+      ALTER TABLE durability_alarms ADD COLUMN payload TEXT;
+    `,
+    down: `
+      CREATE TABLE durability_alarms_payload_guard (
+        payload TEXT CONSTRAINT cannot_downgrade_keyed_alarms CHECK (payload IS NULL)
+      );
+      INSERT INTO durability_alarms_payload_guard SELECT payload FROM durability_alarms
+        WHERE payload IS NOT NULL LIMIT 1;
+      DROP TABLE durability_alarms_payload_guard;
+      ALTER TABLE durability_alarms DROP COLUMN payload;
+    `,
+  },
 ] satisfies DurableMigrations;

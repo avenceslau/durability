@@ -93,7 +93,7 @@ const scheduleAlarm = sourceExcerpt(
   alarmsFile,
   'schedule-alarm',
   'Replace the named occurrence',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
+  '  async #schedule(',
   '      deleteMemos(sql, this.#table, key);\n    });'
 );
 
