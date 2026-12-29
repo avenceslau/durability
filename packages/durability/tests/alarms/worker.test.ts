@@ -166,6 +166,14 @@ describe('durability in workerd', () => {
       }
 
       expect(retryTime).toBeGreaterThan(scheduledTime);
+      // Reconciliation after eviction must not reset the attempt or shorten backoff.
+      await recovered.scheduleCleanup(scheduledTime, { ifEarlier: true });
+      await recovered.scheduleCleanup(retryTime + 60_000, { ifAbsent: true });
+      expect(
+        await runInDurableObject(recovered, (_, { storage }) =>
+          storage.getAlarm()
+        )
+      ).toBe(retryTime);
       vi.setSystemTime(retryTime);
       expect(await runDurableObjectAlarm(recovered)).toBe(true);
 

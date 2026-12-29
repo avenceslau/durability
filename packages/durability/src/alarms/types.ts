@@ -83,8 +83,19 @@ export type DurabilityAlarmEvent =
   | Extract<DurabilityLifecycleEvent, { entityKind: 'named_alarm' }>
   | Extract<DurabilityLifecycleEvent, { type: 'purged' }>;
 
-/** Schedules (or replaces) the named alarm's pending occurrence. */
-export type DurableNamedAlarm = ((scheduledTime: number) => Promise<void>) & {
+export type DurableAlarmScheduleOptions =
+  | { ifEarlier: true; ifAbsent?: never }
+  | { ifAbsent: true; ifEarlier?: never };
+
+/**
+ * Replaces the pending occurrence by default. `ifAbsent` keeps any pending
+ * occurrence. `ifEarlier` advances an unstarted occurrence or queues one
+ * follow-up during a run. Both keep retry backoff and restart failed alarms.
+ */
+export type DurableNamedAlarm = ((
+  scheduledTime: number,
+  options?: DurableAlarmScheduleOptions
+) => Promise<void>) & {
   /**
    * Experimental. Deletes the alarm's pending occurrence and reconciles the
    * physical alarm, then aborts only that occurrence’s attempt. It can no

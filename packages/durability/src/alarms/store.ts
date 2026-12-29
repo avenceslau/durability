@@ -22,7 +22,7 @@ export const alarmsTable: DurableTable = {
   key: 'name',
 };
 
-export const upsertOccurrence = (
+const upsertOccurrence = (
   sql: SqlStorage,
   occurrence: {
     channel: string;
@@ -112,16 +112,25 @@ export function replaceFailedOccurrence(
   );
 }
 
-export function scheduleNoLaterThan(
+export function scheduleOccurrence(
   table: DurableTable & { channel: string },
   sql: SqlStorage,
   name: string,
   scheduledTime: number,
-  now: number
+  now: number,
+  mode: 'replace' | 'ifEarlier' | 'ifAbsent',
+  runningGeneration?: string
 ): OccurrenceChange | undefined {
-  const row = readAlarm(sql, table.channel, name);
+  const row =
+    mode === 'replace' ? undefined : readAlarm(sql, table.channel, name);
 
-  if (row?.status === 'pending') {
+  if (row?.status === 'pending' && mode === 'ifAbsent') {
+    return undefined;
+  }
+
+  // A running handler can queue one successor. Further requests see the
+  // successor's generation and can only bring that occurrence forward.
+  if (row?.status === 'pending' && row.generation_id !== runningGeneration) {
     if (row.attempt > 0 || row.next_attempt_at <= scheduledTime) {
       return undefined;
     }
@@ -160,7 +169,7 @@ export function scheduleNoLaterThan(
     generation,
     scheduledTime,
     createdAt: now,
-    replaced: row !== undefined,
+    replaced: mode === 'replace' || row !== undefined,
   };
 }
 

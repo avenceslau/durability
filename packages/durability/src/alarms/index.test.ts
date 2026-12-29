@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   DurabilityAlarms,
+  type DurableAlarmScheduleOptions,
   DurabilityScheduler,
   NonRetryableError as DurabilityNonRetryableError,
   RetryAfterError,
@@ -22,7 +23,10 @@ describe('DurabilityAlarms', () => {
     });
 
     expectTypeOf(alarms.cleanup).toEqualTypeOf<
-      ((scheduledTime: number) => Promise<void>) & {
+      ((
+        scheduledTime: number,
+        options?: DurableAlarmScheduleOptions
+      ) => Promise<void>) & {
         cancel: () => Promise<boolean>;
       }
     >();
@@ -36,11 +40,93 @@ describe('DurabilityAlarms', () => {
       });
       // @ts-expect-error near-term scheduling is automatic, not a separate method
       void alarms.cleanup.now();
+      // @ts-expect-error conditional modes are mutually exclusive
+      void alarms.cleanup(Date.now(), { ifEarlier: true, ifAbsent: true });
       // @ts-expect-error unconfigured alarm names are not schedulable
       void alarms.missing(Date.now());
     };
 
     expectTypeOf(assertInvalidTypes).toBeFunction();
+  });
+
+  it('keeps the first deadline or advances it without replacing the occurrence', async () => {
+    vi.useFakeTimers();
+    const storage = new FakeStorage();
+    const scheduled: { generation: string; time: number }[] = [];
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(storage),
+      handlers: { work: () => undefined },
+      onLifecycleEvent(event) {
+        if (event.type === 'scheduled' && event.entityKind === 'named_alarm') {
+          scheduled.push({
+            generation: event.generation,
+            time: event.scheduledTime,
+          });
+        }
+      },
+    });
+
+    const first = Date.now() + 120_000;
+    const early = first - 60_000;
+    await alarms.work(first, { ifAbsent: true });
+    await alarms.work(early, { ifAbsent: true });
+    await alarms.work(first + 1, { ifEarlier: true });
+    expect(storage.alarmAt).toBe(first);
+    await alarms.work(early, { ifEarlier: true });
+    await alarms.work(early, { ifEarlier: true });
+    expect(storage.alarmAt).toBe(early);
+    expect(scheduled.map(({ time }) => time)).toEqual([first, early]);
+    expect(scheduled[1]?.generation).toBe(scheduled[0]?.generation);
+  });
+
+  it('coalesces requests during a run into the earliest follow-up', async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const runs: number[] = [];
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(new FakeStorage()),
+      handlers: {
+        work: async ({ scheduledTime }): Promise<void> => {
+          runs.push(scheduledTime);
+
+          if (runs.length === 1) {
+            await alarms.work(start + 1, { ifAbsent: true });
+            await alarms.work(start + 180_000, { ifEarlier: true });
+            await alarms.work(start + 60_000, { ifEarlier: true });
+            await alarms.work(start + 120_000, { ifEarlier: true });
+          }
+        },
+      },
+    });
+
+    await alarms.work(start, { ifEarlier: true });
+    await alarms.alarm();
+    vi.setSystemTime(start + 180_000);
+    await alarms.alarm();
+    expect(runs).toEqual([start, start + 60_000]);
+  });
+
+  it('restarts failed work with a fresh identity', async () => {
+    vi.useFakeTimers();
+    const keys: string[] = [];
+
+    const alarms = new DurabilityAlarms({
+      context: contextFor(new FakeStorage()),
+      handlers: {
+        work: ({ idempotencyKey }) => {
+          keys.push(idempotencyKey);
+          throw new DurabilityNonRetryableError('terminal');
+        },
+      },
+    });
+
+    await alarms.work(Date.now());
+    await alarms.alarm();
+    await alarms.work(Date.now(), { ifAbsent: true });
+    await alarms.alarm();
+    expect(new Set(keys).size).toBe(2);
   });
 
   it('starts a nearby named alarm at its scheduled time', async () => {

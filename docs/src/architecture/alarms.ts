@@ -41,8 +41,8 @@ const schedule = sourceExcerpt(
   alarmsFile,
   'schedule',
   'Schedule or replace an occurrence',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
-  '    this.#emitScheduled({ name, generation, scheduledTime, createdAt });\n  }'
+  '  async #schedule(',
+  '      this.#publishSchedule(change);\n    }\n  }'
 );
 
 const invoke = sourceExcerpt(
@@ -337,8 +337,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:sqlite'],
           source: sourceFocus(
             schedule,
-            'const generation = crypto.randomUUID();',
-            'deleteMemos(sql, this.#table, key);'
+            'const change = await this.#engine.transaction((sql) => {',
+            'return scheduleOccurrence('
           ),
           durable: 'One pending row for renew, with attempt 0.',
           volatile: 'The generation ID is held only until the write.',
@@ -537,8 +537,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['*', 'focus:sqlite'],
           source: sourceFocus(
             schedule,
-            'upsertOccurrence(sql, {',
-            'deleteMemos(sql, this.#table, key);'
+            'const change = await this.#engine.transaction((sql) => {',
+            'return scheduleOccurrence('
           ),
           durable:
             'Still one row for renew, with a new generation and idempotencyKey.',

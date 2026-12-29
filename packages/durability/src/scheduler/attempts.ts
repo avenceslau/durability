@@ -27,6 +27,8 @@ export type ActiveExecution = {
   createdAt: number;
   settled: Promise<void>;
   controller?: AbortController;
+  /** True while an attempt is handling work, excluding permit waits and retry settlement. */
+  invoking?: boolean;
 };
 
 export type ExecutionRow = { generation_id: string; created_at: number };
@@ -206,6 +208,8 @@ export class Attempts {
           }, policy.attemptTimeoutMs);
         });
 
+        activeExecution.invoking = true;
+
         const handlerResult = Promise.resolve(
           spec.invoke(attempt, controller.signal)
         );
@@ -215,7 +219,9 @@ export class Attempts {
 
         const handlerValue = await Promise.race([handlerResult, timeoutResult]);
 
+        activeExecution.invoking = false;
         // One transaction: a failed memo cleanup must undo the completion, not orphan the memos.
+
         const timestamp = this.engine.transactionSync((sql) => {
           const completedAt = spec.complete(handlerValue, attempt);
 
@@ -248,6 +254,7 @@ export class Attempts {
           spec.emit(completed);
         }
       } catch (caught) {
+        activeExecution.invoking = false;
         await this.settleFailure(spec, attempt, startedAt, caught);
       } finally {
         cancelTimeout?.();

@@ -105,8 +105,8 @@ const schedule = sourceExcerpt(
   alarmsFile,
   'schedule',
   'Schedule or replace a named alarm',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
-  '    this.#emitScheduled({ name, generation, scheduledTime, createdAt });\n  }'
+  '  async #schedule(',
+  '      this.#publishSchedule(change);\n    }\n  }'
 );
 
 const execute = sourceExcerpt(
@@ -456,7 +456,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             schedule,
             'await this.#engine.transaction((sql) => {',
-            'upsertOccurrence(sql, {'
+            'return scheduleOccurrence('
           ),
           durable: 'The named alarm row and the object alarm commit together.',
           volatile:

@@ -93,8 +93,8 @@ const scheduleAlarm = sourceExcerpt(
   alarmsFile,
   'schedule-alarm',
   'Replace the named occurrence',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
-  '      deleteMemos(sql, this.#table, key);\n    });'
+  '  async #schedule(',
+  '      this.#publishSchedule(change);\n    }\n  }'
 );
 
 const invokeAlarm = sourceExcerpt(
@@ -449,8 +449,8 @@ export const walkthrough = validateWalkthrough({
           stage: ['focus:alarms'],
           source: sourceFocus(
             scheduleAlarm,
-            'upsertOccurrence(sql, {',
-            'deleteMemos(sql, this.#table, key);'
+            'const change = await this.#engine.transaction((sql) => {',
+            'return scheduleOccurrence('
           ),
           durable:
             'One renew row with a fresh generation_id and scheduled_at 30 days out.',

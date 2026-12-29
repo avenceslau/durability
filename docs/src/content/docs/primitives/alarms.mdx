@@ -67,7 +67,7 @@ Cloudflare gives each Durable Object only one physical alarm (`ctx.storage.setAl
 **What `DurabilityAlarms` guarantees:**
 
 - **Multiple independent names over one physical alarm:** different alarm names coexist and can run concurrently, while one name never runs two overlapping attempts in the same instance.
-- **Safe replacement:** rescheduling a name assigns a fresh `idempotencyKey`, clears old memos, and prevents a still-running earlier attempt from deleting the replacement when it settles.
+- **Safe replacement:** by default, rescheduling a name assigns a fresh `idempotencyKey`, clears old memos, and prevents a still-running earlier attempt from deleting the replacement when it settles.
 - **Stable retry identity:** retries of the same occurrence — including after eviction — receive the same `idempotencyKey`.
 
 **Where those guarantees stop:**
@@ -76,6 +76,23 @@ Cloudflare gives each Durable Object only one physical alarm (`ctx.storage.setAl
 - **Timeouts are terminal by default:** because an aborted external request may still have succeeded, a timeout does not retry unless you opt into `retryTimeouts: true` with an idempotent or reconciling handler. A handler that ignores `signal` can keep running beside the next occurrence.
 - **No retained success history:** successful occurrences are deleted (failed occurrences stay until replaced or purged with `purgeBefore()`).
 - **Not a real-time clock:** occurrences inside `alarmMinDelayMs` (1–15 seconds, default 15 seconds) start from an in-memory timer while the physical alarm acts as the eviction fallback. When concurrency permits are full, execution waits in the shared FIFO queue.
+
+## Conditional scheduling
+
+A call with only a time still replaces the pending occurrence. Pass one condition to make the decision inside the same transaction that reconciles the physical alarm.
+
+```ts
+// Start a periodic sweep once, even if the object is initialized repeatedly.
+await alarms.sweep(Date.now() + 60_000, { ifAbsent: true });
+
+// Coalesce a delayed reconciliation and an immediate webhook into one sync.
+await alarms.sync(Date.now() + 120_000, { ifEarlier: true });
+await alarms.sync(Date.now(), { ifEarlier: true });
+```
+
+- `ifAbsent` leaves a pending occurrence alone, including a running attempt.
+- `ifEarlier` moves an unstarted occurrence forward only for a strictly earlier time, keeping its identity. During a run, the first request replaces the running generation with one follow-up. Later requests can bring that follow-up forward. The current handler can finish but cannot overwrite the follow-up or retry.
+- Both conditions keep a retry's deadline, attempts and memos intact, even after eviction. A missing or terminally failed alarm starts a fresh occurrence. A request that changes nothing emits no scheduling event.
 
 ## Retries, timeouts, and timing
 
