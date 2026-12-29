@@ -99,6 +99,15 @@ function earlyTimer(): number {
   return pending < now + minDelayTicks ? pending : noAlarm;
 }
 
+function startTimer(): void {
+  const early = earlyTimer();
+  const isWaiting = timer > now;
+
+  if (!isWaiting || (early !== noAlarm && early < timer)) {
+    timer = early;
+  }
+}
+
 export function laterCommit(due: 0 | 1 | 3 | 5): void {
   if (stage !== 'written' && stage !== 'done') {
     return;
@@ -111,12 +120,12 @@ export function laterCommit(due: 0 | 1 | 3 | 5): void {
   alarmBeforeLaterCommit = physical;
   pending = due;
   applyDeadline(cached);
-  timer = earlyTimer();
+  startTimer();
 }
 
 export function finish(): void {
   if (stage === 'written') {
-    timer = earlyTimer();
+    startTimer();
     stage = 'done';
   }
 }
@@ -203,7 +212,13 @@ export function cacheMatchesPhysical(): boolean {
 }
 
 export function liveDeadline(): boolean {
-  return stage !== 'done' || timer === earlyTimer();
+  const early = earlyTimer();
+
+  return (
+    stage !== 'done' ||
+    early === noAlarm ||
+    (timer !== noAlarm && timer <= early)
+  );
 }
 
 export function fallbackAlarmPreserved(): boolean {

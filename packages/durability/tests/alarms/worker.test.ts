@@ -97,6 +97,41 @@ describe('durability in workerd', () => {
     });
   });
 
+  it.each(['cancels', 'postpones'])(
+    'runs a nearby named alarm on time when a transaction that %s it rolls back',
+    async (change) => {
+      const stub = env.ALARM_TEST.get(env.ALARM_TEST.newUniqueId());
+      await runInDurableObject(stub, async (_, context) => {
+        const ranAt: number[] = [];
+
+        const alarms = new DurabilityAlarms({
+          context,
+          channel: 'rolled-back',
+          handlers: {
+            remind: async () => {
+              ranAt.push(Date.now());
+            },
+          },
+        });
+
+        const due = Date.now() + 100;
+        await alarms.remind(due);
+
+        await expect(
+          context.storage.transaction(async () => {
+            await (change === 'cancels'
+              ? alarms.remind.cancel()
+              : alarms.remind(due + 3_600_000));
+            throw new Error('caller failed');
+          })
+        ).rejects.toThrow('caller failed');
+
+        await vi.waitFor(() => expect(ranAt).toHaveLength(1), 3_000);
+        expect(ranAt[0]! - due).toBeLessThan(500);
+      });
+    }
+  );
+
   it('recovers a timer-driven named alarm after eviction', async () => {
     const id = env.ALARM_TEST.newUniqueId();
     const stub = env.ALARM_TEST.get(id);
