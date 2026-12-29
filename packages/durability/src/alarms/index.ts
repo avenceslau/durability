@@ -35,6 +35,7 @@ import { registerTrackedSource } from '../tracker/source.ts';
 import type {
   DurabilityAlarmsConfig,
   DurabilityAlarmEvent,
+  DurableAlarmSnapshot,
   DurableNamedAlarm,
 } from './types.ts';
 import {
@@ -107,6 +108,9 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
         {
           cancel: traceFunction(`DurabilityAlarms.${name}.cancel`, () =>
             this.#cancel(name)
+          ),
+          inspect: traceFunction(`DurabilityAlarms.${name}.inspect`, () =>
+            this.#inspect(name)
           ),
         }
       );
@@ -265,6 +269,24 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       attempt: 0,
       scheduledTime: occurrence.scheduledTime,
     });
+  }
+
+  #inspect(name: string): DurableAlarmSnapshot | null {
+    const row = readAlarm(this.#engine.sql, this.#channel, name);
+
+    if (!row) {
+      return null;
+    }
+
+    return {
+      createdAt: row.created_at,
+      scheduledTime: row.scheduled_at,
+      attempt: row.attempt,
+      lastErrorName: row.last_error_name,
+      ...(row.status === 'pending'
+        ? { status: 'pending', nextAttemptAt: row.next_attempt_at }
+        : { status: 'failed', nextAttemptAt: null }),
+    };
   }
 
   async #cancel(name: string): Promise<boolean> {
@@ -466,5 +488,6 @@ export type {
   DurabilityAlarmsOptions,
   DurabilityAlarmsConfig,
   DurabilityAlarmEvent,
+  DurableAlarmSnapshot,
   DurableNamedAlarm,
 } from './types.ts';

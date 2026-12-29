@@ -19,6 +19,7 @@ export {
   type DurabilityAlarmEvent,
   type DurableAlarmHandler,
   type DurableAlarmInfo,
+  type DurableAlarmSnapshot,
   type DurableNamedAlarm,
 } from './alarms/index.ts';
 

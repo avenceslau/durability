@@ -165,10 +165,19 @@ describe('durability in workerd', () => {
         throw new Error('Expected the cleanup retry alarm to survive eviction');
       }
 
+      expect(await recovered.inspectCleanup()).toEqual({
+        status: 'pending',
+        scheduledTime,
+        createdAt: scheduledTime - 60_000,
+        nextAttemptAt: scheduledTime + 1_100,
+        attempt: 1,
+        lastErrorName: 'Error',
+      });
       expect(retryTime).toBeGreaterThan(scheduledTime);
       vi.setSystemTime(retryTime);
       expect(await runDurableObjectAlarm(recovered)).toBe(true);
 
+      expect(await recovered.inspectCleanup()).toBeNull();
       const recorded = await recovered.getRecorded();
       expect(recorded?.map(({ attempt }) => attempt)).toEqual([1, 2]);
       expect(recorded?.[1]?.idempotencyKey).toBe(recorded?.[0]?.idempotencyKey);

@@ -174,6 +174,10 @@ export class NamedAlarmTestObject extends DurableObject {
     return this.alarms.cleanup(scheduledTime);
   }
 
+  inspectCleanup() {
+    return this.alarms.cleanup.inspect();
+  }
+
   getRecorded() {
     return this.ctx.storage.get<RecordedAlarm[]>('recorded');
   }
