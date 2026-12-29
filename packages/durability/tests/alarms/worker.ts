@@ -3,6 +3,7 @@ import {
   Durability,
   DurabilityAlarms,
   DurabilityScheduler,
+  type DurableAlarmScheduleOptions,
   type DurableCall,
 } from '../../src';
 
@@ -170,8 +171,11 @@ export class NamedAlarmTestObject extends DurableObject {
     return this.ctx.storage.get<RecordedAlarm[]>('nearby-crash');
   }
 
-  scheduleCleanup(scheduledTime: number) {
-    return this.alarms.cleanup(scheduledTime);
+  scheduleCleanup(
+    scheduledTime: number,
+    options?: DurableAlarmScheduleOptions
+  ) {
+    return this.alarms.cleanup(scheduledTime, options);
   }
 
   getRecorded() {

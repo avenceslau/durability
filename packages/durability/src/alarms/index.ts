@@ -36,19 +36,26 @@ import type {
   DurabilityAlarmsConfig,
   DurabilityAlarmEvent,
   DurableNamedAlarm,
+  DurableAlarmScheduleOptions,
 } from './types.ts';
 import {
   type AlarmRow,
   alarmsTable,
-  upsertOccurrence,
+  scheduleOccurrence,
   nextOccurrenceAssignments,
   replaceFailedOccurrence,
+  type OccurrenceChange,
   type ScheduledOccurrence,
   readAlarm,
   dueAlarms,
 } from './store.ts';
 import { trackedAlarms } from './tracking.ts';
 import { AlarmOccurrences } from './occurrences.ts';
+
+const scheduleOptions = v.union([
+  v.strictObject({ ifEarlier: v.literal(true) }),
+  v.strictObject({ ifAbsent: v.literal(true) }),
+]);
 
 const alarmEntity = (row: AlarmRow): AlarmLifecycleEntity => ({
   entityKind: 'named_alarm',
@@ -101,8 +108,10 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
       }
 
       const method = Object.assign(
-        traceFunction(`DurabilityAlarms.${name}`, (scheduledTime: number) =>
-          this.#schedule(name, scheduledTime)
+        traceFunction(
+          `DurabilityAlarms.${name}`,
+          (scheduledTime: number, options?: DurableAlarmScheduleOptions) =>
+            this.#schedule(name, scheduledTime, options)
         ),
         {
           cancel: traceFunction(`DurabilityAlarms.${name}.cancel`, () =>
@@ -161,11 +170,7 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     const scheduled = await this.#occurrences.scheduleForActivity(level);
 
     for (const occurrence of scheduled) {
-      if (occurrence.replaced) {
-        this.#engine.notify(this.#table, occurrence.name);
-      }
-
-      this.#emitScheduled(occurrence);
+      this.#publishSchedule(occurrence);
     }
   }
 
@@ -230,28 +235,52 @@ class DurabilityAlarmsCore<Names extends string, Level extends string = never> {
     }
   }
 
-  async #schedule(name: string, scheduledTime: number): Promise<void> {
+  async #schedule(
+    name: string,
+    scheduledTime: number,
+    options?: DurableAlarmScheduleOptions
+  ): Promise<void> {
     if (!Number.isSafeInteger(scheduledTime) || scheduledTime < 0) {
       throw new RangeError('scheduledTime must be a non-negative safe integer');
     }
 
-    const key = name;
-    const generation = crypto.randomUUID();
-    const createdAt = Date.now();
-    await this.#engine.transaction((sql) => {
-      upsertOccurrence(sql, {
-        channel: this.#channel,
-        name: key,
-        generation,
+    const condition =
+      options === undefined ? undefined : v.parse(scheduleOptions, options);
+
+    const mode =
+      condition === undefined
+        ? 'replace'
+        : 'ifEarlier' in condition
+          ? 'ifEarlier'
+          : 'ifAbsent';
+
+    const change = await this.#engine.transaction((sql) => {
+      const active = this.#active.get(name);
+
+      return scheduleOccurrence(
+        this.#table,
+        sql,
+        name,
         scheduledTime,
-        createdAt,
-      });
-      // Memoized results belong to the replaced occurrence, never to the new one.
-      deleteMemos(sql, this.#table, key);
+        Date.now(),
+        mode,
+        active?.invoking && !active.controller?.signal.aborted
+          ? active.generation
+          : undefined
+      );
     });
-    // A waiter on the replaced occurrence resolves now instead of at its timeout.
-    this.#engine.notify(this.#table, key);
-    this.#emitScheduled({ name, generation, scheduledTime, createdAt });
+
+    if (change) {
+      this.#publishSchedule(change);
+    }
+  }
+
+  #publishSchedule(change: OccurrenceChange): void {
+    if (change.replaced) {
+      this.#engine.notify(this.#table, change.name);
+    }
+
+    this.#emitScheduled(change);
   }
 
   #emitScheduled(occurrence: ScheduledOccurrence): void {
@@ -467,4 +496,5 @@ export type {
   DurabilityAlarmsConfig,
   DurabilityAlarmEvent,
   DurableNamedAlarm,
+  DurableAlarmScheduleOptions,
 } from './types.ts';

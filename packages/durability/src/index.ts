@@ -20,6 +20,7 @@ export {
   type DurableAlarmHandler,
   type DurableAlarmInfo,
   type DurableNamedAlarm,
+  type DurableAlarmScheduleOptions,
 } from './alarms/index.ts';
 
 export {

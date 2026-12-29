@@ -29,7 +29,7 @@ import {
   type AlarmRow,
   type OccurrenceChange,
   type ScheduledOccurrence,
-  scheduleNoLaterThan,
+  scheduleOccurrence,
 } from './store.ts';
 
 const alarmPeriodSchema = v.custom<AlarmPeriod>(isAlarmPeriod);
@@ -141,12 +141,13 @@ export class AlarmOccurrences<Names extends string, Level extends string> {
           continue;
         }
 
-        const change = scheduleNoLaterThan(
+        const change = scheduleOccurrence(
           this.#table,
           sql,
           name,
           nextRunAt(period, now),
-          now
+          now,
+          'ifEarlier'
         );
 
         if (change !== undefined) {

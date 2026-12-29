@@ -127,8 +127,8 @@ const schedule = sourceExcerpt(
   alarmsFile,
   'schedule',
   'Schedule the named alarm',
-  '  async #schedule(name: string, scheduledTime: number): Promise<void> {',
-  '      deleteMemos(sql, this.#table, key);\n    });'
+  '  async #schedule(',
+  '      this.#publishSchedule(change);\n    }\n  }'
 );
 
 export const walkthrough = validateWalkthrough({
@@ -567,7 +567,7 @@ export const walkthrough = validateWalkthrough({
           source: sourceFocus(
             schedule,
             'await this.#engine.transaction((sql) => {',
-            'upsertOccurrence(sql, {'
+            'return scheduleOccurrence('
           ),
           durable: 'durability_alarms and the object alarm.',
           volatile: 'Nothing the sweep depends on.',
