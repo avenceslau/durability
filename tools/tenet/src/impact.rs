@@ -8,6 +8,7 @@
 
 use crate::differ::class_index;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::path::PathBuf;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, CallerRevision, ClassDefinition, ForwardsBreakingChange,
@@ -346,14 +347,8 @@ fn default_entrypoint<'a>(
     if workers.next().is_none() {
         return Some(first);
     }
-    let package = workspace.get_package(package)?;
-    let dir = workspace.package_path(package).canonicalize().ok()?;
-    let path = dir
-        .join(&package.wrangler_config.as_ref()?.main)
-        .canonicalize()
-        .ok()?;
+    let (dir, path, source) = read_entry(workspace, package)?;
     let relative = path.strip_prefix(&dir).ok()?;
-    let source = std::fs::read_to_string(&path).ok()?;
     let allocator = oxc::allocator::Allocator::default();
     let parsed = crate::parser::parse_typescript(&source, &path, &allocator).ok()?;
     let name = parsed.program.body.iter().find_map(|statement| {
@@ -382,6 +377,69 @@ fn default_entrypoint<'a>(
             && class.name == name
             && std::path::Path::new(&class.file_path).ends_with(relative)
     })
+}
+
+fn read_entry(workspace: &WorkspaceInfo, package: &str) -> Option<(PathBuf, PathBuf, String)> {
+    let package = workspace.get_package(package)?;
+    let dir = workspace.package_path(package).canonicalize().ok()?;
+    let path = dir
+        .join(&package.wrangler_config.as_ref()?.main)
+        .canonicalize()
+        .ok()?;
+    let source = std::fs::read_to_string(&path).ok()?;
+    Some((dir, path, source))
+}
+
+/// Whether the entry module exports `name`, or can't be read well enough to rule it out.
+fn may_export(workspace: &WorkspaceInfo, package: &str, name: &str) -> bool {
+    use oxc::ast::ast::{Declaration, Statement};
+
+    let Some((_, path, source)) = read_entry(workspace, package) else {
+        return true;
+    };
+    let allocator = oxc::allocator::Allocator::default();
+    let Ok(parsed) = crate::parser::parse_typescript(&source, &path, &allocator) else {
+        return true;
+    };
+    parsed.program.body.iter().any(|statement| match statement {
+        Statement::ExportAllDeclaration(export) => export
+            .exported
+            .as_ref()
+            .is_none_or(|exported| exported.name() == name),
+        Statement::ExportNamedDeclaration(export) => {
+            let declared = match &export.declaration {
+                Some(Declaration::VariableDeclaration(variables)) => variables
+                    .declarations
+                    .iter()
+                    .flat_map(|variable| variable.id.get_binding_identifiers())
+                    .any(|id| id.name == name),
+                Some(declaration) => declaration.id().is_some_and(|id| id.name == name),
+                None => false,
+            };
+            declared
+                || export
+                    .specifiers
+                    .iter()
+                    .any(|specifier| specifier.exported.name() == name)
+        }
+        _ => false,
+    })
+}
+
+/// A Worker's own new Durable Object class has no deployed objects to call, unless it may be a
+/// renamed one. Objects keep running the old class until they restart.
+fn is_new_local_object(
+    class: &ClassDefinition,
+    base_classes: &[ClassDefinition],
+    head_classes: &[ClassDefinition],
+) -> bool {
+    use crate::types::ClassKind::DurableObject;
+
+    class.extends == DurableObject
+        && base_classes
+            .iter()
+            .filter(|old| old.extends == DurableObject)
+            .all(|old| head_classes.iter().any(|new| new.name == old.name))
 }
 
 pub fn analyze_forwards_compat_impacts(
@@ -501,23 +559,41 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
             let base_classes = base_classes_by_package
                 .get(callee_package)
                 .ok_or_else(unresolved)?;
-            let target_class_def =
-                binding_class(base_workspace, callee_package, base_classes, target_class)
-                    .ok_or_else(unresolved)?;
-
-            let deployed = rpc_methods(target_class_def, base_classes)
-                .get(method.as_str())
-                .copied();
-            let proposed = head_classes_by_package
+            let head_classes = head_classes_by_package
                 .get(callee_package)
-                .and_then(|classes| {
-                    let class =
-                        binding_class(head_workspace, callee_package, classes, target_class)?;
-                    rpc_methods(class, classes).get(method.as_str()).copied()
-                });
-            let Some(breaking_change) =
-                forward_change(target_class_def, method, deployed, proposed)
-            else {
+                .map_or(&[][..], Vec::as_slice);
+            let deployed_class =
+                binding_class(base_workspace, callee_package, base_classes, target_class);
+            let proposed_class =
+                binding_class(head_workspace, callee_package, head_classes, target_class);
+
+            let deployed = deployed_class.and_then(|class| {
+                rpc_methods(class, base_classes)
+                    .get(method.as_str())
+                    .copied()
+            });
+            let proposed = proposed_class.and_then(|class| {
+                rpc_methods(class, head_classes)
+                    .get(method.as_str())
+                    .copied()
+            });
+            let breaking_change = match (deployed_class, proposed_class, target_class) {
+                (Some(class), ..) => forward_change(class, method, deployed, proposed),
+                (None, Some(class), Some(name))
+                    if base_classes.iter().all(|class| class.name != name)
+                        && !may_export(base_workspace, callee_package, name) =>
+                {
+                    let is_local = callee_package == caller_package.as_str();
+                    (!is_local || !is_new_local_object(class, base_classes, head_classes)).then(
+                        || ForwardsBreakingChange::ClassNotInBase {
+                            method_name: method.to_string(),
+                            class_name: name.to_string(),
+                        },
+                    )
+                }
+                _ => return Err(unresolved()),
+            };
+            let Some(breaking_change) = breaking_change else {
                 continue;
             };
             let is_candidate_binding = bindings_by_method
@@ -782,7 +858,6 @@ mod tests {
         DurableObjectBinding, DurableObjectsConfig, EnvironmentConfig, WranglerConfig,
     };
     use std::collections::HashMap;
-    use std::path::PathBuf;
 
     #[test]
     fn test_type_origin_tracker() {

@@ -932,16 +932,23 @@ fn format_forwards_compat_impact<W: Write>(
         ForwardsBreakingChange::MethodNotInBase {
             method_name,
             class_name,
+        }
+        | ForwardsBreakingChange::ClassNotInBase {
+            method_name,
+            class_name,
         } => {
             let qualifier = if exact.is_empty() && !impact.affected_call_sites.is_empty() {
                 "possibly "
             } else {
                 ""
             };
+            let missing = match change {
+                ForwardsBreakingChange::ClassNotInBase { .. } => format!("class '{class_name}' "),
+                _ => String::new(),
+            };
             writeln!(
                 writer,
-                "  ! Method '{}.{}()' {qualifier}called but doesn't exist in base implementation",
-                class_name, method_name
+                "  ! Method '{class_name}.{method_name}()' {qualifier}called but {missing}doesn't exist in base implementation",
             )?;
             writeln!(
                 writer,
