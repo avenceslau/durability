@@ -762,7 +762,7 @@ impl TypeRegistry {
                     if let Some(type_part) = crate::type_checker::extract_type_from_hover(&type_str)
                     {
                         let parsed =
-                            self.resolve_printed_names(&parse_type_string(type_part), file_path);
+                            self.read_printed_type(&parse_type_string(type_part), file_path);
                         debug!(resolved_type = %parsed, "Type checker resolved type successfully");
 
                         // For utility types (Pick, Omit), the type checker may return the type definition
@@ -1012,7 +1012,8 @@ impl TypeRegistry {
                 }
                 // Extract just the type part from hover response
                 if let Some(type_part) = crate::type_checker::extract_type_from_hover(&type_str) {
-                    let parsed = crate::type_checker::parse_type_string(type_part);
+                    drop(client);
+                    let parsed = self.read_printed_type(&parse_type_string(type_part), file_path);
                     debug!(
                         type_name = %type_name,
                         resolved_type = %parsed,
@@ -1032,16 +1033,20 @@ impl TypeRegistry {
         None
     }
 
-    /// The checker prints type names that `file_path` never imports, for example when a
-    /// method returns what a helper returns. Find them in the modules it depends on.
-    pub(crate) fn resolve_printed_names(&self, ty: &ResolvedType, file_path: &str) -> ResolvedType {
-        let ty = ty.map_children(&mut |child| self.resolve_printed_names(child, file_path));
+    /// Resolve a type the checker inferred. It prints names that `file_path` never imports, for
+    /// example when a method returns what a helper returns, so find them in the modules it
+    /// depends on.
+    pub(crate) fn read_printed_type(&self, ty: &ResolvedType, file_path: &str) -> ResolvedType {
+        let ty = ty.map_children(&mut |child| self.read_printed_type(child, file_path));
         let ResolvedType::TypeReference {
             name,
             type_arguments,
         } = &ty
         else {
-            return ty;
+            return match ty {
+                ResolvedType::Any => ResolvedType::InferredAny,
+                ty => ty,
+            };
         };
         if is_utility_type(name) || is_builtin(name) || name.contains('.') {
             return ty;

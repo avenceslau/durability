@@ -42,6 +42,9 @@ pub enum ResolvedType {
     Void,
     Never,
     Any,
+    /// `any` in a type the checker inferred, which it also prints for what it can't find, such as
+    /// generated declarations missing from one checkout.
+    InferredAny,
     Unknown,
     BigInt,
     Symbol,
@@ -239,6 +242,7 @@ impl ResolvedType {
             | Self::Void
             | Self::Never
             | Self::Any
+            | Self::InferredAny
             | Self::Unknown
             | Self::BigInt
             | Self::Symbol
@@ -262,7 +266,7 @@ impl fmt::Display for ResolvedType {
             ResolvedType::Undefined => write!(f, "undefined"),
             ResolvedType::Void => write!(f, "void"),
             ResolvedType::Never => write!(f, "never"),
-            ResolvedType::Any => write!(f, "any"),
+            ResolvedType::Any | ResolvedType::InferredAny => write!(f, "any"),
             ResolvedType::Unknown => write!(f, "unknown"),
             ResolvedType::BigInt => write!(f, "bigint"),
             ResolvedType::Symbol => write!(f, "symbol"),

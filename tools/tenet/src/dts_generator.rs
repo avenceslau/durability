@@ -439,7 +439,7 @@ fn format_type_with_depth(ty: &ResolvedType, depth: usize) -> String {
         ResolvedType::Undefined => "undefined".to_string(),
         ResolvedType::Void => "void".to_string(),
         ResolvedType::Never => "never".to_string(),
-        ResolvedType::Any => "any".to_string(),
+        ResolvedType::Any | ResolvedType::InferredAny => "any".to_string(),
         ResolvedType::Unknown => "unknown".to_string(),
         ResolvedType::BigInt => "bigint".to_string(),
         ResolvedType::Symbol => "symbol".to_string(),

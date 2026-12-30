@@ -873,9 +873,7 @@ impl<'a> TypeExtractor<'a> {
                 if let Some(type_part) = crate::type_checker::extract_type_from_hover(&type_str) {
                     let parsed = crate::type_checker::parse_type_string(type_part);
                     drop(client);
-                    let parsed = self
-                        .registry
-                        .resolve_printed_names(&parsed, &self.file_path);
+                    let parsed = self.registry.read_printed_type(&parsed, &self.file_path);
                     // Only use if we got something concrete
                     if !matches!(
                         parsed,
@@ -1525,9 +1523,7 @@ impl<'a> TypeExtractor<'a> {
                         "Inferred return type via type checker"
                     );
                     drop(client);
-                    let parsed = self
-                        .registry
-                        .resolve_printed_names(&parsed, &self.file_path);
+                    let parsed = self.registry.read_printed_type(&parsed, &self.file_path);
                     return Some(Box::new(self.resolve_type_for_signature(parsed)));
                 }
             }

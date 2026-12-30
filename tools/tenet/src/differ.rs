@@ -1130,6 +1130,7 @@ fn types_equal(a: &ResolvedType, b: &ResolvedType) -> bool {
         | (ResolvedType::Void, ResolvedType::Void)
         | (ResolvedType::Never, ResolvedType::Never)
         | (ResolvedType::Any, ResolvedType::Any)
+        | (ResolvedType::InferredAny, ResolvedType::InferredAny)
         | (ResolvedType::Unknown, ResolvedType::Unknown)
         | (ResolvedType::BigInt, ResolvedType::BigInt)
         | (ResolvedType::Symbol, ResolvedType::Symbol)

@@ -245,7 +245,7 @@ impl Relation {
             }
         }
         match (&from_head, &to_head) {
-            (_, T::Unknown) | (T::Never, _) => true,
+            (_, T::Unknown | T::InferredAny) | (T::Never | T::InferredAny, _) => true,
             (T::Unknown, _) | (_, T::Never) => false,
             (T::Union(members), _) => members.iter().all(|member| self.related(member, &to_head)),
             (_, T::Union(members)) => {

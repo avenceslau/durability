@@ -21,6 +21,8 @@ Two versions of a type are compared by the values they accept, not by how they'r
 - `T` and `Promise<T>` are the same result, because every RPC call is awaited.
 - A method that returned `void` can return anything, because callers had no result to read.
 
+An `any` that you write is a type like any other: returning it where callers expected a string is reported. An `any` that the checker infers often means that a declaration is missing from one checkout, so Tenet doesn't report it.
+
 ## Project defaults
 
 Put `tenet.json` in the current directory for `check`, in the source directory for `snapshot`, or in the head directory for `--base` and `--head`. If head is a file, Tenet reads the current directory instead. Comments and trailing commas are accepted.
