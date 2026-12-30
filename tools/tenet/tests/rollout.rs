@@ -20,6 +20,9 @@ mod awaited_results;
 #[path = "rollout/cloudflare_config.rs"]
 mod cloudflare_config;
 
+#[path = "rollout/new_classes.rs"]
+mod new_classes;
+
 #[path = "rollout/rpc_classes.rs"]
 mod rpc_classes;
 
