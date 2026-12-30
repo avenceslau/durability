@@ -50,6 +50,10 @@ pub struct TypeRegistry {
     /// Tracks which types are being resolved (for circular reference detection).
     /// Uses RefCell for interior mutability so resolve_type_reference can take &self.
     resolving: RefCell<FxHashSet<String>>,
+    /// Enclosing references the current resolution was cut short at.
+    unfinished: RefCell<FxHashSet<String>>,
+    /// Results of `resolve_type_reference`, dropped whenever a declaration is registered.
+    resolved_references: RefCell<FxHashMap<(String, Vec<ResolvedType>), ResolvedType>>,
     /// Module resolver for path alias and node_modules resolution.
     /// Uses Arc to allow sharing between TypeRegistry and other components.
     module_resolver: Option<Arc<ModuleResolver>>,
@@ -123,6 +127,8 @@ impl TypeRegistry {
             classes: FxHashMap::default(),
             resolved_types: FxHashMap::default(),
             resolving: RefCell::new(FxHashSet::default()),
+            unfinished: RefCell::new(FxHashSet::default()),
+            resolved_references: RefCell::new(FxHashMap::default()),
             module_resolver: Some(Arc::new(ModuleResolver::new(
                 &canonical_root,
                 tsconfig_path,
@@ -246,6 +252,7 @@ impl TypeRegistry {
     /// by register_file_content() to detect when content has changed, so we can
     /// notify the type checker about edits.
     pub fn clear_file(&mut self, file_path: &str) {
+        self.resolved_references.get_mut().clear();
         self.type_aliases.remove(file_path);
         self.interfaces.remove(file_path);
         self.enums.remove(file_path);
@@ -1189,6 +1196,7 @@ impl TypeRegistry {
 
     /// Register a type alias for a file.
     pub fn register_type_alias(&mut self, file_path: &str, alias: TypeAliasDefinition) {
+        self.resolved_references.get_mut().clear();
         self.type_aliases
             .entry(file_path.to_string())
             .or_default()
@@ -1197,6 +1205,7 @@ impl TypeRegistry {
 
     /// Register an interface for a file.
     pub fn register_interface(&mut self, file_path: &str, interface: InterfaceDefinition) {
+        self.resolved_references.get_mut().clear();
         self.interfaces
             .entry(file_path.to_string())
             .or_default()
@@ -1205,6 +1214,7 @@ impl TypeRegistry {
 
     /// Register an enum for a file.
     pub fn register_enum(&mut self, file_path: &str, enum_def: EnumDefinition) {
+        self.resolved_references.get_mut().clear();
         self.enums
             .entry(file_path.to_string())
             .or_default()
@@ -1213,6 +1223,7 @@ impl TypeRegistry {
 
     /// Register an import for a file.
     pub fn register_import(&mut self, file_path: &str, import: ImportInfo) {
+        self.resolved_references.get_mut().clear();
         self.imports
             .entry(file_path.to_string())
             .or_default()
@@ -1221,6 +1232,7 @@ impl TypeRegistry {
 
     /// Register an export for a file.
     pub fn register_export(&mut self, file_path: &str, export: ExportInfo) {
+        self.resolved_references.get_mut().clear();
         self.exports
             .entry(file_path.to_string())
             .or_default()
@@ -1281,18 +1293,34 @@ impl TypeRegistry {
         if self.resolving.borrow().contains(&resolve_key) {
             // Return as unresolved type reference to break cycle
             trace!("Circular reference detected, returning TypeReference");
+            self.unfinished.borrow_mut().insert(resolve_key);
             return ResolvedType::TypeReference {
                 name: name.to_string(),
                 type_arguments: type_arguments.to_vec(),
             };
         }
 
+        let cache_key = (resolve_key.clone(), type_arguments.to_vec());
+        if let Some(resolved) = self.resolved_references.borrow().get(&cache_key) {
+            return resolved.clone();
+        }
+
         self.resolving.borrow_mut().insert(resolve_key.clone());
+        let enclosing = self.unfinished.take();
 
         let result = self.resolve_type_reference_inner(name, type_arguments, file_path);
         trace!(resolved = %result, "Type resolution complete");
 
         self.resolving.borrow_mut().remove(&resolve_key);
+        let mut unfinished = self.unfinished.borrow_mut();
+        unfinished.remove(&resolve_key);
+        // Inside an enclosing type, a reference back to it was left unresolved
+        if unfinished.is_empty() {
+            self.resolved_references
+                .borrow_mut()
+                .insert(cache_key, result.clone());
+        }
+        unfinished.extend(enclosing);
         result
     }
 
