@@ -160,6 +160,17 @@ export class DurabilityOutbox<Value = unknown, Reply = unknown> {
     return staged.generation;
   }
 
+  /**
+   * Removes the current entry for `key` in replace mode, if present. Joins
+   * the caller's synchronous transaction just like `stageSync`. A publish
+   * already in flight can finish, but its acknowledgement or retry has no
+   * effect, even if the key is staged again. Throws in queue mode.
+   */
+  discardSync(key: string): void {
+    const mode = replaceModeOf(this.#mode);
+    this.#engine.commit((sql) => mode.discard(sql, key));
+  }
+
   #stage(sql: SqlStorage, key: string, value: Value): Staging {
     this.#engine.assertAcceptingWork();
 

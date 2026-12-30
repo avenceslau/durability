@@ -173,6 +173,7 @@ describe('DurabilityOutbox in queue mode', () => {
 
     expect(await orders.stage('order:7:0', { order: 'A' })).toBe(1);
     expect(orders.stageSync('order:8:0', { order: 'B' })).toBe(2);
+    expect(() => orders.discardSync('order:7:0')).toThrow('Only replace mode');
     await vi.advanceTimersByTimeAsync(0);
 
     expect(deliveries.map((entry) => entry.key)).toEqual([

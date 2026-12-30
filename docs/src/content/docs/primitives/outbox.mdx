@@ -234,6 +234,12 @@ saveTopology(topology: Topology) {
 }
 ```
 
+## Discarding a pending value
+
+In replace mode, call `outbox.discardSync(key)` to remove the current value for a key. For example, when a subscription ends, discard its pending notification in the same `ctx.storage.transactionSync()` that removes the subscription. If the transaction rolls back, the notification stays pending.
+
+The call returns nothing. A missing key is a no-op. An empty key or a call in queue mode throws a `TypeError`. Discarding cannot stop a `publish` already in progress or undo an external write. Its late acknowledgement or retry has no effect, even if you stage a new value for that key.
+
 ## Removing the schema
 
 `DurabilityOutbox.migrate(this.ctx, null)` removes the schema of both modes.

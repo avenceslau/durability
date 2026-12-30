@@ -367,6 +367,35 @@ describe('outbox', () => {
     expect(calls).toBe(2);
   });
 
+  it('rolls back a discard with its caller and clears the last alarm on commit', async () => {
+    const { storage, scheduler } = fixture();
+    const publish = vi.fn((_entries: OutboxEntry<string>[]) => undefined);
+    const outbox = new DurabilityOutbox<string>({ scheduler, publish });
+
+    outbox.stageSync('a', 'one');
+    const alarm = storage.alarmAt;
+    expect(alarm).not.toBeNull();
+    expect(() =>
+      storage.transactionSync(() => {
+        outbox.discardSync('a');
+        throw new Error('rollback');
+      })
+    ).toThrow('rollback');
+    expect(storage.alarmAt).toBe(alarm);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(published(publish.mock.calls[0]![0])).toEqual([
+      expect.objectContaining({ key: 'a', value: 'one' }),
+    ]);
+
+    outbox.stageSync('a', 'two');
+    expect(() => outbox.discardSync('')).toThrow('non-empty strings');
+    storage.transactionSync(() => outbox.discardSync('a'));
+    outbox.discardSync('a');
+    expect(storage.alarmAt).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
   it('discards a pending key inside a held transaction', async () => {
     const { storage, scheduler } = fixture();
     const publish = vi.fn(async (_entries: OutboxEntry<string>[]) => {});
@@ -394,7 +423,11 @@ describe('outbox', () => {
         events.push(event);
       },
       publish: async (entries) => {
-        calls.push(entries.map((entry) => entry.key));
+        calls.push(entries.map((entry) => entry.value));
+
+        if (calls.length > 1) {
+          return;
+        }
 
         await new Promise<void>((resolve) => {
           release = resolve;
@@ -409,21 +442,27 @@ describe('outbox', () => {
     const running = outbox.alarm();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
-    storage.transactionSync(() => {
-      discardWithin(outbox, storage.sql, 'acknowledged');
-      discardWithin(outbox, storage.sql, 'retried');
+    const generation = storage.transactionSync(() => {
+      outbox.discardSync('acknowledged');
+      outbox.discardSync('retried');
+
+      return outbox.stageSync('acknowledged', 'new');
     });
+
     release();
     await running;
     await outbox.alarm();
 
-    expect(calls).toEqual([['acknowledged', 'retried']]);
+    expect(calls).toEqual([['one', 'two'], ['new']]);
     expect(
       storage.sql.exec('SELECT id FROM durability_outbox').toArray()
     ).toEqual([]);
-    expect(events.filter((event) => event.type === 'attempt_settled')).toEqual(
-      []
-    );
+    expect(events.filter((event) => event.type === 'attempt_settled')).toEqual([
+      expect.objectContaining({
+        generation: String(generation),
+        outcome: 'completed',
+      }),
+    ]);
   });
 
   it('publishes one key now without a permit and reports what is left pending', async () => {
