@@ -14,6 +14,9 @@ mod workspace_selection;
 #[path = "rollout/workspace_environments.rs"]
 mod workspace_environments;
 
+#[path = "rollout/argument_types.rs"]
+mod argument_types;
+
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
 

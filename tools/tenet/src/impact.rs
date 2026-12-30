@@ -6,6 +6,7 @@
 //! - Correlating breaking changes with call sites in callers
 //! - Generating service binding impact reports
 
+use crate::assignability::{is_assignable, is_builtin, is_utility_type};
 use crate::caller_detector::{exported_binding, is_exported_binding, RpcTargets};
 use crate::differ::class_index;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -13,8 +14,8 @@ use std::path::PathBuf;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, CallerRevision, ClassDefinition, ForwardsBreakingChange,
-    ForwardsCompatImpact, MethodSignature, PackageResult, ResolvedType, ResultUse, RpcCallSite,
-    ServiceBindingImpact, WorkspaceCoverage,
+    ForwardsCompatImpact, MethodSignature, PackageResult, Parameter, PassedArgument, ResolvedType,
+    ResultUse, RpcCallSite, ServiceBindingImpact, WorkspaceCoverage,
 };
 use crate::workspace::{WorkspaceInfo, WorkspacePackage};
 use crate::wrangler::{RpcBinding, ServiceBinding};
@@ -859,20 +860,52 @@ fn call_at_risk(
         return result_risk;
     }
 
-    let (Some(args), Some(signature)) = (&site.literal_arguments, &method.implementation) else {
+    let Some(signature) = &method.implementation else {
         return true;
     };
     if !method.overloads.is_empty() || signature.parameters.iter().any(|param| param.rest) {
         return true;
     }
+    let proposed_parameters = proposed
+        .and_then(|method| method.implementation.as_ref())
+        .map_or(&[][..], |signature| &signature.parameters);
+    let mut unknown = false;
     for (index, parameter) in signature.parameters.iter().enumerate() {
-        let Some(expected) = &parameter.type_ else {
-            return true;
+        let accepts = |actual: &ResolvedType| {
+            parameter
+                .type_
+                .as_ref()
+                .is_none_or(|expected| is_assignable(actual, expected))
         };
-        let rejected = match args.get(index) {
-            None => !parameter.optional,
-            Some(actual) => {
-                crate::differ::check_contravariant_compatibility(actual, expected).is_some()
+        let proposed_type = proposed_parameters
+            .get(index)
+            .and_then(|parameter| parameter.type_.as_ref());
+        // The caller was checked against the proposed type
+        let unchanged = proposed_type.is_some_and(accepts);
+        let rejected = match site.arguments.get(index) {
+            None => match site.arguments.last() {
+                Some(PassedArgument::Unknown) => {
+                    unknown = true;
+                    false
+                }
+                _ => !parameter.optional,
+            },
+            Some(_) if unchanged => false,
+            Some(PassedArgument::Literal(actual)) => !accepts(actual),
+            Some(PassedArgument::Typed(actual)) => {
+                let actual = match (proposed_type, &parameter.type_) {
+                    (Some(proposed), Some(deployed)) => {
+                        without_unchanged_properties(actual, proposed, deployed)
+                    }
+                    _ => actual.clone(),
+                };
+                unknown |= !with_known_names(&actual, proposed_parameters)
+                    .is_some_and(|actual| accepts(&actual));
+                false
+            }
+            Some(PassedArgument::Unknown) => {
+                unknown = true;
+                false
             }
         };
         if rejected {
@@ -883,7 +916,8 @@ fn call_at_risk(
             return true;
         }
     }
-    result_risk
+    unknown
+        || result_risk
         || changes.iter().any(|change| {
             !matches!(
                 change,
@@ -893,6 +927,81 @@ fn call_at_risk(
                     | BreakingChange::ParameterAdded { .. }
             )
         })
+}
+
+/// Give each property the deployed type if that accepts everything the proposed one does. What the
+/// caller declares for it can be wider than both, for example behind a cast.
+fn without_unchanged_properties(
+    actual: &ResolvedType,
+    proposed: &ResolvedType,
+    deployed: &ResolvedType,
+) -> ResolvedType {
+    let mut actual = actual.clone();
+    if let ResolvedType::Object(object) = &mut actual {
+        for property in &mut object.properties {
+            let access = |object_type: &ResolvedType| ResolvedType::IndexAccess {
+                object_type: Box::new(object_type.clone()),
+                index_type: Box::new(ResolvedType::StringLiteral(property.name.clone())),
+            };
+            let (proposed, deployed) = (access(proposed), access(deployed));
+            if is_assignable(&proposed, &deployed) {
+                property.type_ = deployed;
+            }
+        }
+    }
+    actual
+}
+
+/// The checker prints the names of an argument's type without their definitions. Take those from
+/// the signature the call was written against, because the deployed one can define them otherwise.
+fn with_known_names(actual: &ResolvedType, proposed: &[Parameter]) -> Option<ResolvedType> {
+    fn define(ty: &ResolvedType, definitions: &mut FxHashMap<String, Option<ResolvedType>>) {
+        if let ResolvedType::Named { name, .. } = ty {
+            definitions
+                .entry(name.clone())
+                .and_modify(|known| {
+                    if known.as_ref() != Some(ty) {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| Some(ty.clone()));
+        }
+        ty.map_children(&mut |child| {
+            define(child, definitions);
+            ResolvedType::Unknown
+        });
+    }
+
+    fn resolve(
+        ty: &ResolvedType,
+        definitions: &FxHashMap<String, Option<ResolvedType>>,
+    ) -> Option<ResolvedType> {
+        match ty {
+            ResolvedType::Any | ResolvedType::TypeOf(_) => return None,
+            ResolvedType::TypeReference { name, .. }
+                if !is_utility_type(name) && !is_builtin(name) =>
+            {
+                return definitions.get(name)?.clone();
+            }
+            _ => {}
+        }
+        let mut known = true;
+        let resolved = ty.map_children(&mut |child| {
+            resolve(child, definitions).unwrap_or_else(|| {
+                known = false;
+                ResolvedType::Unknown
+            })
+        });
+        known.then_some(resolved)
+    }
+
+    let mut definitions = FxHashMap::default();
+    for parameter in proposed {
+        if let Some(ty) = &parameter.type_ {
+            define(ty, &mut definitions);
+        }
+    }
+    resolve(actual, &definitions)
 }
 
 fn rpc_methods<'a>(
@@ -1052,7 +1161,7 @@ mod tests {
 
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
-            literal_arguments: None,
+            arguments: Vec::new(),
             result_use: ResultUse::Unknown,
             incompatibility: None,
             file_path: "src/index.ts".to_string(),

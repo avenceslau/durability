@@ -97,10 +97,10 @@ The same three steps apply when a Durable Object calls another object of the sam
 
 Widening the parameter to `string | { text: string }` also works in production, and keeps the method name. It is harder to check:
 
-- **Step 1 exits 1.** When the caller passes a variable, Tenet can't prove which form it holds, so it reports that the old inbox "may not satisfy the new contract". Check that callers still send the old form.
+- **Step 1 depends on the caller's types.** It passes if the type of each argument shows that callers still send the old form. If a variable is typed as `string | { text: string }`, or Tenet can't tell its type, it reports that the old inbox "may not satisfy the new contract".
 - **Step 3 exits 1, even with `--callsites-only`.** The method still has callers, and Tenet doesn't confirm that each one sends the new form.
 
-A new name makes both steps something Tenet can verify.
+A new name makes both steps something Tenet can verify, whatever the callers' types.
 
 ## Other changes
 

@@ -1,10 +1,10 @@
 //! A changed RPC signature matters to callers even when the receiver is hidden
 //! behind variables, wrappers or factories. Track those paths back to bindings.
 
-use crate::type_checker::{extract_type_from_hover, TypeCheckerClient};
+use crate::type_checker::{extract_type_from_hover, parse_type_string, TypeCheckerClient};
 use crate::types::{
-    CallerDetectionResult, ClassDefinition, ClassKind, ResolvedType, ResultUse, RpcCallSite,
-    StubSource,
+    CallerDetectionResult, ClassDefinition, ClassKind, ObjectProperty, ObjectType, PassedArgument,
+    ResolvedType, ResultUse, RpcCallSite, StubSource,
 };
 use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
@@ -701,24 +701,22 @@ impl<'a> CallerDetector<'a> {
             "Detected RPC call site"
         );
 
-        let literal_arguments = call
-            .arguments
-            .iter()
-            .map(|argument| match argument {
-                Argument::StringLiteral(value) => {
-                    Some(ResolvedType::StringLiteral(value.value.to_string()))
-                }
-                Argument::NumericLiteral(value) => {
-                    Some(ResolvedType::NumberLiteral(value.value.to_string()))
-                }
-                Argument::BooleanLiteral(value) => Some(ResolvedType::BooleanLiteral(value.value)),
-                Argument::NullLiteral(_) => Some(ResolvedType::Null),
-                _ => None,
-            })
-            .collect();
+        let mut arguments = Vec::new();
+        for argument in &call.arguments {
+            let Some(expression) = argument.as_expression() else {
+                arguments.push(PassedArgument::Unknown);
+                break;
+            };
+            arguments.push(match (literal_type(expression), expression) {
+                (Some(literal), _) => PassedArgument::Literal(literal),
+                (None, expression) => self
+                    .expression_type(expression)
+                    .map_or(PassedArgument::Unknown, PassedArgument::Typed),
+            });
+        }
 
         self.result.call_sites.push(RpcCallSite {
-            literal_arguments,
+            arguments,
             result_use: self
                 .pending_result_use
                 .as_ref()
@@ -735,6 +733,61 @@ impl<'a> CallerDetector<'a> {
             callee_method,
             stub_source,
         });
+    }
+
+    /// The type of an expression that names a value or spells out an object or array of them.
+    fn expression_type(&self, expression: &Expression) -> Option<ResolvedType> {
+        if let Some(literal) = literal_type(expression) {
+            return Some(literal);
+        }
+        match expression {
+            Expression::ParenthesizedExpression(inner) => self.expression_type(&inner.expression),
+            Expression::TSSatisfiesExpression(inner) => self.expression_type(&inner.expression),
+            Expression::Identifier(id) => self.type_at(id.span.start),
+            Expression::StaticMemberExpression(member) => self.type_at(member.property.span.start),
+            Expression::ArrayExpression(array) => {
+                let elements = array
+                    .elements
+                    .iter()
+                    .map(|element| self.expression_type(element.as_expression()?))
+                    .collect::<Option<_>>()?;
+                Some(ResolvedType::Array(Box::new(ResolvedType::Union(elements))))
+            }
+            Expression::ObjectExpression(object) => {
+                let properties = object
+                    .properties
+                    .iter()
+                    .map(|property| {
+                        let ObjectPropertyKind::ObjectProperty(property) = property else {
+                            return None;
+                        };
+                        Some(ObjectProperty {
+                            name: property.key.static_name()?.to_string(),
+                            type_: self.expression_type(&property.value)?,
+                            optional: false,
+                            readonly: false,
+                            span: None,
+                        })
+                    })
+                    .collect::<Option<_>>()?;
+                Some(ResolvedType::Object(Box::new(ObjectType {
+                    properties,
+                    index_signature: None,
+                    call_signatures: Vec::new(),
+                    construct_signatures: Vec::new(),
+                })))
+            }
+            _ => None,
+        }
+    }
+
+    fn type_at(&self, offset: u32) -> Option<ResolvedType> {
+        let mut client = self.checker_client?.try_borrow_mut().ok()?;
+        let (line, column) = self.zero_based(offset);
+        let hover = client
+            .get_type_at_position(self.file_uri.as_ref()?, line, column)
+            .ok()??;
+        extract_type_from_hover(&hover).map(parse_type_string)
     }
 
     /// Convert a source byte offset to a 0-based (line, column) for type checker LSP.
@@ -1380,6 +1433,21 @@ fn binding_name(member: &StaticMemberExpression) -> Option<String> {
     match source {
         "env" => Some(member.property.name.to_string()),
         "exports" => Some(exported_binding(&member.property.name)),
+        _ => None,
+    }
+}
+
+fn literal_type(expression: &Expression) -> Option<ResolvedType> {
+    match expression {
+        Expression::StringLiteral(value) => {
+            Some(ResolvedType::StringLiteral(value.value.to_string()))
+        }
+        Expression::NumericLiteral(value) => {
+            Some(ResolvedType::NumberLiteral(value.value.to_string()))
+        }
+        Expression::BooleanLiteral(value) => Some(ResolvedType::BooleanLiteral(value.value)),
+        Expression::NullLiteral(_) => Some(ResolvedType::Null),
+        Expression::Identifier(id) if id.name == "undefined" => Some(ResolvedType::Undefined),
         _ => None,
     }
 }

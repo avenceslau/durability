@@ -1234,11 +1234,21 @@ pub(crate) enum ResultUse {
     Fields(Vec<String>),
 }
 
+/// What a call passes for one parameter.
+#[derive(Debug, Clone)]
+pub(crate) enum PassedArgument {
+    Literal(ResolvedType),
+    /// A value of this type. A call that passes it may not use all the type allows.
+    Typed(ResolvedType),
+    /// Also stands for every argument from a spread on.
+    Unknown,
+}
+
 /// Call locations use one-based line and column numbers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RpcCallSite {
     #[serde(skip)]
-    pub(crate) literal_arguments: Option<Vec<ResolvedType>>,
+    pub(crate) arguments: Vec<PassedArgument>,
     #[serde(skip)]
     pub(crate) result_use: ResultUse,
     #[serde(default, skip_serializing_if = "Option::is_none")]
