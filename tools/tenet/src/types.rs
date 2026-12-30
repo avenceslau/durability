@@ -1317,20 +1317,26 @@ pub enum ForwardsBreakingChange {
         method_name: String,
         class_name: String,
     },
+    ClassNotInBase {
+        method_name: String,
+        class_name: String,
+    },
 }
 
 impl ForwardsBreakingChange {
     pub fn method_name(&self) -> &str {
         match self {
             ForwardsBreakingChange::SignatureMismatch { method_name, .. }
-            | ForwardsBreakingChange::MethodNotInBase { method_name, .. } => method_name,
+            | ForwardsBreakingChange::MethodNotInBase { method_name, .. }
+            | ForwardsBreakingChange::ClassNotInBase { method_name, .. } => method_name,
         }
     }
 
     pub fn class_name(&self) -> &str {
         match self {
             ForwardsBreakingChange::SignatureMismatch { class_name, .. }
-            | ForwardsBreakingChange::MethodNotInBase { class_name, .. } => class_name,
+            | ForwardsBreakingChange::MethodNotInBase { class_name, .. }
+            | ForwardsBreakingChange::ClassNotInBase { class_name, .. } => class_name,
         }
     }
 }
