@@ -9,6 +9,8 @@ type PhysicalAlarm = Pick<
   'getAlarm' | 'setAlarm' | 'deleteAlarm'
 >;
 
+const alreadyDue = 0;
+
 export class PhysicalAlarms {
   // oxlint-disable-next-line repo/no-undefined -- undefined means unknown (not yet read or invalidated); null means confirmed no alarm
   private knownAlarm: number | null | undefined;
@@ -39,7 +41,7 @@ export class PhysicalAlarms {
 
   writeWithAlarm<T>(
     write: (sql: SqlStorage) => T,
-    runs: Pick<AlarmRuns, 'active'>
+    runs: Pick<AlarmRuns, 'active' | 'hasHandedOverWork'>
   ) {
     const alarmBefore = this.knownAlarm;
     let timer: number | null = null;
@@ -83,14 +85,10 @@ export class PhysicalAlarms {
   }
 
   private armKnownAlarm(
-    physicalNextAt: number | null,
-    runs: Pick<AlarmRuns, 'active'>
+    pendingAt: number | null,
+    runs: Pick<AlarmRuns, 'active' | 'hasHandedOverWork'>
   ): void {
-    const change = this.alarmChange(
-      this.knownAlarm,
-      physicalNextAt,
-      Date.now()
-    );
+    const change = this.alarmChange(this.knownAlarm, pendingAt, runs);
 
     // Deleting a running alarm would cancel redelivery if the handler fails.
     if (change === null || (change === 'delete' && runs.active)) {
@@ -109,7 +107,7 @@ export class PhysicalAlarms {
    * that work committed since is not left without an alarm.
    */
   checkKnownAlarm(
-    runs: Pick<AlarmRuns, 'active' | 'scheduleEarlyAlarm'>
+    runs: Pick<AlarmRuns, 'active' | 'hasHandedOverWork' | 'scheduleEarlyAlarm'>
   ): void {
     this.alarmCheckRequested = true;
 
@@ -143,7 +141,7 @@ export class PhysicalAlarms {
           // null even though a commit between them left a pending row.
           this.knownAlarm = alarm;
 
-          if (this.alarmChange(alarm, pending.physical, Date.now()) !== null) {
+          if (this.alarmChange(alarm, pending.physical, runs) !== null) {
             await this.engine.scheduleNextAlarm();
 
             return;
@@ -180,9 +178,12 @@ export class PhysicalAlarms {
 
   private alarmChange(
     current: number | null | undefined,
-    next: number | null,
-    now: number
+    pendingAt: number | null,
+    runs: Pick<AlarmRuns, 'hasHandedOverWork'>
   ): number | 'delete' | null {
+    const now = Date.now();
+    const next = runs.hasHandedOverWork ? alreadyDue : pendingAt;
+
     if (next === null) {
       return current === null ? null : 'delete';
     }
@@ -204,7 +205,7 @@ export class PhysicalAlarms {
 
   async reconcilePhysicalAlarm(
     physicalAlarm: PhysicalAlarm,
-    runs: Pick<AlarmRuns, 'platformActive'>
+    runs: Pick<AlarmRuns, 'platformActive' | 'hasHandedOverWork'>
   ): Promise<void> {
     // Synchronous commits during this read are savepoints. Only the rows
     // that survive them determine the enclosing transaction's alarm.
@@ -218,8 +219,8 @@ export class PhysicalAlarms {
     }
 
     this.knownAlarm = current;
-    const next = this.channels.earliestPending().physical;
-    const change = this.alarmChange(current, next, Date.now());
+    const pendingAt = this.channels.earliestPending().physical;
+    const change = this.alarmChange(current, pendingAt, runs);
 
     // A timer pass can delete the last alarm, but a platform delivery
     // still needs redelivery protection.

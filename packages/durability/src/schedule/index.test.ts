@@ -635,6 +635,95 @@ describe('DurabilitySchedule', () => {
     expect(outcomes).toHaveLength(2);
   });
 
+  type Fixture = ReturnType<typeof setup> & {
+    release: (scheduledTime: number) => void;
+  };
+
+  const handOverAlarm = async (expression: string): Promise<Fixture> => {
+    start();
+    const { run, release } = gatedRuns();
+    const fixture = setup({ run }, new FakeStorage(), 5_000);
+    const { storage, schedule } = fixture;
+    await schedule.set({ expression, version: 1 });
+
+    vi.setSystemTime(schedule.get()?.nextAt ?? 0);
+    storage.alarmAt = null;
+    const pass = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pass;
+
+    return { ...fixture, release };
+  };
+
+  it.each([
+    {
+      event: 'a tick due at the handover',
+      expression: '5000',
+      act: () => vi.advanceTimersByTimeAsync(0),
+    },
+    {
+      event: 'a tick due just after it',
+      expression: '5500',
+      act: () => vi.advanceTimersByTimeAsync(500),
+    },
+    {
+      event: 'one of two runs settling',
+      expression: '4000',
+      act: ({ release }: Fixture) => {
+        release(12_000);
+
+        return vi.advanceTimersByTimeAsync(0);
+      },
+    },
+    {
+      event: 'set() with a new version',
+      expression: '60000',
+      act: ({ schedule }: Fixture) =>
+        schedule.set({ expression: '90000', version: 2 }),
+    },
+    {
+      event: 'reschedule()',
+      expression: '60000',
+      act: ({ schedule }: Fixture) => schedule.reschedule(),
+    },
+  ])(
+    'keeps the handover alarm close through $event',
+    async ({ expression, act }) => {
+      const fixture = await handOverAlarm(expression);
+      const handedOverAt = Date.now();
+
+      await act(fixture);
+
+      expect(fixture.storage.alarmAt).toBeLessThanOrEqual(handedOverAt + 1_000);
+      expect(runRows(fixture.storage)).toContainEqual(
+        expect.objectContaining({ state: 'running' })
+      );
+    }
+  );
+
+  it('moves the alarm back to the next tick once the next alarm joins', async () => {
+    const { storage, schedule, release, outcomes } =
+      await handOverAlarm('60000');
+
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    await schedule.reschedule();
+    expect(storage.alarmAt).toBe(66_000);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    storage.alarmAt = null;
+    const joined = schedule.alarm();
+    await schedule.reschedule();
+    expect(storage.alarmAt).toBe(120_000);
+
+    release(60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await joined;
+    expect(outcomes).toHaveLength(1);
+    expect(runRows(storage)).toEqual([]);
+    expect(storage.alarmAt).toBe(120_000);
+    expect(setAlarm).toHaveBeenCalledExactlyOnceWith(120_000);
+  });
+
   it('keeps a timed-out run in its slot until the handler settles', async () => {
     start();
     let finish: (() => void) | undefined;

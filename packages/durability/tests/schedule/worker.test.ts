@@ -1,13 +1,18 @@
 import { env } from 'cloudflare:workers';
 import { runDurableObjectAlarm } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import type { LiveScheduleObject, ScheduleObject } from './worker';
+import type {
+  HandoffScheduleObject,
+  LiveScheduleObject,
+  ScheduleObject,
+} from './worker';
 
 declare global {
   namespace Cloudflare {
     interface Env {
       SCHEDULE_TEST: DurableObjectNamespace<ScheduleObject>;
       LIVE_SCHEDULE_TEST: DurableObjectNamespace<LiveScheduleObject>;
+      HANDOFF_SCHEDULE_TEST: DurableObjectNamespace<HandoffScheduleObject>;
     }
   }
 }
@@ -252,4 +257,39 @@ describe('schedule in workerd', { timeout: 20_000 }, () => {
       expect(await runDurableObjectAlarm(recovered)).toBe(false);
     }
   );
+
+  it('keeps the handover alarm close until it joins the run in flight', async () => {
+    const stub = env.HANDOFF_SCHEDULE_TEST.get(
+      env.HANDOFF_SCHEDULE_TEST.newUniqueId()
+    );
+
+    const farTick = 2 ** 41;
+    const first = await stub.start(1_000, 1, 0, true);
+
+    const { alarm, now, startedAlarms } = await stub.setAfterHandover({
+      expression: JSON.stringify({ every: farTick, until: farTick }),
+      version: 1_000,
+    });
+
+    expect(alarm).not.toBeNull();
+    expect(alarm).toBeLessThanOrEqual(now + 1_000);
+
+    await expect
+      .poll(() => stub.startedAlarmCount(), { timeout: 5_000 })
+      .toBeGreaterThan(startedAlarms);
+    expect(await stub.pendingRuns()).toBe(1);
+
+    await stub.finishRuns();
+    await expect
+      .poll(() => stub.physicalAlarm(), { timeout: 5_000 })
+      .toBe(farTick);
+    expect(await stub.outcomes()).toEqual([
+      {
+        scheduled_time: first,
+        attempt: 1,
+        status: 'complete',
+        error_name: null,
+      },
+    ]);
+  });
 });

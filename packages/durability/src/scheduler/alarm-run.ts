@@ -14,6 +14,7 @@ const failedRunRetryMs = 1_000;
 
 export class AlarmRuns {
   private readonly runs = { platform: 0, timer: 0 };
+  private unsettledPasses = 0;
   private failedRuns = 0;
   private earlyAlarm: { timestamp: number; cancel: () => void } | null = null;
 
@@ -41,6 +42,10 @@ export class AlarmRuns {
 
   get platformActive(): boolean {
     return this.runs.platform > 0;
+  }
+
+  get hasHandedOverWork(): boolean {
+    return !this.platformActive && this.unsettledPasses > this.runs.timer;
   }
 
   resume(
@@ -263,11 +268,11 @@ export class AlarmRuns {
     this.runs[source] += 1;
 
     try {
-      const execution = Promise.all(
+      const execution = this.trackPass(
         this.participants.map((participant) =>
           participant.runDue(startedAt, invocation)
         )
-      ).then(() => undefined);
+      );
 
       // Timer setup can throw before Promise.race observes the participant failures.
       void execution.catch(() => undefined);
@@ -312,6 +317,22 @@ export class AlarmRuns {
       this.failedRuns = 0;
     } catch (error) {
       await this.handleAlarmFailure(error, invocation);
+    }
+  }
+
+  private async trackPass(work: Promise<void>[]): Promise<void> {
+    const settle = () => {
+      this.unsettledPasses -= 1;
+    };
+
+    this.unsettledPasses += 1;
+
+    try {
+      await Promise.all(work);
+      settle();
+    } catch (error) {
+      void Promise.allSettled(work).then(settle);
+      throw error;
     }
   }
 

@@ -20,7 +20,11 @@ export { JobShard, LimitObject } from './semaphore/worker';
 
 export { TopologyCoordinator, TopologyShard } from './topology/worker';
 
-export { LiveScheduleObject, ScheduleObject } from './schedule/worker';
+export {
+  HandoffScheduleObject,
+  LiveScheduleObject,
+  ScheduleObject,
+} from './schedule/worker';
 
 export { LiveTimersObject } from './live-timers/worker';
 
@@ -31,6 +35,7 @@ declare global {
       durableNamespaces:
         | 'ChannelsTestObject'
         | 'DeliveryObject'
+        | 'HandoffScheduleObject'
         | 'JobShard'
         | 'LimitObject'
         | 'LiveScheduleObject'

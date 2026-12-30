@@ -42,6 +42,10 @@
         "class_name": "LiveScheduleObject",
       },
       {
+        "name": "HANDOFF_SCHEDULE_TEST",
+        "class_name": "HandoffScheduleObject",
+      },
+      {
         "name": "LIVE_TIMERS_TEST",
         "class_name": "LiveTimersObject",
       },
@@ -126,6 +130,10 @@
     {
       "tag": "v13",
       "new_sqlite_classes": ["MultipartUpload"],
+    },
+    {
+      "tag": "v14",
+      "new_sqlite_classes": ["HandoffScheduleObject"],
     },
   ],
 }
