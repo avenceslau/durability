@@ -280,6 +280,14 @@ pub(crate) fn effective_methods<'a>(
     methods
 }
 
+/// Handlers that the runtime calls and refuses to expose over RPC.
+fn is_runtime_handler(name: &str) -> bool {
+    matches!(
+        name,
+        "alarm" | "webSocketClose" | "webSocketError" | "webSocketMessage"
+    )
+}
+
 fn compare_class_methods(
     base: &ClassDefinition,
     head: &ClassDefinition,
@@ -298,6 +306,9 @@ fn compare_class_methods(
 
     // Check each method in base
     for (name, base_method) in &base_methods {
+        if is_runtime_handler(name) {
+            continue;
+        }
         // An unchanged inheritance edge is checked once at its declaring class.
         if base.extends_name == head.extends_name
             && !base

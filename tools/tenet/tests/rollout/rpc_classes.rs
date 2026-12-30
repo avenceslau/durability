@@ -358,3 +358,32 @@ fn snapshots_do_not_extend_the_function_that_returned_a_class() {
     let output = compare(&snapshot, &root.path().join("workers/head"), &[]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
+
+#[test]
+fn handlers_that_only_the_runtime_calls_are_not_rpc() {
+    let room = |methods: &str| {
+        let root = workspace();
+        let source = format!(
+            r#"
+                import {{ DurableObject }} from "cloudflare:workers";
+                export class Room extends DurableObject {{ {methods} }}
+            "#
+        );
+        worker(root.path(), "room", "", &source);
+        root
+    };
+    let base = room(
+        "alarm() {} webSocketClose(ws: WebSocket) {} webSocketError(ws: WebSocket) {} say() {}",
+    );
+    for (methods, code) in [
+        (
+            "webSocketClose(ws: WebSocket, code: number) {} webSocketMessage() {} say() {}",
+            0,
+        ),
+        ("alarm() {} say(text: string) {}", 1),
+    ] {
+        let head = room(methods);
+        let output = compare(base.path(), head.path(), &[]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}
