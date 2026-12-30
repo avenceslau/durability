@@ -196,10 +196,10 @@ pub struct TextDocumentIdentifier {
 // Hover
 // ============================================================================
 
-/// Parameters for `textDocument/hover` request.
+/// Parameters for `textDocument/hover` and `textDocument/definition` requests.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HoverParams {
+pub struct TextDocumentPositionParams {
     pub text_document: TextDocumentIdentifier,
     pub position: Position,
 }
@@ -259,6 +259,19 @@ pub struct MarkedString {
 pub struct Range {
     pub start: Position,
     pub end: Position,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Location {
+    pub uri: String,
+    pub range: Range,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum Definition {
+    Single(Location),
+    Multiple(Vec<Location>),
 }
 
 // ============================================================================

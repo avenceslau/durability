@@ -2,7 +2,9 @@
 //! off Rayon and editor threads and lets the caller enforce a response timeout.
 
 use super::client::Backend;
-use super::protocol::{InitializeResult, ServerCapabilities, TextDocumentSyncOptions};
+use super::protocol::{
+    InitializeResult, Location, Position, Range, ServerCapabilities, TextDocumentSyncOptions,
+};
 use super::tsrs::MAXIMUM_HOVER_LENGTH;
 use super::TypeCheckerError;
 use std::sync::{mpsc, Arc};
@@ -29,6 +31,12 @@ enum Job {
         params: proto::HoverParams,
         ctx: Context,
         reply: mpsc::Sender<Result<Option<String>, TypeCheckerError>>,
+    },
+    Definition {
+        uri: proto::DocumentUri,
+        position: proto::Position,
+        ctx: Context,
+        reply: mpsc::Sender<Result<Vec<Location>, TypeCheckerError>>,
     },
     Shutdown(mpsc::Sender<()>),
 }
@@ -79,6 +87,34 @@ fn hover(
         .filter(|text| !text.is_empty()))
 }
 
+fn definition(
+    session: &Session,
+    ctx: &Context,
+    uri: &proto::DocumentUri,
+    position: proto::Position,
+) -> Result<Vec<Location>, TypeCheckerError> {
+    let found = session
+        .get_language_service(ctx, uri)
+        .and_then(|service| service.provide_definition(ctx, uri, position))
+        .map_err(|err| TypeCheckerError::LspError(err.to_string()))?;
+    let point = |position: proto::Position| Position {
+        line: position.line,
+        character: position.character,
+    };
+    Ok(found
+        .location
+        .into_iter()
+        .chain(found.locations.into_iter().flatten())
+        .map(|location| Location {
+            uri: location.uri.as_str().to_owned(),
+            range: Range {
+                start: point(location.range.start),
+                end: point(location.range.end),
+            },
+        })
+        .collect())
+}
+
 fn run(root: proto::DocumentUri, ready: mpsc::Sender<mpsc::SyncSender<Job>>) {
     let ctx = Context::background();
     let session = session(&ctx, root);
@@ -107,6 +143,16 @@ fn run(root: proto::DocumentUri, ready: mpsc::Sender<mpsc::SyncSender<Job>>) {
                 Job::Hover { params, ctx, reply } => {
                     if !ctx.is_canceled() {
                         let _ = reply.send(hover(&session, &ctx, &params));
+                    }
+                }
+                Job::Definition {
+                    uri,
+                    position,
+                    ctx,
+                    reply,
+                } => {
+                    if !ctx.is_canceled() {
+                        let _ = reply.send(definition(&session, &ctx, &uri, position));
                     }
                 }
                 Job::Shutdown(reply) => {
@@ -148,7 +194,7 @@ impl Native {
             Err(mpsc::TrySendError::Full(job)) => {
                 // A missed edit leaves the session behind the editor. Never
                 // serve hovers from that snapshot after the queue drains.
-                if !matches!(job, Job::Hover { .. }) {
+                if !matches!(job, Job::Hover { .. } | Job::Definition { .. }) {
                     self.jobs = None;
                 }
                 Err(TypeCheckerError::LspError(
@@ -214,6 +260,28 @@ impl Backend for Native {
         let (reply, rx) = mpsc::channel();
         let (ctx, cancel) = Context::background().with_cancel();
         self.send(Job::Hover { params, ctx, reply })?;
+        let result = receive(rx, timeout);
+        cancel.call();
+        result?
+    }
+
+    fn definition(
+        &mut self,
+        uri: &str,
+        line: u32,
+        character: u32,
+        timeout: Duration,
+    ) -> Result<Vec<Location>, TypeCheckerError> {
+        let uri = document(uri)?;
+        let position = proto::Position { line, character };
+        let (reply, rx) = mpsc::channel();
+        let (ctx, cancel) = Context::background().with_cancel();
+        self.send(Job::Definition {
+            uri,
+            position,
+            ctx,
+            reply,
+        })?;
         let result = receive(rx, timeout);
         cancel.call();
         result?

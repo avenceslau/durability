@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use tracing::{debug, info, instrument, trace};
 
 use std::cell::RefCell;
-use tenet::caller_detector::{build_interface_binding_map, detect_callers_full};
+use tenet::caller_detector::{build_interface_binding_map, detect_callers_full, RpcTargets};
 use tenet::config::{resolve, resolve_ignore_patterns, try_load_tenet_config, TenetProjectConfig};
 use tenet::differ::{check_comparison_depth, compare_classes, compare_type_definitions};
 use tenet::dts_generator::generate_dts;
@@ -31,7 +31,7 @@ use tenet::git::{
 use tenet::impact::{
     analyze_forwards_compat_impacts, analyze_forwards_compat_impacts_with_coverage,
     analyze_forwards_compat_without_callsites, analyze_service_binding_impacts_with_coverage,
-    attribute_breaking_change, TypeOriginTracker,
+    attribute_breaking_change, rpc_targets, TypeOriginTracker,
 };
 use tenet::migrations::{check_migrations, MigrationReport, MigrationSource};
 use tenet::parser::{discover_typescript_files_with_ignore, has_typescript_files, read_file};
@@ -1115,7 +1115,7 @@ fn run_single_directory_analysis(
             env,
             ignore_patterns,
             &caller_checker(checker, head, head_client)?,
-            &collect_rpc_method_names(&head_map),
+            &head_map,
             false,
         )?;
         Some(analyze_forwards_compat_impacts(
@@ -1392,7 +1392,7 @@ fn detect_workspace_callers(
     env: Option<&str>,
     ignore_patterns: &[String],
     checker: &RefCell<TypeCheckerClient>,
-    methods: &rustc_hash::FxHashSet<String>,
+    classes: &rustc_hash::FxHashMap<String, Vec<ClassDefinition>>,
     requires_caller_coverage: bool,
 ) -> Result<rustc_hash::FxHashMap<String, CallerDetectionResult>> {
     let mut callers = rustc_hash::FxHashMap::default();
@@ -1400,15 +1400,8 @@ fn detect_workspace_callers(
         if filter.is_some_and(|names| !names.contains(&package.name)) {
             continue;
         }
-        let Some(config) = &package.wrangler_config else {
-            continue;
-        };
-        let bindings: Vec<_> = config
-            .selected_environments(env)
-            .flat_map(|(_, environment)| environment.rpc_bindings())
-            .map(|binding| binding.name.to_owned())
-            .collect();
-        if bindings.is_empty() {
+        let targets = rpc_targets(workspace, package, env, classes)?;
+        if targets.bindings.is_empty() {
             continue;
         }
 
@@ -1423,10 +1416,9 @@ fn detect_workspace_callers(
         let calls = detect_callers_in_directory(
             &path,
             &files,
-            &bindings,
+            &targets,
             ignore_patterns,
             checker,
-            methods,
             requires_caller_coverage,
         )?;
         callers.insert(package.name.clone(), calls);
@@ -1687,7 +1679,7 @@ fn run_monorepo_analysis(
             env,
             ignore_patterns,
             &caller_checker(checker, &head_workspace.root, head_client)?,
-            &collect_rpc_method_names(&head_classes_by_package),
+            &head_classes_by_package,
             callsites_only,
         )
     };
@@ -1698,7 +1690,7 @@ fn run_monorepo_analysis(
             env,
             ignore_patterns,
             &caller_checker(checker, &base_workspace.root, base_client)?,
-            &collect_rpc_method_names(&base_classes_by_package),
+            &base_classes_by_package,
             callsites_only,
         )
     };
@@ -1833,37 +1825,17 @@ fn find_package_tsconfig(package_path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Collect the method names defined by all head RPC classes across packages.
-///
-/// Used to gate the type-driven caller-detection path: a member call whose name
-/// is not defined by any RPC class cannot be an RPC call, so it never needs a
-/// Type checker hover.
-fn collect_rpc_method_names(
-    head_classes_by_package: &rustc_hash::FxHashMap<String, Vec<ClassDefinition>>,
-) -> rustc_hash::FxHashSet<String> {
-    let mut names = rustc_hash::FxHashSet::default();
-    for classes in head_classes_by_package.values() {
-        for class in classes {
-            for method in &class.methods {
-                names.insert(method.name.clone());
-            }
-        }
-    }
-    names
-}
-
 /// Detect RPC call sites in a worker package directory.
 ///
 /// Scans TypeScript files in the directory and identifies calls to service bindings
 /// and durable object stubs based on the wrangler configuration.
-#[instrument(level = "debug", skip(files, bindings, ignore_patterns, checker_client, rpc_method_names), fields(dir = %dir.display()))]
+#[instrument(level = "debug", skip(files, targets, ignore_patterns, checker_client), fields(dir = %dir.display()))]
 fn detect_callers_in_directory(
     dir: &Path,
     files: &[PathBuf],
-    bindings: &[String],
+    targets: &RpcTargets,
     ignore_patterns: &[String],
     checker_client: &RefCell<TypeCheckerClient>,
-    rpc_method_names: &rustc_hash::FxHashSet<String>,
     requires_caller_coverage: bool,
 ) -> Result<CallerDetectionResult> {
     trace!(
@@ -1906,10 +1878,10 @@ fn detect_callers_in_directory(
         .map(|(_, pf)| (pf.relative_path.clone(), pf.source.clone()))
         .chain(declaration_sources)
         .collect();
-    let interface_to_binding = build_interface_binding_map(&interface_pairs, Some(bindings));
+    let interface_to_binding =
+        build_interface_binding_map(&interface_pairs, Some(&targets.bindings));
 
-    let needs_hover = requires_caller_coverage || !interface_to_binding.is_empty();
-    let checker_cell = (needs_hover && !rpc_method_names.is_empty()).then_some(checker_client);
+    let checker_cell = (!targets.methods.is_empty()).then_some(checker_client);
 
     let mut combined_result = CallerDetectionResult::default();
 
@@ -1927,11 +1899,10 @@ fn detect_callers_in_directory(
         let file_result = detect_callers_full(
             &parsed_file.relative_path,
             &parsed_file.source,
-            Some(bindings),
+            targets,
             checker_cell,
             file_uri,
             &interface_to_binding,
-            Some(rpc_method_names),
         );
 
         combined_result.call_sites.extend(file_result.call_sites);

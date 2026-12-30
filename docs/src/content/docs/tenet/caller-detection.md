@@ -16,14 +16,33 @@ const cart = env.CARTS.get(env.CARTS.idFromName('alice'));
 await cart.add('book');
 ```
 
-Tenet can also recognize some wrappers and factories using [type information](/tenet/type-checking/). Keep declarations such as `worker-configuration.d.ts` available for both revisions. A dynamic call like `cart[method](item)` is not checked. An opaque wrapper or an external caller can escape detection entirely.
+A Durable Object that the same Worker reaches through `exports.Cart` or `ctx.exports.Cart` needs no binding. Reports name it `exports.Cart`. Tenet doesn't check calls to a `WorkerEntrypoint` through `exports`.
+
+Tenet also follows wrappers, factories and callbacks using [type information](/tenet/type-checking/). When a client maps a stub to a type of its own, Tenet looks up where the called method is declared:
+
+```ts
+type Client<T> = {
+  [K in keyof T]: T[K] extends (...args: infer A) => infer R
+    ? (...args: A) => Task<Awaited<R>>
+    : never;
+};
+declare function connect<T extends Rpc.DurableObjectBranded>(
+  namespace: () => DurableObjectNamespace<T>
+): Task<Client<DurableObjectStub<T>>>;
+
+connect(() => exports.Cart).andThen((cart) => cart.add('book'));
+```
+
+A cast such as `env.CATALOG as unknown as CatalogRpc`, or a binding typed `Fetcher & CatalogRpc`, connects calls on `CatalogRpc` to that binding. `Pick<Cart, 'add'>` could be a stub or the object itself, so Tenet treats the receiver as unresolved.
+
+Keep declarations such as `worker-configuration.d.ts` available for both revisions, including generated files that aren't in Git. Without them, these receivers become `any`. A dynamic call like `cart[method](item)` is not checked. An opaque wrapper or an external caller can escape detection entirely.
 
 ## Read the report
 
 Use `--format json` to see the evidence. In a [workspace](/tenet/workspaces/):
 
 - **Backward:** `packages[].breaking_changes` lists API changes. `service_binding_impacts` connects them to base bindings, including Durable Objects. A binding can appear without detected calls. Use `npx tenet check origin/main --callsites-only` to keep only backward changes with detected base calls.
-- **Forward:** `forwards_compat_impacts` compares head calls with base implementations. A method added to both the caller's expectations and the service in the same change can still fail during rollout. A wholly new service package has no deployed version to compare.
+- **Forward:** `forwards_compat_impacts` compares head calls with base implementations. A method added to both the caller's expectations and the service in the same change can still fail during rollout. The same goes for a new entrypoint class in a Worker that's already deployed. A wholly new service package has no deployed version to compare, and a new Durable Object class in the caller's own Worker has no deployed objects.
 
 For a service without an explicit entrypoint, Tenet looks for a single `WorkerEntrypoint` or a recognizable default export in the Wrangler entry file. If it can't resolve a required binding target, the check can fail. Verify the Worker name, environment and target class.
 
@@ -34,6 +53,7 @@ For each forward impact, read `breaking_change.type`:
 | Evidence                                                         | Interpretation                                                                                              |
 | ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `MethodNotInBase`                                                | The deployed class doesn't expose the method. Deploy it before using it.                                    |
+| `ClassNotInBase`                                                 | The deployed Worker doesn't export the class. Deploy the Worker that adds it before calling it.             |
 | `SignatureMismatch` with `affected_call_sites[].incompatibility` | Tenet found a specific problem at that site, such as a rejected literal argument or a missing result field. |
 | `SignatureMismatch` without a site reason                        | Review `breaking_change.changes` as a potential mismatch, not a proven failure at that site.                |
 
