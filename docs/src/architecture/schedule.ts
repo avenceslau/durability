@@ -101,7 +101,7 @@ const record = sourceExcerpt(
   'record',
   'Persist the outcome',
   '  async #record(',
-  '    this.#outcomes.deliver(run, outcome, 1);\n  }'
+  '    outcomes.deliver(run, outcome, 1);\n  }'
 );
 
 const deliverDue = sourceExcerpt(

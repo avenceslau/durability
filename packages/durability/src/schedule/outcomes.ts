@@ -3,13 +3,9 @@ import { reportFailure, serializeError } from '../shared/errors.ts';
 import { ScheduledOutcomeTimeoutError } from './errors.ts';
 import { isHeld } from './holds.ts';
 import type { Engine } from '../scheduler/index.ts';
-import type {
-  ScheduledRun,
-  ScheduledRunOutcome,
-  DurabilityScheduleConfig,
-} from './types.ts';
+import type { ScheduledRun, ScheduledRunOutcome } from './types.ts';
 import { runRowSchema, outcomeOf } from './store.ts';
-import { maxDelayMs, type ScheduleOptions } from './options.ts';
+import { maxDelayMs, type OutcomeOptions } from './options.ts';
 import type { RunEvents } from './events.ts';
 
 const fallbackRetryMs = 60_000;
@@ -19,7 +15,7 @@ export class OutcomeDelivery {
   readonly #events: RunEvents;
   readonly #wake: () => void;
 
-  readonly #onOutcome: DurabilityScheduleConfig['onOutcome'];
+  readonly #onOutcome: OutcomeOptions['onOutcome'];
   readonly #outcomeTimeoutMs: number;
   readonly #maxOutcomeAttempts: number;
   readonly #delay: (attempt: number) => number;
@@ -30,7 +26,7 @@ export class OutcomeDelivery {
     engine: Engine,
     events: RunEvents,
     wake: () => void,
-    options: ScheduleOptions
+    options: OutcomeOptions
   ) {
     this.#engine = engine;
     this.#events = events;

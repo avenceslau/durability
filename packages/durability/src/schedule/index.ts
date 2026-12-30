@@ -52,7 +52,7 @@ export class DurabilitySchedule {
   readonly #channel: string;
   readonly #nextOccurrence: DurabilityScheduleConfig['nextOccurrence'];
   readonly #runs: ScheduleRuns;
-  readonly #outcomes: OutcomeDelivery;
+  readonly #outcomes: OutcomeDelivery | null;
   /** The loop that keeps an alarm invocation open while work is in flight. */
   #loop: Promise<void> | null = null;
   #woken = false;
@@ -69,7 +69,6 @@ export class DurabilitySchedule {
     const options = {
       ...settings,
       run: run.bind(this),
-      onOutcome: onOutcome.bind(this),
       delay: (attempt: number) => delay.call(this, attempt),
     };
 
@@ -84,7 +83,13 @@ export class DurabilitySchedule {
     );
 
     const wake = () => this.#wake();
-    this.#outcomes = new OutcomeDelivery(this.#engine, events, wake, options);
+    this.#outcomes =
+      onOutcome === null
+        ? null
+        : new OutcomeDelivery(this.#engine, events, wake, {
+            ...options,
+            onOutcome: onOutcome.bind(this),
+          });
     this.#runs = new ScheduleRuns(
       this.#engine,
       events,
@@ -295,8 +300,12 @@ export class DurabilitySchedule {
     const held: number[] = [];
     const pending: number[] = [];
 
+    if (this.#outcomes === null) {
+      held.push(...this.#runs.active.keys());
+    }
+
     for (const row of rows) {
-      if (isHeld(row, this.#runs.active, this.#outcomes.delivering)) {
+      if (this.#isHeld(row)) {
         held.push(row.next_at);
       } else {
         pending.push(row.next_at);
@@ -314,6 +323,20 @@ export class DurabilitySchedule {
     }
 
     return held.length === 0 ? null : Math.min(...held);
+  }
+
+  #isHeld(row: { scheduled_time: number; attempt: number }): boolean {
+    return (
+      this.#outcomes !== null &&
+      isHeld(row, this.#runs.active, this.#outcomes.delivering)
+    );
+  }
+
+  #isIdle(): boolean {
+    return (
+      this.#runs.active.size === 0 &&
+      (this.#outcomes === null || this.#outcomes.delivering.size === 0)
+    );
   }
 
   /**
@@ -352,10 +375,7 @@ export class DurabilitySchedule {
       // eslint-disable-next-line no-await-in-loop
       await this.#pass();
 
-      if (
-        this.#runs.active.size === 0 &&
-        this.#outcomes.delivering.size === 0
-      ) {
+      if (this.#isIdle()) {
         return;
       }
 
@@ -365,8 +385,13 @@ export class DurabilitySchedule {
   }
 
   async #pass(): Promise<void> {
-    await this.#runs.interruptOrphans();
-    this.#outcomes.deliverDue(this.#runs.active);
+    if (this.#outcomes === null) {
+      await this.#runs.discardUnreported();
+    } else {
+      await this.#runs.interruptOrphans();
+      this.#outcomes.deliverDue(this.#runs.active);
+    }
+
     await this.#runs.startQueued();
 
     try {
@@ -422,9 +447,7 @@ export class DurabilitySchedule {
           )
           .toArray()
       )
-      .filter(
-        (row) => !isHeld(row, this.#runs.active, this.#outcomes.delivering)
-      )
+      .filter((row) => !this.#isHeld(row))
       .map((row) => row.next_at);
 
     const tick = firesAt(readSchedule(sql, this.#channel));

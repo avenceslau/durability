@@ -51,15 +51,19 @@ const assertDelay = (name: string, delayMs: number): void => {
 };
 
 export function scheduleOptions(config: DurabilityScheduleConfig) {
-  for (const name of ['nextOccurrence', 'run', 'onOutcome'] as const) {
+  for (const name of ['nextOccurrence', 'run'] as const) {
     if (!isFunction(config[name])) {
       throw new TypeError(`Schedule requires a ${name} function`);
     }
   }
 
+  if (config.onOutcome !== undefined && !isFunction(config.onOutcome)) {
+    throw new TypeError('Schedule onOutcome must be a function');
+  }
+
   const nextOccurrence = config.nextOccurrence;
   const run = config.run;
-  const onOutcome = config.onOutcome;
+  const onOutcome = config.onOutcome ?? null;
 
   const maxConcurrentRuns =
     config.maxConcurrentRuns ?? defaultMaxConcurrentRuns;
@@ -93,3 +97,8 @@ export function scheduleOptions(config: DurabilityScheduleConfig) {
 }
 
 export type ScheduleOptions = ReturnType<typeof scheduleOptions>;
+
+export type OutcomeOptions = Pick<
+  ScheduleOptions,
+  'outcomeTimeoutMs' | 'maxOutcomeAttempts' | 'delay'
+> & { onOutcome: NonNullable<ScheduleOptions['onOutcome']> };
