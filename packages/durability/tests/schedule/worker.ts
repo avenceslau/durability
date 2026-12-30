@@ -48,9 +48,18 @@ export class ScheduleObject extends DurableObject {
     return false;
   }
 
+  protected get alarmHandoffMs(): number {
+    return 14 * 60_000;
+  }
+
+  protected hangRun(): Promise<void> {
+    return new Promise(() => undefined);
+  }
+
   private readonly scheduler = new DurabilityScheduler({
     context: this.countingContext(),
     alarmMinDelayMs: 1_000,
+    alarmHandoffMs: this.alarmHandoffMs,
     liveTimers: this.liveTimers,
   });
 
@@ -80,7 +89,7 @@ export class ScheduleObject extends DurableObject {
       const runMs = (await this.ctx.storage.get<number>('run-ms')) ?? 0;
 
       if (runMs < 0 || this.shouldHangRunsUntilReset) {
-        await new Promise(() => undefined);
+        await this.hangRun();
       }
 
       this.active += 1;
@@ -315,5 +324,53 @@ export class ScheduleObject extends DurableObject {
 export class LiveScheduleObject extends ScheduleObject {
   protected override get liveTimers(): boolean {
     return true;
+  }
+}
+
+export class HandoffScheduleObject extends ScheduleObject {
+  private startedAlarms = 0;
+  private reportHandover: (() => void) | null = null;
+  private readonly handover = new Promise<void>((resolve) => {
+    this.reportHandover = resolve;
+  });
+  private finishHungRuns: (() => void) | null = null;
+  private readonly hungRuns = new Promise<void>((resolve) => {
+    this.finishHungRuns = resolve;
+  });
+
+  protected override get alarmHandoffMs(): number {
+    return 100;
+  }
+
+  protected override hangRun(): Promise<void> {
+    return this.hungRuns;
+  }
+
+  async setAfterHandover(definition: ScheduleDefinition) {
+    await this.handover;
+    await this.configure(definition);
+
+    return {
+      alarm: await this.physicalAlarm(),
+      now: Date.now(),
+      startedAlarms: this.startedAlarms,
+    };
+  }
+
+  startedAlarmCount(): number {
+    return this.startedAlarms;
+  }
+
+  finishRuns(): void {
+    this.finishHungRuns?.();
+  }
+
+  override async alarm(info?: AlarmInvocationInfo): Promise<void> {
+    this.startedAlarms += 1;
+    await super.alarm(info);
+
+    if (this.pendingRuns() > 0) {
+      this.reportHandover?.();
+    }
   }
 }

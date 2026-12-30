@@ -476,7 +476,7 @@ export const walkthrough = validateWalkthrough({
           stage: ['+alarm->object', 'flow:run'],
           source: sourceFocus(
             runAlarm,
-            'const execution = Promise.all(',
+            'const execution = this.trackPass(',
             'participant.runDue(startedAt, invocation)'
           ),
           durable: 'Due rows are read from both tables.',

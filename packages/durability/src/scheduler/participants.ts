@@ -24,6 +24,7 @@ export type Participant = {
    * arms the physical alarm as the eviction fallback.
    */
   holding?(): boolean;
+  hasWorkInFlight?(): boolean;
   /**
    * Stops the participant from starting work and resolves once the work it
    * has in flight has settled, for {@link Engine.destroy}. `abandoned` is
@@ -38,6 +39,7 @@ export type RegisteredSource = {
   nextPendingAt(sql: SqlStorage): number | null;
   waitingForPermit: boolean;
   runDue(now: number): Promise<void>;
+  hasWorkInFlight?: never;
   stop?: never;
 };
 
@@ -129,6 +131,10 @@ export class ChannelParticipants {
             )
           );
         },
+        hasWorkInFlight: () =>
+          [...created.values()].some((attached) =>
+            attached.hasWorkInFlight?.()
+          ),
         stop: async (abandoned) => {
           await Promise.all(
             [...created.values()].map((attached) => attached.stop?.(abandoned))

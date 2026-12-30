@@ -24,7 +24,7 @@ type Overrides = Partial<
     | 'outcomeTimeoutMs'
     | 'outcomeRetries'
   >
-> & { context?: ReturnType<typeof contextFor> };
+> & { context?: ReturnType<typeof contextFor>; reportsOutcomes?: boolean };
 
 const every = (expression: string, after: number): number => {
   const interval = Number(expression);
@@ -40,7 +40,7 @@ const objectContext = (storage: FakeStorage) => ({
 });
 
 const setup = (
-  overrides: Overrides = {},
+  { reportsOutcomes = true, ...overrides }: Overrides = {},
   storage = new FakeStorage(),
   alarmHandoffMs?: number
 ) => {
@@ -63,6 +63,10 @@ const setup = (
 
   if (alarmHandoffMs !== undefined) {
     config.alarmHandoffMs = alarmHandoffMs;
+  }
+
+  if (!reportsOutcomes) {
+    delete config.onOutcome;
   }
 
   const schedule = new DurabilitySchedule(config);
@@ -366,7 +370,7 @@ describe('DurabilitySchedule', () => {
     start();
 
     const onOutcome = vi
-      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
       .mockRejectedValueOnce(new Error('retry'));
 
     const editedMessages: string[] = [];
@@ -404,7 +408,7 @@ describe('DurabilitySchedule', () => {
       run,
       runTimeoutMs: 100,
       onOutcome: vi
-        .fn<DurabilityScheduleConfig['onOutcome']>()
+        .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
         .mockRejectedValueOnce(new Error('retry')),
       outcomeRetries: { delay: () => 2_000 },
     });
@@ -635,6 +639,95 @@ describe('DurabilitySchedule', () => {
     expect(outcomes).toHaveLength(2);
   });
 
+  type Fixture = ReturnType<typeof setup> & {
+    release: (scheduledTime: number) => void;
+  };
+
+  const handOverAlarm = async (expression: string): Promise<Fixture> => {
+    start();
+    const { run, release } = gatedRuns();
+    const fixture = setup({ run }, new FakeStorage(), 5_000);
+    const { storage, schedule } = fixture;
+    await schedule.set({ expression, version: 1 });
+
+    vi.setSystemTime(schedule.get()?.nextAt ?? 0);
+    storage.alarmAt = null;
+    const pass = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pass;
+
+    return { ...fixture, release };
+  };
+
+  it.each([
+    {
+      event: 'a tick due at the handover',
+      expression: '5000',
+      act: () => vi.advanceTimersByTimeAsync(0),
+    },
+    {
+      event: 'a tick due just after it',
+      expression: '5500',
+      act: () => vi.advanceTimersByTimeAsync(500),
+    },
+    {
+      event: 'one of two runs settling',
+      expression: '4000',
+      act: ({ release }: Fixture) => {
+        release(12_000);
+
+        return vi.advanceTimersByTimeAsync(0);
+      },
+    },
+    {
+      event: 'set() with a new version',
+      expression: '60000',
+      act: ({ schedule }: Fixture) =>
+        schedule.set({ expression: '90000', version: 2 }),
+    },
+    {
+      event: 'reschedule()',
+      expression: '60000',
+      act: ({ schedule }: Fixture) => schedule.reschedule(),
+    },
+  ])(
+    'keeps the handover alarm close through $event',
+    async ({ expression, act }) => {
+      const fixture = await handOverAlarm(expression);
+      const handedOverAt = Date.now();
+
+      await act(fixture);
+
+      expect(fixture.storage.alarmAt).toBeLessThanOrEqual(handedOverAt + 1_000);
+      expect(runRows(fixture.storage)).toContainEqual(
+        expect.objectContaining({ state: 'running' })
+      );
+    }
+  );
+
+  it('moves the alarm back to the next tick once the next alarm joins', async () => {
+    const { storage, schedule, release, outcomes } =
+      await handOverAlarm('60000');
+
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    await schedule.reschedule();
+    expect(storage.alarmAt).toBe(66_000);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    storage.alarmAt = null;
+    const joined = schedule.alarm();
+    await schedule.reschedule();
+    expect(storage.alarmAt).toBe(120_000);
+
+    release(60_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await joined;
+    expect(outcomes).toHaveLength(1);
+    expect(runRows(storage)).toEqual([]);
+    expect(storage.alarmAt).toBe(120_000);
+    expect(setAlarm).toHaveBeenCalledExactlyOnceWith(120_000);
+  });
+
   it('keeps a timed-out run in its slot until the handler settles', async () => {
     start();
     let finish: (() => void) | undefined;
@@ -767,7 +860,7 @@ describe('DurabilitySchedule', () => {
       const { run, release } = gatedRuns();
 
       const onOutcome = vi
-        .fn<DurabilityScheduleConfig['onOutcome']>()
+        .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
         .mockImplementationOnce(() => {
           vi.spyOn(storage, 'getAlarm').mockRejectedValueOnce(
             new Error('rollback')
@@ -805,7 +898,7 @@ describe('DurabilitySchedule', () => {
     const first = deferred();
 
     const onOutcome = vi
-      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
       .mockReturnValueOnce(first.promise);
 
     const { schedule, storage } = setup({
@@ -834,7 +927,7 @@ describe('DurabilitySchedule', () => {
     start();
 
     const onOutcome = vi
-      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
       .mockRejectedValueOnce(new Error('sink down'))
       .mockResolvedValue(undefined);
 
@@ -873,7 +966,7 @@ describe('DurabilitySchedule', () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const onOutcome = vi
-      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
       .mockRejectedValue(new Error('sink down'));
 
     const { storage, schedule, events } = setup({
@@ -1952,7 +2045,7 @@ describe('DurabilitySchedule channels', () => {
     const run = vi.fn(async () => undefined);
 
     const onOutcome = vi
-      .fn<DurabilityScheduleConfig['onOutcome']>()
+      .fn<NonNullable<DurabilityScheduleConfig['onOutcome']>>()
       .mockRejectedValueOnce(new Error('retry'));
 
     const delay = vi.fn(() => 0);
@@ -1965,5 +2058,244 @@ describe('DurabilitySchedule channels', () => {
     expect(run.mock.contexts[0]).toBe(schedule);
     expect(onOutcome.mock.contexts[0]).toBe(schedule);
     expect(delay.mock.contexts[0]).toBe(schedule);
+  });
+});
+
+describe('DurabilitySchedule without onOutcome', () => {
+  const untracked = (
+    overrides: Overrides = {},
+    storage = new FakeStorage(),
+    alarmHandoffMs?: number
+  ) => setup({ reportsOutcomes: false, ...overrides }, storage, alarmHandoffMs);
+
+  const startHangingRun = async (storage: FakeStorage) => {
+    start();
+    const { run, release } = gatedRuns();
+    const { schedule } = untracked({ run }, storage);
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    const pass = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledOnce();
+
+    return { schedule, pass, release };
+  };
+
+  it('writes one row and one alarm per run in two transactions', async () => {
+    start();
+
+    const { storage, schedule, events } = untracked({
+      run: () => new Promise((resolve) => setTimeout(resolve, 100)),
+    });
+
+    await schedule.set({ expression: '5000', version: 1 });
+    const before = totalChanges(storage);
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+    const transaction = vi.spyOn(storage, 'transaction');
+
+    for (const time of [15_000, 20_000, 25_000]) {
+      vi.setSystemTime(time);
+      storage.alarmAt = null;
+      const pass = schedule.alarm();
+      // eslint-disable-next-line no-await-in-loop
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runRows(storage)).toEqual([]);
+      // eslint-disable-next-line no-await-in-loop
+      await vi.advanceTimersByTimeAsync(100);
+      // eslint-disable-next-line no-await-in-loop
+      await pass;
+      expect(storage.alarmAt).toBe(time + 5_000);
+    }
+
+    expect((totalChanges(storage) - before) / 3).toBe(1);
+    expect(setAlarm).toHaveBeenCalledTimes(3);
+    expect(transaction).toHaveBeenCalledTimes(6);
+    expect(events.filter((event) => event.type === 'settled')).toEqual(
+      [15_000, 20_000, 25_000].map((scheduledTime) =>
+        expect.objectContaining({
+          scheduledTime,
+          outcome: 'complete',
+          durationMs: 100,
+        })
+      )
+    );
+  });
+
+  it('does not start an interrupted run again, and fires the next tick on time', async () => {
+    const storage = new FakeStorage();
+    await startHangingRun(storage);
+    expect(storage.alarmAt).toBe(12_000);
+
+    const run = vi.fn(async () => undefined);
+    const restarted = untracked({ run }, storage);
+    await restarted.schedule.alarm();
+    expect(run).not.toHaveBeenCalled();
+
+    vi.setSystemTime(12_000);
+    await restarted.schedule.alarm();
+    expect(run).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ scheduledTime: 12_000 })
+    );
+  });
+
+  it('holds the alarm open and fires later ticks while a run is in flight', async () => {
+    const storage = new FakeStorage();
+    const { schedule, pass, release } = await startHangingRun(storage);
+    const passSettled = isSettled(pass);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(passSettled()).toBe(false);
+    expect(schedule.get()?.nextAt).toBe(13_000);
+
+    await schedule.cancel();
+    release(11_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(passSettled()).toBe(false);
+    release(12_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await pass;
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('keeps an alarm for a run in flight after the handoff when no tick is left', async () => {
+    start();
+    const storage = new FakeStorage();
+    const { run, release } = gatedRuns();
+    const { schedule } = untracked({ run }, storage, 100);
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    storage.alarmAt = null;
+    const first = schedule.alarm();
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+
+    await schedule.cancel();
+    expect(storage.alarmAt).not.toBeNull();
+
+    storage.alarmAt = null;
+    const second = schedule.alarm();
+    release(11_000);
+    await vi.advanceTimersByTimeAsync(0);
+    await second;
+    expect(storage.alarmAt).toBeNull();
+  });
+
+  it('stores only runs waiting for a slot and starts them in order after an eviction', async () => {
+    start();
+    const storage = new FakeStorage();
+    const { run } = gatedRuns();
+    const first = untracked({ run, maxConcurrentRuns: 1 }, storage);
+    await first.schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    void first.schedule.alarm();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(run).toHaveBeenCalledOnce();
+    expect(runRows(storage)).toEqual([
+      { scheduled_time: 12_000, state: 'queued', attempt: 0 },
+      { scheduled_time: 13_000, state: 'queued', attempt: 0 },
+    ]);
+
+    const starts: number[] = [];
+
+    const restarted = untracked(
+      {
+        maxConcurrentRuns: 1,
+        run: ({ scheduledTime }) => {
+          starts.push(scheduledTime);
+        },
+      },
+      storage
+    );
+
+    await restarted.schedule.alarm();
+    expect(starts).toEqual([12_000, 13_000]);
+    expect(runRows(storage)).toEqual([]);
+  });
+
+  it('keeps a timed-out run in its slot until the handler settles', async () => {
+    start();
+    const { run, release } = gatedRuns();
+
+    const { storage, schedule, events } = untracked({
+      run,
+      maxConcurrentRuns: 1,
+      runTimeoutMs: 100,
+    });
+
+    await schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    void schedule.alarm();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: 'settled',
+        scheduledTime: 11_000,
+        outcome: 'errored',
+        error: expect.objectContaining({ name: 'ScheduledRunTimeoutError' }),
+      })
+    );
+    expect(run).toHaveBeenCalledOnce();
+    expect(runRows(storage)).toEqual([
+      { scheduled_time: 12_000, state: 'queued', attempt: 0 },
+    ]);
+
+    release(11_000);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(runRows(storage)).toEqual([]);
+  });
+
+  it('discards runs recorded while onOutcome was set, without starting them again', async () => {
+    start();
+    const storage = new FakeStorage();
+
+    const first = setup(
+      {
+        maxConcurrentRuns: 2,
+        run: ({ scheduledTime }) =>
+          scheduledTime === 11_000
+            ? new Promise(() => undefined)
+            : Promise.resolve(),
+        onOutcome: () => {
+          throw new Error('unavailable');
+        },
+        outcomeRetries: { delay: () => 60_000 },
+      },
+      storage
+    );
+
+    await first.schedule.set({ expression: '1000', version: 1 });
+    vi.setSystemTime(11_000);
+    void first.schedule.alarm();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(runRows(storage)).toEqual([
+      { scheduled_time: 11_000, state: 'running', attempt: 0 },
+      { scheduled_time: 12_000, state: 'complete', attempt: 1 },
+    ]);
+
+    const run = vi.fn(async () => undefined);
+    const { schedule, events } = untracked({ run }, storage);
+    await schedule.alarm();
+    expect(run).not.toHaveBeenCalled();
+    expect(runRows(storage)).toEqual([]);
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'settled',
+        scheduledTime: 11_000,
+        outcome: 'errored',
+        error: expect.objectContaining({
+          name: 'ScheduledRunInterruptedError',
+        }),
+      }),
+    ]);
+    expect(storage.alarmAt).toBe(13_000);
+  });
+
+  it('rejects an onOutcome that is not a function', () => {
+    expect(() =>
+      setup({
+        // @ts-expect-error -- exercises the runtime check
+        onOutcome: 'report',
+      })
+    ).toThrow(new TypeError('Schedule onOutcome must be a function'));
   });
 });

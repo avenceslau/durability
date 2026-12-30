@@ -130,7 +130,7 @@ export type DurabilityScheduleConfig = SchedulerAttachment & {
    * Receives each run's outcome at least once. Returning acknowledges it and
    * deletes the run's row; throwing retries it with `outcomeRetries`.
    */
-  onOutcome(
+  onOutcome?(
     run: ScheduledOutcomeDelivery,
     outcome: ScheduledRunOutcome
   ): void | Promise<void>;

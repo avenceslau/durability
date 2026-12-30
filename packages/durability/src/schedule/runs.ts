@@ -17,6 +17,8 @@ import {
   readSchedule,
   firesAt,
   scheduledTimes,
+  unreportedRowSchema,
+  type DueRow,
 } from './store.ts';
 import type { ScheduleOptions } from './options.ts';
 import type { RunEvents } from './events.ts';
@@ -27,7 +29,7 @@ export class ScheduleRuns {
   readonly #events: RunEvents;
   readonly #wake: () => void;
 
-  readonly #outcomes: OutcomeDelivery;
+  readonly #outcomes: OutcomeDelivery | null;
   readonly #nextOccurrence: DurabilityScheduleConfig['nextOccurrence'];
   readonly #run: DurabilityScheduleConfig['run'];
   readonly #maxConcurrentRuns: number;
@@ -40,8 +42,11 @@ export class ScheduleRuns {
     engine: Engine,
     events: RunEvents,
     wake: () => void,
-    options: ScheduleOptions,
-    outcomes: OutcomeDelivery
+    options: Pick<
+      ScheduleOptions,
+      'nextOccurrence' | 'run' | 'maxConcurrentRuns' | 'runTimeoutMs'
+    >,
+    outcomes: OutcomeDelivery | null
   ) {
     this.#engine = engine;
     this.#events = events;
@@ -106,6 +111,47 @@ export class ScheduleRuns {
     }
   }
 
+  async discardUnreported(): Promise<void> {
+    const hasUnreported =
+      this.#engine.sql
+        .exec(
+          `SELECT 1 FROM durability_schedule_runs
+           WHERE channel = ? AND state != 'queued'
+           LIMIT 1`,
+          this.#events.channel
+        )
+        .toArray().length > 0;
+
+    if (!hasUnreported) {
+      return;
+    }
+
+    const discarded = await this.#engine.transaction((sql) =>
+      v.parse(
+        v.array(unreportedRowSchema),
+        sql
+          .exec(
+            `DELETE FROM durability_schedule_runs
+             WHERE channel = ? AND state != 'queued'
+             RETURNING scheduled_time, state`,
+            this.#events.channel
+          )
+          .toArray()
+      )
+    );
+
+    for (const row of discarded) {
+      if (row.state === 'running') {
+        this.#events.emit({
+          ...this.#events.entity(row.scheduled_time),
+          type: 'settled',
+          outcome: 'errored',
+          error: serializeError(new ScheduledRunInterruptedError()),
+        });
+      }
+    }
+  }
+
   async tick(): Promise<void> {
     const dueAt = firesAt(readSchedule(this.#engine.sql, this.#events.channel));
 
@@ -145,25 +191,16 @@ export class ScheduleRuns {
       );
       const queued = free <= 0 || this.#hasQueued(sql);
 
-      const [row] = v.parse(
-        v.array(dueRowSchema),
-        sql
-          .exec(
-            `INSERT INTO durability_schedule_runs
-               (channel, scheduled_time, due_at, state, next_at)
-             VALUES (?, ?, ?, ?, ?)
-             ON CONFLICT DO NOTHING
-             RETURNING scheduled_time, due_at`,
-            this.#events.channel,
-            scheduledTime,
-            scheduledTime + schedule.jitter_ms,
-            queued ? 'queued' : 'running',
-            queued ? scheduledTime : now
-          )
-          .toArray()
-      );
+      const row: DueRow = {
+        scheduled_time: scheduledTime,
+        due_at: scheduledTime + schedule.jitter_ms,
+      };
 
-      if (row === undefined) {
+      const claimed = queued
+        ? this.#insertRun(sql, row, 'queued', scheduledTime)
+        : this.#claimRun(sql, row, now);
+
+      if (!claimed) {
         return { reserve: [], result: undefined };
       }
 
@@ -188,6 +225,68 @@ export class ScheduleRuns {
     }
   }
 
+  #claimRun(sql: SqlStorage, row: DueRow, now: number): boolean {
+    return this.#outcomes === null
+      ? !this.#active.has(row.scheduled_time)
+      : this.#insertRun(sql, row, 'running', now);
+  }
+
+  #insertRun(
+    sql: SqlStorage,
+    row: DueRow,
+    state: 'queued' | 'running',
+    nextAt: number
+  ): boolean {
+    return (
+      sql
+        .exec(
+          `INSERT INTO durability_schedule_runs
+             (channel, scheduled_time, due_at, state, next_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT DO NOTHING
+           RETURNING scheduled_time`,
+          this.#events.channel,
+          row.scheduled_time,
+          row.due_at,
+          state,
+          nextAt
+        )
+        .toArray().length > 0
+    );
+  }
+
+  #claimQueued(sql: SqlStorage, free: number): DueRow[] {
+    const oldest = `channel = ? AND scheduled_time IN (
+      SELECT scheduled_time FROM durability_schedule_runs
+      WHERE channel = ? AND state = 'queued'
+      ORDER BY scheduled_time
+      LIMIT ?
+    )
+    RETURNING scheduled_time, due_at`;
+
+    const { channel } = this.#events;
+
+    const claimed =
+      this.#outcomes === null
+        ? sql.exec(
+            `DELETE FROM durability_schedule_runs WHERE ${oldest}`,
+            channel,
+            channel,
+            free
+          )
+        : sql.exec(
+            `UPDATE durability_schedule_runs
+             SET state = 'running', next_at = ?
+             WHERE ${oldest}`,
+            Date.now(),
+            channel,
+            channel,
+            free
+          );
+
+    return v.parse(v.array(dueRowSchema), claimed.toArray());
+  }
+
   #hasQueued(sql: SqlStorage): boolean {
     return (
       sql
@@ -210,29 +309,7 @@ export class ScheduleRuns {
     }
 
     const started = await this.#reserveSlots((sql, free) => {
-      const rows =
-        free <= 0
-          ? []
-          : v.parse(
-              v.array(dueRowSchema),
-              sql
-                .exec(
-                  `UPDATE durability_schedule_runs
-                   SET state = 'running', next_at = ?
-                   WHERE channel = ? AND scheduled_time IN (
-                     SELECT scheduled_time FROM durability_schedule_runs
-                     WHERE channel = ? AND state = 'queued'
-                     ORDER BY scheduled_time
-                     LIMIT ?
-                   )
-                   RETURNING scheduled_time, due_at`,
-                  Date.now(),
-                  this.#events.channel,
-                  this.#events.channel,
-                  free
-                )
-                .toArray()
-            );
+      const rows = free <= 0 ? [] : this.#claimQueued(sql, free);
 
       return {
         reserve: rows.map((row) => row.scheduled_time),
@@ -312,7 +389,11 @@ export class ScheduleRuns {
           error: serializeError(cause),
         })
       )
-      .then((outcome) => this.#record(run, outcome, startedAt))
+      .then((outcome) =>
+        this.#outcomes === null
+          ? this.#settle(run, outcome, startedAt)
+          : this.#record(this.#outcomes, run, outcome, startedAt)
+      )
       .catch((error) =>
         reportFailure(
           'durability.schedule.record_failed',
@@ -340,6 +421,7 @@ export class ScheduleRuns {
   }
 
   async #record(
+    outcomes: OutcomeDelivery,
     run: ScheduledRun,
     outcome: ScheduledRunOutcome,
     startedAt: number
@@ -367,6 +449,15 @@ export class ScheduleRuns {
       return;
     }
 
+    this.#settle(run, outcome, startedAt);
+    outcomes.deliver(run, outcome, 1);
+  }
+
+  #settle(
+    run: ScheduledRun,
+    outcome: ScheduledRunOutcome,
+    startedAt: number
+  ): void {
     this.#active.set(run.scheduledTime, 'settled');
     const entity = this.#events.entity(run.scheduledTime);
 
@@ -377,11 +468,10 @@ export class ScheduleRuns {
       durationMs: Math.max(0, entity.timestamp - startedAt),
     };
 
-    if (error !== undefined) {
-      settled.error = { ...error };
+    if (outcome.status === 'errored') {
+      settled.error = { ...outcome.error };
     }
 
     this.#events.emit(settled);
-    this.#outcomes.deliver(run, outcome, 1);
   }
 }

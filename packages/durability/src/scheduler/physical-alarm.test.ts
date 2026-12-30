@@ -594,3 +594,146 @@ describe('Engine.commit', () => {
     }
   );
 });
+
+describe('work handed over to the next alarm', () => {
+  const nextHour = start + 60 * minute;
+
+  const setNextAt = (sql: SqlStorage, nextAt: number): void => {
+    sql.exec('UPDATE custom_work SET next_at = ?', nextAt);
+  };
+
+  const deliverAlarm = (
+    storage: FakeStorage,
+    scheduler: DurabilityScheduler
+  ): Promise<void> => {
+    storage.alarmAt = null;
+
+    return scheduler.alarm();
+  };
+
+  const setupHeldWork = () => {
+    const { promise: working, release } = pause();
+
+    const setup = setupCustomWorkScheduler(() => working);
+    add(setup.engine, 1, start + minute);
+
+    return { ...setup, release };
+  };
+
+  const setupHandedOverWork = async () => {
+    const setup = setupHeldWork();
+    const pass = deliverAlarm(setup.storage, setup.scheduler);
+    await vi.advanceTimersByTimeAsync(14 * minute);
+    await pass;
+
+    return { ...setup, handoverAlarm: Date.now() + 15_000 };
+  };
+
+  it.each([
+    {
+      write: 'a transaction',
+      act: (engine: Engine) =>
+        engine.transaction((sql) => setNextAt(sql, nextHour)),
+    },
+    {
+      write: 'a synchronous commit',
+      act: (engine: Engine) => engine.commit((sql) => setNextAt(sql, nextHour)),
+    },
+    {
+      write: 'a commit that removes the last row',
+      act: (engine: Engine) =>
+        engine.commit((sql) => {
+          sql.exec('DELETE FROM custom_work');
+        }),
+    },
+    {
+      write: 'a commit the caller rolls back',
+      act: (engine: Engine, storage: FakeStorage) => {
+        setNextAt(storage.sql, nextHour);
+        rollBack(storage, () => add(engine, 2, start));
+      },
+    },
+  ])('keeps the handover alarm through $write', async ({ act }) => {
+    const { storage, engine, handoverAlarm } = await setupHandedOverWork();
+    const setAlarm = vi.spyOn(storage, 'setAlarm');
+
+    await act(engine, storage);
+    expect(storage.alarmAt).toBe(handoverAlarm);
+    await flush();
+
+    expect(storage.alarmAt).toBe(handoverAlarm);
+    expect(setAlarm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the handover alarm while an in-memory timer pass joins the work', async () => {
+    const { storage, engine, handoverAlarm } = await setupHandedOverWork();
+
+    await engine.transaction((sql) => setNextAt(sql, Date.now() + 1_000));
+    await vi.advanceTimersByTimeAsync(1_000);
+    await engine.transaction((sql) => setNextAt(sql, nextHour));
+
+    expect(storage.alarmAt).toBe(handoverAlarm);
+  });
+
+  it('follows pending work again once the handed over work settles', async () => {
+    const { storage, engine, release } = await setupHandedOverWork();
+
+    release();
+    await flush();
+    await engine.transaction((sql) => setNextAt(sql, nextHour));
+
+    expect(storage.alarmAt).toBe(nextHour);
+  });
+
+  it('arms an alarm at the next write when both the handover and its fallback fail', async () => {
+    const { storage, scheduler, engine } = setupHeldWork();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pass = deliverAlarm(storage, scheduler);
+    await flush();
+    vi.spyOn(storage, 'setAlarm')
+      .mockRejectedValueOnce(new Error('storage failed'))
+      .mockRejectedValueOnce(new Error('storage failed'));
+
+    const [result] = await Promise.allSettled([
+      pass,
+      vi.advanceTimersByTimeAsync(14 * minute),
+    ]);
+
+    expect(result).toEqual({
+      status: 'rejected',
+      reason: new Error('storage failed'),
+    });
+    expect(storage.alarmAt).toBeNull();
+
+    await engine.transaction((sql) => setNextAt(sql, nextHour));
+
+    expect(storage.alarmAt).toBe(Date.now() + 15_000);
+  });
+
+  it('keeps the fallback alarm of a failed pass while its other work runs', async () => {
+    const { promise: working, release } = pause();
+    const { storage, scheduler, engine } = setupFailingAlarmPass(() => working);
+    add(engine, 1, start);
+    await deliverAlarm(storage, scheduler);
+    expect(storage.alarmAt).toBe(start + 15_000);
+
+    await engine.transaction((sql) => setNextAt(sql, nextHour));
+    expect(storage.alarmAt).toBe(start + 15_000);
+
+    release();
+    await flush();
+    await engine.transaction(() => undefined);
+    expect(storage.alarmAt).toBe(nextHour);
+  });
+
+  it('leaves no alarm behind when the object is destroyed after a handover', async () => {
+    const { storage, scheduler, engine, release } = await setupHandedOverWork();
+
+    await scheduler.destroy();
+    release();
+    await engine.scheduleNextAlarm();
+    await flush();
+
+    expect(storage.alarmAt).toBeNull();
+  });
+});

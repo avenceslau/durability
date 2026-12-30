@@ -31,6 +31,13 @@ export const dueRowSchema = v.object({
   due_at: v.pipe(v.number(), v.safeInteger(), v.minValue(0)),
 });
 
+export type DueRow = v.InferOutput<typeof dueRowSchema>;
+
+export const unreportedRowSchema = v.pick(runRowSchema, [
+  'scheduled_time',
+  'state',
+]);
+
 export const timedRowSchema = v.pick(runRowSchema, [
   'attempt',
   'scheduled_time',
