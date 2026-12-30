@@ -1,5 +1,6 @@
 //! Output formatting for human and JSON formats.
 
+use crate::caller_detector::is_exported_binding;
 use crate::types::{
     BreakingChange, ComparisonResult, ComparisonSummary, ForwardsBreakingChange,
     ForwardsCompatImpact, MonorepoResult, MonorepoSummary, PackageResult, RpcCallSite,
@@ -819,9 +820,14 @@ fn format_service_binding_impact<W: Write>(
             ..
         } => {
             writeln!(writer, "  X {}.{}() was removed", class_name, method_name)?;
+            let scope = if is_exported_binding(&impact.binding_name) {
+                ""
+            } else {
+                "env."
+            };
             writeln!(
                 writer,
-                "    {} may call this method via env.{}.{}()",
+                "    {} may call this method via {scope}{}.{}()",
                 impact.caller_package, impact.binding_name, method_name
             )?;
         }

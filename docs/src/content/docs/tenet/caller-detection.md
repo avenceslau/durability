@@ -16,7 +16,26 @@ const cart = env.CARTS.get(env.CARTS.idFromName('alice'));
 await cart.add('book');
 ```
 
-Tenet can also recognize some wrappers and factories using [type information](/tenet/type-checking/). Keep declarations such as `worker-configuration.d.ts` available for both revisions. A dynamic call like `cart[method](item)` is not checked. An opaque wrapper or an external caller can escape detection entirely.
+A Durable Object that the same Worker reaches through `exports.Cart` or `ctx.exports.Cart` needs no binding. Reports name it `exports.Cart`. Tenet doesn't check calls to a `WorkerEntrypoint` through `exports`.
+
+Tenet also follows wrappers, factories and callbacks using [type information](/tenet/type-checking/). When a client maps a stub to a type of its own, Tenet looks up where the called method is declared:
+
+```ts
+type Client<T> = {
+  [K in keyof T]: T[K] extends (...args: infer A) => infer R
+    ? (...args: A) => Task<Awaited<R>>
+    : never;
+};
+declare function connect<T extends Rpc.DurableObjectBranded>(
+  namespace: () => DurableObjectNamespace<T>
+): Task<Client<DurableObjectStub<T>>>;
+
+connect(() => exports.Cart).andThen((cart) => cart.add('book'));
+```
+
+A cast such as `env.CATALOG as unknown as CatalogRpc`, or a binding typed `Fetcher & CatalogRpc`, connects calls on `CatalogRpc` to that binding. `Pick<Cart, 'add'>` could be a stub or the object itself, so Tenet treats the receiver as unresolved.
+
+Keep declarations such as `worker-configuration.d.ts` available for both revisions, including generated files that aren't in Git. Without them, these receivers become `any`. A dynamic call like `cart[method](item)` is not checked. An opaque wrapper or an external caller can escape detection entirely.
 
 ## Read the report
 

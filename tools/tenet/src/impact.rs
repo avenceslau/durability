@@ -6,6 +6,7 @@
 //! - Correlating breaking changes with call sites in callers
 //! - Generating service binding impact reports
 
+use crate::caller_detector::{exported_binding, is_exported_binding, RpcTargets};
 use crate::differ::class_index;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -15,8 +16,9 @@ use crate::types::{
     ForwardsCompatImpact, MethodSignature, PackageResult, ResolvedType, ResultUse, RpcCallSite,
     ServiceBindingImpact, WorkspaceCoverage,
 };
-use crate::workspace::WorkspaceInfo;
-use crate::wrangler::ServiceBinding;
+use crate::workspace::{WorkspaceInfo, WorkspacePackage};
+use crate::wrangler::{RpcBinding, ServiceBinding};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn analyze_service_binding_impacts(
     workspace: &WorkspaceInfo,
@@ -77,7 +79,8 @@ pub fn analyze_service_binding_impacts_with_coverage(
         let calls = caller_results.get(&caller.name);
         for (env_name, environment) in config.selected_environments(env) {
             let mut seen = FxHashSet::default();
-            for binding in environment.rpc_bindings() {
+            let targets = Targets::new(environment, base_classes.get(&caller.name));
+            for binding in targets.iter() {
                 let package = match binding.script {
                     None => Some(caller.name.as_str()),
                     Some(script) => names.get(script).copied(),
@@ -162,6 +165,10 @@ pub fn analyze_service_binding_impacts_with_coverage(
             record(method);
         }
     }
+    // Every Durable Object is in `exports`, so only a call shows that the Worker uses it there.
+    impacts.retain(|impact| {
+        !is_exported_binding(&impact.binding_name) || !impact.affected_call_sites.is_empty()
+    });
 
     Ok(impacts)
 }
@@ -442,6 +449,107 @@ fn is_new_local_object(
             .all(|old| head_classes.iter().any(|new| new.name == old.name))
 }
 
+/// The bindings of one Worker, and the Durable Objects it can reach through `exports` without a
+/// binding. A Durable Object can run another version than the code of its own Worker that calls it.
+struct Targets<'a> {
+    configured: Vec<RpcBinding<'a>>,
+    exports: Vec<(String, &'a str)>,
+}
+
+impl<'a> Targets<'a> {
+    fn new(
+        environment: &'a crate::wrangler::EnvironmentConfig,
+        classes: Option<&'a Vec<ClassDefinition>>,
+    ) -> Self {
+        Self {
+            configured: environment.rpc_bindings().collect(),
+            exports: classes
+                .into_iter()
+                .flatten()
+                .filter(|class| class.extends == crate::types::ClassKind::DurableObject)
+                .map(|class| (exported_binding(&class.name), class.name.as_str()))
+                .collect(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = RpcBinding<'_>> {
+        let exports = self.exports.iter().map(|(name, class)| RpcBinding {
+            name,
+            script: None,
+            class_name: Some(class),
+        });
+        self.configured.iter().copied().chain(exports)
+    }
+}
+
+pub fn rpc_targets(
+    workspace: &WorkspaceInfo,
+    caller: &WorkspacePackage,
+    env: Option<&str>,
+    classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
+) -> crate::Result<RpcTargets> {
+    let mut result = RpcTargets::default();
+    let Some(config) = &caller.wrangler_config else {
+        return Ok(result);
+    };
+    let packages = worker_names(workspace, env)?;
+    let mut names_by_class: BTreeMap<(&str, &str), BTreeSet<String>> = BTreeMap::new();
+    for (_, environment) in config.selected_environments(env) {
+        let targets = Targets::new(environment, classes_by_package.get(&caller.name));
+        for binding in targets.iter() {
+            result.bindings.push(binding.name.to_owned());
+            let package = match binding.script {
+                None => caller.name.as_str(),
+                Some(script) => match packages.get(script) {
+                    Some(package) => *package,
+                    None => continue,
+                },
+            };
+            let Some(classes) = classes_by_package.get(package) else {
+                continue;
+            };
+            let bound = match binding_class(workspace, package, classes, binding.class_name) {
+                Some(class) => vec![class],
+                None => classes
+                    .iter()
+                    .filter(|class| match binding.class_name {
+                        Some(name) => class.name == name,
+                        None => class.extends == crate::types::ClassKind::WorkerEntrypoint,
+                    })
+                    .collect(),
+            };
+            for class in bound {
+                names_by_class
+                    .entry((package, class.name.as_str()))
+                    .or_default()
+                    .insert(binding.name.to_owned());
+            }
+        }
+    }
+    for ((package, name), names) in names_by_class {
+        let classes = &classes_by_package[package];
+        let by_name = class_index(classes);
+        let exported = exported_binding(name);
+        // Prefer the configured name when a class can be reached both ways.
+        let configured: Vec<_> = names
+            .iter()
+            .filter(|name| **name != exported)
+            .cloned()
+            .collect();
+        let names = if configured.is_empty() {
+            vec![exported]
+        } else {
+            configured
+        };
+        for class in classes.iter().filter(|class| class.name == name) {
+            result.add_class(&names, class, &by_name);
+        }
+    }
+    result.bindings.sort();
+    result.bindings.dedup();
+    Ok(result)
+}
+
 pub fn analyze_forwards_compat_impacts(
     base_workspace: &WorkspaceInfo,
     head_workspace: &WorkspaceInfo,
@@ -492,8 +600,9 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
         let _span =
             tracing::debug_span!("forwards_compat_caller", package = %caller_package).entered();
 
-        let targets: FxHashMap<_, _> = env_config
-            .rpc_bindings()
+        let bindings = Targets::new(env_config, head_classes_by_package.get(caller_package));
+        let targets: FxHashMap<_, _> = bindings
+            .iter()
             .map(|binding| (binding.name, (binding.script, binding.class_name)))
             .collect();
 
@@ -578,6 +687,13 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
                     .copied()
             });
             let breaking_change = match (deployed_class, proposed_class, target_class) {
+                (Some(class), ..)
+                    if deployed.is_none()
+                        && proposed.is_none()
+                        && has_unread_parent(class, base_classes) =>
+                {
+                    None
+                }
                 (Some(class), ..) => forward_change(class, method, deployed, proposed),
                 (None, Some(class), Some(name))
                     if base_classes.iter().all(|class| class.name != name)
@@ -785,6 +901,20 @@ fn rpc_methods<'a>(
 ) -> FxHashMap<&'a str, &'a crate::types::MethodSignature> {
     let by_name = class_index(classes);
     crate::differ::effective_methods(class, &by_name)
+}
+
+/// A class such as `Sandbox` inherits methods from a package that Tenet doesn't extract.
+fn has_unread_parent(class: &ClassDefinition, classes: &[ClassDefinition]) -> bool {
+    let by_name = class_index(classes);
+    let mut seen = FxHashSet::default();
+    let mut parent = class.extends_name.as_str();
+    while let Some(class) = by_name.get(parent) {
+        if !seen.insert(parent) {
+            break;
+        }
+        parent = &class.extends_name;
+    }
+    crate::types::ClassKind::from_base_class(parent).is_none()
 }
 
 fn forward_change(

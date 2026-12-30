@@ -1,14 +1,18 @@
 //! A changed RPC signature matters to callers even when the receiver is hidden
 //! behind variables, wrappers or factories. Track those paths back to bindings.
 
-use crate::type_checker::TypeCheckerClient;
-use crate::types::{CallerDetectionResult, ResolvedType, ResultUse, RpcCallSite, StubSource};
+use crate::type_checker::{extract_type_from_hover, TypeCheckerClient};
+use crate::types::{
+    CallerDetectionResult, ClassDefinition, ClassKind, ResolvedType, ResultUse, RpcCallSite,
+    StubSource,
+};
 use oxc::ast::ast::*;
 use oxc::ast_visit::walk;
 use oxc::ast_visit::Visit;
 use oxc::span::{GetSpan, Span};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use tracing::{debug, trace};
 
 /// TypeScript binding wrapper types whose single type argument names the callee
@@ -68,6 +72,95 @@ struct TrackedStub {
     properties: FxHashMap<String, TrackedStub>,
 }
 
+/// The RPC classes that one Worker can call, keyed by where each method is declared.
+#[derive(Debug, Default)]
+pub struct RpcTargets {
+    pub bindings: Vec<String>,
+    pub methods: FxHashSet<String>,
+    declared: FxHashMap<String, Vec<DeclaredMethod>>,
+    files: RefCell<FxHashMap<PathBuf, Vec<Declaration>>>,
+}
+
+#[derive(Debug)]
+struct DeclaredMethod {
+    class: String,
+    file: String,
+    lines: Vec<u32>,
+    bindings: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Declaration {
+    name: String,
+    lines: std::ops::RangeInclusive<u32>,
+    is_rpc: bool,
+}
+
+impl RpcTargets {
+    pub fn add_class(
+        &mut self,
+        bindings: &[String],
+        class: &ClassDefinition,
+        classes: &FxHashMap<&str, &ClassDefinition>,
+    ) {
+        for (owner, method) in crate::differ::owned_methods(class, classes).into_values() {
+            self.methods.insert(method.name.clone());
+            let declared = self.declared.entry(method.name.clone()).or_default();
+            let known = declared
+                .iter_mut()
+                .find(|known| known.class == owner.name && known.file == owner.file_path);
+            if let Some(known) = known {
+                known.bindings.extend_from_slice(bindings);
+                continue;
+            }
+            let overloads = method.overloads.iter().map(|overload| &overload.span);
+            declared.push(DeclaredMethod {
+                class: owner.name.clone(),
+                file: owner.file_path.clone(),
+                lines: std::iter::once(&method.span)
+                    .chain(overloads)
+                    .flatten()
+                    .map(|span| span.line)
+                    .collect(),
+                bindings: bindings.to_vec(),
+            });
+        }
+    }
+
+    fn lacks(&self, binding: &str, method: &str) -> bool {
+        let is_bound = |known: &DeclaredMethod| known.bindings.iter().any(|name| name == binding);
+        !self.methods.contains(method) && self.declared.values().flatten().any(is_bound)
+    }
+
+    fn declared_at(&self, method: &str, path: &Path, line: u32) -> Option<&DeclaredMethod> {
+        self.declared
+            .get(method)?
+            .iter()
+            .find(|known| known.lines.contains(&line) && path.ends_with(&known.file))
+    }
+
+    fn enclosing_declaration(&self, path: &Path, line: u32) -> Option<Declaration> {
+        let mut files = self.files.borrow_mut();
+        let declarations = files
+            .entry(path.to_owned())
+            .or_insert_with(|| read_declarations(path));
+        declarations
+            .iter()
+            .filter(|declaration| declaration.lines.contains(&line))
+            .max_by_key(|declaration| *declaration.lines.start())
+            .cloned()
+    }
+}
+
+/// Interfaces that describe a binding, with the names of the bindings.
+#[derive(Debug, Default)]
+pub struct InterfaceBindings {
+    /// `Service<ApiRpc>`: the receiver is the wrapper, never a plain `ApiRpc`.
+    pub wrapped: FxHashMap<String, Vec<String>>,
+    /// `Fetcher & ApiRpc` or `env.API as ApiRpc`: the receiver is an `ApiRpc`.
+    pub direct: FxHashMap<String, Vec<String>>,
+}
+
 enum CallResolution {
     Unresolved,
     NotRpc,
@@ -98,12 +191,11 @@ pub struct CallerDetector<'a> {
 
     /// Map of RPC interface name -> binding name(s), used by the type-driven
     /// detection path to translate a receiver's type into a wrangler binding.
-    interface_to_binding: Option<&'a FxHashMap<String, Vec<String>>>,
+    interface_to_binding: Option<&'a InterfaceBindings>,
 
-    /// Method names defined by head RPC classes. When set, the type-driven path
-    /// only queries the type checker for member calls whose name is in this set, so ordinary
+    /// The type-driven path only queries the type checker for these methods, so ordinary
     /// calls (`.map`, `.then`, `console.log`, ...) never trigger a hover.
-    rpc_method_names: Option<&'a FxHashSet<String>>,
+    rpc_targets: Option<&'a RpcTargets>,
 
     /// Dedup of already-recorded call sites, keyed by (span_start, binding, method).
     /// Prevents the type-driven and heuristic paths from double-recording a call.
@@ -127,21 +219,20 @@ impl<'a> CallerDetector<'a> {
             file_uri: None,
             namespace_variable_cache: FxHashMap::default(),
             interface_to_binding: None,
-            rpc_method_names: None,
+            rpc_targets: None,
             recorded: FxHashSet::default(),
         }
     }
 
     /// Set the RPC-interface -> binding map used by type-driven detection.
-    pub fn with_interface_bindings(mut self, map: &'a FxHashMap<String, Vec<String>>) -> Self {
+    pub fn with_interface_bindings(mut self, map: &'a InterfaceBindings) -> Self {
         self.interface_to_binding = Some(map);
         self
     }
 
-    /// Set the set of head RPC method names used to gate type-driven type checker queries.
-    pub fn with_rpc_method_names(mut self, names: &'a FxHashSet<String>) -> Self {
-        self.rpc_method_names = Some(names);
-        self
+    pub fn with_rpc_targets(mut self, targets: &'a RpcTargets) -> Self {
+        self.rpc_targets = Some(targets);
+        self.with_known_bindings(&targets.bindings)
     }
 
     /// Set known binding names from wrangler config.
@@ -203,16 +294,13 @@ impl<'a> CallerDetector<'a> {
     ///
     /// Returns Some((binding_name, stub_source)) if the expression resolves to a stub.
     fn analyze_stub_expression(&self, expr: &Expression) -> Option<(String, StubSource)> {
-        match expr {
+        match expr.get_inner_expression() {
             // Direct env access: env.BINDING
             // Also handles property access on tracked variables: obj.prop where obj is tracked
             Expression::StaticMemberExpression(member) => {
                 // First check for direct env access: env.BINDING
-                if self.is_env_access(&member.object) {
-                    let binding_name = member.property.name.to_string();
-                    if self.is_known_binding(&binding_name) {
-                        return Some((binding_name, StubSource::DirectEnvAccess));
-                    }
+                if let Some(binding_name) = self.accessed_binding(member) {
+                    return Some((binding_name, StubSource::DirectEnvAccess));
                 }
 
                 // Check for property access on a tracked variable: obj.prop
@@ -274,11 +362,8 @@ impl<'a> CallerDetector<'a> {
             if is_stub_getter(&member.property.name) {
                 // Check if the object is env.DO_NAMESPACE
                 if let Expression::StaticMemberExpression(namespace_access) = &member.object {
-                    if self.is_env_access(&namespace_access.object) {
-                        let binding_name = namespace_access.property.name.to_string();
-                        if self.is_known_binding(&binding_name) {
-                            return Some((binding_name, StubSource::DurableObjectGet));
-                        }
+                    if let Some(binding_name) = self.accessed_binding(namespace_access) {
+                        return Some((binding_name, StubSource::DurableObjectGet));
                     }
                 }
                 // Check if the object is a tracked DO namespace variable
@@ -575,21 +660,8 @@ impl<'a> CallerDetector<'a> {
         None
     }
 
-    /// Check if an expression accesses the `env` object.
-    ///
-    /// Recognizes these patterns:
-    /// - `env` - Direct identifier
-    /// - `ctx.env` - Property access on context object
-    /// - `this.env` - Property access on this
-    /// - `*.env` - Any member expression ending in .env
-    fn is_env_access(&self, expr: &Expression) -> bool {
-        match expr {
-            // Direct `env` identifier
-            Expression::Identifier(id) if id.name == "env" => true,
-            // `ctx.env`, `this.env`, `self.env`, etc.
-            Expression::StaticMemberExpression(member) if member.property.name == "env" => true,
-            _ => false,
-        }
+    fn accessed_binding(&self, member: &StaticMemberExpression) -> Option<String> {
+        binding_name(member).filter(|name| self.is_known_binding(name))
     }
 
     fn track_discarded_result(&mut self, expression: &Expression) {
@@ -677,7 +749,7 @@ impl<'a> CallerDetector<'a> {
         }
 
         let (Some(interface_bindings), Some(uri), Some(checker)) = (
-            self.interface_to_binding,
+            self.interface_to_binding.map(|bindings| &bindings.wrapped),
             &self.file_uri,
             self.checker_client,
         ) else {
@@ -726,18 +798,18 @@ impl<'a> CallerDetector<'a> {
             hover
         };
         let Some(recv_type) = recv_type else {
-            return CallResolution::Unresolved;
+            return self.resolve_call_via_definition(&mut client, uri, member, None);
         };
         if matches!(
-            crate::type_checker::extract_type_from_hover(&recv_type),
+            extract_type_from_hover(&recv_type),
             None | Some("any" | "unknown")
         ) {
             return CallResolution::Unresolved;
         }
 
-        // The receiver must itself be a top-level stub wrapper. Anything else
-        // (a plain object/local typed as the interface, `Promise<Stub<I>>`,
-        // `Stub<I>[]`, ...) is not a binding-backed stub and must not be attributed.
+        // Only a top-level wrapper names the callee. A plain object typed as the interface,
+        // `Promise<Stub<I>>` or `Stub<I>[]` must not be attributed by name, but a client that
+        // maps the stub's methods still leads back to the method's declaration.
         let wrappers = classify_stub_wrappers(&recv_type);
         if wrappers.is_empty() {
             trace!(
@@ -745,7 +817,7 @@ impl<'a> CallerDetector<'a> {
                 recv_type = %recv_type,
                 "Type-driven resolution: receiver is not a top-level stub wrapper"
             );
-            return CallResolution::NotRpc;
+            return self.resolve_call_via_definition(&mut client, uri, member, Some(&recv_type));
         }
 
         // `get`/`idFromName`/... are namespace intrinsics, not RPC methods. Only
@@ -777,40 +849,122 @@ impl<'a> CallerDetector<'a> {
             }
             _ => None,
         };
-        drop(client);
 
         let Some((rpc_interface, bindings)) = rpc_interface
             .as_ref()
             .and_then(|interface| interface_bindings.get_key_value(interface))
         else {
+            let resolution =
+                self.resolve_call_via_definition(&mut client, uri, member, Some(&recv_type));
+            return match resolution {
+                CallResolution::NotRpc => CallResolution::Unresolved,
+                other => other,
+            };
+        };
+        CallResolution::Resolved(typed_sites(member, rpc_interface, bindings))
+    }
+
+    fn resolve_call_via_definition(
+        &self,
+        client: &mut TypeCheckerClient,
+        uri: &str,
+        member: &StaticMemberExpression,
+        receiver: Option<&str>,
+    ) -> CallResolution {
+        let method = member.property.name.as_str();
+        let (line, column) = self.zero_based(member.property.span.start);
+        let hover = client.get_type_at_position(uri, line, column);
+        let (Some(targets), Ok(Some(hover))) = (self.rpc_targets, hover) else {
+            return match receiver {
+                Some(_) => CallResolution::NotRpc,
+                None => CallResolution::Unresolved,
+            };
+        };
+        let signature = hover
+            .trim_start_matches("(method) ")
+            .trim_start_matches("(property) ");
+        if extract_type_from_hover(&hover) == Some("any") {
+            return CallResolution::Unresolved;
+        }
+        // Calling the object itself shows its class, as in `(method) Counter.add()`.
+        // RPC stubs map the class to a new type, which drops the class from the hover.
+        if !signature.starts_with(method) {
+            let described = parse_method_qualifier(&hover, method)
+                .and_then(|name| self.interface_to_binding?.direct.get_key_value(&name));
+            return described.map_or(CallResolution::NotRpc, |(name, bindings)| {
+                CallResolution::Resolved(typed_sites(member, name, bindings))
+            });
+        }
+
+        let receiver = receiver
+            .and_then(extract_type_from_hover)
+            .unwrap_or_default();
+        let Ok(definitions) = client.get_definitions_at_position(uri, line, column) else {
             return CallResolution::Unresolved;
         };
-        let sites = select_bindings(&member.object, bindings)
+        if definitions.is_empty() {
+            // Some mapped types drop the declaration but still print the class they map.
+            return if self.is_target_mentioned(method, receiver) {
+                CallResolution::Unresolved
+            } else {
+                CallResolution::NotRpc
+            };
+        }
+        let mut sites = Vec::new();
+        let mut is_unresolved = false;
+        for (path, span) in definitions {
+            if let Some(declared) = targets.declared_at(method, &path, span.line) {
+                if is_partial_of(receiver, &declared.class) {
+                    is_unresolved = true;
+                } else {
+                    sites.extend(typed_sites(member, &declared.class, &declared.bindings));
+                }
+                continue;
+            }
+            let Some(declaration) = targets.enclosing_declaration(&path, span.line) else {
+                continue;
+            };
+            if extract_base_type(receiver) == declaration.name {
+                continue;
+            }
+            match self
+                .interface_to_binding
+                .and_then(|bindings| bindings.wrapped.get(&declaration.name))
+            {
+                Some(bindings) => sites.extend(typed_sites(member, &declaration.name, bindings)),
+                None => is_unresolved |= declaration.is_rpc,
+            }
+        }
+        if !sites.is_empty() {
+            CallResolution::Resolved(sites)
+        } else if is_unresolved {
+            CallResolution::Unresolved
+        } else {
+            CallResolution::NotRpc
+        }
+    }
+
+    fn is_target_mentioned(&self, method: &str, ty: &str) -> bool {
+        let classes = self
+            .rpc_targets
+            .and_then(|targets| targets.declared.get(method))
             .into_iter()
-            .map(|binding| {
-                trace!(
-                    method = %method_name,
-                    rpc_interface = %rpc_interface,
-                    binding = %binding,
-                    "Resolved RPC call site via type information"
-                );
-                (
-                    binding,
-                    method_name.clone(),
-                    StubSource::Typed {
-                        rpc_interface: rpc_interface.clone(),
-                    },
-                )
-            })
-            .collect();
-        CallResolution::Resolved(sites)
+            .flatten()
+            .map(|known| known.class.as_str());
+        let interfaces = self
+            .interface_to_binding
+            .into_iter()
+            .flat_map(|bindings| bindings.wrapped.keys().map(String::as_str));
+        let names: FxHashSet<_> = classes.chain(interfaces).collect();
+        ty.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+            .any(|word| names.contains(word))
     }
 
     fn record_typed_call(&mut self, call: &CallExpression, member: &StaticMemberExpression) {
         let method = member.property.name.as_str();
         if self
-            .rpc_method_names
-            .is_some_and(|names| !names.contains(method))
+            .rpc_targets
+            .is_some_and(|targets| !targets.methods.contains(method))
         {
             return;
         }
@@ -1169,6 +1323,15 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
                         }
                     }
 
+                    // The wrapper can return its own object instead of the stub.
+                    StubSource::Proxy { .. }
+                        if self
+                            .rpc_targets
+                            .is_some_and(|targets| targets.lacks(&binding_name, &method_name)) =>
+                    {
+                        true
+                    }
+
                     // Proxies that return a namespace (e.g. withRegion) skip internal
                     // DO methods like idFromName; stub-returning proxies still detect all calls.
                     StubSource::Proxy {
@@ -1204,6 +1367,29 @@ impl<'a> Visit<'a> for CallerDetector<'a> {
 
         walk::walk_assignment_expression(self, assign);
     }
+}
+
+/// `env.NAME` is a configured binding. `exports.Name` reaches a class of the same Worker
+/// without one, and `env` and `exports` can both be members, as in `ctx.exports.Name`.
+fn binding_name(member: &StaticMemberExpression) -> Option<String> {
+    let source = match &member.object {
+        Expression::Identifier(id) => id.name.as_str(),
+        Expression::StaticMemberExpression(owner) => owner.property.name.as_str(),
+        _ => return None,
+    };
+    match source {
+        "env" => Some(member.property.name.to_string()),
+        "exports" => Some(exported_binding(&member.property.name)),
+        _ => None,
+    }
+}
+
+pub(crate) fn exported_binding(class: &str) -> String {
+    format!("exports.{class}")
+}
+
+pub(crate) fn is_exported_binding(name: &str) -> bool {
+    name.starts_with("exports.")
 }
 
 fn awaited_call_span(expression: &Expression) -> Option<Span> {
@@ -1376,6 +1562,41 @@ fn classify_stub_wrappers(type_str: &str) -> Vec<(WrapperKind, String)> {
     found
 }
 
+/// `Pick<Counter, 'add'>` can hold either a stub or the object itself.
+fn is_partial_of(receiver: &str, class: &str) -> bool {
+    let Some((wrapper, arguments)) = receiver.split_once('<') else {
+        return false;
+    };
+    matches!(
+        wrapper,
+        "Pick" | "Omit" | "Partial" | "Required" | "Readonly"
+    ) && arguments
+        .strip_prefix(class)
+        .is_some_and(|rest| rest.starts_with([',', '>']))
+}
+
+fn typed_sites(
+    member: &StaticMemberExpression,
+    rpc_interface: &str,
+    bindings: &[String],
+) -> Vec<(String, String, StubSource)> {
+    select_bindings(&member.object, bindings)
+        .into_iter()
+        .map(|binding| {
+            trace!(
+                method = %member.property.name,
+                rpc_interface = %rpc_interface,
+                binding = %binding,
+                "Resolved RPC call site via type information"
+            );
+            let source = StubSource::Typed {
+                rpc_interface: rpc_interface.to_owned(),
+            };
+            (binding, member.property.name.to_string(), source)
+        })
+        .collect()
+}
+
 /// Choose which binding(s) a resolved RPC interface should be attributed to.
 ///
 /// A single mapped binding is used directly. When an interface maps to several
@@ -1442,7 +1663,7 @@ impl<'a> Visit<'a> for IdentCollector {
 }
 
 fn array_element_type(hover: &str) -> Option<String> {
-    let ty = crate::type_checker::extract_type_from_hover(hover)?;
+    let ty = extract_type_from_hover(hover)?;
     let array = match crate::type_checker::parse_type_string(ty) {
         ResolvedType::Readonly(inner) => *inner,
         other => other,
@@ -1556,17 +1777,15 @@ pub fn detect_callers_with_checker(
 /// path maps a call's receiver type to a wrangler binding using
 /// `interface_to_binding`.
 ///
-/// `rpc_method_names`, when provided, gates the type-driven path: the type checker is only
-/// queried for member calls whose name is in the set (the method names defined by
-/// head RPC classes), avoiding a hover for every ordinary member call.
+/// The type checker is only queried for calls to a method in `targets`, avoiding a hover for
+/// every ordinary member call.
 pub fn detect_callers_full(
     file_path: &str,
     source: &str,
-    known_bindings: Option<&[String]>,
+    targets: &RpcTargets,
     checker_client: Option<&RefCell<TypeCheckerClient>>,
     file_uri: Option<String>,
-    interface_to_binding: &FxHashMap<String, Vec<String>>,
-    rpc_method_names: Option<&FxHashSet<String>>,
+    interface_to_binding: &InterfaceBindings,
 ) -> CallerDetectionResult {
     use oxc::allocator::Allocator;
     use oxc::parser::Parser;
@@ -1581,13 +1800,8 @@ pub fn detect_callers_full(
     }
 
     let mut detector = CallerDetector::new(file_path.to_string(), source)
-        .with_interface_bindings(interface_to_binding);
-    if let Some(bindings) = known_bindings {
-        detector = detector.with_known_bindings(bindings);
-    }
-    if let Some(names) = rpc_method_names {
-        detector = detector.with_rpc_method_names(names);
-    }
+        .with_interface_bindings(interface_to_binding)
+        .with_rpc_targets(targets);
     if let (Some(client), Some(uri)) = (checker_client, file_uri) {
         detector = detector.with_checker_client(client, uri);
     }
@@ -1604,12 +1818,12 @@ pub fn detect_callers_full(
 pub fn build_interface_binding_map(
     files: &[(String, String)],
     known_bindings: Option<&[String]>,
-) -> FxHashMap<String, Vec<String>> {
+) -> InterfaceBindings {
     use oxc::allocator::Allocator;
     use oxc::parser::Parser;
     use oxc::span::SourceType;
 
-    let mut map: FxHashMap<String, Vec<String>> = FxHashMap::default();
+    let mut map = InterfaceBindings::default();
 
     for (path, source) in files {
         let allocator = Allocator::default();
@@ -1628,6 +1842,85 @@ pub fn build_interface_binding_map(
     map
 }
 
+fn read_declarations(path: &Path) -> Vec<Declaration> {
+    use oxc::allocator::Allocator;
+
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let allocator = Allocator::default();
+    let Ok(parsed) = crate::parser::parse_typescript(&source, path, &allocator) else {
+        return Vec::new();
+    };
+    let mut visitor = DeclarationVisitor {
+        position: SourcePosition::new(&source),
+        found: Vec::new(),
+    };
+    visitor.visit_program(&parsed.program);
+    visitor.found
+}
+
+struct DeclarationVisitor {
+    position: SourcePosition,
+    found: Vec<Declaration>,
+}
+
+impl DeclarationVisitor {
+    fn record(&mut self, name: &str, span: Span, is_rpc: bool) {
+        let (first, _) = self.position.offset_to_position(span.start);
+        let (last, _) = self.position.offset_to_position(span.end);
+        self.found.push(Declaration {
+            name: name.to_owned(),
+            lines: first..=last,
+            is_rpc,
+        });
+    }
+}
+
+fn is_rpc_base(name: &str) -> bool {
+    ClassKind::from_base_class(name.strip_suffix("Branded").unwrap_or(name)).is_some()
+}
+
+fn is_rpc_base_expression(expression: &Expression) -> bool {
+    match expression {
+        Expression::Identifier(id) => is_rpc_base(&id.name),
+        Expression::StaticMemberExpression(member) => is_rpc_base(&member.property.name),
+        _ => false,
+    }
+}
+
+impl<'a> Visit<'a> for DeclarationVisitor {
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            let is_rpc = class
+                .super_class
+                .as_ref()
+                .is_some_and(is_rpc_base_expression);
+            self.record(&id.name, class.span, is_rpc);
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_ts_interface_declaration(&mut self, interface: &TSInterfaceDeclaration<'a>) {
+        let is_rpc = interface
+            .extends
+            .iter()
+            .any(|parent| is_rpc_base_expression(&parent.expression));
+        self.record(&interface.id.name, interface.span, is_rpc);
+    }
+
+    fn visit_ts_type_alias_declaration(&mut self, alias: &TSTypeAliasDeclaration<'a>) {
+        let is_rpc = match &alias.type_annotation {
+            TSType::TSIntersectionType(parts) => parts.types.iter().any(|part| {
+                matches!(part, TSType::TSTypeReference(reference)
+                    if is_rpc_base(&last_type_segment(&reference.type_name)))
+            }),
+            _ => false,
+        };
+        self.record(&alias.id.name, alias.span, is_rpc);
+    }
+}
+
 /// Last identifier segment of a TS type name (`a.b.C` -> `C`).
 fn last_type_segment(type_name: &TSTypeName) -> String {
     match type_name {
@@ -1641,7 +1934,7 @@ fn last_type_segment(type_name: &TSTypeName) -> String {
 /// property signatures in interface and type-alias declarations.
 struct BindingDeclVisitor<'m> {
     known_bindings: Option<&'m [String]>,
-    map: &'m mut FxHashMap<String, Vec<String>>,
+    map: &'m mut InterfaceBindings,
 }
 
 impl<'m> BindingDeclVisitor<'m> {
@@ -1656,23 +1949,40 @@ impl<'m> BindingDeclVisitor<'m> {
         if !self.is_known(binding_name) {
             return;
         }
-        let TSType::TSTypeReference(tref) = ty else {
-            return;
-        };
-        let wrapper = last_type_segment(&tref.type_name);
-        if !STUB_WRAPPER_TYPES.contains(&wrapper.as_str()) {
+        if let TSType::TSIntersectionType(parts) = ty {
+            let is_stub = |part: &TSType| wrapper_reference(part).is_some();
+            if parts.types.iter().any(is_stub) {
+                for part in &parts.types {
+                    self.record_direct(binding_name, part);
+                }
+            }
             return;
         }
-        let Some(args) = &tref.type_arguments else {
+        let Some(args) = wrapper_reference(ty).and_then(|tref| tref.type_arguments.as_ref()) else {
             return;
         };
         let Some(TSType::TSTypeReference(inner)) = args.params.first() else {
             return;
         };
         let iface = last_type_segment(&inner.type_name);
-        let entry = self.map.entry(iface).or_default();
-        if !entry.iter().any(|b| b == binding_name) {
-            entry.push(binding_name.to_string());
+        record_interface(&mut self.map.wrapped, iface, binding_name);
+    }
+
+    fn record_direct(&mut self, binding_name: &str, ty: &TSType) {
+        if !self.is_known(binding_name) || wrapper_reference(ty).is_some() {
+            return;
+        }
+        match ty {
+            TSType::TSUnionType(members) => {
+                for member in &members.types {
+                    self.record_direct(binding_name, member);
+                }
+            }
+            TSType::TSTypeReference(reference) => {
+                let iface = last_type_segment(&reference.type_name);
+                record_interface(&mut self.map.direct, iface, binding_name);
+            }
+            _ => {}
         }
     }
 
@@ -1692,7 +2002,39 @@ impl<'m> BindingDeclVisitor<'m> {
     }
 }
 
+fn wrapper_reference<'t, 'a>(ty: &'t TSType<'a>) -> Option<&'t TSTypeReference<'a>> {
+    match ty {
+        TSType::TSTypeReference(reference)
+            if wrapper_kind(&last_type_segment(&reference.type_name)).is_some() =>
+        {
+            Some(reference)
+        }
+        _ => None,
+    }
+}
+
+fn record_interface(
+    map: &mut FxHashMap<String, Vec<String>>,
+    interface: String,
+    binding_name: &str,
+) {
+    let entry = map.entry(interface).or_default();
+    if !entry.iter().any(|name| name == binding_name) {
+        entry.push(binding_name.to_string());
+    }
+}
+
 impl<'a, 'm> Visit<'a> for BindingDeclVisitor<'m> {
+    fn visit_ts_as_expression(&mut self, cast: &TSAsExpression<'a>) {
+        if let Expression::StaticMemberExpression(member) = cast.expression.get_inner_expression() {
+            if let Some(name) = binding_name(member) {
+                self.record_member(&name, &cast.type_annotation);
+                self.record_direct(&name, &cast.type_annotation);
+            }
+        }
+        walk::walk_ts_as_expression(self, cast);
+    }
+
     fn visit_ts_interface_declaration(&mut self, decl: &TSInterfaceDeclaration<'a>) {
         self.scan_members(&decl.body.body);
         walk::walk_ts_interface_declaration(self, decl);
@@ -1709,6 +2051,14 @@ impl<'a, 'm> Visit<'a> for BindingDeclVisitor<'m> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn targets(bindings: &[String], methods: &[&str]) -> RpcTargets {
+        RpcTargets {
+            bindings: bindings.to_vec(),
+            methods: methods.iter().map(|name| name.to_string()).collect(),
+            ..Default::default()
+        }
+    }
 
     fn detect(source: &str) -> CallerDetectionResult {
         detect_callers("test.ts", source, None)
@@ -2371,12 +2721,18 @@ mod tests {
         let map = build_interface_binding_map(&files, None);
 
         assert_eq!(
-            map.get("InventoryRpc"),
+            map.wrapped.get("InventoryRpc"),
             Some(&vec!["INVENTORY".to_string()])
         );
-        assert_eq!(map.get("BackendRpc"), Some(&vec!["BACKEND".to_string()]));
-        assert_eq!(map.get("CounterRpc"), Some(&vec!["COUNTER".to_string()]));
-        assert!(!map.contains_key("string"));
+        assert_eq!(
+            map.wrapped.get("BackendRpc"),
+            Some(&vec!["BACKEND".to_string()])
+        );
+        assert_eq!(
+            map.wrapped.get("CounterRpc"),
+            Some(&vec!["COUNTER".to_string()])
+        );
+        assert!(!map.wrapped.contains_key("string"));
     }
 
     #[test]
@@ -2395,10 +2751,13 @@ mod tests {
         let map = build_interface_binding_map(&files, None);
 
         assert_eq!(
-            map.get("InventoryRpc"),
+            map.wrapped.get("InventoryRpc"),
             Some(&vec!["INVENTORY".to_string()])
         );
-        assert_eq!(map.get("BackendRpc"), Some(&vec!["BACKEND".to_string()]));
+        assert_eq!(
+            map.wrapped.get("BackendRpc"),
+            Some(&vec!["BACKEND".to_string()])
+        );
     }
 
     #[test]
@@ -2411,7 +2770,7 @@ mod tests {
         let files = vec![("env.ts".to_string(), source.to_string())];
         let map = build_interface_binding_map(&files, None);
         assert_eq!(
-            map.get("InventoryRpc"),
+            map.wrapped.get("InventoryRpc"),
             Some(&vec!["INVENTORY".to_string()])
         );
     }
@@ -2429,11 +2788,11 @@ mod tests {
         let map = build_interface_binding_map(&files, Some(&bindings));
 
         assert_eq!(
-            map.get("InventoryRpc"),
+            map.wrapped.get("InventoryRpc"),
             Some(&vec!["INVENTORY".to_string()])
         );
         assert!(
-            !map.contains_key("OtherRpc"),
+            !map.wrapped.contains_key("OtherRpc"),
             "OTHER is not a known binding and must be excluded"
         );
     }
@@ -2487,7 +2846,7 @@ async function handler(env: Env) {
             Some(&bindings),
         );
         assert_eq!(
-            map.get("InventoryRpc"),
+            map.wrapped.get("InventoryRpc"),
             Some(&vec!["INVENTORY".to_string()])
         );
 
@@ -2495,11 +2854,10 @@ async function handler(env: Env) {
         let result = detect_callers_full(
             "caller.ts",
             content,
-            Some(&bindings),
+            &targets(&bindings, &["reportStock"]),
             Some(&client_cell),
             Some(uri.to_string()),
             &map,
-            None,
         );
 
         let site = result
@@ -2552,17 +2910,19 @@ class Inventory {
             &[("self.ts".to_string(), content.to_string())],
             Some(&bindings),
         );
-        assert_eq!(map.get("Inventory"), Some(&vec!["INVENTORY".to_string()]));
+        assert_eq!(
+            map.wrapped.get("Inventory"),
+            Some(&vec!["INVENTORY".to_string()])
+        );
 
         let client_cell = RefCell::new(client);
         let result = detect_callers_full(
             "self.ts",
             content,
-            Some(&bindings),
+            &targets(&bindings, &["reportStock"]),
             Some(&client_cell),
             Some(uri.to_string()),
             &map,
-            None,
         );
 
         assert!(
@@ -2612,7 +2972,7 @@ async function handler(env: Env) {
             Some(&bindings),
         );
         assert_eq!(
-            map.get("InventoryRpc"),
+            map.wrapped.get("InventoryRpc"),
             Some(&vec!["INVENTORY".to_string()])
         );
 
@@ -2620,11 +2980,10 @@ async function handler(env: Env) {
         let result = detect_callers_full(
             "local.ts",
             content,
-            Some(&bindings),
+            &targets(&bindings, &["reportStock"]),
             Some(&client_cell),
             Some(uri.to_string()),
             &map,
-            None,
         );
 
         assert!(
@@ -2685,17 +3044,19 @@ async function handler(env: Env) {
             &[("cache.ts".to_string(), content.to_string())],
             Some(&bindings),
         );
-        assert_eq!(map.get("CacheRpc"), Some(&vec!["CACHE".to_string()]));
+        assert_eq!(
+            map.wrapped.get("CacheRpc"),
+            Some(&vec!["CACHE".to_string()])
+        );
 
         let client_cell = RefCell::new(client);
         let result = detect_callers_full(
             "cache.ts",
             content,
-            Some(&bindings),
+            &targets(&bindings, &["get"]),
             Some(&client_cell),
             Some(uri.to_string()),
             &map,
-            None,
         );
 
         let site = result

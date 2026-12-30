@@ -29,6 +29,9 @@ mod rpc_classes;
 #[path = "rollout/unchanged_types.rs"]
 mod unchanged_types;
 
+#[path = "rollout/typed_callers.rs"]
+mod typed_callers;
+
 #[path = "rollout/unresolved_callers.rs"]
 mod unresolved_callers;
 
