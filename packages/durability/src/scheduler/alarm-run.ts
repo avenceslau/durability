@@ -15,6 +15,7 @@ const failedRunRetryMs = 1_000;
 export class AlarmRuns {
   private readonly runs = { platform: 0, timer: 0 };
   private unsettledPasses = 0;
+  private isWorkHeldByAlarm = false;
   private failedRuns = 0;
   private earlyAlarm: { timestamp: number; cancel: () => void } | null = null;
 
@@ -45,7 +46,16 @@ export class AlarmRuns {
   }
 
   get hasHandedOverWork(): boolean {
-    return !this.platformActive && this.unsettledPasses > this.runs.timer;
+    return (
+      !this.platformActive && this.isWorkHeldByAlarm && this.hasWorkInFlight()
+    );
+  }
+
+  private hasWorkInFlight(): boolean {
+    return (
+      this.unsettledPasses > 0 ||
+      this.participants.some((participant) => participant.hasWorkInFlight?.())
+    );
   }
 
   resume(
@@ -265,6 +275,9 @@ export class AlarmRuns {
     const startedAt = Date.now();
     const handoff = Symbol('alarm handoff');
     let outcome: void | typeof handoff;
+    this.isWorkHeldByAlarm =
+      source === 'platform' ||
+      (this.isWorkHeldByAlarm && this.hasWorkInFlight());
     this.runs[source] += 1;
 
     try {
@@ -309,6 +322,7 @@ export class AlarmRuns {
 
     try {
       if (outcome === handoff) {
+        this.isWorkHeldByAlarm = true;
         await this.physical.armForHandoff(Date.now());
       } else {
         await this.engine.scheduleNextAlarm();

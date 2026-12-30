@@ -107,6 +107,7 @@ export class DurabilitySchedule {
       runDue: () => this.#hold(),
       nextPendingAt: (sql) => this.#nextPendingAt(sql),
       holding: () => this.#loop !== null,
+      hasWorkInFlight: () => !this.#isIdle(),
     });
   }
 
