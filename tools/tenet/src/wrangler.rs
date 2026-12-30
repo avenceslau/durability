@@ -45,6 +45,7 @@ pub struct EnvironmentConfig {
     pub services: Vec<ServiceBinding>,
 }
 
+#[derive(Clone, Copy)]
 pub struct RpcBinding<'a> {
     pub name: &'a str,
     pub script: Option<&'a str>,

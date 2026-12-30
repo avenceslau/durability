@@ -230,6 +230,17 @@ pub(crate) fn effective_methods<'a>(
     class: &'a ClassDefinition,
     classes: &FxHashMap<&str, &'a ClassDefinition>,
 ) -> FxHashMap<&'a str, &'a MethodSignature> {
+    owned_methods(class, classes)
+        .into_iter()
+        .map(|(name, (_, method))| (name, method))
+        .collect()
+}
+
+/// Effective methods with the class in the inheritance chain that declares each one.
+pub(crate) fn owned_methods<'a>(
+    class: &'a ClassDefinition,
+    classes: &FxHashMap<&str, &'a ClassDefinition>,
+) -> FxHashMap<&'a str, (&'a ClassDefinition, &'a MethodSignature)> {
     let mut methods = FxHashMap::default();
     let mut seen = rustc_hash::FxHashSet::default();
     let mut current = Some(class);
@@ -238,7 +249,9 @@ pub(crate) fn effective_methods<'a>(
             break;
         }
         for method in &owner.methods {
-            methods.entry(method.name.as_str()).or_insert(method);
+            methods
+                .entry(method.name.as_str())
+                .or_insert((owner, method));
         }
         current = classes.get(owner.extends_name.as_str()).copied();
     }
