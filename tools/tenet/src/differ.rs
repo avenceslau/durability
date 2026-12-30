@@ -1,12 +1,15 @@
 //! Breaking change detection and type compatibility checking.
 
+use crate::assignability::{awaited, evaluate, is_assignable, parameter_at, spread_rest_tuple};
 use crate::types::{
     BreakingChange, ClassDefinition, EnumDefinition, InterfaceDefinition, MethodSignature,
-    ObjectType, OverloadSignature, Parameter, ResolvedType, TypeAliasDefinition, TypeParameter,
+    ObjectProperty, ObjectType, OverloadSignature, Parameter, ResolvedType, TypeAliasDefinition,
+    TypeParameter,
 };
 #[cfg(test)]
-use crate::types::{ClassKind, FunctionSignature, ObjectProperty};
+use crate::types::{ClassKind, FunctionSignature};
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::cell::Cell;
 use tracing::{debug, info, instrument, trace};
 
@@ -25,10 +28,10 @@ pub fn check_comparison_depth() -> crate::Result<()> {
 }
 
 /// RAII depth guard for recursive type comparisons. Returns `None` at max depth.
-struct CompareDepthGuard;
+pub(crate) struct CompareDepthGuard;
 
 impl CompareDepthGuard {
-    fn enter() -> Option<Self> {
+    pub(crate) fn enter() -> Option<Self> {
         COMPARE_DEPTH.with(|d| {
             let current = d.get();
             if current > COMPARE_MAX_DEPTH {
@@ -140,44 +143,6 @@ fn contextualize_type_change(
         )
     } else {
         reason
-    }
-}
-
-/// Check if one type is a Named (resolved) type and the other is a TypeReference
-/// (unresolved) with the same name. This handles asymmetric resolution where
-/// one side had node_modules available for full resolution and the other didn't.
-fn named_matches_type_reference(a: &ResolvedType, b: &ResolvedType) -> bool {
-    match (a, b) {
-        (
-            ResolvedType::Named {
-                name: named_name,
-                type_arguments: named_args,
-                ..
-            },
-            ResolvedType::TypeReference {
-                name: ref_name,
-                type_arguments: ref_args,
-            },
-        )
-        | (
-            ResolvedType::TypeReference {
-                name: ref_name,
-                type_arguments: ref_args,
-            },
-            ResolvedType::Named {
-                name: named_name,
-                type_arguments: named_args,
-                ..
-            },
-        ) => {
-            named_name == ref_name
-                && named_args.len() == ref_args.len()
-                && named_args
-                    .iter()
-                    .zip(ref_args.iter())
-                    .all(|(a, b)| types_equal(a, b))
-        }
-        _ => false,
     }
 }
 
@@ -540,6 +505,8 @@ fn compare_parameters(
     head_params: &[Parameter],
 ) -> Vec<BreakingChange> {
     let mut changes = Vec::new();
+    let base_params = &spread_rest_tuple(base_params);
+    let head_params = &spread_rest_tuple(head_params);
 
     let base_required: Vec<_> = base_params
         .iter()
@@ -561,7 +528,7 @@ fn compare_parameters(
 
         if !found && *i < head_params.len() {
             // Parameter exists but at different position or became optional - check type
-        } else if *i >= head_params.len() {
+        } else if parameter_at(head_params, *i).is_none() {
             changes.push(BreakingChange::ParameterRemoved {
                 class_name: class_name.to_string(),
                 method_name: method_name.to_string(),
@@ -589,7 +556,7 @@ fn compare_parameters(
             });
         } else if let Some(base_param) = base_params.get(*i) {
             // Check if optional param became required
-            if base_param.optional && !head_param.optional {
+            if base_param.optional || base_param.rest {
                 changes.push(BreakingChange::ParameterBecameRequired {
                     class_name: class_name.to_string(),
                     method_name: method_name.to_string(),
@@ -604,45 +571,56 @@ fn compare_parameters(
     }
 
     // Check parameter type changes (comparing by position)
-    for (i, base_param) in base_params.iter().enumerate() {
-        if let Some(head_param) = head_params.get(i) {
-            match (&base_param.type_, &head_param.type_) {
-                (Some(base_type), Some(head_type)) => {
-                    if let Some(reason) = check_contravariant_compatibility(base_type, head_type) {
-                        changes.push(BreakingChange::ParameterTypeChanged {
-                            class_name: class_name.to_string(),
-                            method_name: method_name.to_string(),
-                            file_path: file_path.to_string(),
-                            param_name: base_param.name.clone(),
-                            old_type: base_type.to_string(),
-                            new_type: head_type.to_string(),
-                            reason,
-                            package_name: None,
-                            location: head_param.span,
-                        });
-                    }
-                }
-                (Some(base_type), None) => {
-                    // Type removed (became any) - this widens, so not breaking for params
-                    let _ = base_type;
-                }
-                (None, Some(head_type)) => {
-                    // Type added - this narrows, could be breaking
-                    changes.push(BreakingChange::ParameterTypeChanged {
-                        class_name: class_name.to_string(),
-                        method_name: method_name.to_string(),
-                        file_path: file_path.to_string(),
-                        param_name: base_param.name.clone(),
-                        old_type: "any".to_string(),
-                        new_type: head_type.to_string(),
-                        reason: "Parameter type narrowed from 'any' to specific type".to_string(),
-                        package_name: None,
-                        location: head_param.span,
-                    });
-                }
-                _ => {}
-            }
+    for index in 0..base_params.len().max(head_params.len()) {
+        let (Some(mut sent), Some(accepted)) = (
+            parameter_at(base_params, index),
+            parameter_at(head_params, index),
+        ) else {
+            continue;
+        };
+        let (Some(base_param), Some(head_param)) = (
+            base_params.get(index).or(base_params.last()),
+            head_params.get(index).or(head_params.last()),
+        ) else {
+            continue;
+        };
+        // Leaving the argument out is reported as ParameterBecameRequired
+        if base_param.optional && !head_param.optional && !head_param.rest {
+            sent = base_param.type_.clone().unwrap_or(ResolvedType::Any);
         }
+        if is_assignable(&sent, &accepted) {
+            continue;
+        }
+        let declared = |parameter: &Parameter| {
+            parameter
+                .type_
+                .as_ref()
+                .map_or_else(|| "any".to_string(), ToString::to_string)
+        };
+        let reason = match (&base_param.type_, &head_param.type_) {
+            (None, _) => "Parameter type narrowed from 'any' to specific type".to_string(),
+            (Some(base_type), Some(head_type)) if base_param.rest == head_param.rest => {
+                check_contravariant_compatibility(base_type, head_type).unwrap_or_else(|| {
+                    format!("Parameter type changed from '{base_type}' to '{head_type}'")
+                })
+            }
+            _ => format!(
+                "Parameter type changed from '{}' to '{}'",
+                declared(base_param),
+                declared(head_param)
+            ),
+        };
+        changes.push(BreakingChange::ParameterTypeChanged {
+            class_name: class_name.to_string(),
+            method_name: method_name.to_string(),
+            file_path: file_path.to_string(),
+            param_name: base_param.name.clone(),
+            old_type: declared(base_param),
+            new_type: declared(head_param),
+            reason,
+            package_name: None,
+            location: head_param.span,
+        });
     }
 
     changes
@@ -654,7 +632,11 @@ fn check_return_type_compatibility(
     head: Option<&ResolvedType>,
 ) -> Option<String> {
     match (base, head) {
-        (Some(base_type), Some(head_type)) => check_covariant_compatibility(base_type, head_type),
+        // Callers had no result to read, and every RPC result is awaited
+        (Some(base_type), Some(head_type)) => match awaited(base_type) {
+            ResolvedType::Void => None,
+            base_result => check_covariant_compatibility(base_result, awaited(head_type)),
+        },
         (Some(_), None) => {
             // Return type removed - becomes void which is narrowing
             None
@@ -681,51 +663,20 @@ pub fn check_covariant_compatibility(
     old_type: &ResolvedType,
     new_type: &ResolvedType,
 ) -> Option<String> {
-    check_covariant_compatibility_inner(old_type, new_type)
-        .map(|reason| contextualize_type_change(old_type, new_type, reason))
+    if is_assignable(new_type, old_type) {
+        return None;
+    }
+    Some(match explain_return_change(old_type, new_type) {
+        Some(reason) => contextualize_type_change(old_type, new_type, reason),
+        None => format!("Return type changed from '{}' to '{}'", old_type, new_type),
+    })
 }
 
-fn check_covariant_compatibility_inner(
-    old_type: &ResolvedType,
-    new_type: &ResolvedType,
-) -> Option<String> {
+/// Find the part of a breaking return type change worth reporting.
+fn explain_return_change(old_type: &ResolvedType, new_type: &ResolvedType) -> Option<String> {
     let _guard = CompareDepthGuard::enter()?;
 
-    // Same types are always compatible
-    if types_equal(old_type, new_type) {
-        trace!("Types are equal, compatible");
-        return None;
-    }
-
-    // Debug: if display strings are equal but types_equal returned false, log details
-    let old_str = old_type.to_string();
-    let new_str = new_type.to_string();
-    if old_str == new_str {
-        debug!(
-            old_display = %old_str,
-            old_debug = ?old_type,
-            new_debug = ?new_type,
-            "Types display identically but types_equal returned false"
-        );
-    }
-
-    // Handle cross-variant: after types_equal already checked Named-vs-TypeReference at
-    // the top level, we still need to handle the case where unwrapped types mismatch because
-    // one side resolved through node_modules and the other didn't. If a Named type matches
-    // a TypeReference by name, treat them as compatible (same type, different resolution depth).
-    if named_matches_type_reference(old_type, new_type) {
-        return None;
-    }
-
-    // Unwrap Named types to compare their underlying resolved types
-    let old_unwrapped = unwrap_named(old_type);
-    let new_unwrapped = unwrap_named(new_type);
-
-    match (old_unwrapped, new_unwrapped) {
-        // Any/Unknown on old side always compatible (was already permissive)
-        (ResolvedType::Any, _) | (ResolvedType::Unknown, _) => None,
-
-        // New type becoming any/unknown is widening (breaking for return types)
+    match (&evaluate(old_type), &evaluate(new_type)) {
         (_, ResolvedType::Any) => {
             Some("Return type widened to 'any' - callers may receive unexpected values".to_string())
         }
@@ -733,13 +684,8 @@ fn check_covariant_compatibility_inner(
             Some("Return type widened to 'unknown' - callers must handle unknown type".to_string())
         }
 
-        // Void/Undefined handling
-        (ResolvedType::Void, ResolvedType::Undefined)
-        | (ResolvedType::Undefined, ResolvedType::Void) => None,
-
         // Union: new type must not add members
         (ResolvedType::Union(old_members), ResolvedType::Union(new_members)) => {
-            // Check if new union has members not in old union
             for new_member in new_members {
                 let mut same_type_reason = None;
                 let mut renamed_type_reason = None;
@@ -773,110 +719,66 @@ fn check_covariant_compatibility_inner(
             None
         }
 
-        // Old was not a union, new is a union - widening
-        (old, ResolvedType::Union(new_members)) => {
-            // Check if old type is in the new union
-            let old_in_union = new_members
-                .iter()
-                .any(|m| check_covariant_compatibility(old, m).is_none());
-            if old_in_union && new_members.len() > 1 {
-                Some(format!(
-                    "Return type widened from '{}' to union '{}'",
-                    old, new_type
-                ))
-            } else if !old_in_union {
-                Some(format!(
-                    "Return type changed from '{}' to '{}'",
-                    old, new_type
-                ))
-            } else {
-                None
-            }
-        }
+        (old, ResolvedType::Union(new_members)) => new_members
+            .iter()
+            .any(|member| check_covariant_compatibility(old, member).is_none())
+            .then(|| format!("Return type widened from '{}' to union '{}'", old, new_type)),
 
-        // Narrowing a union to single type is OK
-        (ResolvedType::Union(_), _new) => None,
-
-        // Promise: check inner type
         (ResolvedType::Promise(old_inner), ResolvedType::Promise(new_inner)) => {
             check_covariant_compatibility(old_inner, new_inner)
         }
 
-        // Array: check element type
         (ResolvedType::Array(old_elem), ResolvedType::Array(new_elem)) => {
             check_covariant_compatibility(old_elem, new_elem)
         }
 
-        // Tuple: check element types and length
         (ResolvedType::Tuple(old_elems), ResolvedType::Tuple(new_elems)) => {
             if new_elems.len() < old_elems.len() {
                 return Some("Tuple shortened - callers may access missing elements".to_string());
             }
-            for (i, (old_elem, new_elem)) in old_elems.iter().zip(new_elems.iter()).enumerate() {
-                if let Some(reason) =
-                    check_covariant_compatibility(&old_elem.type_, &new_elem.type_)
-                {
-                    return Some(format!("Tuple element {}: {}", i, reason));
-                }
+            if new_elems.len() > old_elems.len() {
+                return Some("Tuple lengthened - callers may not expect more elements".to_string());
             }
-            None
+            old_elems
+                .iter()
+                .zip(new_elems)
+                .enumerate()
+                .find_map(|(i, (old_elem, new_elem))| {
+                    if new_elem.optional && !old_elem.optional {
+                        return Some(format!("Tuple element {} became optional", i));
+                    }
+                    check_covariant_compatibility(&old_elem.type_, &new_elem.type_)
+                        .map(|reason| format!("Tuple element {}: {}", i, reason))
+                })
         }
 
         // Object: new can have more properties, but not fewer required ones
         (ResolvedType::Object(old_obj), ResolvedType::Object(new_obj)) => {
-            check_object_covariant(old_obj, new_obj)
+            explain_object_return_change(old_obj, new_obj)
         }
 
         // Function types: contravariant in params, covariant in return
         (ResolvedType::Function(old_func), ResolvedType::Function(new_func)) => {
-            // Check return type (covariant)
             if let (Some(old_ret), Some(new_ret)) = (&old_func.return_type, &new_func.return_type) {
                 if let Some(reason) = check_covariant_compatibility(old_ret, new_ret) {
                     return Some(format!("Function return type: {}", reason));
                 }
             }
-            // Check parameters (contravariant - swapped!)
-            for (i, old_param) in old_func.parameters.iter().enumerate() {
-                if let Some(new_param) = new_func.parameters.get(i) {
-                    if let (Some(old_type), Some(new_type)) = (&old_param.type_, &new_param.type_) {
-                        // For function params in a return type, we check contravariance
-                        if let Some(reason) = check_contravariant_compatibility(new_type, old_type)
-                        {
-                            return Some(format!(
-                                "Function parameter '{}': {}",
-                                old_param.name, reason
-                            ));
-                        }
-                    }
-                }
-            }
-            None
+            old_func
+                .parameters
+                .iter()
+                .zip(&new_func.parameters)
+                .find_map(|(old_param, new_param)| {
+                    let (old_type, new_type) =
+                        (old_param.type_.as_ref()?, new_param.type_.as_ref()?);
+                    check_contravariant_compatibility(old_type, new_type).map(|reason| {
+                        format!("Function parameter '{}': {}", old_param.name, reason)
+                    })
+                })
         }
 
-        // Conditional types: structural comparison
-        (
-            ResolvedType::Conditional {
-                check_type: old_check,
-                extends_type: old_extends,
-                true_type: old_true,
-                false_type: old_false,
-            },
-            ResolvedType::Conditional {
-                check_type: new_check,
-                extends_type: new_extends,
-                true_type: new_true,
-                false_type: new_false,
-            },
-        ) => {
-            if !types_equal(old_check, new_check)
-                || !types_equal(old_extends, new_extends)
-                || check_covariant_compatibility(old_true, new_true).is_some()
-                || check_covariant_compatibility(old_false, new_false).is_some()
-            {
-                Some("Conditional type structure changed".to_string())
-            } else {
-                None
-            }
+        (ResolvedType::Conditional { .. }, ResolvedType::Conditional { .. }) => {
+            Some("Conditional type structure changed".to_string())
         }
 
         // Type references: compare by name and arguments
@@ -898,50 +800,28 @@ fn check_covariant_compatibility_inner(
             } else if old_args.len() != new_args.len() {
                 Some("Type argument count changed".to_string())
             } else {
-                for (old_arg, new_arg) in old_args.iter().zip(new_args.iter()) {
-                    if let Some(reason) = check_covariant_compatibility(old_arg, new_arg) {
-                        return Some(format!("Type argument: {}", reason));
-                    }
-                }
-                None
+                old_args
+                    .iter()
+                    .zip(new_args)
+                    .find_map(|(old_arg, new_arg)| {
+                        check_covariant_compatibility(old_arg, new_arg)
+                            .map(|reason| format!("Type argument: {}", reason))
+                    })
             }
         }
 
-        // Literals
-        (ResolvedType::StringLiteral(old_s), ResolvedType::StringLiteral(new_s)) => {
-            if old_s != new_s {
-                Some(format!(
-                    "String literal changed from '{}' to '{}'",
-                    old_s, new_s
-                ))
-            } else {
-                None
-            }
-        }
+        (ResolvedType::StringLiteral(old_s), ResolvedType::StringLiteral(new_s)) => Some(format!(
+            "String literal changed from '{}' to '{}'",
+            old_s, new_s
+        )),
+        (ResolvedType::NumberLiteral(old_n), ResolvedType::NumberLiteral(new_n)) => Some(format!(
+            "Number literal changed from {} to {}",
+            old_n, new_n
+        )),
+        (ResolvedType::BooleanLiteral(old_b), ResolvedType::BooleanLiteral(new_b)) => Some(
+            format!("Boolean literal changed from {} to {}", old_b, new_b),
+        ),
 
-        (ResolvedType::NumberLiteral(old_n), ResolvedType::NumberLiteral(new_n)) => {
-            if old_n != new_n {
-                Some(format!(
-                    "Number literal changed from {} to {}",
-                    old_n, new_n
-                ))
-            } else {
-                None
-            }
-        }
-
-        (ResolvedType::BooleanLiteral(old_b), ResolvedType::BooleanLiteral(new_b)) => {
-            if old_b != new_b {
-                Some(format!(
-                    "Boolean literal changed from {} to {}",
-                    old_b, new_b
-                ))
-            } else {
-                None
-            }
-        }
-
-        // Literal to base type widening
         (ResolvedType::StringLiteral(_), ResolvedType::String) => {
             Some("Return type widened from string literal to string".to_string())
         }
@@ -952,140 +832,16 @@ fn check_covariant_compatibility_inner(
             Some("Return type widened from boolean literal to boolean".to_string())
         }
 
-        // Base type to literal narrowing (OK)
-        (ResolvedType::String, ResolvedType::StringLiteral(_)) => None,
-        (ResolvedType::Number, ResolvedType::NumberLiteral(_)) => None,
-        (ResolvedType::Boolean, ResolvedType::BooleanLiteral(_)) => None,
+        (ResolvedType::Intersection(old_members), new) => old_members
+            .iter()
+            .find(|member| check_covariant_compatibility(member, new).is_some())
+            .map(|member| format!("Intersection member '{}' is no longer compatible", member)),
 
-        // Intersection: flatten to effective object if possible, otherwise pairwise
-        (ResolvedType::Intersection(old_members), ResolvedType::Intersection(new_members)) => {
-            if let (Some(old_obj), Some(new_obj)) = (
-                flatten_intersection_to_object(old_members),
-                flatten_intersection_to_object(new_members),
-            ) {
-                return check_object_covariant(&old_obj, &new_obj);
-            }
-            // Fallback: pairwise — each old member must have a compatible new member
-            for old_member in old_members {
-                let found = new_members.iter().any(|new_member| {
-                    check_covariant_compatibility(old_member, new_member).is_none()
-                });
-                if !found {
-                    return Some(format!(
-                        "Intersection member '{}' is no longer compatible",
-                        old_member
-                    ));
-                }
-            }
-            None
-        }
-
-        // Different types
-        _ => Some(format!(
-            "Return type changed from '{}' to '{}'",
-            old_type, new_type
-        )),
-    }
-}
-
-/// Try to flatten an intersection type into a single effective `ObjectType` by merging
-/// all object-like members. Returns `None` if any member cannot be resolved to an object
-/// (e.g., an unresolved `TypeReference`), in which case callers should fall back to
-/// pairwise member comparison.
-fn flatten_intersection_to_object(members: &[ResolvedType]) -> Option<ObjectType> {
-    let mut merged_props = Vec::new();
-    let mut index_sig = None;
-    let mut call_sigs = Vec::new();
-    let mut construct_sigs = Vec::new();
-
-    for member in members {
-        let unwrapped = unwrap_named(member);
-        match unwrapped {
-            ResolvedType::Object(obj) => {
-                merged_props.extend(obj.properties.iter().cloned());
-                if index_sig.is_none() {
-                    index_sig = obj.index_signature.clone();
-                }
-                call_sigs.extend(obj.call_signatures.iter().cloned());
-                construct_sigs.extend(obj.construct_signatures.iter().cloned());
-            }
-            ResolvedType::Intersection(nested) => {
-                // Recursively flatten nested intersections
-                let nested_obj = flatten_intersection_to_object(nested)?;
-                merged_props.extend(nested_obj.properties);
-                if index_sig.is_none() {
-                    index_sig = nested_obj.index_signature;
-                }
-                call_sigs.extend(nested_obj.call_signatures);
-                construct_sigs.extend(nested_obj.construct_signatures);
-            }
-            // Expand Pick<ObjectType, Keys> and Omit<ObjectType, Keys> inline
-            ResolvedType::TypeReference {
-                name,
-                type_arguments,
-            } if (name == "Pick" || name == "Omit") && type_arguments.len() == 2 => {
-                let base_obj = try_resolve_type_to_object(&type_arguments[0])?;
-                let keys = extract_string_literal_keys(&type_arguments[1]);
-                if keys.is_empty() {
-                    return None;
-                }
-                let is_pick = name == "Pick";
-                let filtered: Vec<_> = base_obj
-                    .properties
-                    .into_iter()
-                    .filter(|p| {
-                        let name = p.name.as_str();
-                        if is_pick {
-                            keys.contains(&name)
-                        } else {
-                            !keys.contains(&name)
-                        }
-                    })
-                    .collect();
-                merged_props.extend(filtered);
-            }
-            _ => return None, // Non-object member; can't flatten
-        }
-    }
-
-    if merged_props.is_empty() {
-        None
-    } else {
-        Some(ObjectType {
-            properties: merged_props,
-            index_signature: index_sig,
-            call_signatures: call_sigs,
-            construct_signatures: construct_sigs,
-        })
-    }
-}
-
-/// Try to resolve a type to an ObjectType for use in intersection flattening.
-fn try_resolve_type_to_object(ty: &ResolvedType) -> Option<ObjectType> {
-    match unwrap_named(ty) {
-        ResolvedType::Object(obj) => Some(obj.as_ref().clone()),
-        ResolvedType::Intersection(members) => flatten_intersection_to_object(members),
         _ => None,
     }
 }
 
-/// Extract string literal keys from a type (for Pick/Omit second argument).
-fn extract_string_literal_keys(ty: &ResolvedType) -> Vec<&str> {
-    match ty {
-        ResolvedType::StringLiteral(s) => {
-            vec![s.trim_matches('"').trim_matches('\'')]
-        }
-        ResolvedType::Union(members) => members
-            .iter()
-            .flat_map(extract_string_literal_keys)
-            .collect(),
-        _ => vec![],
-    }
-}
-
-/// Check object type covariance.
-fn check_object_covariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<String> {
-    // Check that all old properties still exist
+fn explain_object_return_change(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<String> {
     for old_prop in &old_obj.properties {
         match new_obj.properties.iter().find(|p| p.name == old_prop.name) {
             None => {
@@ -1094,10 +850,8 @@ fn check_object_covariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<
                 }
             }
             Some(new_prop) => {
-                // Check property type (covariant)
-                if let Some(reason) =
-                    check_covariant_compatibility(&old_prop.type_, &new_prop.type_)
-                {
+                let old_type = accepted_type(old_prop);
+                if let Some(reason) = check_covariant_compatibility(&old_type, &new_prop.type_) {
                     return Some(format!("Property `{}`: {}", old_prop.name, reason));
                 }
                 if !old_prop.optional && new_prop.optional {
@@ -1109,7 +863,31 @@ fn check_object_covariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<
             }
         }
     }
-    None
+    let (old_index, new_index) = (&old_obj.index_signature, &new_obj.index_signature);
+    let old_value = &old_index.as_ref()?.value_type;
+    let new_values = new_obj
+        .properties
+        .iter()
+        .map(|property| &property.type_)
+        .chain(new_index.iter().map(|index| &*index.value_type));
+    new_values
+        .filter_map(|new_value| check_covariant_compatibility(old_value, new_value))
+        .map(|reason| format!("Index signature: {}", reason))
+        .next()
+}
+
+/// Sending `undefined` for an optional property is the same as leaving it out.
+fn accepted_type(property: &ObjectProperty) -> Cow<'_, ResolvedType> {
+    let allows_undefined =
+        !property.optional || is_assignable(&ResolvedType::Undefined, &property.type_);
+    if allows_undefined {
+        Cow::Borrowed(&property.type_)
+    } else {
+        Cow::Owned(ResolvedType::Union(vec![
+            property.type_.clone(),
+            ResolvedType::Undefined,
+        ]))
+    }
 }
 
 /// Check contravariant compatibility (for parameters).
@@ -1119,37 +897,23 @@ pub fn check_contravariant_compatibility(
     old_type: &ResolvedType,
     new_type: &ResolvedType,
 ) -> Option<String> {
-    check_contravariant_compatibility_inner(old_type, new_type)
-        .map(|reason| contextualize_type_change(old_type, new_type, reason))
+    if is_assignable(old_type, new_type) {
+        return None;
+    }
+    Some(match explain_parameter_change(old_type, new_type) {
+        Some(reason) => contextualize_type_change(old_type, new_type, reason),
+        None => format!(
+            "Parameter type changed from '{}' to '{}'",
+            old_type, new_type
+        ),
+    })
 }
 
-fn check_contravariant_compatibility_inner(
-    old_type: &ResolvedType,
-    new_type: &ResolvedType,
-) -> Option<String> {
+/// Find the part of a breaking parameter type change worth reporting.
+fn explain_parameter_change(old_type: &ResolvedType, new_type: &ResolvedType) -> Option<String> {
     let _guard = CompareDepthGuard::enter()?;
 
-    // Same types are always compatible
-    if types_equal(old_type, new_type) {
-        trace!("Types are equal, compatible");
-        return None;
-    }
-
-    // Handle cross-variant: Named type matching a TypeReference by name means same type
-    // with different resolution depth (e.g., one side had node_modules, other didn't).
-    if named_matches_type_reference(old_type, new_type) {
-        return None;
-    }
-
-    // Unwrap Named types to compare their underlying resolved types
-    let old_type = unwrap_named(old_type);
-    let new_type = unwrap_named(new_type);
-
-    match (old_type, new_type) {
-        // New type becoming any/unknown is widening (OK for params)
-        (_, ResolvedType::Any) | (_, ResolvedType::Unknown) => None,
-
-        // Old type was any/unknown, new is specific - narrowing (breaking)
+    match (&evaluate(old_type), &evaluate(new_type)) {
         (ResolvedType::Any, new) => Some(format!(
             "Parameter type narrowed from 'any' to '{}' - some callers may fail",
             new
@@ -1159,9 +923,8 @@ fn check_contravariant_compatibility_inner(
             new
         )),
 
-        // Union handling
+        // Union: new must accept all old members
         (ResolvedType::Union(old_members), ResolvedType::Union(new_members)) => {
-            // For contravariance: new must accept all old members
             for old_member in old_members {
                 let mut same_type_reason = None;
                 let mut renamed_type_reason = None;
@@ -1194,93 +957,66 @@ fn check_contravariant_compatibility_inner(
             None
         }
 
-        // Old was union, new is not - narrowing
-        (ResolvedType::Union(old_members), new) => {
-            // Check if new type accepts all old union members
-            let all_accepted = old_members
-                .iter()
-                .all(|m| check_contravariant_compatibility(m, new).is_none());
-            if !all_accepted {
-                Some(format!(
-                    "Parameter type narrowed from '{}' to '{}'",
-                    old_type, new
-                ))
-            } else {
-                None
-            }
-        }
+        (ResolvedType::Union(_), new) => Some(format!(
+            "Parameter type narrowed from '{}' to '{}'",
+            old_type, new
+        )),
 
-        // Old not union, new is union - widening (OK)
-        (_old, ResolvedType::Union(_)) => None,
-
-        // Promise: check inner type
         (ResolvedType::Promise(old_inner), ResolvedType::Promise(new_inner)) => {
             check_contravariant_compatibility(old_inner, new_inner)
         }
 
-        // Array: check element type
         (ResolvedType::Array(old_elem), ResolvedType::Array(new_elem)) => {
             check_contravariant_compatibility(old_elem, new_elem)
         }
 
+        (ResolvedType::Tuple(old_elems), ResolvedType::Tuple(new_elems)) => old_elems
+            .iter()
+            .zip(new_elems)
+            .enumerate()
+            .find_map(|(i, (old_elem, new_elem))| {
+                check_contravariant_compatibility(&old_elem.type_, &new_elem.type_)
+                    .map(|reason| format!("Tuple element {}: {}", i, reason))
+            }),
+
         // Object: new can require fewer properties, not more
         (ResolvedType::Object(old_obj), ResolvedType::Object(new_obj)) => {
-            check_object_contravariant(old_obj, new_obj)
+            explain_object_parameter_change(old_obj, new_obj)
         }
 
-        // Function types: params are covariant (double flip), return contravariant
+        // The server calls a function it receives, so the directions swap again
         (ResolvedType::Function(old_func), ResolvedType::Function(new_func)) => {
-            // In a contravariant position, function params become covariant
-            for (i, old_param) in old_func.parameters.iter().enumerate() {
-                if let Some(new_param) = new_func.parameters.get(i) {
-                    if let (Some(old_type), Some(new_type)) = (&old_param.type_, &new_param.type_) {
-                        if let Some(reason) = check_covariant_compatibility(old_type, new_type) {
-                            return Some(format!(
-                                "Callback parameter '{}': {}",
-                                old_param.name, reason
-                            ));
-                        }
-                    }
-                }
-            }
-            // Return type becomes contravariant
-            if let (Some(old_ret), Some(new_ret)) = (&old_func.return_type, &new_func.return_type) {
-                if let Some(reason) = check_contravariant_compatibility(old_ret, new_ret) {
-                    return Some(format!("Callback return type: {}", reason));
-                }
-            }
-            None
+            let parameter = old_func
+                .parameters
+                .iter()
+                .zip(&new_func.parameters)
+                .find_map(|(old_param, new_param)| {
+                    let (old_type, new_type) =
+                        (old_param.type_.as_ref()?, new_param.type_.as_ref()?);
+                    check_covariant_compatibility(old_type, new_type).map(|reason| {
+                        format!("Callback parameter '{}': {}", old_param.name, reason)
+                    })
+                });
+            parameter.or_else(|| {
+                let (old_ret, new_ret) = (
+                    old_func.return_type.as_ref()?,
+                    new_func.return_type.as_ref()?,
+                );
+                check_contravariant_compatibility(old_ret, new_ret)
+                    .map(|reason| format!("Callback return type: {}", reason))
+            })
         }
 
         // Type references
         (
-            ResolvedType::TypeReference {
-                name: old_name,
-                type_arguments: old_args,
-            },
-            ResolvedType::TypeReference {
-                name: new_name,
-                type_arguments: new_args,
-            },
-        ) => {
-            if old_name != new_name {
-                Some(format!(
-                    "Type changed from '{}' to '{}'",
-                    old_name, new_name
-                ))
-            } else {
-                // For type arguments, we'd need variance annotations to know
-                // For now, treat as invariant
-                for (old_arg, new_arg) in old_args.iter().zip(new_args.iter()) {
-                    if !types_equal(old_arg, new_arg) {
-                        return Some("Type arguments changed".to_string());
-                    }
-                }
-                None
-            }
-        }
+            ResolvedType::TypeReference { name: old_name, .. },
+            ResolvedType::TypeReference { name: new_name, .. },
+        ) => Some(if old_name != new_name {
+            format!("Type changed from '{}' to '{}'", old_name, new_name)
+        } else {
+            "Type arguments changed".to_string()
+        }),
 
-        // Literals - narrowing check
         (ResolvedType::String, ResolvedType::StringLiteral(s)) => {
             Some(format!("Parameter narrowed from string to literal '{}'", s))
         }
@@ -1291,46 +1027,16 @@ fn check_contravariant_compatibility_inner(
             Some(format!("Parameter narrowed from boolean to literal {}", b))
         }
 
-        // Literal to base type - widening (OK)
-        (ResolvedType::StringLiteral(_), ResolvedType::String) => None,
-        (ResolvedType::NumberLiteral(_), ResolvedType::Number) => None,
-        (ResolvedType::BooleanLiteral(_), ResolvedType::Boolean) => None,
+        (old, ResolvedType::Intersection(new_members)) => new_members
+            .iter()
+            .find(|member| check_contravariant_compatibility(old, member).is_some())
+            .map(|member| format!("Intersection member '{}' is no longer compatible", member)),
 
-        // Intersection: flatten to effective object if possible, otherwise pairwise
-        (ResolvedType::Intersection(old_members), ResolvedType::Intersection(new_members)) => {
-            if let (Some(old_obj), Some(new_obj)) = (
-                flatten_intersection_to_object(old_members),
-                flatten_intersection_to_object(new_members),
-            ) {
-                return check_object_contravariant(&old_obj, &new_obj);
-            }
-            // Fallback: pairwise — each old member must be accepted by some new member
-            for old_member in old_members {
-                let accepted = new_members.iter().any(|new_member| {
-                    check_contravariant_compatibility(old_member, new_member).is_none()
-                });
-                if !accepted {
-                    return Some(format!(
-                        "Intersection member '{}' is no longer compatible",
-                        old_member
-                    ));
-                }
-            }
-            None
-        }
-
-        // Different types
-        _ => Some(format!(
-            "Parameter type changed from '{}' to '{}'",
-            old_type, new_type
-        )),
+        _ => None,
     }
 }
 
-/// Check object type contravariance.
-fn check_object_contravariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<String> {
-    // For contravariance: new object can have fewer required properties
-    // but cannot add new required properties
+fn explain_object_parameter_change(old_obj: &ObjectType, new_obj: &ObjectType) -> Option<String> {
     for new_prop in &new_obj.properties {
         let Some(old_prop) = old_obj.properties.iter().find(|p| p.name == new_prop.name) else {
             if new_prop.optional {
@@ -1344,11 +1050,26 @@ fn check_object_contravariant(old_obj: &ObjectType, new_obj: &ObjectType) -> Opt
         if old_prop.optional && !new_prop.optional {
             return Some(format!("Property '{}' became required", new_prop.name));
         }
-        if let Some(reason) = check_contravariant_compatibility(&old_prop.type_, &new_prop.type_) {
+        let new_type = accepted_type(new_prop);
+        if let Some(reason) = check_contravariant_compatibility(&old_prop.type_, &new_type) {
             return Some(format!("Property '{}': {}", new_prop.name, reason));
         }
     }
-    None
+    let new_value = &new_obj.index_signature.as_ref()?.value_type;
+    let old_values = old_obj
+        .properties
+        .iter()
+        .map(|property| &property.type_)
+        .chain(
+            old_obj
+                .index_signature
+                .iter()
+                .map(|index| &*index.value_type),
+        );
+    old_values
+        .filter_map(|old_value| check_contravariant_compatibility(old_value, new_value))
+        .map(|reason| format!("Index signature: {}", reason))
+        .next()
 }
 
 /// Check structural equality of types.
@@ -1409,6 +1130,7 @@ fn types_equal(a: &ResolvedType, b: &ResolvedType) -> bool {
         | (ResolvedType::Void, ResolvedType::Void)
         | (ResolvedType::Never, ResolvedType::Never)
         | (ResolvedType::Any, ResolvedType::Any)
+        | (ResolvedType::InferredAny, ResolvedType::InferredAny)
         | (ResolvedType::Unknown, ResolvedType::Unknown)
         | (ResolvedType::BigInt, ResolvedType::BigInt)
         | (ResolvedType::Symbol, ResolvedType::Symbol)
@@ -1454,7 +1176,15 @@ fn types_equal(a: &ResolvedType, b: &ResolvedType) -> bool {
         }
 
         (ResolvedType::Object(a_obj), ResolvedType::Object(b_obj)) => {
-            if a_obj.properties.len() != b_obj.properties.len() {
+            let same_index = match (&a_obj.index_signature, &b_obj.index_signature) {
+                (Some(a), Some(b)) => {
+                    types_equal(&a.key_type, &b.key_type)
+                        && types_equal(&a.value_type, &b.value_type)
+                }
+                (None, None) => true,
+                _ => false,
+            };
+            if a_obj.properties.len() != b_obj.properties.len() || !same_index {
                 return false;
             }
             a_obj.properties.iter().all(|ap| {
@@ -1560,6 +1290,7 @@ fn types_equal(a: &ResolvedType, b: &ResolvedType) -> bool {
             ResolvedType::Mapped {
                 type_parameter: a_param,
                 constraint: a_constraint,
+                name_type: a_name,
                 template_type: a_template,
                 readonly: a_readonly,
                 optional: a_optional,
@@ -1567,6 +1298,7 @@ fn types_equal(a: &ResolvedType, b: &ResolvedType) -> bool {
             ResolvedType::Mapped {
                 type_parameter: b_param,
                 constraint: b_constraint,
+                name_type: b_name,
                 template_type: b_template,
                 readonly: b_readonly,
                 optional: b_optional,
@@ -1576,6 +1308,11 @@ fn types_equal(a: &ResolvedType, b: &ResolvedType) -> bool {
                 && a_readonly == b_readonly
                 && a_optional == b_optional
                 && types_equal(a_constraint, b_constraint)
+                && match (a_name, b_name) {
+                    (Some(a), Some(b)) => types_equal(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
                 && types_equal(a_template, b_template)
         }
 
@@ -2315,6 +2052,7 @@ mod tests {
                 name: "T".to_string(),
                 type_arguments: vec![],
             }))),
+            name_type: None,
             template_type: Box::new(ResolvedType::Boolean),
             readonly: Some(true),
             optional: Some(false),
@@ -2325,6 +2063,7 @@ mod tests {
                 name: "T".to_string(),
                 type_arguments: vec![],
             }))),
+            name_type: None,
             template_type: Box::new(ResolvedType::Boolean),
             readonly: Some(true),
             optional: Some(false),
@@ -2337,6 +2076,7 @@ mod tests {
         let a = ResolvedType::Mapped {
             type_parameter: "K".to_string(),
             constraint: Box::new(ResolvedType::String),
+            name_type: None,
             template_type: Box::new(ResolvedType::Boolean),
             readonly: Some(true),
             optional: None,
@@ -2344,6 +2084,7 @@ mod tests {
         let b = ResolvedType::Mapped {
             type_parameter: "K".to_string(),
             constraint: Box::new(ResolvedType::String),
+            name_type: None,
             template_type: Box::new(ResolvedType::Boolean),
             readonly: Some(false), // Different
             optional: None,

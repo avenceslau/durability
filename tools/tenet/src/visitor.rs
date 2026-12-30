@@ -1,6 +1,8 @@
 //! AST visitor for extracting class definitions and type information.
 
-use crate::resolver::TypeRegistry;
+use crate::assignability::{is_builtin, is_utility_type};
+use crate::dts_parser::{import_type_name, negative_literal};
+use crate::resolver::{needs_inference, TypeRegistry};
 use crate::types::{
     ClassDeclaration, ClassDefinition, ClassKind, EnumDefinition, EnumMember, ExportInfo,
     ExportKind, FunctionSignature, FunctionType, ImportInfo, ImportKind, IndexSignature,
@@ -150,11 +152,29 @@ impl<'a> TypeExtractor<'a> {
             return None;
         }
 
+        // The comparison evaluates these. The checker shows their generic declaration.
+        if is_utility_type(name) {
+            return None;
+        }
+
         // Create the base type reference
         let base_type = ResolvedType::TypeReference {
             name: name.to_string(),
             type_arguments: type_arguments.to_vec(),
         };
+
+        // Following declarations keeps every nested name in the file that declares it. The
+        // checker shows one level, with names this file cannot always resolve.
+        let known = self
+            .registry
+            .resolve_type_reference(name, type_arguments, &self.file_path);
+        let unresolved = matches!(
+            &known,
+            ResolvedType::TypeReference { name, .. } if !is_utility_type(name) && !is_builtin(name)
+        );
+        if !unresolved && !known.any(&needs_inference) {
+            return None;
+        }
 
         // Use the registry's resolve_type_with_checker method
         let resolved = self.registry.resolve_type_with_checker(
@@ -585,7 +605,7 @@ impl<'a> TypeExtractor<'a> {
                         .collect();
                     ResolvedType::TemplateLiteral { quasis, types }
                 }
-                TSLiteral::UnaryExpression(_) => ResolvedType::Unknown,
+                TSLiteral::UnaryExpression(unary) => negative_literal(unary),
             },
 
             TSType::TSConditionalType(cond) => ResolvedType::Conditional {
@@ -612,13 +632,17 @@ impl<'a> TypeExtractor<'a> {
                 ResolvedType::Mapped {
                     type_parameter,
                     constraint: Box::new(constraint),
+                    name_type: mapped
+                        .name_type
+                        .as_ref()
+                        .map(|t| Box::new(self.convert_type(t))),
                     template_type: Box::new(template_type),
                     readonly: mapped
                         .readonly
-                        .map(|r| matches!(r, TSMappedTypeModifierOperator::True)),
+                        .map(|r| !matches!(r, TSMappedTypeModifierOperator::Minus)),
                     optional: mapped
                         .optional
-                        .map(|o| matches!(o, TSMappedTypeModifierOperator::True)),
+                        .map(|o| !matches!(o, TSMappedTypeModifierOperator::Minus)),
                 }
             }
 
@@ -649,12 +673,28 @@ impl<'a> TypeExtractor<'a> {
             },
 
             TSType::TSTypeQuery(query) => {
-                let name = self.get_expr_name(&query.expr_name);
-                ResolvedType::TypeOf(name)
+                let base = ResolvedType::TypeOf(self.get_expr_name(&query.expr_name));
+                let position = match &query.expr_name {
+                    TSTypeQueryExprName::IdentifierReference(id) => Some(id.span),
+                    TSTypeQueryExprName::QualifiedName(name) => Some(name.right.span),
+                    _ => None,
+                };
+                match position.and_then(|span| self.span_to_position(span)) {
+                    Some((line, character)) if !self.skip_checker_in_convert => self
+                        .registry
+                        .resolve_type_with_checker(base, &self.file_path, line, character),
+                    _ => base,
+                }
             }
 
             TSType::TSInferType(infer) => {
-                ResolvedType::Infer(infer.type_parameter.name.name.to_string())
+                let name = infer.type_parameter.name.name.to_string();
+                ResolvedType::Infer(match &infer.type_parameter.constraint {
+                    Some(constraint) => {
+                        format!("{name} extends {}", self.convert_type(constraint))
+                    }
+                    None => name,
+                })
             }
 
             TSType::TSTemplateLiteralType(template) => {
@@ -681,8 +721,12 @@ impl<'a> TypeExtractor<'a> {
             TSType::TSImportType(import) => {
                 // import("module").Type
                 ResolvedType::TypeReference {
-                    name: format!("import({})", import.source.value),
-                    type_arguments: Vec::new(),
+                    name: import_type_name(import),
+                    type_arguments: import
+                        .type_arguments
+                        .as_ref()
+                        .map(|args| args.params.iter().map(|t| self.convert_type(t)).collect())
+                        .unwrap_or_default(),
                 }
             }
 
@@ -828,6 +872,8 @@ impl<'a> TypeExtractor<'a> {
                 // Extract type from "(property) Name.prop: Type" format
                 if let Some(type_part) = crate::type_checker::extract_type_from_hover(&type_str) {
                     let parsed = crate::type_checker::parse_type_string(type_part);
+                    drop(client);
+                    let parsed = self.registry.read_printed_type(&parsed, &self.file_path);
                     // Only use if we got something concrete
                     if !matches!(
                         parsed,
@@ -1127,8 +1173,13 @@ impl<'a> TypeExtractor<'a> {
                     self.registry
                         .resolve_type_reference(&name, &resolved_args, &self.file_path);
 
-                // If it resolved to something other than TypeReference, wrap in Named
-                let result = if !matches!(&resolved, ResolvedType::TypeReference { .. }) {
+                // Wrap it in Named unless this is still the same unresolved name
+                let unresolved = matches!(
+                    &resolved,
+                    ResolvedType::TypeReference { name: resolved_name, .. }
+                        if *resolved_name == name || is_utility_type(&name)
+                );
+                let result = if !unresolved {
                     ResolvedType::Named {
                         name: name.clone(),
                         type_arguments: resolved_args,
@@ -1228,12 +1279,14 @@ impl<'a> TypeExtractor<'a> {
             ResolvedType::Mapped {
                 type_parameter,
                 constraint,
+                name_type,
                 template_type,
                 readonly,
                 optional,
             } => ResolvedType::Mapped {
                 type_parameter,
                 constraint: Box::new(self.resolve_type_for_signature(*constraint)),
+                name_type: name_type.map(|t| Box::new(self.resolve_type_for_signature(*t))),
                 template_type: Box::new(self.resolve_type_for_signature(*template_type)),
                 readonly,
                 optional,
@@ -1469,7 +1522,9 @@ impl<'a> TypeExtractor<'a> {
                         return_type = %parsed,
                         "Inferred return type via type checker"
                     );
-                    return Some(Box::new(parsed));
+                    drop(client);
+                    let parsed = self.registry.read_printed_type(&parsed, &self.file_path);
+                    return Some(Box::new(self.resolve_type_for_signature(parsed)));
                 }
             }
             Ok(None) => {
@@ -1756,18 +1811,17 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
     }
 
     fn visit_export_all_declaration(&mut self, decl: &ExportAllDeclaration<'a>) {
-        if decl.exported.is_none() {
-            self.registry.register_export(
-                &self.file_path,
-                ExportInfo {
-                    name: "*".to_string(),
-                    kind: ExportKind::ReExport {
-                        source: decl.source.value.to_string(),
-                        original_name: "*".to_string(),
-                    },
+        let exported = decl.exported.as_ref().map(|name| name.name().to_string());
+        self.registry.register_export(
+            &self.file_path,
+            ExportInfo {
+                name: exported.unwrap_or_else(|| "*".to_string()),
+                kind: ExportKind::ReExport {
+                    source: decl.source.value.to_string(),
+                    original_name: "*".to_string(),
                 },
-            );
-        }
+            },
+        );
     }
 
     fn visit_export_default_declaration(&mut self, decl: &ExportDefaultDeclaration<'a>) {
@@ -1940,6 +1994,7 @@ impl<'a> Visit<'a> for TypeExtractor<'a> {
 
                 Some(EnumMember {
                     name: member_name,
+                    computed: value.is_none() && member.initializer.is_some(),
                     value,
                     span: member_span.and_then(|s| self.span_to_source_span(s)),
                 })

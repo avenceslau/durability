@@ -116,3 +116,47 @@ fn missing_global_types_in_one_checkout_are_not_a_change() {
         assert_eq!(output.status.code(), Some(code), "{output:?}");
     }
 }
+
+/// The checker infers `any` from a declaration it can't find.
+#[test]
+fn results_inferred_without_their_declarations_are_not_a_change() {
+    let write = |rows: Option<&str>, total: &str| {
+        let root = workspace();
+        worker(
+            root.path(),
+            "api",
+            "",
+            &format!(
+                r#"
+                    import {{ WorkerEntrypoint }} from "cloudflare:workers";
+                    declare const store: Platform.Store;
+                    export class Api extends WorkerEntrypoint {{
+                        rows() {{ return store.rows(); }}
+                        page() {{ return {{ rows: store.rows(), total: {total} }}; }}
+                    }}
+                "#
+            ),
+        );
+        fs::write(root.path().join("workers/api/tsconfig.json"), "{}").unwrap();
+        if let Some(rows) = rows {
+            fs::write(
+                root.path().join("workers/api/platform.d.ts"),
+                format!("declare namespace Platform {{ type Store = {{ rows(): {rows} }} }}"),
+            )
+            .unwrap();
+        }
+        root
+    };
+    let missing = write(None, "1");
+    let generated = write(Some("string[]"), "1");
+
+    for (base, head, code) in [
+        (&missing, &generated, 0),
+        (&generated, &missing, 0),
+        (&generated, &write(Some("number[]"), "1"), 1),
+        (&generated, &write(None, "'1'"), 1),
+    ] {
+        let output = compare(base.path(), head.path(), &["--format=json"]);
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+    }
+}

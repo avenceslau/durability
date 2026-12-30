@@ -23,6 +23,9 @@ mod cloudflare_config;
 #[path = "rollout/rpc_classes.rs"]
 mod rpc_classes;
 
+#[path = "rollout/type_changes.rs"]
+mod type_changes;
+
 #[path = "rollout/unchanged_types.rs"]
 mod unchanged_types;
 

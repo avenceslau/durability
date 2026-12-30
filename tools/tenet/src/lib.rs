@@ -21,6 +21,7 @@
 //! }
 //! ```
 
+mod assignability;
 pub mod caller_detector;
 pub mod cloudflare_config;
 pub mod config;
