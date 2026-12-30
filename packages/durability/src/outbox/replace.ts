@@ -93,6 +93,12 @@ type Publication = {
   retries: Map<string, number | undefined>;
 };
 
+const checkKey = (key: string) => {
+  if (!isNonEmptyString(key)) {
+    throw new TypeError('Outbox keys must be non-empty strings');
+  }
+};
+
 const rowId = (channel: string, key: string): string =>
   JSON.stringify([channel, key]);
 
@@ -140,6 +146,7 @@ export class ReplaceMode<Value> {
   }
 
   discard(sql: SqlStorage, key: string): void {
+    checkKey(key);
     sql.exec(
       'DELETE FROM durability_outbox WHERE channel = ? AND id = ?',
       this.#settings.channel,
@@ -148,9 +155,7 @@ export class ReplaceMode<Value> {
   }
 
   stage(sql: SqlStorage, key: string, value: Value): Staging {
-    if (!isNonEmptyString(key)) {
-      throw new TypeError('Outbox keys must be non-empty strings');
-    }
+    checkKey(key);
 
     const { channel } = this.#settings;
     const payload = serialize(value);
