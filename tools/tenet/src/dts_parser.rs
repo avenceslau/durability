@@ -71,6 +71,33 @@ pub fn parse_dts_source(source: &str, path: &Path) -> Option<DtsParseResult> {
     })
 }
 
+pub(crate) fn negative_literal(unary: &UnaryExpression) -> ResolvedType {
+    match &unary.argument {
+        Expression::NumericLiteral(n) => ResolvedType::NumberLiteral(format!("-{}", n.value)),
+        Expression::BigIntLiteral(n) => ResolvedType::NumberLiteral(format!("-{}", n.value)),
+        _ => ResolvedType::Unknown,
+    }
+}
+
+/// `import("module").Name`, written as `import(module).Name`.
+pub(crate) fn import_type_name(import: &TSImportType) -> String {
+    let mut name = format!("import({})", import.source.value);
+    if let Some(qualifier) = &import.qualifier {
+        name.push('.');
+        name.push_str(&import_qualifier(qualifier));
+    }
+    name
+}
+
+fn import_qualifier(qualifier: &TSImportTypeQualifier) -> String {
+    match qualifier {
+        TSImportTypeQualifier::Identifier(id) => id.name.to_string(),
+        TSImportTypeQualifier::QualifiedName(name) => {
+            format!("{}.{}", import_qualifier(&name.left), name.right.name)
+        }
+    }
+}
+
 /// AST visitor for extracting type information from .d.ts files.
 struct DtsExtractor {
     #[allow(dead_code)]
@@ -241,7 +268,7 @@ impl DtsExtractor {
                         .collect();
                     ResolvedType::TemplateLiteral { quasis, types }
                 }
-                TSLiteral::UnaryExpression(_) => ResolvedType::Unknown,
+                TSLiteral::UnaryExpression(unary) => negative_literal(unary),
             },
 
             TSType::TSConditionalType(cond) => ResolvedType::Conditional {
@@ -268,13 +295,17 @@ impl DtsExtractor {
                 ResolvedType::Mapped {
                     type_parameter,
                     constraint: Box::new(constraint),
+                    name_type: mapped
+                        .name_type
+                        .as_ref()
+                        .map(|t| Box::new(self.convert_type(t))),
                     template_type: Box::new(template_type),
                     readonly: mapped
                         .readonly
-                        .map(|r| matches!(r, TSMappedTypeModifierOperator::True)),
+                        .map(|r| !matches!(r, TSMappedTypeModifierOperator::Minus)),
                     optional: mapped
                         .optional
-                        .map(|o| matches!(o, TSMappedTypeModifierOperator::True)),
+                        .map(|o| !matches!(o, TSMappedTypeModifierOperator::Minus)),
                 }
             }
 
@@ -299,7 +330,13 @@ impl DtsExtractor {
             }
 
             TSType::TSInferType(infer) => {
-                ResolvedType::Infer(infer.type_parameter.name.name.to_string())
+                let name = infer.type_parameter.name.name.to_string();
+                ResolvedType::Infer(match &infer.type_parameter.constraint {
+                    Some(constraint) => {
+                        format!("{name} extends {}", self.convert_type(constraint))
+                    }
+                    None => name,
+                })
             }
 
             TSType::TSTemplateLiteralType(template) => {
@@ -325,8 +362,12 @@ impl DtsExtractor {
             TSType::TSImportType(import) => {
                 // import("module").Type
                 ResolvedType::TypeReference {
-                    name: format!("import({})", import.source.value),
-                    type_arguments: Vec::new(),
+                    name: import_type_name(import),
+                    type_arguments: import
+                        .type_arguments
+                        .as_ref()
+                        .map(|args| args.params.iter().map(|t| self.convert_type(t)).collect())
+                        .unwrap_or_default(),
                 }
             }
 
@@ -876,6 +917,7 @@ impl<'a> Visit<'a> for DtsExtractor {
 
                 Some(EnumMember {
                     name: member_name,
+                    computed: value.is_none() && member.initializer.is_some(),
                     value,
                     span: None, // .d.ts files don't track source spans
                 })

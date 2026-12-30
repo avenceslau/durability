@@ -6,16 +6,20 @@
 //! - Correlating breaking changes with call sites in callers
 //! - Generating service binding impact reports
 
+use crate::assignability::{is_assignable, is_builtin, is_utility_type};
+use crate::caller_detector::{exported_binding, is_exported_binding, RpcTargets};
 use crate::differ::class_index;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::path::PathBuf;
 
 use crate::types::{
     BreakingChange, CallerDetectionResult, CallerRevision, ClassDefinition, ForwardsBreakingChange,
-    ForwardsCompatImpact, MethodSignature, PackageResult, ResolvedType, ResultUse, RpcCallSite,
-    ServiceBindingImpact, WorkspaceCoverage,
+    ForwardsCompatImpact, MethodSignature, PackageResult, Parameter, PassedArgument, ResolvedType,
+    ResultUse, RpcCallSite, ServiceBindingImpact, WorkspaceCoverage,
 };
-use crate::workspace::WorkspaceInfo;
-use crate::wrangler::ServiceBinding;
+use crate::workspace::{WorkspaceInfo, WorkspacePackage};
+use crate::wrangler::{RpcBinding, ServiceBinding};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub fn analyze_service_binding_impacts(
     workspace: &WorkspaceInfo,
@@ -76,7 +80,8 @@ pub fn analyze_service_binding_impacts_with_coverage(
         let calls = caller_results.get(&caller.name);
         for (env_name, environment) in config.selected_environments(env) {
             let mut seen = FxHashSet::default();
-            for binding in environment.rpc_bindings() {
+            let targets = Targets::new(environment, base_classes.get(&caller.name));
+            for binding in targets.iter() {
                 let package = match binding.script {
                     None => Some(caller.name.as_str()),
                     Some(script) => names.get(script).copied(),
@@ -161,6 +166,10 @@ pub fn analyze_service_binding_impacts_with_coverage(
             record(method);
         }
     }
+    // Every Durable Object is in `exports`, so only a call shows that the Worker uses it there.
+    impacts.retain(|impact| {
+        !is_exported_binding(&impact.binding_name) || !impact.affected_call_sites.is_empty()
+    });
 
     Ok(impacts)
 }
@@ -346,14 +355,8 @@ fn default_entrypoint<'a>(
     if workers.next().is_none() {
         return Some(first);
     }
-    let package = workspace.get_package(package)?;
-    let dir = workspace.package_path(package).canonicalize().ok()?;
-    let path = dir
-        .join(&package.wrangler_config.as_ref()?.main)
-        .canonicalize()
-        .ok()?;
+    let (dir, path, source) = read_entry(workspace, package)?;
     let relative = path.strip_prefix(&dir).ok()?;
-    let source = std::fs::read_to_string(&path).ok()?;
     let allocator = oxc::allocator::Allocator::default();
     let parsed = crate::parser::parse_typescript(&source, &path, &allocator).ok()?;
     let name = parsed.program.body.iter().find_map(|statement| {
@@ -382,6 +385,170 @@ fn default_entrypoint<'a>(
             && class.name == name
             && std::path::Path::new(&class.file_path).ends_with(relative)
     })
+}
+
+fn read_entry(workspace: &WorkspaceInfo, package: &str) -> Option<(PathBuf, PathBuf, String)> {
+    let package = workspace.get_package(package)?;
+    let dir = workspace.package_path(package).canonicalize().ok()?;
+    let path = dir
+        .join(&package.wrangler_config.as_ref()?.main)
+        .canonicalize()
+        .ok()?;
+    let source = std::fs::read_to_string(&path).ok()?;
+    Some((dir, path, source))
+}
+
+/// Whether the entry module exports `name`, or can't be read well enough to rule it out.
+fn may_export(workspace: &WorkspaceInfo, package: &str, name: &str) -> bool {
+    use oxc::ast::ast::{Declaration, Statement};
+
+    let Some((_, path, source)) = read_entry(workspace, package) else {
+        return true;
+    };
+    let allocator = oxc::allocator::Allocator::default();
+    let Ok(parsed) = crate::parser::parse_typescript(&source, &path, &allocator) else {
+        return true;
+    };
+    parsed.program.body.iter().any(|statement| match statement {
+        Statement::ExportAllDeclaration(export) => export
+            .exported
+            .as_ref()
+            .is_none_or(|exported| exported.name() == name),
+        Statement::ExportNamedDeclaration(export) => {
+            let declared = match &export.declaration {
+                Some(Declaration::VariableDeclaration(variables)) => variables
+                    .declarations
+                    .iter()
+                    .flat_map(|variable| variable.id.get_binding_identifiers())
+                    .any(|id| id.name == name),
+                Some(declaration) => declaration.id().is_some_and(|id| id.name == name),
+                None => false,
+            };
+            declared
+                || export
+                    .specifiers
+                    .iter()
+                    .any(|specifier| specifier.exported.name() == name)
+        }
+        _ => false,
+    })
+}
+
+/// A Worker's own new Durable Object class has no deployed objects to call, unless it may be a
+/// renamed one. Objects keep running the old class until they restart.
+fn is_new_local_object(
+    class: &ClassDefinition,
+    base_classes: &[ClassDefinition],
+    head_classes: &[ClassDefinition],
+) -> bool {
+    use crate::types::ClassKind::DurableObject;
+
+    class.extends == DurableObject
+        && base_classes
+            .iter()
+            .filter(|old| old.extends == DurableObject)
+            .all(|old| head_classes.iter().any(|new| new.name == old.name))
+}
+
+/// The bindings of one Worker, and the Durable Objects it can reach through `exports` without a
+/// binding. A Durable Object can run another version than the code of its own Worker that calls it.
+struct Targets<'a> {
+    configured: Vec<RpcBinding<'a>>,
+    exports: Vec<(String, &'a str)>,
+}
+
+impl<'a> Targets<'a> {
+    fn new(
+        environment: &'a crate::wrangler::EnvironmentConfig,
+        classes: Option<&'a Vec<ClassDefinition>>,
+    ) -> Self {
+        Self {
+            configured: environment.rpc_bindings().collect(),
+            exports: classes
+                .into_iter()
+                .flatten()
+                .filter(|class| class.extends == crate::types::ClassKind::DurableObject)
+                .map(|class| (exported_binding(&class.name), class.name.as_str()))
+                .collect(),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = RpcBinding<'_>> {
+        let exports = self.exports.iter().map(|(name, class)| RpcBinding {
+            name,
+            script: None,
+            class_name: Some(class),
+        });
+        self.configured.iter().copied().chain(exports)
+    }
+}
+
+pub fn rpc_targets(
+    workspace: &WorkspaceInfo,
+    caller: &WorkspacePackage,
+    env: Option<&str>,
+    classes_by_package: &FxHashMap<String, Vec<ClassDefinition>>,
+) -> crate::Result<RpcTargets> {
+    let mut result = RpcTargets::default();
+    let Some(config) = &caller.wrangler_config else {
+        return Ok(result);
+    };
+    let packages = worker_names(workspace, env)?;
+    let mut names_by_class: BTreeMap<(&str, &str), BTreeSet<String>> = BTreeMap::new();
+    for (_, environment) in config.selected_environments(env) {
+        let targets = Targets::new(environment, classes_by_package.get(&caller.name));
+        for binding in targets.iter() {
+            result.bindings.push(binding.name.to_owned());
+            let package = match binding.script {
+                None => caller.name.as_str(),
+                Some(script) => match packages.get(script) {
+                    Some(package) => *package,
+                    None => continue,
+                },
+            };
+            let Some(classes) = classes_by_package.get(package) else {
+                continue;
+            };
+            let bound = match binding_class(workspace, package, classes, binding.class_name) {
+                Some(class) => vec![class],
+                None => classes
+                    .iter()
+                    .filter(|class| match binding.class_name {
+                        Some(name) => class.name == name,
+                        None => class.extends == crate::types::ClassKind::WorkerEntrypoint,
+                    })
+                    .collect(),
+            };
+            for class in bound {
+                names_by_class
+                    .entry((package, class.name.as_str()))
+                    .or_default()
+                    .insert(binding.name.to_owned());
+            }
+        }
+    }
+    for ((package, name), names) in names_by_class {
+        let classes = &classes_by_package[package];
+        let by_name = class_index(classes);
+        let exported = exported_binding(name);
+        // Prefer the configured name when a class can be reached both ways.
+        let configured: Vec<_> = names
+            .iter()
+            .filter(|name| **name != exported)
+            .cloned()
+            .collect();
+        let names = if configured.is_empty() {
+            vec![exported]
+        } else {
+            configured
+        };
+        for class in classes.iter().filter(|class| class.name == name) {
+            result.add_class(&names, class, &by_name);
+        }
+    }
+    result.bindings.sort();
+    result.bindings.dedup();
+    Ok(result)
 }
 
 pub fn analyze_forwards_compat_impacts(
@@ -434,8 +601,9 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
         let _span =
             tracing::debug_span!("forwards_compat_caller", package = %caller_package).entered();
 
-        let targets: FxHashMap<_, _> = env_config
-            .rpc_bindings()
+        let bindings = Targets::new(env_config, head_classes_by_package.get(caller_package));
+        let targets: FxHashMap<_, _> = bindings
+            .iter()
             .map(|binding| (binding.name, (binding.script, binding.class_name)))
             .collect();
 
@@ -501,23 +669,48 @@ pub fn analyze_forwards_compat_impacts_with_coverage(
             let base_classes = base_classes_by_package
                 .get(callee_package)
                 .ok_or_else(unresolved)?;
-            let target_class_def =
-                binding_class(base_workspace, callee_package, base_classes, target_class)
-                    .ok_or_else(unresolved)?;
-
-            let deployed = rpc_methods(target_class_def, base_classes)
-                .get(method.as_str())
-                .copied();
-            let proposed = head_classes_by_package
+            let head_classes = head_classes_by_package
                 .get(callee_package)
-                .and_then(|classes| {
-                    let class =
-                        binding_class(head_workspace, callee_package, classes, target_class)?;
-                    rpc_methods(class, classes).get(method.as_str()).copied()
-                });
-            let Some(breaking_change) =
-                forward_change(target_class_def, method, deployed, proposed)
-            else {
+                .map_or(&[][..], Vec::as_slice);
+            let deployed_class =
+                binding_class(base_workspace, callee_package, base_classes, target_class);
+            let proposed_class =
+                binding_class(head_workspace, callee_package, head_classes, target_class);
+
+            let deployed = deployed_class.and_then(|class| {
+                rpc_methods(class, base_classes)
+                    .get(method.as_str())
+                    .copied()
+            });
+            let proposed = proposed_class.and_then(|class| {
+                rpc_methods(class, head_classes)
+                    .get(method.as_str())
+                    .copied()
+            });
+            let breaking_change = match (deployed_class, proposed_class, target_class) {
+                (Some(class), ..)
+                    if deployed.is_none()
+                        && proposed.is_none()
+                        && has_unread_parent(class, base_classes) =>
+                {
+                    None
+                }
+                (Some(class), ..) => forward_change(class, method, deployed, proposed),
+                (None, Some(class), Some(name))
+                    if base_classes.iter().all(|class| class.name != name)
+                        && !may_export(base_workspace, callee_package, name) =>
+                {
+                    let is_local = callee_package == caller_package.as_str();
+                    (!is_local || !is_new_local_object(class, base_classes, head_classes)).then(
+                        || ForwardsBreakingChange::ClassNotInBase {
+                            method_name: method.to_string(),
+                            class_name: name.to_string(),
+                        },
+                    )
+                }
+                _ => return Err(unresolved()),
+            };
+            let Some(breaking_change) = breaking_change else {
                 continue;
             };
             let is_candidate_binding = bindings_by_method
@@ -667,20 +860,52 @@ fn call_at_risk(
         return result_risk;
     }
 
-    let (Some(args), Some(signature)) = (&site.literal_arguments, &method.implementation) else {
+    let Some(signature) = &method.implementation else {
         return true;
     };
     if !method.overloads.is_empty() || signature.parameters.iter().any(|param| param.rest) {
         return true;
     }
+    let proposed_parameters = proposed
+        .and_then(|method| method.implementation.as_ref())
+        .map_or(&[][..], |signature| &signature.parameters);
+    let mut unknown = false;
     for (index, parameter) in signature.parameters.iter().enumerate() {
-        let Some(expected) = &parameter.type_ else {
-            return true;
+        let accepts = |actual: &ResolvedType| {
+            parameter
+                .type_
+                .as_ref()
+                .is_none_or(|expected| is_assignable(actual, expected))
         };
-        let rejected = match args.get(index) {
-            None => !parameter.optional,
-            Some(actual) => {
-                crate::differ::check_contravariant_compatibility(actual, expected).is_some()
+        let proposed_type = proposed_parameters
+            .get(index)
+            .and_then(|parameter| parameter.type_.as_ref());
+        // The caller was checked against the proposed type
+        let unchanged = proposed_type.is_some_and(accepts);
+        let rejected = match site.arguments.get(index) {
+            None => match site.arguments.last() {
+                Some(PassedArgument::Unknown) => {
+                    unknown = true;
+                    false
+                }
+                _ => !parameter.optional,
+            },
+            Some(_) if unchanged => false,
+            Some(PassedArgument::Literal(actual)) => !accepts(actual),
+            Some(PassedArgument::Typed(actual)) => {
+                let actual = match (proposed_type, &parameter.type_) {
+                    (Some(proposed), Some(deployed)) => {
+                        without_unchanged_properties(actual, proposed, deployed)
+                    }
+                    _ => actual.clone(),
+                };
+                unknown |= !with_known_names(&actual, proposed_parameters)
+                    .is_some_and(|actual| accepts(&actual));
+                false
+            }
+            Some(PassedArgument::Unknown) => {
+                unknown = true;
+                false
             }
         };
         if rejected {
@@ -691,7 +916,8 @@ fn call_at_risk(
             return true;
         }
     }
-    result_risk
+    unknown
+        || result_risk
         || changes.iter().any(|change| {
             !matches!(
                 change,
@@ -703,12 +929,101 @@ fn call_at_risk(
         })
 }
 
+/// Give each property the deployed type if that accepts everything the proposed one does. What the
+/// caller declares for it can be wider than both, for example behind a cast.
+fn without_unchanged_properties(
+    actual: &ResolvedType,
+    proposed: &ResolvedType,
+    deployed: &ResolvedType,
+) -> ResolvedType {
+    let mut actual = actual.clone();
+    if let ResolvedType::Object(object) = &mut actual {
+        for property in &mut object.properties {
+            let access = |object_type: &ResolvedType| ResolvedType::IndexAccess {
+                object_type: Box::new(object_type.clone()),
+                index_type: Box::new(ResolvedType::StringLiteral(property.name.clone())),
+            };
+            let (proposed, deployed) = (access(proposed), access(deployed));
+            if is_assignable(&proposed, &deployed) {
+                property.type_ = deployed;
+            }
+        }
+    }
+    actual
+}
+
+/// The checker prints the names of an argument's type without their definitions. Take those from
+/// the signature the call was written against, because the deployed one can define them otherwise.
+fn with_known_names(actual: &ResolvedType, proposed: &[Parameter]) -> Option<ResolvedType> {
+    fn define(ty: &ResolvedType, definitions: &mut FxHashMap<String, Option<ResolvedType>>) {
+        if let ResolvedType::Named { name, .. } = ty {
+            definitions
+                .entry(name.clone())
+                .and_modify(|known| {
+                    if known.as_ref() != Some(ty) {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| Some(ty.clone()));
+        }
+        ty.map_children(&mut |child| {
+            define(child, definitions);
+            ResolvedType::Unknown
+        });
+    }
+
+    fn resolve(
+        ty: &ResolvedType,
+        definitions: &FxHashMap<String, Option<ResolvedType>>,
+    ) -> Option<ResolvedType> {
+        match ty {
+            ResolvedType::Any | ResolvedType::TypeOf(_) => return None,
+            ResolvedType::TypeReference { name, .. }
+                if !is_utility_type(name) && !is_builtin(name) =>
+            {
+                return definitions.get(name)?.clone();
+            }
+            _ => {}
+        }
+        let mut known = true;
+        let resolved = ty.map_children(&mut |child| {
+            resolve(child, definitions).unwrap_or_else(|| {
+                known = false;
+                ResolvedType::Unknown
+            })
+        });
+        known.then_some(resolved)
+    }
+
+    let mut definitions = FxHashMap::default();
+    for parameter in proposed {
+        if let Some(ty) = &parameter.type_ {
+            define(ty, &mut definitions);
+        }
+    }
+    resolve(actual, &definitions)
+}
+
 fn rpc_methods<'a>(
     class: &'a ClassDefinition,
     classes: &'a [ClassDefinition],
 ) -> FxHashMap<&'a str, &'a crate::types::MethodSignature> {
     let by_name = class_index(classes);
     crate::differ::effective_methods(class, &by_name)
+}
+
+/// A class such as `Sandbox` inherits methods from a package that Tenet doesn't extract.
+fn has_unread_parent(class: &ClassDefinition, classes: &[ClassDefinition]) -> bool {
+    let by_name = class_index(classes);
+    let mut seen = FxHashSet::default();
+    let mut parent = class.extends_name.as_str();
+    while let Some(class) = by_name.get(parent) {
+        if !seen.insert(parent) {
+            break;
+        }
+        parent = &class.extends_name;
+    }
+    crate::types::ClassKind::from_base_class(parent).is_none()
 }
 
 fn forward_change(
@@ -782,7 +1097,6 @@ mod tests {
         DurableObjectBinding, DurableObjectsConfig, EnvironmentConfig, WranglerConfig,
     };
     use std::collections::HashMap;
-    use std::path::PathBuf;
 
     #[test]
     fn test_type_origin_tracker() {
@@ -847,7 +1161,7 @@ mod tests {
 
     fn make_call_site(binding: &str, method: &str, func: &str) -> RpcCallSite {
         RpcCallSite {
-            literal_arguments: None,
+            arguments: Vec::new(),
             result_use: ResultUse::Unknown,
             incompatibility: None,
             file_path: "src/index.ts".to_string(),

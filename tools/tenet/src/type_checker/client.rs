@@ -2,10 +2,11 @@
 //! opening unused files forces tsrs to load projects that no RPC type needs.
 
 use super::cache::{TypeCache, TypePosition};
-use super::protocol::InitializeResult;
+use super::protocol::{InitializeResult, Location};
 use super::Checker;
+use crate::types::SourceSpan;
 use rustc_hash::FxHashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tower_lsp::lsp_types::Url;
 use tracing::{instrument, trace};
@@ -53,6 +54,13 @@ pub(super) trait Backend: Send {
         character: u32,
         timeout: Duration,
     ) -> Result<Option<String>, TypeCheckerError>;
+    fn definition(
+        &mut self,
+        uri: &str,
+        line: u32,
+        character: u32,
+        timeout: Duration,
+    ) -> Result<Vec<Location>, TypeCheckerError>;
     fn shutdown(&mut self);
 }
 
@@ -219,6 +227,36 @@ impl TypeCheckerClient {
         }
 
         Ok(type_str)
+    }
+
+    pub fn get_definitions_at_position(
+        &mut self,
+        uri: &str,
+        line: u32,
+        character: u32,
+    ) -> Result<Vec<(PathBuf, SourceSpan)>, TypeCheckerError> {
+        if !self.initialized {
+            return Err(TypeCheckerError::NotInitialized);
+        }
+        if let Some(content) = self.files_pending_first_hover.remove(uri) {
+            self.open_owned(uri, content)?;
+        }
+        let locations = self
+            .backend
+            .definition(uri, line, character, self.timeout)
+            .inspect_err(|_| self.request_failed = true)?;
+        Ok(locations
+            .into_iter()
+            .map(|location| {
+                // The bundled TypeScript library has no file, but it still declares the method.
+                let path = Url::parse(&location.uri)
+                    .ok()
+                    .and_then(|url| url.to_file_path().ok())
+                    .unwrap_or_else(|| PathBuf::from(&location.uri));
+                let start = location.range.start;
+                (path, SourceSpan::new(start.line + 1, start.character + 1))
+            })
+            .collect())
     }
 
     pub fn get_types_at_positions(

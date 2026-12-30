@@ -339,12 +339,31 @@ impl Backend for External {
         character: u32,
         timeout: Duration,
     ) -> Result<Option<String>, TypeCheckerError> {
-        let params = HoverParams {
+        let params = TextDocumentPositionParams {
             text_document: TextDocumentIdentifier { uri: uri.into() },
             position: Position { line, character },
         };
         let result: Option<Hover> = self.request("textDocument/hover", params, timeout)?;
         Ok(result.and_then(|hover| Self::extract_type_from_hover_contents(hover.contents)))
+    }
+
+    fn definition(
+        &mut self,
+        uri: &str,
+        line: u32,
+        character: u32,
+        timeout: Duration,
+    ) -> Result<Vec<Location>, TypeCheckerError> {
+        let params = TextDocumentPositionParams {
+            text_document: TextDocumentIdentifier { uri: uri.into() },
+            position: Position { line, character },
+        };
+        let result = self.request("textDocument/definition", params, timeout)?;
+        Ok(match result {
+            None => Vec::new(),
+            Some(Definition::Single(location)) => vec![location],
+            Some(Definition::Multiple(locations)) => locations,
+        })
     }
 
     fn shutdown(&mut self) {

@@ -15,6 +15,7 @@ pub use client::{TypeCheckerClient, TypeCheckerError, DEFAULT_TIMEOUT};
 pub use type_parser::{
     extract_return_type_from_method_hover, extract_type_from_hover, parse_type_string,
 };
+pub(crate) use type_parser::{parse_function_hover, parse_generic_alias};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

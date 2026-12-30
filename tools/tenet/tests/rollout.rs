@@ -14,17 +14,29 @@ mod workspace_selection;
 #[path = "rollout/workspace_environments.rs"]
 mod workspace_environments;
 
+#[path = "rollout/argument_types.rs"]
+mod argument_types;
+
 #[path = "rollout/awaited_results.rs"]
 mod awaited_results;
 
 #[path = "rollout/cloudflare_config.rs"]
 mod cloudflare_config;
 
+#[path = "rollout/new_classes.rs"]
+mod new_classes;
+
 #[path = "rollout/rpc_classes.rs"]
 mod rpc_classes;
 
+#[path = "rollout/type_changes.rs"]
+mod type_changes;
+
 #[path = "rollout/unchanged_types.rs"]
 mod unchanged_types;
+
+#[path = "rollout/typed_callers.rs"]
+mod typed_callers;
 
 #[path = "rollout/unresolved_callers.rs"]
 mod unresolved_callers;
