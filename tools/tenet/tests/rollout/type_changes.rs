@@ -151,6 +151,34 @@ fn results_may_only_promise_more() {
 }
 
 #[test]
+fn optional_properties_need_one_name_in_common() {
+    let safe = [
+        ("{ limit?: number }", "{ limit?: number; max?: number }"),
+        ("{ limit?: number; after?: string }", "{ after?: string }"),
+        ("{ limit?: number }", "{}"),
+        ("{}", "{ max?: number }"),
+        (
+            "{ limit?: number }",
+            "{ limit?: number } | { max?: number }",
+        ),
+    ];
+    let breaking = [
+        ("{ limit?: number }", "{ max?: number }"),
+        ("{ limit: number }", "{ max?: number }"),
+        ("{ limit?: number } | string", "{ max?: number } | string"),
+        ("{ page: { limit?: number } }", "{ page: { max?: number } }"),
+        (
+            "{ limit?: number; after?: string }",
+            "{ max?: number } & { from?: string }",
+        ),
+    ];
+    assert_eq!(reported(&safe, parameter), [""; 0]);
+    assert_eq!(reported(&breaking, parameter), heads(&breaking));
+    let results: Vec<_> = breaking.iter().map(|&(old, new)| (new, old)).collect();
+    assert_eq!(reported(&results[..1], result), heads(&results[..1]));
+}
+
+#[test]
 fn callers_of_a_void_method_cannot_read_its_new_result() {
     let method = |ty: &str| format!("(): {ty}");
     let safe = [

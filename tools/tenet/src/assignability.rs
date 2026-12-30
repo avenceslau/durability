@@ -255,9 +255,15 @@ impl Relation {
                         .is_some_and(|parts| parts.iter().all(|part| self.related(part, &to_head)))
             }
             (_, T::Intersection(members)) => members.iter().all(|member| match member {
-                T::Object(object) if all_optional(object) && !is_object_or_nullish(&from_head) => {
-                    true
-                }
+                T::Object(object) if all_optional(object) => match &from_head {
+                    T::Null | T::Undefined => false,
+                    T::Object(from) => self.objects_related(from, object),
+                    T::Intersection(members) => members.iter().all(|member| match member {
+                        T::Object(from) => self.objects_related(from, object),
+                        _ => true,
+                    }),
+                    _ => true,
+                },
                 _ => self.related(source, member),
             }),
             (T::Intersection(members), _) => {
@@ -286,7 +292,9 @@ impl Relation {
             }),
             (T::Tuple(from), T::Tuple(to)) => self.tuples_related(from, to),
             (T::Function(from), T::Function(to)) => self.functions_related(from, to),
-            (T::Object(from), T::Object(to)) => self.objects_related(from, to),
+            (T::Object(from), T::Object(to)) => {
+                !nothing_in_common(from, to) && self.objects_related(from, to)
+            }
             (from, T::Object(to)) if is_empty_object(to) => {
                 !matches!(from, T::Null | T::Undefined)
                     && match from {
@@ -1271,11 +1279,18 @@ fn all_optional(object: &ObjectType) -> bool {
         && object.properties.iter().all(|property| property.optional)
 }
 
-fn is_object_or_nullish(ty: &T) -> bool {
-    match ty {
-        T::Intersection(members) => members.iter().any(is_object_or_nullish),
-        _ => matches!(ty, T::Object(_) | T::Null | T::Undefined),
-    }
+/// `{ limit?: number }` satisfies `{ max?: number }` by its values, but the limit is lost.
+fn nothing_in_common(from: &ObjectType, to: &ObjectType) -> bool {
+    let has_content = !from.properties.is_empty()
+        || !from.call_signatures.is_empty()
+        || !from.construct_signatures.is_empty();
+    has_content
+        && !to.properties.is_empty()
+        && all_optional(to)
+        && !from
+            .properties
+            .iter()
+            .any(|property| to.properties.iter().any(|p| p.name == property.name))
 }
 
 fn is_empty_object(object: &ObjectType) -> bool {
