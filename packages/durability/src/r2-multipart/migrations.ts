@@ -28,4 +28,15 @@ export const durabilityR2MultipartMigrations = [
       DROP TABLE durability_r2_multipart;
     `,
   },
+  {
+    name: 'durability_0040_r2_multipart_metadata_version',
+    up: `
+      ALTER TABLE durability_r2_multipart ADD COLUMN custom_metadata TEXT NOT NULL DEFAULT '{}';
+      ALTER TABLE durability_r2_multipart ADD COLUMN object_version TEXT;
+    `,
+    down: `
+      ALTER TABLE durability_r2_multipart DROP COLUMN object_version;
+      ALTER TABLE durability_r2_multipart DROP COLUMN custom_metadata;
+    `,
+  },
 ] satisfies DurableMigrations;

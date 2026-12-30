@@ -42,7 +42,11 @@ Inside an authenticated Worker handler, or code using the imported Workers `env`
 
 ```ts
 const upload = env.ARTIFACTS.uploads.get(uploadId);
-await upload.setup({ key: `staging/${uploadId}`, size: file.size });
+await upload.setup({
+  key: `staging/${uploadId}`,
+  size: file.size,
+  customMetadata: { sourceUploadId: uploadId },
+});
 
 await env.ARTIFACTS.put('ordinary.txt', 'Normal R2 methods still work');
 const object = await env.ARTIFACTS.get('ordinary.txt');
@@ -103,9 +107,9 @@ Cancelling the client stops new work and retries but does not call server `abort
 
 ## Upload handle and limits
 
-- **`setup({ key, size })`** creates one upload per object, or returns the state of an identical prior setup. Changed inputs are rejected. `status()` reads persisted state and returns `null` before setup. An empty `missingParts` list alone does not mean completion.
+- **`setup({ key, size, customMetadata })`** creates one upload per object, or returns the state of an identical prior setup. Optional `customMetadata` is a string-to-string record passed to R2. Supply the same entries on every retry, in any order. Use nonempty keys. The coordinator reserves `durability-upload` (case-insensitive) for recovery and rejects `__proto__`, `prototype`, and `constructor` instead of silently omitting those fields. Include the marker in your metadata size budget. Changed inputs are rejected. `status()` reads persisted state and returns `null` before setup. An empty `missingParts` list alone does not mean completion.
 - **`uploadPart(number, stream)`** validates the actual length and records a SHA-256 part fingerprint before R2 writes. Identical retries return the stored ETag while uploading; different bytes are rejected. Busy calls must retry with a fresh stream. The object buffers at most one 5 MiB payload per admitted part, with a 60-second body-read timeout.
-- **`complete()`** waits for admitted parts and commits acknowledged ETags in part order. Retries reconcile an uncertain R2 completion and return a stable `{ key, size, etag }` receipt. The ETag is not a full-file integrity digest.
+- **`complete()`** waits for admitted parts and commits acknowledged ETags in part order. Retries reconcile an uncertain R2 completion and return a stable `{ key, size, etag, version }` receipt. Compare `version` with the [R2 object's version](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#r2object-definition) to detect a later overwrite, even with identical bytes. Receipts already committed before version tracking omit `version`. If you require exact identity, reject those receipts. The ETag is not a full-file integrity digest.
 - **`abort()`** discards an incomplete upload, never a completed R2 object. The cleanup alarm does the same after 24 hours from initial setup. Terminal receipts remain; per-part rows are removed. A new attempt requires a new upload ID and staging key.
 
 With 5 MiB parts and R2's 10,000-part limit, the maximum size is 52,428,800,000 bytes (about 48.8 GiB). The final part may be smaller. No layer buffers the whole file.
@@ -118,6 +122,6 @@ Each R2 binding gets a class named `DurabilityBinding_<binding name>`, such as `
 
 - **Create:** a crash after R2 creation but before the upload ID is persisted can leave an orphan. Keep an R2 lifecycle rule that aborts incomplete multipart uploads; the DO can only abort IDs it knows.
 - **Part:** a crash after R2 writes but before SQLite records the ETag requires the caller to resend identical bytes. Streams are not durably replayed. A stale write after eviction can invalidate an ETag; if completion cannot reconcile, abort and start a fresh upload.
-- **Complete:** reconciliation checks the staging object's private upload marker and exact size. Do not overwrite or delete the staging key before the receipt is durable. There is no exactly-once transaction across SQLite and R2.
+- **Complete:** reconciliation checks the staging object's private upload marker and exact size. Recovery records the version observed by `head()`. Do not overwrite or delete the staging key before the receipt is durable. A replacement that copies the marker and size during this window cannot be distinguished from the original. There is no exactly-once transaction across SQLite and R2.
 
 For the extension mechanism rather than a specific uploader, see [Build your own binding transform](https://github.com/avenceslau/durability/tree/main/examples/binding-transform).

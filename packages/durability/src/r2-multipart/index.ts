@@ -28,6 +28,33 @@ const invalidKey = 'Expected an R2 key of 1–1024 UTF-8 bytes without NUL';
 const invalidSize = `Expected upload size from 1 to ${maxParts * partSizeBytes} bytes`;
 
 const setupSchema = v.object({
+  customMetadata: v.optional(
+    v.pipe(
+      v.unknown(),
+      v.check(
+        (value) =>
+          value !== null &&
+          value !== undefined &&
+          (Object.getPrototypeOf(value) === Object.prototype ||
+            Object.getPrototypeOf(value) === null) &&
+          Object.keys(value).every(
+            (key) => !['constructor', 'prototype', '__proto__'].includes(key)
+          ),
+        'Expected a plain metadata record'
+      ),
+      v.record(
+        v.pipe(
+          v.string(),
+          v.nonEmpty(),
+          v.check(
+            (name) => name.toLowerCase() !== completionMarker,
+            'The durability-upload key is reserved'
+          )
+        ),
+        v.string()
+      )
+    )
+  ),
   key: v.pipe(
     v.string(invalidKey),
     v.check((key) => {
@@ -49,7 +76,9 @@ const setupSchema = v.object({
   ),
 });
 
-type UploadRow = R2MultipartSetup & {
+type UploadRow = Pick<R2MultipartSetup, 'key' | 'size'> & {
+  custom_metadata: string;
+  object_version: string | null;
   expires_at: number;
   marker: string;
   status: R2MultipartStatus['status'];
@@ -91,7 +120,12 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
 
   /** Creates an upload or returns the state of an identical prior setup. */
   setup(input: R2MultipartSetup): Promise<R2MultipartStatus> {
-    const { key, size } = v.parse(setupSchema, input);
+    const { key, size, customMetadata = {} } = v.parse(setupSchema, input);
+
+    const encoded = JSON.stringify(
+      customMetadata,
+      Object.keys(customMetadata).sort()
+    );
 
     return this.#exclusive(async () => {
       let row = this.#readUpload();
@@ -100,19 +134,24 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
         const expiresAt = Date.now() + uploadLifetimeMs;
         await this.ctx.storage.transaction(async () => {
           this.ctx.storage.sql.exec(
-            `INSERT INTO durability_r2_multipart (id, key, size, expires_at, marker, status)
-             VALUES (1, ?, ?, ?, ?, 'creating')`,
+            `INSERT INTO durability_r2_multipart (id, key, size, expires_at, marker, status, custom_metadata)
+             VALUES (1, ?, ?, ?, ?, 'creating', ?)`,
             key,
             size,
             expiresAt,
-            crypto.randomUUID()
+            crypto.randomUUID(),
+            encoded
           );
           await this.ctx.storage.setAlarm(expiresAt);
         });
         row = this.#upload();
       }
 
-      if (row.key !== key || row.size !== size) {
+      if (
+        row.key !== key ||
+        row.size !== size ||
+        row.custom_metadata !== encoded
+      ) {
         throw new Error('Multipart setup conflicts with the existing upload');
       }
 
@@ -121,7 +160,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
         await this.ctx.storage.sync();
 
         const upload = await this.env.UPLOAD_BUCKET.createMultipartUpload(key, {
-          customMetadata: { [completionMarker]: row.marker },
+          customMetadata: { ...customMetadata, [completionMarker]: row.marker },
         });
 
         this.ctx.storage.sql.exec(
@@ -190,11 +229,17 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
       const row = this.#upload();
 
       if (row.status === 'completed' && row.etag !== null) {
-        return {
+        const result: R2MultipartResult = {
           key: row.key,
           size: row.size,
           etag: row.etag,
         };
+
+        if (row.object_version !== null) {
+          result.version = row.object_version;
+        }
+
+        return result;
       }
 
       if (row.status !== 'uploading' && row.status !== 'completing') {
@@ -205,7 +250,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
         const staged = await this.#findCompleted(row);
 
         if (staged) {
-          return this.#completeLocally(row, staged.etag);
+          return this.#completeLocally(row, staged);
         }
       }
 
@@ -240,7 +285,7 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
         staged = completed;
       }
 
-      return this.#completeLocally(row, staged.etag);
+      return this.#completeLocally(row, staged);
     });
   }
 
@@ -396,15 +441,16 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
 
   async #completeLocally(
     row: UploadRow,
-    etag: string
+    object: R2Object
   ): Promise<R2MultipartResult> {
-    this.#recordOutcome(etag);
+    this.#recordOutcome(object);
     await this.ctx.storage.deleteAlarm();
 
     return {
       key: row.key,
       size: row.size,
-      etag,
+      etag: object.etag,
+      version: object.version,
     };
   }
 
@@ -434,15 +480,16 @@ export class DurabilityR2MultipartUpload extends DurableObject<{
     }
 
     const staged = await this.#findCompleted(row);
-    this.#recordOutcome(staged?.etag ?? null);
+    this.#recordOutcome(staged);
   }
 
-  #recordOutcome(etag: string | null): void {
+  #recordOutcome(object: R2Object | null): void {
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        'UPDATE durability_r2_multipart SET status = ?, etag = ?, upload_id = NULL',
-        etag === null ? 'aborted' : 'completed',
-        etag
+        'UPDATE durability_r2_multipart SET status = ?, etag = ?, object_version = ?, upload_id = NULL',
+        object === null ? 'aborted' : 'completed',
+        object?.etag ?? null,
+        object?.version ?? null
       );
       this.ctx.storage.sql.exec('DELETE FROM durability_r2_multipart_parts');
     });

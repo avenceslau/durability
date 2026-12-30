@@ -1,4 +1,9 @@
-export type R2MultipartSetup = { key: string; size: number };
+type UploadTarget = { key: string; size: number };
+
+export type R2MultipartSetup = UploadTarget & {
+  /** Immutable R2 metadata. The durability-upload recovery marker is reserved. */
+  customMetadata?: Record<string, string>;
+};
 
 export type R2MultipartPart = {
   partNumber: number;
@@ -7,7 +12,7 @@ export type R2MultipartPart = {
   end: number;
 };
 
-export type R2MultipartStatus = R2MultipartSetup & {
+export type R2MultipartStatus = UploadTarget & {
   status:
     | 'creating'
     | 'uploading'
@@ -22,7 +27,11 @@ export type R2MultipartStatus = R2MultipartSetup & {
   etag: string | null;
 };
 
-export type R2MultipartResult = R2MultipartSetup & { etag: string };
+export type R2MultipartResult = UploadTarget & {
+  etag: string;
+  /** R2 object version. Absent for receipts committed before version tracking. */
+  version?: string;
+};
 
 export type R2MultipartPartReceipt = { partNumber: number; etag: string };
 

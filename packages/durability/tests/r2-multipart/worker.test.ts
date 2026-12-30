@@ -95,13 +95,114 @@ describe('R2 multipart upload in workerd', () => {
 
     const staged = await env.UPLOAD_BUCKET.get(key);
     const bytes = new Uint8Array(await staged!.arrayBuffer());
-    expect(receipt).toEqual({ ...input, etag: staged!.etag });
+    expect(receipt).toEqual({
+      ...input,
+      etag: staged!.etag,
+      version: staged!.version,
+    });
     expect(bytes.subarray(0, partSizeBytes).every((byte) => byte === 3)).toBe(
       true
     );
     expect([...bytes.subarray(partSizeBytes)]).toEqual([7, 8]);
     await evictDurableObject(revived);
     expect(await namespace.getByName(key).complete()).toEqual(receipt);
+  });
+
+  it.each(['durability-upload', 'Durability-Upload'])(
+    'reserves the %s recovery marker before creating an upload',
+    async (name) => {
+      const { key, stub } = newUpload();
+      await expect(
+        async () =>
+          await stub.setup({
+            key,
+            size: 2,
+            customMetadata: { [name]: 'forged' },
+          })
+      ).rejects.toThrow('reserved');
+      expect(await stub.status()).toBeNull();
+    }
+  );
+
+  it('rejects metadata the record parser would silently strip', async () => {
+    const { key, stub } = newUpload();
+    await expect(
+      async () =>
+        await stub.setup({ key, size: 2, customMetadata: { constructor: 'a' } })
+    ).rejects.toThrow('plain metadata record');
+    expect(await stub.status()).toBeNull();
+  });
+
+  it('binds metadata to setup regardless of key order', async () => {
+    const { key, stub } = newUpload();
+    const input = { key, size: 2 };
+    const customMetadata = { datasetId: 'a', attemptId: 'b' };
+
+    await stub.setup({ ...input, customMetadata });
+    await evictDurableObject(stub);
+    const resumed = namespace.getByName(key);
+    await resumed.setup({
+      ...input,
+      customMetadata: { attemptId: 'b', datasetId: 'a' },
+    });
+    await expect(async () => await resumed.setup(input)).rejects.toThrow(
+      'conflicts'
+    );
+    await expect(
+      async () =>
+        await resumed.setup({
+          ...input,
+          customMetadata: { ...customMetadata, attemptId: 'c' },
+        })
+    ).rejects.toThrow('conflicts');
+  });
+
+  it('pins the completed version across eviction and a same-byte overwrite', async () => {
+    const { key, stub } = newUpload();
+    const customMetadata = { datasetId: 'a', attemptId: 'b' };
+
+    await stub.setup({ key, size: 2, customMetadata });
+    await stub.uploadPart(1, body(1, 2));
+    const receipt = await stub.complete();
+    const original = await env.UPLOAD_BUCKET.head(key);
+    expect(original?.customMetadata).toMatchObject(customMetadata);
+    expect(receipt.version).toBe(original!.version);
+
+    const replacement = await env.UPLOAD_BUCKET.createMultipartUpload(key, {
+      customMetadata: original!.customMetadata!,
+    });
+
+    const part = await replacement.uploadPart(1, new Uint8Array([1, 2]));
+    const overwritten = await replacement.complete([part]);
+    expect(overwritten.etag).toBe(receipt.etag);
+    expect(overwritten.version).not.toBe(receipt.version);
+    await evictDurableObject(stub);
+    expect(await namespace.getByName(key).complete()).toEqual(receipt);
+  });
+
+  it('upgrades a legacy receipt without attributing a later version to it', async () => {
+    const { key, stub } = newUpload();
+    await stub.setup({ key, size: 2 });
+    await stub.uploadPart(1, body(1, 2));
+    const { etag } = await stub.complete();
+    await runInDurableObject(stub, (_instance, state) => {
+      const sql = state.storage.sql;
+
+      const migration = sql
+        .exec<{ down: string }>(
+          "SELECT down FROM durability_migrations WHERE name='durability_0040_r2_multipart_metadata_version'"
+        )
+        .one();
+
+      sql.exec(migration.down);
+      sql.exec(
+        "DELETE FROM durability_migrations WHERE name='durability_0040_r2_multipart_metadata_version'"
+      );
+    });
+    await evictDurableObject(stub);
+    const revived = namespace.getByName(key);
+    await revived.setup({ key, size: 2 });
+    expect(await revived.complete()).toStrictEqual({ key, size: 2, etag });
   });
 
   it('serializes setup and completion and rejects changes to the setup and part bytes', async () => {
@@ -376,6 +477,7 @@ describe('R2 multipart upload in workerd', () => {
         key,
         size: 2,
         etag: staged.etag,
+        version: staged.version,
       });
       expect(await env.UPLOAD_BUCKET.head(key)).toMatchObject({
         etag: staged.etag,
@@ -468,10 +570,13 @@ describe('R2 multipart upload in workerd', () => {
         expect(
           state.storage.sql
             .exec(
-              `SELECT name FROM durability_migrations WHERE capability = 'r2Multipart'`
+              `SELECT name FROM durability_migrations WHERE capability = 'r2Multipart' ORDER BY id`
             )
             .toArray()
-        ).toEqual([{ name: 'durability_0027_create_r2_multipart' }]);
+        ).toEqual([
+          { name: 'durability_0027_create_r2_multipart' },
+          { name: 'durability_0040_r2_multipart_metadata_version' },
+        ]);
       });
     }
   );
