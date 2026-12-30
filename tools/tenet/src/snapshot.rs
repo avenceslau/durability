@@ -472,13 +472,17 @@ impl SnapshotExtractor {
                 ResolvedType::Mapped {
                     type_parameter,
                     constraint: Box::new(constraint),
+                    name_type: mapped
+                        .name_type
+                        .as_ref()
+                        .map(|t| Box::new(self.convert_type(t))),
                     template_type: Box::new(template_type),
                     readonly: mapped
                         .readonly
-                        .map(|r| matches!(r, TSMappedTypeModifierOperator::True)),
+                        .map(|r| !matches!(r, TSMappedTypeModifierOperator::Minus)),
                     optional: mapped
                         .optional
-                        .map(|o| matches!(o, TSMappedTypeModifierOperator::True)),
+                        .map(|o| !matches!(o, TSMappedTypeModifierOperator::Minus)),
                 }
             }
 
@@ -503,7 +507,13 @@ impl SnapshotExtractor {
             }
 
             TSType::TSInferType(infer) => {
-                ResolvedType::Infer(infer.type_parameter.name.name.to_string())
+                let name = infer.type_parameter.name.name.to_string();
+                ResolvedType::Infer(match &infer.type_parameter.constraint {
+                    Some(constraint) => {
+                        format!("{name} extends {}", self.convert_type(constraint))
+                    }
+                    None => name,
+                })
             }
 
             TSType::TSTemplateLiteralType(template) => {
@@ -899,6 +909,7 @@ impl<'a> Visit<'a> for SnapshotExtractor {
                         return EnumMember {
                             name: String::new(),
                             value: None,
+                            computed: true,
                             span: None, // Snapshots don't track source spans
                         };
                     }
@@ -916,6 +927,7 @@ impl<'a> Visit<'a> for SnapshotExtractor {
 
                 EnumMember {
                     name: member_name,
+                    computed: value.is_none() && member.initializer.is_some(),
                     value,
                     span: None, // Snapshots don't track source spans
                 }

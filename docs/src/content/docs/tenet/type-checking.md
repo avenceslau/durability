@@ -3,7 +3,7 @@ title: Type checking and configuration
 description: Configure TypeScript resolution, checker timeouts and file exclusions for Tenet.
 ---
 
-Tenet parses TypeScript with Oxc and uses [tsrs](https://github.com/oxc-project/tsrs) for types that need evaluation, such as `z.infer`, mapped types and `Omit<T, K>`. It also uses type information to identify RPC receivers. This doesn't replace running your project's own type checker.
+Tenet parses TypeScript with Oxc and uses [tsrs](https://github.com/oxc-project/tsrs) for types inferred from code, such as `z.infer<typeof schema>` and methods without a return type. It also uses type information to identify RPC receivers. This doesn't replace running your project's own type checker.
 
 ## What gets compared?
 
@@ -14,6 +14,12 @@ Keep imports, dependency types and generated declarations available in **both** 
 ```sh
 npx tenet check origin/main --tsconfig tsconfig.json --tsrs-timeout 10
 ```
+
+Two versions of a type are compared by the values they accept, not by how they're written. Moving fields into an interface, replacing an enum with its values or using `Pick` instead of listing fields isn't a change. The rules are those of `tsc --strict`, with old arguments assigned to the new parameters and new results assigned to the old return type. Three details follow from RPC instead:
+
+- `readonly` is ignored, because the receiver gets a copy.
+- `T` and `Promise<T>` are the same result, because every RPC call is awaited.
+- A method that returned `void` can return anything, because callers had no result to read.
 
 ## Project defaults
 

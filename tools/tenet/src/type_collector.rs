@@ -420,10 +420,14 @@ impl<'a, T: TypeLookup> TypeCollector<'a, T> {
             }
             ResolvedType::Mapped {
                 constraint,
+                name_type,
                 template_type,
                 ..
             } => {
                 self.collect_from_type(constraint, file_path)?;
+                if let Some(name_type) = name_type {
+                    self.collect_from_type(name_type, file_path)?;
+                }
                 self.collect_from_type(template_type, file_path)?;
             }
             ResolvedType::IndexAccess {

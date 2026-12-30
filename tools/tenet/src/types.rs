@@ -84,6 +84,8 @@ pub enum ResolvedType {
     Mapped {
         type_parameter: String,
         constraint: Box<ResolvedType>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name_type: Option<Box<ResolvedType>>,
         template_type: Box<ResolvedType>,
         readonly: Option<bool>,
         optional: Option<bool>,
@@ -124,6 +126,130 @@ pub enum ResolvedType {
         type_arguments: Vec<ResolvedType>,
         resolved: Box<ResolvedType>,
     },
+}
+
+impl ResolvedType {
+    /// Rebuild this type with `map` applied to each type directly inside it.
+    pub(crate) fn map_children(&self, map: &mut dyn FnMut(&Self) -> Self) -> Self {
+        match self {
+            Self::Array(inner) => Self::Array(Box::new(map(inner))),
+            Self::Promise(inner) => Self::Promise(Box::new(map(inner))),
+            Self::Readonly(inner) => Self::Readonly(Box::new(map(inner))),
+            Self::KeyOf(inner) => Self::KeyOf(Box::new(map(inner))),
+            Self::Union(members) => Self::Union(members.iter().map(map).collect()),
+            Self::Intersection(members) => Self::Intersection(members.iter().map(map).collect()),
+            Self::Tuple(elements) => Self::Tuple(
+                elements
+                    .iter()
+                    .map(|element| TupleElement {
+                        type_: map(&element.type_),
+                        ..element.clone()
+                    })
+                    .collect(),
+            ),
+            Self::Object(object) => Self::Object(Box::new(ObjectType {
+                properties: object
+                    .properties
+                    .iter()
+                    .map(|property| ObjectProperty {
+                        name: property.name.clone(),
+                        type_: map(&property.type_),
+                        optional: property.optional,
+                        readonly: property.readonly,
+                        span: property.span,
+                    })
+                    .collect(),
+                index_signature: object.index_signature.as_ref().map(|index| {
+                    Box::new(IndexSignature {
+                        key_type: Box::new(map(&index.key_type)),
+                        value_type: Box::new(map(&index.value_type)),
+                        readonly: index.readonly,
+                    })
+                }),
+                call_signatures: object
+                    .call_signatures
+                    .iter()
+                    .map(|signature| signature.map_children(map))
+                    .collect(),
+                construct_signatures: object
+                    .construct_signatures
+                    .iter()
+                    .map(|signature| signature.map_children(map))
+                    .collect(),
+            })),
+            Self::Function(function) => Self::Function(Box::new(function.map_children(map))),
+            Self::TypeReference {
+                name,
+                type_arguments,
+            } => Self::TypeReference {
+                name: name.clone(),
+                type_arguments: type_arguments.iter().map(map).collect(),
+            },
+            Self::Named {
+                name,
+                type_arguments,
+                resolved,
+            } => Self::Named {
+                name: name.clone(),
+                type_arguments: type_arguments.iter().map(&mut *map).collect(),
+                resolved: Box::new(map(resolved)),
+            },
+            Self::Conditional {
+                check_type,
+                extends_type,
+                true_type,
+                false_type,
+            } => Self::Conditional {
+                check_type: Box::new(map(check_type)),
+                extends_type: Box::new(map(extends_type)),
+                true_type: Box::new(map(true_type)),
+                false_type: Box::new(map(false_type)),
+            },
+            Self::Mapped {
+                type_parameter,
+                constraint,
+                name_type,
+                template_type,
+                readonly,
+                optional,
+            } => Self::Mapped {
+                type_parameter: type_parameter.clone(),
+                constraint: Box::new(map(constraint)),
+                name_type: name_type.as_ref().map(|ty| Box::new(map(ty))),
+                template_type: Box::new(map(template_type)),
+                readonly: *readonly,
+                optional: *optional,
+            },
+            Self::IndexAccess {
+                object_type,
+                index_type,
+            } => Self::IndexAccess {
+                object_type: Box::new(map(object_type)),
+                index_type: Box::new(map(index_type)),
+            },
+            Self::TemplateLiteral { quasis, types } => Self::TemplateLiteral {
+                quasis: quasis.clone(),
+                types: types.iter().map(map).collect(),
+            },
+            Self::String
+            | Self::Number
+            | Self::Boolean
+            | Self::Null
+            | Self::Undefined
+            | Self::Void
+            | Self::Never
+            | Self::Any
+            | Self::Unknown
+            | Self::BigInt
+            | Self::Symbol
+            | Self::StringLiteral(_)
+            | Self::NumberLiteral(_)
+            | Self::BooleanLiteral(_)
+            | Self::TypeOf(_)
+            | Self::Infer(_)
+            | Self::This => self.clone(),
+        }
+    }
 }
 
 impl fmt::Display for ResolvedType {
@@ -353,6 +479,40 @@ pub struct FunctionType {
     pub type_parameters: Vec<TypeParameter>,
     pub parameters: Vec<Parameter>,
     pub return_type: Option<Box<ResolvedType>>,
+}
+
+impl ResolvedType {
+    /// Whether this type or any type inside it satisfies `matches`.
+    pub(crate) fn any(&self, matches: &dyn Fn(&Self) -> bool) -> bool {
+        let mut found = matches(self);
+        if !found {
+            self.map_children(&mut |child| {
+                found = found || child.any(matches);
+                Self::Unknown
+            });
+        }
+        found
+    }
+}
+
+impl FunctionType {
+    fn map_children(&self, map: &mut dyn FnMut(&ResolvedType) -> ResolvedType) -> Self {
+        Self {
+            type_parameters: self.type_parameters.clone(),
+            parameters: self
+                .parameters
+                .iter()
+                .map(|parameter| Parameter {
+                    name: parameter.name.clone(),
+                    type_: parameter.type_.as_ref().map(&mut *map),
+                    optional: parameter.optional,
+                    rest: parameter.rest,
+                    span: parameter.span,
+                })
+                .collect(),
+            return_type: self.return_type.as_ref().map(|ty| Box::new(map(ty))),
+        }
+    }
 }
 
 /// Method signature for class methods.
@@ -828,6 +988,9 @@ pub struct EnumMember {
     pub name: String,
     /// The value of the enum member, if explicitly specified.
     pub value: Option<ResolvedType>,
+    /// Whether the member has an initializer that `value` does not hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computed: bool,
     /// Source location of the enum member (1-based).
     pub span: Option<SourceSpan>,
 }

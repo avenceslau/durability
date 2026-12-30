@@ -515,22 +515,31 @@ fn format_type_with_depth(ty: &ResolvedType, depth: usize) -> String {
         ResolvedType::Mapped {
             type_parameter,
             constraint,
+            name_type,
             template_type,
             readonly,
             optional,
         } => {
             let mut result = String::from("{ ");
-            if *readonly == Some(true) {
-                result.push_str("readonly ");
-            }
+            result.push_str(match readonly {
+                Some(true) => "readonly ",
+                Some(false) => "-readonly ",
+                None => "",
+            });
             result.push_str(&format!(
-                "[{} in {}]",
+                "[{} in {}",
                 type_parameter,
                 format_type_with_depth(constraint, d)
             ));
-            if *optional == Some(true) {
-                result.push('?');
+            if let Some(name_type) = name_type {
+                result.push_str(&format!(" as {}", format_type_with_depth(name_type, d)));
             }
+            result.push(']');
+            result.push_str(match optional {
+                Some(true) => "?",
+                Some(false) => "-?",
+                None => "",
+            });
             result.push_str(&format!(
                 ": {} }}",
                 format_type_with_depth(template_type, d)

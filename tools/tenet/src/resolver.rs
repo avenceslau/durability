@@ -1,12 +1,15 @@
 //! Cross-file type resolution and import tracking.
 
+use crate::assignability::{evaluate, is_builtin, is_utility_type};
 use crate::dts_parser;
 use crate::module_resolver::ModuleResolver;
-use crate::type_checker::{parse_type_string, Checker, TypeCheckerClient, TypeCheckerError};
+use crate::type_checker::{
+    parse_function_hover, parse_generic_alias, parse_type_string, Checker, TypeCheckerClient,
+    TypeCheckerError,
+};
 use crate::types::{
-    ClassDeclaration, EnumDefinition, ExportInfo, ExportKind, FunctionType, ImportInfo, ImportKind,
-    IndexSignature, InterfaceDefinition, ObjectProperty, ObjectType, Parameter, ResolvedType,
-    TupleElement, TypeAliasDefinition, TypeParameter,
+    ClassDeclaration, EnumDefinition, ExportInfo, ExportKind, ImportInfo, ImportKind,
+    InterfaceDefinition, ObjectType, ResolvedType, TypeAliasDefinition, TypeParameter,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
@@ -15,6 +18,15 @@ use std::sync::Arc;
 use tracing::{debug, instrument, trace};
 
 pub(crate) mod baseline;
+
+/// Types that only the type checker can work out from the expressions they refer to.
+pub(crate) fn needs_inference(ty: &ResolvedType) -> bool {
+    match ty {
+        ResolvedType::TypeOf(_) => true,
+        ResolvedType::TypeReference { name, .. } => name == "infer" || name.ends_with(".infer"),
+        _ => false,
+    }
+}
 
 /// Type registry for cross-file type resolution.
 pub struct TypeRegistry {
@@ -67,6 +79,8 @@ pub struct TypeRegistry {
     /// Uses RefCell for interior mutability.
     checker_client: RefCell<TypeCheckerClient>,
     file_contents: RefCell<FxHashMap<String, String>>,
+    /// Results of `infer_alias` by file path and name.
+    inferred_aliases: RefCell<FxHashMap<(String, String), Option<ResolvedType>>>,
 }
 
 // Implement Debug manually since TypeCheckerClient doesn't derive Debug
@@ -126,6 +140,7 @@ impl TypeRegistry {
             path_to_import_source: RefCell::new(FxHashMap::default()),
             checker_client: RefCell::new(checker_client),
             file_contents: RefCell::new(FxHashMap::default()),
+            inferred_aliases: RefCell::new(FxHashMap::default()),
         }
     }
 
@@ -239,6 +254,7 @@ impl TypeRegistry {
         self.classes.remove(file_path);
         self.class_sources.remove(file_path);
         self.resolved_types.remove(file_path);
+        self.inferred_aliases.borrow_mut().clear();
         // Don't remove from file_contents - needed for change detection in register_file_content
     }
 
@@ -698,7 +714,10 @@ impl TypeRegistry {
             }
 
             // Query type at position
-            match client.get_type_at_position(&file_uri, line, character) {
+            let hover = client.get_type_at_position(&file_uri, line, character);
+            // Expanding the result can query the checker again
+            drop(client);
+            match hover {
                 Ok(Some(type_str)) => {
                     trace!(hover_response = %type_str, "Got type checker hover response");
                     // The declaration is missing, for example a generated global in a
@@ -706,12 +725,37 @@ impl TypeRegistry {
                     if type_str.trim_end().ends_with("= /*unresolved*/ any") {
                         return resolved;
                     }
+                    if let (
+                        Some((parameters, body)),
+                        ResolvedType::TypeReference {
+                            name,
+                            type_arguments,
+                        },
+                    ) = (parse_generic_alias(&type_str), &resolved)
+                    {
+                        let body = self.expand_utility_types(body, file_path);
+                        return ResolvedType::Named {
+                            name: name.clone(),
+                            type_arguments: type_arguments.clone(),
+                            resolved: Box::new(self.substitute_type_params(
+                                &body,
+                                &parameters,
+                                type_arguments,
+                            )),
+                        };
+                    }
+                    if let (ResolvedType::TypeOf(_), Some(function)) =
+                        (&resolved, parse_function_hover(&type_str))
+                    {
+                        return function;
+                    }
                     // Extract just the type part from hover response
                     // If extraction fails (e.g., just an interface name without body),
                     // fall back to oxc resolution
                     if let Some(type_part) = crate::type_checker::extract_type_from_hover(&type_str)
                     {
-                        let parsed = parse_type_string(type_part);
+                        let parsed =
+                            self.resolve_printed_names(&parse_type_string(type_part), file_path);
                         debug!(resolved_type = %parsed, "Type checker resolved type successfully");
 
                         // For utility types (Pick, Omit), the type checker may return the type definition
@@ -880,10 +924,14 @@ impl TypeRegistry {
             }
             ResolvedType::Mapped {
                 constraint,
+                name_type,
                 template_type,
                 ..
             } => {
                 self.type_has_unresolvable_references(constraint)
+                    || name_type
+                        .as_ref()
+                        .is_some_and(|t| self.type_has_unresolvable_references(t))
                     || self.type_has_unresolvable_references(template_type)
             }
             _ => false,
@@ -904,7 +952,10 @@ impl TypeRegistry {
             PathBuf::from(file_path)
         };
 
-        let content = std::fs::read_to_string(&abs_path).ok()?;
+        let content = match self.get_file_content(file_path) {
+            Some(content) => content,
+            None => std::fs::read_to_string(&abs_path).ok()?,
+        };
         let file_uri = TypeCheckerClient::file_uri(&abs_path).ok()?;
 
         let mut client = self.checker_client.borrow_mut();
@@ -949,6 +1000,9 @@ impl TypeRegistry {
         match client.get_type_at_position(&file_uri, line, character) {
             Ok(Some(type_str)) => {
                 trace!(hover_response = %type_str, "Got type checker hover response for external type");
+                if type_str.trim_end().ends_with("= /*unresolved*/ any") {
+                    return None;
+                }
                 // Extract just the type part from hover response
                 if let Some(type_part) = crate::type_checker::extract_type_from_hover(&type_str) {
                     let parsed = crate::type_checker::parse_type_string(type_part);
@@ -969,6 +1023,88 @@ impl TypeRegistry {
         }
 
         None
+    }
+
+    /// The checker prints type names that `file_path` never imports, for example when a
+    /// method returns what a helper returns. Find them in the modules it depends on.
+    pub(crate) fn resolve_printed_names(&self, ty: &ResolvedType, file_path: &str) -> ResolvedType {
+        let ty = ty.map_children(&mut |child| self.resolve_printed_names(child, file_path));
+        let ResolvedType::TypeReference {
+            name,
+            type_arguments,
+        } = &ty
+        else {
+            return ty;
+        };
+        if is_utility_type(name) || is_builtin(name) || name.contains('.') {
+            return ty;
+        }
+        match self.declaring_file(name, file_path) {
+            Some(declaring_file) if declaring_file != file_path => {
+                match self.resolve_type_reference(name, type_arguments, &declaring_file) {
+                    ResolvedType::TypeReference { name: resolved, .. } if resolved == *name => ty,
+                    resolved => ResolvedType::Named {
+                        name: name.clone(),
+                        type_arguments: type_arguments.clone(),
+                        resolved: Box::new(resolved),
+                    },
+                }
+            }
+            _ => ty,
+        }
+    }
+
+    /// The nearest file that declares `name`, unless equally near files both do.
+    fn declaring_file(&self, name: &str, file_path: &str) -> Option<String> {
+        let declares = |file: &String| {
+            self.type_aliases
+                .get(file)
+                .is_some_and(|aliases| aliases.contains_key(name))
+                || self
+                    .interfaces
+                    .get(file)
+                    .is_some_and(|interfaces| interfaces.contains_key(name))
+                || self
+                    .enums
+                    .get(file)
+                    .is_some_and(|enums| enums.contains_key(name))
+        };
+        let imported = self
+            .imports
+            .get(file_path)
+            .is_some_and(|imports| imports.iter().any(|import| import.imports_name(name)));
+        if imported {
+            return None;
+        }
+        let mut seen = FxHashSet::from_iter([file_path.to_string()]);
+        let mut files = vec![file_path.to_string()];
+        while !files.is_empty() {
+            let mut declaring = files.iter().filter(|file| declares(file));
+            if let Some(file) = declaring.next() {
+                return declaring.next().is_none().then(|| file.clone());
+            }
+            files = files
+                .iter()
+                .flat_map(|file| self.module_dependencies(file))
+                .filter(|file| seen.insert(file.clone()))
+                .collect();
+        }
+        None
+    }
+
+    /// Aliases such as `typeof Schema.Type` in files that only had their names registered.
+    fn infer_alias(&self, name: &str, file_path: &str) -> Option<ResolvedType> {
+        let key = (file_path.to_string(), name.to_string());
+        if let Some(inferred) = self.inferred_aliases.borrow().get(&key) {
+            return inferred.clone();
+        }
+        let inferred = self
+            .resolve_external_type_with_checker(name, file_path)
+            .filter(|ty| !ty.any(&needs_inference));
+        self.inferred_aliases
+            .borrow_mut()
+            .insert(key, inferred.clone());
+        inferred
     }
 
     /// Check if a file path is external (in node_modules).
@@ -1172,6 +1308,20 @@ impl TypeRegistry {
             return builtin;
         }
 
+        if let Some((source, imported)) = name
+            .strip_prefix("import(")
+            .and_then(|rest| rest.split_once(")."))
+        {
+            let source = self.resolve_import_path(source, file_path);
+            return match self.resolve_type_reference(imported, type_arguments, &source) {
+                ResolvedType::TypeReference { .. } => ResolvedType::TypeReference {
+                    name: name.to_string(),
+                    type_arguments: type_arguments.to_vec(),
+                },
+                resolved => resolved,
+            };
+        }
+
         // Handle namespace access (e.g., Types.Foo)
         if name.contains('.') {
             trace!("Resolving as namespace type");
@@ -1185,6 +1335,11 @@ impl TypeRegistry {
         if let Some(file_aliases) = self.type_aliases.get(file_path) {
             if let Some(alias) = file_aliases.get(name) {
                 trace!("Found in local type aliases");
+                if alias.type_parameters.is_empty() && alias.resolved_type.any(&needs_inference) {
+                    if let Some(inferred) = self.infer_alias(name, file_path) {
+                        return self.resolve_type_recursively(&inferred, file_path);
+                    }
+                }
                 // Substitute type arguments if needed
                 let resolved = if !type_arguments.is_empty() && !alias.type_parameters.is_empty() {
                     self.substitute_type_params(
@@ -1226,6 +1381,12 @@ impl TypeRegistry {
             }
         }
 
+        if let Some(enum_def) = self.enums.get(file_path).and_then(|enums| enums.get(name)) {
+            if let Some(values) = enum_values(enum_def) {
+                return ResolvedType::Union(values);
+            }
+        }
+
         // Look up in external interfaces (from .d.ts files in node_modules)
         if is_external {
             if let Some(interface) = self.get_external_interface(file_path, name) {
@@ -1246,16 +1407,6 @@ impl TypeRegistry {
             return resolved;
         }
 
-        // Try to resolve via external re-exports
-        if is_external {
-            if let Some(resolved) =
-                self.resolve_via_external_reexport(name, type_arguments, file_path)
-            {
-                trace!("Resolved via external re-export");
-                return resolved;
-            }
-        }
-
         // Return as unresolved type reference
         trace!("Type unresolved, returning TypeReference");
         ResolvedType::TypeReference {
@@ -1273,118 +1424,22 @@ impl TypeRegistry {
                 type_arguments,
             } => {
                 // Resolve the type reference (this will handle circular refs via resolving set)
-                let resolved_args: Vec<ResolvedType> = type_arguments
+                let type_arguments: Vec<ResolvedType> = type_arguments
                     .iter()
                     .map(|arg| self.resolve_type_recursively(arg, file_path))
                     .collect();
-                self.resolve_type_reference(name, &resolved_args, file_path)
+                match self.resolve_type_reference(name, &type_arguments, file_path) {
+                    unresolved @ ResolvedType::TypeReference { .. } => unresolved,
+                    resolved => ResolvedType::Named {
+                        name: name.clone(),
+                        type_arguments,
+                        resolved: Box::new(resolved),
+                    },
+                }
             }
-            ResolvedType::Intersection(members) => {
-                // Recursively resolve intersection members
-                ResolvedType::Intersection(
-                    members
-                        .iter()
-                        .map(|m| self.resolve_type_recursively(m, file_path))
-                        .collect(),
-                )
-            }
-            ResolvedType::Union(members) => {
-                // Recursively resolve union members
-                ResolvedType::Union(
-                    members
-                        .iter()
-                        .map(|m| self.resolve_type_recursively(m, file_path))
-                        .collect(),
-                )
-            }
-            ResolvedType::Array(inner) => {
-                ResolvedType::Array(Box::new(self.resolve_type_recursively(inner, file_path)))
-            }
-            ResolvedType::Promise(inner) => {
-                ResolvedType::Promise(Box::new(self.resolve_type_recursively(inner, file_path)))
-            }
-            ResolvedType::Object(obj) => {
-                // Recursively resolve property types
-                ResolvedType::Object(Box::new(ObjectType {
-                    properties: obj
-                        .properties
-                        .iter()
-                        .map(|p| ObjectProperty {
-                            name: p.name.clone(),
-                            type_: self.resolve_type_recursively(&p.type_, file_path),
-                            optional: p.optional,
-                            readonly: p.readonly,
-                            span: p.span,
-                        })
-                        .collect(),
-                    index_signature: obj.index_signature.as_ref().map(|idx| {
-                        Box::new(IndexSignature {
-                            key_type: Box::new(
-                                self.resolve_type_recursively(&idx.key_type, file_path),
-                            ),
-                            value_type: Box::new(
-                                self.resolve_type_recursively(&idx.value_type, file_path),
-                            ),
-                            readonly: idx.readonly,
-                        })
-                    }),
-                    call_signatures: obj
-                        .call_signatures
-                        .iter()
-                        .map(|sig| self.resolve_function_type_recursively(sig, file_path))
-                        .collect(),
-                    construct_signatures: obj
-                        .construct_signatures
-                        .iter()
-                        .map(|sig| self.resolve_function_type_recursively(sig, file_path))
-                        .collect(),
-                }))
-            }
-            ResolvedType::Function(func) => ResolvedType::Function(Box::new(
-                self.resolve_function_type_recursively(func, file_path),
-            )),
-            ResolvedType::Tuple(elements) => ResolvedType::Tuple(
-                elements
-                    .iter()
-                    .map(|e| TupleElement {
-                        type_: self.resolve_type_recursively(&e.type_, file_path),
-                        optional: e.optional,
-                        rest: e.rest,
-                        label: e.label.clone(),
-                    })
-                    .collect(),
-            ),
-            // Primitive types and others don't need resolution
-            _ => ty.clone(),
-        }
-    }
-
-    /// Helper to resolve function types recursively.
-    fn resolve_function_type_recursively(
-        &self,
-        func: &FunctionType,
-        file_path: &str,
-    ) -> FunctionType {
-        FunctionType {
-            type_parameters: func.type_parameters.clone(),
-            parameters: func
-                .parameters
-                .iter()
-                .map(|p| Parameter {
-                    name: p.name.clone(),
-                    type_: p
-                        .type_
-                        .as_ref()
-                        .map(|t| self.resolve_type_recursively(t, file_path)),
-                    optional: p.optional,
-                    rest: p.rest,
-                    span: p.span,
-                })
-                .collect(),
-            return_type: func
-                .return_type
-                .as_ref()
-                .map(|t| Box::new(self.resolve_type_recursively(t, file_path))),
+            // Already resolved where it was declared, where the same names can mean other types
+            ResolvedType::Named { .. } => ty.clone(),
+            _ => ty.map_children(&mut |child| self.resolve_type_recursively(child, file_path)),
         }
     }
 
@@ -1406,27 +1461,43 @@ impl TypeRegistry {
         let namespace = parts[0];
         let type_name = parts[1];
 
-        // Find the namespace import
-        if let Some(imports) = self.imports.get(file_path) {
-            for import in imports {
-                if let ImportKind::Namespace { local } = &import.kind {
-                    if local == namespace {
-                        // Try to resolve from the source file
-                        // For now, return as unresolved - full resolution would require
-                        // tracking the actual file path
-                        return ResolvedType::TypeReference {
-                            name: type_name.to_string(),
-                            type_arguments: type_arguments.to_vec(),
-                        };
-                    }
-                }
+        if let Some(enum_def) = self
+            .enums
+            .get(file_path)
+            .and_then(|enums| enums.get(namespace))
+        {
+            let member = enum_def.members.iter().position(|m| m.name == type_name);
+            if let (Some(index), Some(values)) = (member, enum_values(enum_def)) {
+                return values[index].clone();
             }
         }
 
-        ResolvedType::TypeReference {
-            name: full_name.to_string(),
-            type_arguments: type_arguments.to_vec(),
+        if let Some(imports) = self.imports.get(file_path) {
+            for import in imports {
+                let source_name = match &import.kind {
+                    ImportKind::Namespace { local } if local == namespace => type_name.to_string(),
+                    ImportKind::Named { imported, local } if local == namespace => {
+                        format!("{imported}.{type_name}")
+                    }
+                    _ => continue,
+                };
+                let source = self.resolve_import_path(&import.source, file_path);
+                return match self.resolve_type_reference(&source_name, type_arguments, &source) {
+                    // Names of the imported file mean nothing in this one
+                    ResolvedType::TypeReference { .. } => ResolvedType::TypeReference {
+                        name: full_name.to_string(),
+                        type_arguments: type_arguments.to_vec(),
+                    },
+                    resolved => resolved,
+                };
+            }
         }
+
+        self.resolve_via_reexport(full_name, type_arguments, file_path)
+            .unwrap_or_else(|| ResolvedType::TypeReference {
+                name: full_name.to_string(),
+                type_arguments: type_arguments.to_vec(),
+            })
     }
 
     /// Try to resolve a type via imports.
@@ -1481,72 +1552,50 @@ impl TypeRegistry {
         None
     }
 
-    /// Try to resolve a type via re-exports.
+    /// Follow a type through `export { A } from` and `export * from`.
     fn resolve_via_reexport(
         &self,
         name: &str,
         type_arguments: &[ResolvedType],
         file_path: &str,
     ) -> Option<ResolvedType> {
-        let exports = self.exports.get(file_path)?.clone();
-
-        for export in exports {
-            if export.name == name {
-                if let ExportKind::ReExport {
-                    source,
-                    original_name,
-                } = &export.kind
-                {
-                    // Resolve the source path and follow the re-export
-                    let resolved_source = self.resolve_import_path(source, file_path);
-                    return Some(self.resolve_type_reference(
-                        original_name,
-                        type_arguments,
-                        &resolved_source,
-                    ));
-                }
+        let exports = if self.is_external_path(file_path) {
+            self.get_external_exports(file_path)?
+        } else {
+            self.exports.get(file_path)?.clone()
+        };
+        let (exported, member) = match name.split_once('.') {
+            Some((exported, member)) => (exported, format!(".{member}")),
+            None => (name, String::new()),
+        };
+        let lookup = |original_name: &str, member: &str, source: &str| {
+            self.resolve_type_reference(
+                &format!("{original_name}{member}"),
+                type_arguments,
+                &self.resolve_import_path(source, file_path),
+            )
+        };
+        // An explicit export wins over a star that also has the name
+        for export in exports.iter().filter(|export| export.name == exported) {
+            if let ExportKind::ReExport {
+                source,
+                original_name,
+            } = &export.kind
+            {
+                return match member.strip_prefix('.') {
+                    Some(member) if original_name == "*" => Some(lookup(member, "", source)),
+                    _ => Some(lookup(original_name, &member, source)),
+                };
             }
         }
-
-        None
-    }
-
-    /// Try to resolve a type via re-exports from external .d.ts files.
-    fn resolve_via_external_reexport(
-        &self,
-        name: &str,
-        type_arguments: &[ResolvedType],
-        file_path: &str,
-    ) -> Option<ResolvedType> {
-        let exports = self.get_external_exports(file_path)?;
-
-        for export in exports {
-            if export.name == name || export.name == "*" {
-                if let ExportKind::ReExport {
-                    source,
-                    original_name,
-                } = &export.kind
-                {
-                    // Resolve the source path and follow the re-export
-                    let resolved_source = self.resolve_import_path(source, file_path);
-
-                    // For `export * from './module'`, look up the original name
-                    let lookup_name = if original_name == "*" {
-                        name
-                    } else {
-                        original_name
-                    };
-
-                    return Some(self.resolve_type_reference(
-                        lookup_name,
-                        type_arguments,
-                        &resolved_source,
-                    ));
-                }
-            }
-        }
-
-        None
+        exports
+            .iter()
+            .filter(|export| export.name == "*")
+            .find_map(|export| match &export.kind {
+                ExportKind::ReExport { source, .. } => Some(lookup(name, "", source))
+                    .filter(|resolved| !matches!(resolved, ResolvedType::TypeReference { .. })),
+                _ => None,
+            })
     }
 
     /// Registry keys of the files `file_path` imports from or re-exports, the
@@ -1684,60 +1733,60 @@ impl TypeRegistry {
         type_arguments: &[ResolvedType],
         file_path: &str,
     ) -> ResolvedType {
-        let mut properties = interface.properties.clone();
-
-        // Substitute type parameters if provided
-        if !type_arguments.is_empty() && !interface.type_parameters.is_empty() {
-            properties = properties
-                .into_iter()
-                .map(|mut prop| {
-                    prop.type_ = self.substitute_type_params(
-                        &prop.type_,
-                        &interface.type_parameters,
-                        type_arguments,
-                    );
-                    prop
-                })
-                .collect();
-        }
-
-        // Handle extends clause - merge properties from parent interfaces
-        let mut all_properties = Vec::new();
-        for extends_type in &interface.extends {
-            if let ResolvedType::TypeReference {
-                name,
-                type_arguments: ext_args,
-            } = extends_type
-            {
-                // Resolve the extended interface
-                let resolved = self.resolve_type_reference(name, ext_args, file_path);
-                if let ResolvedType::Object(parent_obj) = resolved {
-                    // Add parent properties (child properties will override)
-                    for parent_prop in parent_obj.properties {
-                        if !all_properties
-                            .iter()
-                            .any(|p: &ObjectProperty| p.name == parent_prop.name)
-                        {
-                            all_properties.push(parent_prop);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Add interface's own properties (they override parent properties)
-        for prop in properties {
-            // Remove any existing property with the same name
-            all_properties.retain(|p| p.name != prop.name);
-            all_properties.push(prop);
-        }
-
-        let object = ResolvedType::Object(Box::new(ObjectType {
-            properties: all_properties,
+        let own = ResolvedType::Object(Box::new(ObjectType {
+            properties: interface.properties.clone(),
             index_signature: interface.index_signature.clone(),
             call_signatures: interface.call_signatures.clone(),
             construct_signatures: interface.construct_signatures.clone(),
         }));
+        let own = self.substitute_type_params(&own, &interface.type_parameters, type_arguments);
+
+        // Handle extends clause - merge properties from parent interfaces
+        let mut inherited = Vec::new();
+        let mut parents = Vec::new();
+        for extends_type in &interface.extends {
+            let parent = self.resolve_type_recursively(
+                &self.substitute_type_params(
+                    extends_type,
+                    &interface.type_parameters,
+                    type_arguments,
+                ),
+                file_path,
+            );
+            match evaluate(&parent) {
+                ResolvedType::Object(object) => inherited.push(*object),
+                _ => parents.push(parent),
+            }
+        }
+
+        let object = match own {
+            ResolvedType::Object(mut own) => {
+                for parent in inherited {
+                    // Own properties override inherited ones
+                    let missing: Vec<_> = parent
+                        .properties
+                        .into_iter()
+                        .filter(|p| {
+                            !own.properties
+                                .iter()
+                                .any(|existing| existing.name == p.name)
+                        })
+                        .collect();
+                    own.properties.extend(missing);
+                    own.index_signature = own.index_signature.or(parent.index_signature);
+                    own.call_signatures.extend(parent.call_signatures);
+                    own.construct_signatures.extend(parent.construct_signatures);
+                }
+                ResolvedType::Object(own)
+            }
+            other => other,
+        };
+        let object = if parents.is_empty() {
+            object
+        } else {
+            parents.push(object);
+            ResolvedType::Intersection(parents)
+        };
 
         // Resolve nested references in the DEFINING file's scope. Otherwise a
         // property typed as a sibling type (not imported by the consuming file)
@@ -1755,142 +1804,19 @@ impl TypeRegistry {
         params: &[TypeParameter],
         args: &[ResolvedType],
     ) -> ResolvedType {
-        match type_ {
-            ResolvedType::TypeReference {
-                name,
-                type_arguments,
-            } => {
-                // Check if this is a type parameter
-                for (i, param) in params.iter().enumerate() {
-                    if &param.name == name && type_arguments.is_empty() {
-                        if let Some(arg) = args.get(i) {
-                            return arg.clone();
-                        } else if let Some(default) = &param.default {
-                            return default.clone();
-                        }
-                    }
-                }
-                // Recursively substitute in type arguments
-                ResolvedType::TypeReference {
-                    name: name.clone(),
-                    type_arguments: type_arguments
-                        .iter()
-                        .map(|t| self.substitute_type_params(t, params, args))
-                        .collect(),
+        if let ResolvedType::TypeReference {
+            name,
+            type_arguments,
+        } = type_
+        {
+            let parameter = params.iter().position(|param| &param.name == name);
+            if let (Some(i), true) = (parameter, type_arguments.is_empty()) {
+                if let Some(arg) = args.get(i).or(params[i].default.as_ref()) {
+                    return arg.clone();
                 }
             }
-            ResolvedType::Array(inner) => {
-                ResolvedType::Array(Box::new(self.substitute_type_params(inner, params, args)))
-            }
-            ResolvedType::Promise(inner) => {
-                ResolvedType::Promise(Box::new(self.substitute_type_params(inner, params, args)))
-            }
-            ResolvedType::Union(members) => ResolvedType::Union(
-                members
-                    .iter()
-                    .map(|m| self.substitute_type_params(m, params, args))
-                    .collect(),
-            ),
-            ResolvedType::Intersection(members) => ResolvedType::Intersection(
-                members
-                    .iter()
-                    .map(|m| self.substitute_type_params(m, params, args))
-                    .collect(),
-            ),
-            ResolvedType::Tuple(elements) => ResolvedType::Tuple(
-                elements
-                    .iter()
-                    .map(|e| TupleElement {
-                        type_: self.substitute_type_params(&e.type_, params, args),
-                        optional: e.optional,
-                        rest: e.rest,
-                        label: e.label.clone(),
-                    })
-                    .collect(),
-            ),
-            ResolvedType::Object(obj) => ResolvedType::Object(Box::new(ObjectType {
-                properties: obj
-                    .properties
-                    .iter()
-                    .map(|p| ObjectProperty {
-                        name: p.name.clone(),
-                        type_: self.substitute_type_params(&p.type_, params, args),
-                        optional: p.optional,
-                        readonly: p.readonly,
-                        span: p.span,
-                    })
-                    .collect(),
-                index_signature: obj.index_signature.as_ref().map(|idx| {
-                    Box::new(IndexSignature {
-                        key_type: Box::new(self.substitute_type_params(
-                            &idx.key_type,
-                            params,
-                            args,
-                        )),
-                        value_type: Box::new(self.substitute_type_params(
-                            &idx.value_type,
-                            params,
-                            args,
-                        )),
-                        readonly: idx.readonly,
-                    })
-                }),
-                call_signatures: obj
-                    .call_signatures
-                    .iter()
-                    .map(|sig| self.substitute_function_type(sig, params, args))
-                    .collect(),
-                construct_signatures: obj
-                    .construct_signatures
-                    .iter()
-                    .map(|sig| self.substitute_function_type(sig, params, args))
-                    .collect(),
-            })),
-            ResolvedType::Function(func) => {
-                ResolvedType::Function(Box::new(self.substitute_function_type(func, params, args)))
-            }
-            ResolvedType::Conditional {
-                check_type,
-                extends_type,
-                true_type,
-                false_type,
-            } => ResolvedType::Conditional {
-                check_type: Box::new(self.substitute_type_params(check_type, params, args)),
-                extends_type: Box::new(self.substitute_type_params(extends_type, params, args)),
-                true_type: Box::new(self.substitute_type_params(true_type, params, args)),
-                false_type: Box::new(self.substitute_type_params(false_type, params, args)),
-            },
-            _ => type_.clone(),
         }
-    }
-
-    fn substitute_function_type(
-        &self,
-        func: &FunctionType,
-        params: &[TypeParameter],
-        args: &[ResolvedType],
-    ) -> FunctionType {
-        FunctionType {
-            type_parameters: func.type_parameters.clone(),
-            parameters: func
-                .parameters
-                .iter()
-                .map(|p| Parameter {
-                    name: p.name.clone(),
-                    type_: p
-                        .type_
-                        .as_ref()
-                        .map(|t| self.substitute_type_params(t, params, args)),
-                    optional: p.optional,
-                    rest: p.rest,
-                    span: p.span,
-                })
-                .collect(),
-            return_type: func
-                .return_type
-                .as_ref()
-                .map(|t| Box::new(self.substitute_type_params(t, params, args))),
-        }
+        type_.map_children(&mut |child| self.substitute_type_params(child, params, args))
     }
 
     /// Check if a type name could resolve to DurableObject or WorkerEntrypoint
@@ -2518,6 +2444,30 @@ fn resolve_builtin_type(name: &str, type_arguments: &[ResolvedType]) -> Option<R
         }
         _ => None,
     }
+}
+
+/// An enum crosses RPC as its member values. `None` if a value needs evaluation.
+fn enum_values(enum_def: &EnumDefinition) -> Option<Vec<ResolvedType>> {
+    let mut next = Some(0.0);
+    let values = enum_def
+        .members
+        .iter()
+        .map(|member| {
+            let value = match &member.value {
+                Some(value) => value.clone(),
+                None if member.computed => return None,
+                None => ResolvedType::NumberLiteral(next?.to_string()),
+            };
+            next = match &value {
+                ResolvedType::NumberLiteral(number) => {
+                    number.parse::<f64>().ok().map(|number| number + 1.0)
+                }
+                _ => None,
+            };
+            Some(value)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!values.is_empty()).then_some(values)
 }
 
 /// Helper to track file dependencies.
