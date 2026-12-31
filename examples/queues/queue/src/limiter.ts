@@ -36,7 +36,7 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
     scheduler: this.scheduler,
     limit: () => this.share().permits,
     groupLimit: (target) => this.share().targets[target],
-    roundWaitMs: 10,
+    roundWaitMs: 2,
     roundPeriodMs: 5,
     onLifecycleEvent: (event) => {
       if (event.type === 'round') {
@@ -85,18 +85,40 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
     return new Promise<void>((resolve) => this.waiting.add(resolve));
   }
 
+  private async waitForGrant(message: SemaphoreRequest) {
+    const deadline = Date.now() + recheckMs;
+
+    for (;;) {
+      if (this.full) {
+        await this.waitForCapacity();
+      }
+
+      const reply = await this.semaphore.handle(message);
+
+      if (
+        reply.type !== 'grant' ||
+        reply.grants.length ||
+        reply.leases?.length ||
+        !this.full ||
+        Date.now() >= deadline ||
+        !reply.blocked.some((block) => block.reason === 'limit')
+      ) {
+        return reply;
+      }
+    }
+  }
+
   async permits(message: SemaphoreRequest) {
     const finish = this.requests.begin('inbound');
 
     try {
-      // Hold only new demand. Claim and release reports must reach the semaphore immediately.
+      // Only a request without reports can safely join another round in the same RPC.
       if (
-        this.full &&
         message.type === 'request' &&
         !message.grants.length &&
         !message.leases?.length
       ) {
-        await this.waitForCapacity();
+        return await this.waitForGrant(message);
       }
 
       // Let older requests compete in the round that processes a piggybacked return.

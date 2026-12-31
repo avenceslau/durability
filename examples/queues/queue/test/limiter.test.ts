@@ -45,6 +45,35 @@ it('admits a parked waiter when a sync gives back the permit', async () => {
   expect((await limiter.sample('owner')).granted).toBe(1);
 });
 
+it('keeps the losing waiter in the same RPC until the next handoff', async () => {
+  const { limiter, grantId, waiting } = await saturated();
+  const later = limiter.permits(request('later', 3));
+  await expect.poll(async () => (await limiter.sample('owner')).blocked).toBe(2);
+
+  await limiter.permits({
+    type: 'sync',
+    v: 1,
+    clientId: 'busy',
+    grants: [{ grantId, claimed: 1, released: 1 }],
+  });
+
+  const first = await waiting;
+
+  if (first.type !== 'grant' || !first.grants[0]) {
+    throw new Error('The oldest waiter did not get the permit');
+  }
+
+  await limiter.permits({
+    type: 'sync',
+    v: 1,
+    clientId: 'older',
+    grants: [{ grantId: first.grants[0].grantId, claimed: 1, released: 1 }],
+  });
+
+  expect(await later).toMatchObject({ grants: [{ permits: 1 }] });
+  expect((await limiter.sample('owner')).granted).toBe(1);
+});
+
 it('lets earlier demand compete with a combined return and request', async () => {
   const { limiter, grantId, waiting } = await saturated();
 
