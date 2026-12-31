@@ -267,6 +267,33 @@ describe('semaphore queue', () => {
     ]);
   });
 
+  it('starts a return before the next timer and retries a failed report', async () => {
+    const { queue, holderFor } = fixture({ limit: 1 });
+    const holder = holderFor('acct');
+    await queue.enqueue([{ id: 'a', key: 'acct', body: 'A' }]);
+    await settle();
+    expect((await holder.usage()).granted).toBe(1);
+
+    const handle = vi.spyOn(holder, 'handle');
+
+    const attempted = new Promise<void>((resolve) => {
+      handle.mockImplementationOnce(async () => {
+        resolve();
+        throw new Error('return failed');
+      });
+    });
+
+    expect(await queue.release('a', { reportImmediately: true })).toBe(true);
+    await attempted;
+    expect(handle).toHaveBeenCalledWith(expect.objectContaining({ type: 'sync' }));
+    expect((await holder.usage()).granted).toBe(1);
+    expect(await queue.release('a', { reportImmediately: true })).toBe(false);
+
+    await settle(10_000);
+    expect((await holder.usage()).granted).toBe(0);
+    expect(handle.mock.calls.length).toBeGreaterThan(1);
+  });
+
   it('skips the request when the key already holds unclaimed permits', async () => {
     const { queue, calls, admitted } = fixture({ limit: 5 });
     await queue.enqueue([{ id: 'a', key: 'acct', body: 'A' }]);

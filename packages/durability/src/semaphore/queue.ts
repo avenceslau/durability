@@ -11,6 +11,7 @@ import {
 } from '../migrations.js';
 import {
   DurabilityOutbox,
+  publishNow,
   stageWithin,
   type OutboxEntry,
 } from '../outbox/index.js';
@@ -440,8 +441,15 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     return { queued: queued.map((row) => row.id), duplicates };
   }
 
-  /** The item finished: its permit returns to the holder. Idempotent. */
-  async release(id: string): Promise<boolean> {
+  /**
+   * Return an admitted permit once. `reportImmediately` starts publishing a
+   * grant return after commit, without waiting for the holder's acknowledgement.
+   * Lease returns and the default path use scheduled publication.
+   */
+  async release(
+    id: string,
+    options?: { reportImmediately?: boolean }
+  ): Promise<boolean> {
     const released = await this.#engine.transaction(() => {
       const store = this.#store;
       const item = store.getItem(id);
@@ -486,6 +494,18 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
 
     if (!released) {
       return false;
+    }
+
+    if (options?.reportImmediately && released.grant_id !== null) {
+      const key = pairKey(released.key, `grant:${released.grant_id}`);
+
+      const onError = (cause: unknown) =>
+        reportFailure('durability.semaphore_queue.release_failed', { id }, cause);
+
+      this.#engine.waitUntil(
+        publishNow(this.#outbox, key).catch(onError),
+        onError
+      );
     }
 
     this.#emit({

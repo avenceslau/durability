@@ -1705,12 +1705,18 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     if (item === undefined) {
       return;
     }
+
     // Given back before it is forgotten: if this fails, the record is what
     // makes the next run try again. An item the limiter is confirming right
     // now is neither held nor queued; `admit` releases it when it arrives.
-    if (!(await this.permits.release(item))) {
+    const released = await this.permits.release(item, {
+      reportImmediately: this.config?.partitionsExceedLimit === true,
+    });
+
+    if (!released) {
       await this.permits.cancel(item);
     }
+
     this.heldSince.delete(item);
     this.ctx.storage.kv.delete(`permit:${name}`);
   }
