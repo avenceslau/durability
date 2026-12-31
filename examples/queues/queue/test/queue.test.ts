@@ -1,4 +1,4 @@
-import { runInDurableObject, SELF } from 'cloudflare:test';
+import { evictDurableObject, runInDurableObject, SELF } from 'cloudflare:test';
 import { env, exports as workerExports } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import type { QueueAdmin, QueueBinding } from '../src/index';
@@ -1044,6 +1044,95 @@ describe('fifo queue', () => {
     expect((await queueAdmin.list()).map((entry) => entry.name)).not.toContain(
       queue
     );
+  });
+
+  it.each([[1, 2], [2, 1]])(
+    'hands off unrelated keys across a %i to %i resize while a retry waits',
+    async (from, to) => {
+      const queue = await createQueue({
+        partitions: { min: 1, max: 2 },
+        maxConcurrency: 1,
+      });
+
+      const resize = (count: number) =>
+        admin(`/queues/${queue}/resize`, 'POST', { partitions: count });
+
+      if (from === 2) {
+        await expectOk(await resize(from));
+      }
+
+      const layout = { epoch: from, count: 2 };
+      const index = partitionFor(queue, layout, 'slow').index;
+
+      const other = Array.from({ length: 64 }, (_, n) => `other-${n}`).find(
+        (key) => partitionFor(queue, layout, key).index === index
+      )!;
+
+      const behavior = { retryOnce: [1], retryDelaySeconds: 6 };
+      await addTarget(queue, 'orders', { perKeyHandoff: true, maxBatchSize: 1 }, behavior);
+      await addTarget(queue, 'control', { maxBatchSize: 1 }, behavior);
+
+      await expectOk(await produce(queue, [{ key: 'slow', body: 1 }]));
+      await waitFor(
+        () => overview(queue),
+        (state) => state.partitions.some((sample) =>
+          sample.targets.orders?.retries === 1 && sample.targets.control?.retries === 1
+        )
+      );
+      await expectOk(await resize(to));
+      await expectOk(await produce(queue, [
+        { key: 'slow', body: 2 },
+        { key: other, body: 3 },
+      ]));
+
+      const first = await received(queue, 'orders', 1);
+      expect(first.map((entry) => entry.bodies)).toEqual([[3]]);
+      expect(await stores.getByName(queue).deliveries('control')).toEqual([]);
+
+      const control = await received(queue, 'control', 3);
+      const orders = await received(queue, 'orders', 3);
+      expect(orders.map((entry) => entry.bodies)).toEqual([[3], [1], [2]]);
+      expect(orders.map((entry) => entry.attempts)).toEqual([[1], [2], [1]]);
+      expect(control.map((entry) => entry.bodies)).toEqual([[1], [2], [3]]);
+      expect(await stores.getByName(queue).mostRunningAtOnce()).toBe(1);
+    }
+  );
+
+  it('releases one retried key before its peer drains, even after eviction', async () => {
+    const queue = await createQueue({ partitions: { min: 1, max: 2 } });
+    const sink = stores.getByName(queue);
+
+    const retries = (count: number) => waitFor(
+      () => overview(queue),
+      (state) => state.partitions[0]?.targets.orders?.retries === count
+    );
+
+    await addTarget(
+      queue,
+      'orders',
+      { perKeyHandoff: true },
+      { retryOnce: [1], retryDelaySeconds: 12 }
+    );
+    await expectOk(await produce(queue, [{ key: 'slow', body: 1 }]));
+    await retries(1);
+    await sink.behave('orders', { retryOnce: [2], retryDelaySeconds: 4 });
+    await expectOk(await produce(queue, [{ key: 'fast', body: 2 }]));
+    await retries(2);
+    await expectOk(await admin(`/queues/${queue}/resize`, 'POST', { partitions: 2 }));
+    await expectOk(await produce(queue, [
+      { key: 'slow', body: 4 },
+      { key: 'fast', body: 3 },
+      { key: 'unrelated', body: 5 },
+    ]));
+
+    const first = await received(queue, 'orders', 1);
+    expect(first.flatMap((entry) => entry.bodies)).toEqual([5]);
+    const successor = partitionFor(queue, { epoch: 2, count: 2 }, 'slow');
+    await evictDurableObject(partitions.getByName(partitionName(successor)));
+
+    const complete = await received(queue, 'orders', 5);
+    expect(complete.flatMap((entry) => entry.bodies)).toEqual([5, 2, 3, 1, 4]);
+    expect(complete.flatMap((entry) => entry.attempts)).toEqual([1, 2, 1, 2, 1]);
   });
 
   it('keeps every key in order across a resize', async () => {

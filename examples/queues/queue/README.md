@@ -298,10 +298,23 @@ The [architecture guide](https://durability.shirei.dev/compositions/fifo-queue/)
 
 1. The orchestrator tells the current partitions to stop accepting, each on its own and again until it answers, because a partition under load turns calls away. A stopped partition refuses sends and answers with the new layout, so a Worker isolate holding an old partition list is redirected instead of accepted out of order. A key moves to the new layout only once its own partition has stopped: until then, another isolate can still store that key there. A Worker that one partition has redirected therefore tells the next old partition to stop before it moves that partition's key, so the stop travels with the sends themselves and does not wait for the orchestrator to get through to a busy partition.
 2. It publishes the new partitions. They accept at once.
-3. A target is delivered from the new partitions only once the old ones have nothing left for it: every message acknowledged or dead-lettered.
+3. By default, a target receives messages from the new partitions only once the old ones have nothing left for it: every message acknowledged or dead-lettered.
 4. Old partitions with nothing left for any target leave the queue.
 
 Accepting scales immediately; delivery follows when the old backlog is gone, one epoch after another. A resize does not wait for the ones before it to drain, so a queue can keep growing to accept while a slow or paused target is still working through older partitions. Each resize that has not drained keeps its partitions alive, which is why at most eight epochs are live at once.
+
+**Experimental per-key handoff.** For a push target, set `perKeyHandoff: true` to let unrelated keys start during a resize. For example, when declaring a target:
+
+```ts
+await env.QUEUE_ADMIN.putTarget('orders', 'billing', {
+  destination: { type: 'service', binding: 'BILLING' },
+  perKeyHandoff: true,
+});
+```
+
+Once the old partitions have stopped accepting and the target has scanned their logs, the only outstanding work is in their durable pending rows. Each reports the hashes of those keys, including retries and in-flight calls. The orchestrator pushes the union with the existing versioned configuration. Only the immediately following epoch may deliver early, and only for keys outside that set. A blocked key stays in the new partition's pending rows until an update releases it. No delivery-time lookup at an old partition is needed. A hash collision can delay another key but cannot let a successor overtake its predecessor.
+
+This is a bounded optimization for a sparse retry tail. An unscanned log, a missing or stale report, or more than 128 pending keys on one partition or 128 distinct hashes across the old epoch falls back to the epoch barrier. Release of a key can lag its acknowledgment by the reporting and configuration intervals. The old epoch is still retired only when fully drained. Archive and pull delivery keep the original barrier. Cross-epoch send deduplication is unchanged.
 
 **Growing is quick, shrinking is slow.** The autoscaler (`src/scaling.ts`) judges a queue on its last five seconds, at least doubles it when the traffic does not fit, and may grow it again ten seconds later. It halves a queue only after half an hour in which half its partitions would have carried the traffic, and half an hour after its last resize, so a queue of 4,000 partitions takes about six hours to return to one. The traffic that needed the partitions tends to come back, and every resize makes delivery wait.
 

@@ -7,6 +7,7 @@ import {
 import { DurabilitySocket, event } from 'durability/socket';
 import * as v from 'valibot';
 import { neverGiveUp } from './alarm-policy';
+import { blockedKeys } from './handoff';
 import {
   limiterName,
   partitionName,
@@ -162,6 +163,10 @@ const checkTarget = (
       `"${pullTargetName}" is the queue's own target; turn pull consumers on or off in the settings`
     );
   }
+  if (target.perKeyHandoff && storesBatches(target.destination)) {
+    throw new QueueError('Per-key handoff requires a push target');
+  }
+
   if (target.maxConcurrency !== undefined && settings.maxConcurrency === null) {
     throw new QueueError(
       'A target ceiling needs the queue to have maxConcurrency set'
@@ -349,12 +354,30 @@ export class Orchestrator extends DurableObject<Cloudflare.Env> {
   }
 
   private partitionConfig(): PartitionConfig {
-    const partitionsAlive = this.epochs.reduce(
-      (all, layout) => all + layout.count,
-      0
-    );
+    const epochs = this.epochs;
+    const partitionsAlive = epochs.reduce((all, layout) => all + layout.count, 0);
+    const targets: PartitionConfig['targets'] = this.targets;
+
+    for (const [name, target] of Object.entries(targets)) {
+      if (!target.perKeyHandoff || storesBatches(target.destination)) {
+        continue;
+      }
+
+      const layout = epochs.find((item) => item.epoch === target.deliverFromEpoch);
+
+      if (!layout || layout === epochs[epochs.length - 1]) {
+        continue;
+      }
+
+      const blocked = blockedKeys(layout, this.samplesOf(layout.epoch), name, target);
+
+      if (blocked?.length) {
+        targets[name] = { ...target, blockedKeyHashes: blocked };
+      }
+    }
+
     return {
-      targets: this.targets,
+      targets,
       limiters: this.limiterState.active,
       partitionsExceedLimit:
         this.settings.maxConcurrency !== null &&
@@ -702,6 +725,10 @@ export class Orchestrator extends DurableObject<Cloudflare.Env> {
       `${active.count} to ${next.count} partitions (epoch ${next.epoch})`
     );
     await this.advanceEpochs();
+
+    if (Object.values(this.targets).some((target) => target.perKeyHandoff)) {
+      await this.publishConfig();
+    }
   }
 
   private async stop(

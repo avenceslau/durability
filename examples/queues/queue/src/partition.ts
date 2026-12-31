@@ -17,7 +17,8 @@ import { DurabilitySemaphoreQueue } from 'durability/experimental/semaphore';
 import { DurabilityRouting, type LoadSnapshot } from 'durability/routing';
 import { exponential, jitter } from 'durability/utils';
 import { neverGiveUp } from './alarm-policy';
-import { limiterFor, partitionName } from './layout';
+import { hash, limiterFor, partitionName } from './layout';
+import { pendingKeys } from './handoff';
 import { limiterClient } from './limiter';
 import {
   atCapacityMessage,
@@ -510,6 +511,18 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     }
   }
 
+  private async redirect(next: Layout): Promise<AppendResult> {
+    return {
+      success: false,
+      error: {
+        name: 'PartitionReplaced',
+        message: `Partition was replaced by epoch ${next.epoch}`,
+        next,
+      },
+      load: await this.log.load(),
+    };
+  }
+
   /**
    * Stores the messages of one or more sends, which the Worker merges while
    * they wait for this partition. They are stored in one transaction, all of
@@ -550,15 +563,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
 
     const replacedBy = this.ctx.storage.kv.get<Layout>('replacedBy');
     if (replacedBy) {
-      return {
-        success: false,
-        error: {
-          name: 'PartitionReplaced',
-          message: `Partition was replaced by epoch ${replacedBy.epoch}`,
-          next: replacedBy,
-        },
-        load: await this.log.load(),
-      };
+      return this.redirect(replacedBy);
     }
 
     if (await this.overBacklog()) {
@@ -581,6 +586,14 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     // wait until something else happened to wake the partition.
     await this.requestDelivery();
     await this.sweepBy(Date.now() + retentionSweepMs);
+
+    // A resize can seal this partition during the awaits above. The log inserts synchronously.
+    const stopped = this.ctx.storage.kv.get<Layout>('replacedBy');
+
+    if (stopped) {
+      return this.redirect(stopped);
+    }
+
     const result = await this.log.append(
       messages.map((message) => ({
         body: message,
@@ -979,12 +992,17 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     const identity = this.identity;
     const config = this.config;
     const target = config?.targets[name];
+    const blocked = target?.blockedKeyHashes &&
+      identity?.epoch === target.deliverFromEpoch + 1
+      ? new Set(target.blockedKeyHashes)
+      : null;
+
     if (
       !identity ||
       !config ||
       !target ||
       target.paused ||
-      target.deliverFromEpoch !== identity.epoch ||
+      (target.deliverFromEpoch !== identity.epoch && !blocked) ||
       this.ctx.storage.kv.get<boolean>('queueDeleted')
     ) {
       await this.returnPermit(name);
@@ -1008,7 +1026,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
       return 'more';
     }
 
-    const waiting = await this.nothingDueUntil(name, target, now);
+    const waiting = await this.nothingDueUntil(name, target, now, blocked);
     if (waiting !== 'now') {
       await this.returnPermit(name);
       return waiting === 'never' ? undefined : waiting;
@@ -1025,7 +1043,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     const { destination } = target;
     const wait = storesBatches(destination)
       ? await this.storeNextBatch(identity, name, target, destination)
-      : await this.deliverNextBatch(identity, name, target, destination);
+      : await this.deliverNextBatch(identity, name, target, destination, blocked);
     return wait ?? 'more';
   }
 
@@ -1036,7 +1054,8 @@ export class Partition extends DurableObject<Cloudflare.Env> {
   private async nothingDueUntil(
     name: string,
     target: PartitionTarget,
-    now: number
+    now: number,
+    blocked: Set<number> | null
   ): Promise<'now' | 'never' | number> {
     const { nextOffset } = await this.log.bounds();
     if (((await this.log.cursor(name)) ?? 0) < nextOffset) {
@@ -1045,6 +1064,23 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     if (storesBatches(target.destination)) {
       return 'never';
     }
+    if (blocked) {
+      // A fenced head waits for a new configuration, not a retry alarm or a permit.
+      const heads = this.sql.exec<{ key: string; retry_at: number }>(
+        `SELECT first.key, first.retry_at FROM pending AS first
+         WHERE first.target = ? AND ${firstOfItsKey} ORDER BY first.retry_at`,
+        name
+      );
+
+      for (const head of heads) {
+        if (!blocked.has(hash(head.key))) {
+          return head.retry_at <= now ? 'now' : head.retry_at;
+        }
+      }
+
+      return 'never';
+    }
+
     const earliest = this.sql
       .exec<{ at: number | null }>(
         `SELECT MIN(first.retry_at) AS at FROM pending AS first
@@ -1069,9 +1105,10 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     identity: PartitionIdentity,
     name: string,
     target: PartitionTarget,
-    destination: ConsumerDestination
+    destination: ConsumerDestination,
+    blocked: Set<number> | null
   ): Promise<void> {
-    const claimed = await this.claim(name, target);
+    const claimed = await this.claim(name, target, blocked);
     const delivery = (messages: Delivery['messages']): Delivery => ({
       queue: identity.queue,
       target: name,
@@ -1132,7 +1169,8 @@ export class Partition extends DurableObject<Cloudflare.Env> {
    */
   private async claim(
     name: string,
-    target: PartitionTarget
+    target: PartitionTarget,
+    blocked: Set<number> | null
   ): Promise<{
     messages: Delivery['messages'];
     exhausted: Delivery['messages'];
@@ -1141,17 +1179,28 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     const limit = target.maxBatchSize;
     const waiting: PendingRow[] = [];
     const exhausted: PendingRow[] = [];
-    const due = this.sql
-      .exec<PendingRow>(
-        `SELECT * FROM pending AS first
-         WHERE first.target = ? AND first.retry_at <= ? AND ${firstOfItsKey}
-         ORDER BY first.message_offset LIMIT ?`,
-        name,
-        now,
-        limit
-      )
-      .toArray();
+    const due = this.sql.exec<PendingRow>(
+      `SELECT * FROM pending AS first
+       WHERE first.target = ? AND first.retry_at <= ? AND ${firstOfItsKey}
+       ORDER BY first.message_offset LIMIT ?`,
+      name,
+      now,
+      blocked ? -1 : limit
+    );
+
+    let eligibleHeads = 0;
+
     for (const first of due) {
+      if (blocked?.has(hash(first.key))) {
+        continue;
+      }
+
+      if (eligibleHeads === limit) {
+        break;
+      }
+
+      eligibleHeads++;
+
       if (first.attempts > target.maxRetries) {
         exhausted.push(first);
         continue;
@@ -1247,7 +1296,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
           )
           .one().count > waiting.filter((other) => other.key === key).length;
 
-      if (waitingOutside || closedKeys.has(key)) {
+      if (waitingOutside || closedKeys.has(key) || blocked?.has(hash(key))) {
         held.push(row);
         closedKeys.add(key);
         scanned = record.offset + 1;
@@ -1723,6 +1772,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
   }
 
   private async sample(identity: PartitionIdentity): Promise<PartitionSample> {
+    const accepting = !this.ctx.storage.kv.get<Layout>('replacedBy');
     const { hotOffset, nextOffset } = await this.log.bounds();
     const positions = await this.log.cursors();
     if (this.refusedSinceSample > 0) {
@@ -1737,14 +1787,15 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     const sequence =
       (this.ctx.storage.kv.get<number>('sampleSequence') ?? 0) + 1;
     this.ctx.storage.kv.put('sampleSequence', sequence);
-    return {
+    const targets = this.config?.targets ?? {};
+    const sample: PartitionSample = {
       ...identity,
       at: Date.now(),
       sequence,
       accepted: nextOffset,
       rejected: counters.rejected,
       withoutTarget: counters.targets[noTargetName]?.deadLettered ?? 0,
-      accepting: this.ctx.storage.kv.get<Layout>('replacedBy') === undefined,
+      accepting,
       held: nextOffset - hotOffset,
       backlogObjects: this.sql
         .exec<{
@@ -1752,7 +1803,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
         }>('SELECT COUNT(*) AS count FROM backlog_segments')
         .one().count,
       targets: Object.fromEntries(
-        Object.keys(this.config?.targets ?? {}).map((name) => [
+        Object.keys(targets).map((name) => [
           name,
           {
             // The position is past messages that are still waiting to be retried.
@@ -1765,6 +1816,25 @@ export class Partition extends DurableObject<Cloudflare.Env> {
         ])
       ),
     };
+
+    if (!accepting) {
+      for (const [name, target] of Object.entries(targets)) {
+        if (
+          target.perKeyHandoff &&
+          target.addedAt !== undefined &&
+          positions[name] === nextOffset &&
+          !storesBatches(target.destination)
+        ) {
+          const handoff = pendingKeys(this.sql, name, target.addedAt);
+
+          if (handoff) {
+            sample.targets[name]!.handoff = handoff;
+          }
+        }
+      }
+    }
+
+    return sample;
   }
 
   /**

@@ -4,7 +4,7 @@ import type { Layout, PartitionIdentity } from './model';
  * FNV-1a with a final mix. It must give the same answer in every isolate and
  * after every deploy, and the mix keeps similar strings from hashing alike.
  */
-const hash = (text: string): number => {
+export const hash = (text: string): number => {
   let value = 2_166_136_261;
   for (let index = 0; index < text.length; index += 1) {
     value ^= text.charCodeAt(index);

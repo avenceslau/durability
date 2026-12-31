@@ -101,6 +101,8 @@ export const maxRetryDelaySeconds = 86_400;
 
 export const targetInputSchema = v.object({
   destination: destinationSchema,
+  /** Push targets may deliver unrelated keys while the preceding epoch drains. */
+  perKeyHandoff: v.optional(v.boolean()),
   /** Messages one partition hands this target at a time. */
   maxBatchSize: v.optional(v.pipe(positive, v.maxValue(100)), 10),
   /** Times a message is delivered again before it is dead-lettered. */
@@ -194,8 +196,7 @@ export type PartitionTarget = Omit<TargetSettings, 'destination'> & {
   destination: TargetDestination;
   /**
    * The oldest epoch that still holds messages for this target. Partitions of
-   * a later epoch wait, so messages of one key are never delivered out of order
-   * across a resize.
+   * a later epoch wait unless the immediate successor has a complete key fence.
    */
   deliverFromEpoch: number;
   /**
@@ -208,7 +209,7 @@ export type PartitionTarget = Omit<TargetSettings, 'destination'> & {
 
 /** What the orchestrator pushes to every partition. */
 export type PartitionConfig = {
-  targets: Record<string, PartitionTarget>;
+  targets: Record<string, PartitionTarget & { blockedKeyHashes?: number[] }>;
   /** Limiter object names; empty when the queue has no concurrency limit. */
   limiters: string[];
   /** Older configurations keep the original permit lifetime until the next update. */
@@ -224,6 +225,8 @@ export type PartitionConfig = {
 };
 
 export type TargetProgress = {
+  /** Only present on a stopped partition once the cursor covers every append. */
+  handoff?: { addedAt: number; hashes: number[] };
   /** Offset the target has settled up to: delivered, or dead-lettered. */
   settled: number;
   inFlight: number;
