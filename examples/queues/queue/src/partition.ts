@@ -1170,7 +1170,8 @@ export class Partition extends DurableObject<Cloudflare.Env> {
 
     const position = (await this.log.cursor(name)) ?? 0;
     const { oldestOffset } = await this.log.bounds();
-    const records = new Map<number, LogRecord<Message>>();
+
+    const joiningRecords = new Map<number, LogRecord<Message>>();
     const joining: PendingRow[] = [];
     const held: PendingRow[] = [];
     const closedKeys = new Set<string>();
@@ -1196,8 +1197,17 @@ export class Partition extends DurableObject<Cloudflare.Env> {
         });
         return { records: [] };
       });
+
+    // Check after the async read: nothing can interleave until the claim is written.
+    const hasPending =
+      page.records.length > 0 &&
+      this.sql
+        .exec('SELECT 1 FROM pending WHERE target = ? LIMIT 1', name)
+        .toArray().length > 0;
+
     for (const record of page.records) {
       const { key, only } = record.body;
+
       const row = {
         target: name,
         message_offset: record.offset,
@@ -1205,23 +1215,27 @@ export class Partition extends DurableObject<Cloudflare.Env> {
         attempts: 0,
         retry_at: 0,
       };
+
       // A redriven message is for one target, and a crash after the rows were
       // written but before the position moved shows a message twice.
       const skipped =
         (only !== undefined && !only.includes(name)) ||
-        this.sql
-          .exec(
-            'SELECT 1 FROM pending WHERE target = ? AND message_offset = ?',
-            name,
-            record.offset
-          )
-          .toArray().length > 0;
+        (hasPending &&
+          this.sql
+            .exec(
+              'SELECT 1 FROM pending WHERE target = ? AND message_offset = ?',
+              name,
+              record.offset
+            )
+            .toArray().length > 0);
+
       if (skipped) {
         scanned = record.offset + 1;
         continue;
       }
 
       const waitingOutside =
+        hasPending &&
         this.sql
           .exec<{ count: number }>(
             'SELECT COUNT(*) AS count FROM pending WHERE target = ? AND key = ?',
@@ -1229,17 +1243,20 @@ export class Partition extends DurableObject<Cloudflare.Env> {
             key
           )
           .one().count > waiting.filter((other) => other.key === key).length;
+
       if (waitingOutside || closedKeys.has(key)) {
         held.push(row);
         closedKeys.add(key);
         scanned = record.offset + 1;
         continue;
       }
+
       if (waiting.length + joining.length >= limit) {
         break;
       }
+
       joining.push(row);
-      records.set(record.offset, record);
+      joiningRecords.set(record.offset, record);
       scanned = record.offset + 1;
     }
 
@@ -1247,6 +1264,8 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     const visibleAgainAt = now + target.attemptTimeoutMs + inFlightGraceMs;
     this.ctx.storage.transactionSync(() => {
       for (const row of [...held, ...joining]) {
+        const inFlight = joiningRecords.has(row.message_offset);
+
         // `rowsWritten` would count the index rows as well.
         const inserted = this.sql.exec(
           `INSERT OR IGNORE INTO pending
@@ -1256,12 +1275,14 @@ export class Partition extends DurableObject<Cloudflare.Env> {
           row.target,
           row.message_offset,
           row.key,
-          row.attempts,
-          row.retry_at
+          inFlight ? 1 : 0,
+          inFlight ? visibleAgainAt : 0
         );
+
         this.countUnsettled(name, inserted.toArray().length);
       }
-      for (const row of [...waiting, ...joining]) {
+
+      for (const row of waiting) {
         this.sql.exec(
           `UPDATE pending SET attempts = attempts + 1, retry_at = ?
            WHERE target = ? AND message_offset = ?`,
@@ -1282,7 +1303,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
       const messages: Delivery['messages'] = [];
       for (const row of rows) {
         const record =
-          records.get(row.message_offset) ??
+          joiningRecords.get(row.message_offset) ??
           // eslint-disable-next-line no-await-in-loop
           (await this.recordAt(row.message_offset));
         if (!record) {

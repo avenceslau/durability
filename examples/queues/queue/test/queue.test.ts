@@ -564,6 +564,33 @@ describe('fifo queue', () => {
     expect(counted).toMatchObject({ retries: 1, deadLettered: 0 });
   });
 
+  it('holds a new page behind a retry only for the blocked key', async () => {
+    const queue = await createQueue();
+    await addTarget(
+      queue,
+      'orders',
+      { paused: true, maxBatchSize: 2, retryDelaySeconds: 1 },
+      { retryOnce: [2] }
+    );
+    await produce(queue, [
+      { key: 'a', body: 1 },
+      { key: 'a', body: 2 },
+      { key: 'a', body: 3 },
+      { key: 'b', body: 4 },
+    ]);
+    await resume(queue, 'orders');
+
+    const deliveries = await received(queue, 'orders', 4);
+    expect(deliveries.map((entry) => [entry.bodies, entry.attempts])).toEqual([
+      [[1], [1]],
+      [[4], [1]],
+      [
+        [2, 3],
+        [2, 1],
+      ],
+    ]);
+  });
+
   it('lets a POSTed target retry single messages in its answer', async () => {
     const queue = await createQueue();
     // Paused until all three are stored, so that they share the batch.
