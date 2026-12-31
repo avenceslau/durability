@@ -12,6 +12,9 @@ type Share = Shares['limiters'][string];
 const noShare: Share = { permits: 0, targets: {} };
 const blockedMaxAgeMs = 5_000;
 
+// Recover a missed wake before the partition's five-second RPC timeout.
+const recheckMs = 1_000;
+
 /**
  * Holds one share of a queue's concurrency limit. Partitions ask it for a
  * permit before delivering a batch; the orchestrator decides how large the
@@ -25,20 +28,32 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
   private readonly requests = new RoutingLoad();
   private blocked = 0;
   private lastRoundAt = 0;
+  private full = false;
+  private readonly waiting = new Set<() => void>();
+  private cancelRecheck: (() => void) | null = null;
 
   private readonly semaphore = new DurabilitySemaphore({
     scheduler: this.scheduler,
     limit: () => this.share().permits,
     groupLimit: (target) => this.share().targets[target],
-    // Permits are held across many batches, so rounds can be short without
-    // the partitions asking often.
-    roundWaitMs: 5,
-    roundPeriodMs: 25,
+    roundWaitMs: 10,
+    roundPeriodMs: 5,
     onLifecycleEvent: (event) => {
       if (event.type === 'round') {
         this.blocked = 0;
         this.lastRoundAt = event.timestamp;
+
+        if (event.usage.available === 0) {
+          this.full = true;
+        } else {
+          this.wake();
+        }
       }
+
+      if (event.type === 'grant_reclaimed') {
+        this.wake();
+      }
+
       if (event.type === 'blocked') {
         this.blocked += event.count;
       }
@@ -48,13 +63,56 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
   private share(): Share {
     const name = this.ctx.storage.kv.get<string>('name');
     const shares = this.ctx.storage.kv.get<Shares>('shares');
+
     return (name === undefined ? undefined : shares?.limiters[name]) ?? noShare;
+  }
+
+  private wake(): void {
+    this.full = false;
+    this.cancelRecheck?.();
+    this.cancelRecheck = null;
+
+    for (const resume of this.waiting) {
+      resume();
+    }
+
+    this.waiting.clear();
+  }
+
+  private waitForCapacity(): Promise<void> {
+    this.cancelRecheck ??= this.scheduler.setTimeout(() => this.wake(), recheckMs);
+
+    return new Promise<void>((resolve) => this.waiting.add(resolve));
   }
 
   async permits(message: SemaphoreRequest) {
     const finish = this.requests.begin('inbound');
+
     try {
-      return await this.semaphore.handle(message);
+      // Hold only new demand. Claim and release reports must reach the semaphore immediately.
+      if (
+        this.full &&
+        message.type === 'request' &&
+        !message.grants.length &&
+        !message.leases?.length
+      ) {
+        await this.waitForCapacity();
+      }
+
+      // Let older requests compete in the round that processes a piggybacked return.
+      const returning = message.grants.some((report) => report.released > 0);
+
+      if (returning && message.type === 'request') {
+        this.wake();
+      }
+
+      const reply = await this.semaphore.handle(message);
+
+      if (returning && message.type === 'sync') {
+        this.wake();
+      }
+
+      return reply;
     } finally {
       finish();
     }
@@ -64,12 +122,15 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
   applyShares(name: string, update: TopologyStateUpdate<Shares>): void {
     this.ctx.storage.transactionSync(() => {
       const applied = this.ctx.storage.kv.get<number>('shares:version') ?? 0;
+
       if (update.version <= applied) {
         return;
       }
+
       this.ctx.storage.kv.put('name', name);
       this.ctx.storage.kv.put('shares', update.value);
       this.ctx.storage.kv.put('shares:version', update.version);
+      this.wake();
     });
   }
 
@@ -77,6 +138,7 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
     const usage = await this.semaphore.usage();
     const load = this.requests.snapshot(0);
     const now = Date.now();
+
     return {
       limiter: name,
       at: now,
@@ -85,7 +147,10 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
       limit: usage.limit,
       granted: usage.granted,
       // Rounds only run while partitions ask, so an old count says nothing.
-      blocked: now - this.lastRoundAt < blockedMaxAgeMs ? this.blocked : 0,
+      blocked: Math.max(
+        this.waiting.size,
+        now - this.lastRoundAt < blockedMaxAgeMs ? this.blocked : 0
+      ),
     };
   }
 

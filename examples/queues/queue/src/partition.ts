@@ -106,7 +106,7 @@ const deliveryRunMs = 20_000;
 /** A permit is returned after this long so other partitions get a turn. */
 const permitHoldMs = 10_000;
 // When not every partition can run, a busy target must yield before draining its log.
-const contestedPermitHoldMs = 100;
+const contestedPermitHoldMs = 25;
 const sampleIntervalMs = 1_000;
 /**
  * A call that waited longer than this before the partition got to it is
