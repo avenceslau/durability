@@ -267,6 +267,47 @@ describe('semaphore queue', () => {
     ]);
   });
 
+  it.each([false, true])('waits for confirmation and recovers a lost reply (%s)', async (loseReply) => {
+    const { queue, calls, admitted, holderFor } = fixture(
+      { limit: 1, roundWaitMs: 1 },
+      { confirmImmediately: true }
+    );
+
+    const holder = holderFor('acct');
+    const handle = holder.handle.bind(holder);
+    let delayReply = true;
+
+    vi.spyOn(holder, 'handle').mockImplementation(async (message) => {
+      const reply = await handle(message);
+
+      if (message.type === 'sync' && delayReply) {
+        delayReply = false;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+
+        if (loseReply) {
+          throw new Error('lost confirmation reply');
+        }
+      }
+
+      return reply;
+    });
+
+    await queue.enqueue([{ id: 'a', key: 'acct', body: 'A' }]);
+    await settle(50);
+    expect((await holder.usage()).granted).toBe(1);
+    expect(await queue.status('a')).toMatchObject({ state: 'claiming' });
+    expect(admitted).toHaveLength(0);
+    expect(calls.sync).toBe(1);
+
+    await settle(500);
+    expect(calls.sync).toBe(loseReply ? 2 : 1);
+    expect(calls.request).toBe(1);
+    expect(admitted.map((item) => item.id)).toEqual(['a']);
+    expect(await queue.release('a', { reportImmediately: true })).toBe(true);
+    await settle();
+    expect((await holder.usage()).granted).toBe(0);
+  });
+
   it('starts a return before the next timer and retries a failed report', async () => {
     const { queue, holderFor } = fixture({ limit: 1 });
     const holder = holderFor('acct');

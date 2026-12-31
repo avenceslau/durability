@@ -222,6 +222,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     scheduler: this.scheduler,
     clientId: this.ctx.id.toString(),
     server: limiterClient.with(timeout, 5_000),
+    confirmImmediately: true,
     admit: async (items) => {
       // Requested first: a failure here is retried with the items still
       // admitted. After a permit nobody waits for is given back below, its

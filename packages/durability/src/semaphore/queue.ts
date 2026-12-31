@@ -99,6 +99,8 @@ export type DurabilitySemaphoreQueueConfig<Body> = SchedulerAttachment & {
   channel?: string;
   /** The holder, from `DurabilitySemaphore.client()`; caller transforms apply. */
   server: SemaphoreHolder;
+  /** Start confirming a single-permit grant as soon as its local claim commits. */
+  confirmImmediately?: boolean;
   /** Stable identity of this client Durable Object, e.g. `ctx.id.toString()`. */
   clientId: string;
   /**
@@ -240,6 +242,8 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
   readonly #engine: Engine;
   readonly #store: QueueStore;
   readonly #server: SemaphoreHolder;
+  readonly #confirmImmediately: boolean;
+  readonly #confirming = new Map<string, Promise<boolean>>();
   readonly #identity: Pick<PermitRequest, 'v' | 'clientId' | 'clientChannel'>;
   readonly #admit: DurabilitySemaphoreQueueConfig<Body>['admit'];
   readonly #finished: DurabilitySemaphoreQueueConfig<Body>['finished'];
@@ -269,6 +273,7 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     }
 
     this.#server = config.server;
+    this.#confirmImmediately = config.confirmImmediately ?? false;
     this.#identity =
       channel === defaultChannel
         ? { v: 1, clientId: config.clientId }
@@ -755,6 +760,20 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
         throw error;
       }
 
+      const [given] = grant.grants;
+
+      if (
+        this.#confirmImmediately &&
+        grant.grants.length === 1 &&
+        given?.permits === 1
+      ) {
+        const local = store.getGrant(given.grantId);
+
+        if (local?.claimed === 1 && !local.confirmed && !local.released) {
+          this.#confirm(local);
+        }
+      }
+
       const counts = new Map<string, number>();
 
       for (const item of store.listItems(key, 'queued', demandScanLimit)) {
@@ -1109,6 +1128,63 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
     );
   }
 
+  #confirm(grant: QueueGrantRow): void {
+    const { grant_id: id, key } = grant;
+
+    const onError = (cause: unknown) =>
+      reportFailure('durability.semaphore_queue.confirm_failed', { key }, cause);
+
+    const pending = this.#syncReports(key, [grantReport(grant)], []).finally(
+      () => this.#confirming.delete(id)
+    );
+
+    this.#confirming.set(id, pending);
+
+    const notify = pending.then(async (confirmed) => {
+      if (confirmed) {
+        await this.#notify();
+      }
+    });
+
+    this.#engine.waitUntil(notify.catch(onError), onError);
+  }
+
+  async #syncReports(key: string, grants: GrantReport[], leases: LeaseReport[]) {
+    let synced: PermitSyncResult;
+
+    try {
+      synced = await this.#deadline('sync', () =>
+        this.#server.sync(key, {
+          type: 'sync',
+          ...this.#identity,
+          grants,
+          leases,
+        })
+      );
+    } catch (error) {
+      reportFailure('durability.semaphore_queue.sync_failed', { key }, error);
+
+      return false;
+    }
+
+    if (!this.#acknowledged(key, synced)) {
+      return false;
+    }
+
+    await this.#engine.transaction(() => {
+      this.#applyResults(key, synced.grantResults);
+      this.#applyLeaseGrants(key, synced.leases ?? []);
+
+      if (synced.contended) {
+        this.#returnIdleLeases(key);
+      }
+
+      this.#refreshKey(key);
+    });
+
+    return true;
+  }
+
   /** Outbox sink: one `sync` per key; a failed key keeps its entries pending. */
   async #publishReports(entries: OutboxEntry<Report>[]): Promise<void> {
     const byKey = new Map<string, OutboxEntry<Report>[]>();
@@ -1149,51 +1225,28 @@ export class DurabilitySemaphoreQueue<Body = unknown> {
           }
         }
 
-        let synced: PermitSyncResult;
+        // Join a foreground claim, but never suppress a later release or a newer claim.
+        const [claim] = grants;
 
-        try {
-          synced = await this.#deadline('sync', () =>
-            this.#server.sync(key, {
-              type: 'sync',
-              ...this.#identity,
-              grants,
-              leases,
-            })
-          );
-        } catch (error) {
-          reportFailure(
-            'durability.semaphore_queue.sync_failed',
-            { key },
-            error
-          );
+        if (
+          this.#confirmImmediately &&
+          grants.length === 1 &&
+          !leases.length &&
+          claim?.released === 0
+        ) {
+          await this.#confirming.get(claim.grantId);
+          const local = this.#store.getGrant(claim.grantId);
 
+          if (local && local.confirmed >= claim.claimed) {
+            return;
+          }
+        }
+
+        if (!(await this.#syncReports(key, grants, leases))) {
           for (const entry of keyEntries) {
             entry.retry();
           }
-
-          return;
         }
-
-        if (!this.#acknowledged(key, synced)) {
-          // The reports stay pending: claims stay unconfirmed and items stay
-          // stored until a holder that knows the channel answers.
-          for (const entry of keyEntries) {
-            entry.retry();
-          }
-
-          return;
-        }
-
-        await this.#engine.transaction(() => {
-          this.#applyResults(key, synced.grantResults);
-          this.#applyLeaseGrants(key, synced.leases ?? []);
-
-          if (synced.contended) {
-            this.#returnIdleLeases(key);
-          }
-
-          this.#refreshKey(key);
-        });
       })
     );
 
