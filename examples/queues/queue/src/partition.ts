@@ -105,6 +105,8 @@ const leaseMs = 60_000;
 const deliveryRunMs = 20_000;
 /** A permit is returned after this long so other partitions get a turn. */
 const permitHoldMs = 10_000;
+// When not every partition can run, a busy target must yield before draining its log.
+const contestedPermitHoldMs = 100;
 const sampleIntervalMs = 1_000;
 /**
  * A call that waited longer than this before the partition got to it is
@@ -1014,7 +1016,7 @@ export class Partition extends DurableObject<Cloudflare.Env> {
     const limiter = limiterFor(partitionName(identity), config.limiters);
     if (limiter === undefined) {
       await this.returnPermit(name);
-    } else if (!(await this.holdPermit(name, limiter))) {
+    } else if (!(await this.holdPermit(name, limiter, config))) {
       // `admit` requests a delivery run once the limiter answers.
       return undefined;
     }
@@ -1655,14 +1657,21 @@ export class Partition extends DurableObject<Cloudflare.Env> {
   }
 
   /** True once this target holds a permit; otherwise one has been asked for. */
-  private async holdPermit(name: string, limiter: string): Promise<boolean> {
+  private async holdPermit(
+    name: string,
+    limiter: string,
+    config: PartitionConfig
+  ): Promise<boolean> {
     // The limiter is part of the item, so a partition that moved to another
     // limiter asks the new one instead of waiting at the old one.
     const item = `${limiter}\n${name}`;
     const previous = this.ctx.storage.kv.get<string>(`permit:${name}`);
     const heldSince = this.heldSince.get(item);
+    const holdMs = config.partitionsExceedLimit
+      ? contestedPermitHoldMs
+      : permitHoldMs;
     const keptLongEnough =
-      heldSince !== undefined && Date.now() - heldSince >= permitHoldMs;
+      heldSince !== undefined && Date.now() - heldSince >= holdMs;
     if ((previous !== undefined && previous !== item) || keptLongEnough) {
       await this.returnPermit(name);
     } else if (heldSince !== undefined) {

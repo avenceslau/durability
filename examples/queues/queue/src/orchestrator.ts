@@ -356,6 +356,9 @@ export class Orchestrator extends DurableObject<Cloudflare.Env> {
     return {
       targets: this.targets,
       limiters: this.limiterState.active,
+      partitionsExceedLimit:
+        this.settings.maxConcurrency !== null &&
+        partitionsAlive > this.settings.maxConcurrency,
       maxBacklog: this.settings.maxBacklog,
       pullRetentionMs: this.settings.pullRetentionDays * dayMs,
       // A second each up to a hundred partitions, then longer, so that this

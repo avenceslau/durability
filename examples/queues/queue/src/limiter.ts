@@ -32,8 +32,8 @@ export class Limiter extends DurableObject<Cloudflare.Env> {
     groupLimit: (target) => this.share().targets[target],
     // Permits are held across many batches, so rounds can be short without
     // the partitions asking often.
-    roundWaitMs: 100,
-    roundPeriodMs: 250,
+    roundWaitMs: 5,
+    roundPeriodMs: 25,
     onLifecycleEvent: (event) => {
       if (event.type === 'round') {
         this.blocked = 0;

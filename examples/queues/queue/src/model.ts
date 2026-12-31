@@ -211,6 +211,8 @@ export type PartitionConfig = {
   targets: Record<string, PartitionTarget>;
   /** Limiter object names; empty when the queue has no concurrency limit. */
   limiters: string[];
+  /** Older configurations keep the original permit lifetime until the next update. */
+  partitionsExceedLimit?: boolean;
   maxBacklog: number | null;
   /**
    * How often a partition reports to the orchestrator. It grows with the
